@@ -1,0 +1,162 @@
+import React from 'react';
+import { EyeOff, Moon, RotateCcw, Sparkles, Sun, Type, X } from 'lucide-react';
+import { useBrowser } from '../store/useBrowserStore';
+import { DEFAULT_BOOST_CONFIG, type SiteBoostConfig } from '../services/aetherClient';
+import { useI18n } from '../i18n';
+import { ToggleSwitch } from './popovers/ShieldPopover';
+
+function getOriginSafe(url?: string): string {
+  if (!url || url.startsWith('aether://')) return '';
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+}
+
+export const BoostPopover: React.FC = () => {
+  const {
+    activePopover,
+    setActivePopover,
+    activeTab,
+    boosts,
+    updateSiteBoost,
+    resetSiteBoost,
+    showToast,
+  } = useBrowser();
+  const { t } = useI18n();
+
+  if (activePopover !== 'boost') return null;
+
+  const origin = getOriginSafe(activeTab?.url);
+  const current: SiteBoostConfig = (origin && boosts[origin]) || DEFAULT_BOOST_CONFIG;
+
+  const patchBoost = (patch: Partial<SiteBoostConfig>) => {
+    if (!origin) return;
+    updateSiteBoost(origin, { ...current, ...patch });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
+      <div
+        className="surface-popover fixed top-[84px] right-24 w-80 rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3.5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 min-w-0">
+            <Sparkles className="w-4 h-4 text-accent shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold leading-tight">{t('boost.title')}</div>
+              <div className="text-[10px] text-chrome-muted truncate">{origin || 'aether://'}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActivePopover('none')}
+            className="btn-ghost w-7 h-7"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Toggles */}
+        <div className="space-y-2.5 text-[12px]">
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-2">
+              <Moon className="w-3.5 h-3.5 text-indigo-400" />
+              {t('boost.forceDark')}
+            </span>
+            <ToggleSwitch
+              checked={current.forceDark}
+              onChange={(v) => patchBoost({ forceDark: v })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-2">
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              {t('boost.sepia')}
+            </span>
+            <ToggleSwitch
+              checked={current.sepiaTint}
+              onChange={(v) => patchBoost({ sepiaTint: v })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5 text-slate-400" />
+              {t('boost.grayscale')}
+            </span>
+            <ToggleSwitch
+              checked={current.grayscale}
+              onChange={(v) => patchBoost({ grayscale: v })}
+            />
+          </div>
+
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-2">
+              <EyeOff className="w-3.5 h-3.5 text-cyan-400" />
+              {t('boost.hideImages')}
+            </span>
+            <ToggleSwitch
+              checked={current.hideImages}
+              onChange={(v) => patchBoost({ hideImages: v })}
+            />
+          </div>
+        </div>
+
+        {/* Font Size Scale Slider */}
+        <div className="space-y-1.5 pt-2 border-t border-chrome">
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="flex items-center gap-1.5">
+              <Type className="w-3.5 h-3.5 text-accent" />
+              {t('boost.fontScale')}
+            </span>
+            <span className="font-mono text-[11px] text-accent tabular-nums">
+              {current.fontScale}%
+            </span>
+          </div>
+          <input
+            type="range"
+            min={85}
+            max={140}
+            step={5}
+            value={current.fontScale}
+            onChange={(e) => patchBoost({ fontScale: Number(e.target.value) })}
+            className="w-full accent-[var(--aether-accent)]"
+          />
+        </div>
+
+        {/* Custom CSS Mini-Editor */}
+        <div className="space-y-1.5 pt-2 border-t border-chrome">
+          <label className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+            {t('boost.customCss')}
+          </label>
+          <textarea
+            rows={3}
+            value={current.customCss}
+            onChange={(e) => patchBoost({ customCss: e.target.value })}
+            placeholder="body { max-width: 900px; margin: auto; }"
+            className="w-full rounded-xl bg-chrome-bg border border-chrome p-2 text-[11px] font-mono text-chrome outline-none focus:border-accent resize-none select-text"
+          />
+        </div>
+
+        {/* Reset Button */}
+        <button
+          type="button"
+          disabled={!origin}
+          onClick={async () => {
+            if (!origin) return;
+            await resetSiteBoost(origin);
+            showToast(t('boost.reset'), 'info');
+          }}
+          className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-chrome-elevated hover:bg-chrome-hover border border-chrome text-[12px] font-medium disabled:opacity-40"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          {t('boost.reset')}
+        </button>
+      </div>
+    </div>
+  );
+};

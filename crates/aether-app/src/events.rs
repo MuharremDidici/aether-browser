@@ -1,0 +1,103 @@
+use aether_core::models::DownloadItem;
+use aether_shield::FilterListStatus;
+use serde_json::Value;
+
+#[derive(Debug)]
+pub enum UserEvent {
+    IpcRequest(String),
+    ResolveIpc {
+        id: String,
+        ok: bool,
+        payload: Value,
+    },
+    EmitEvent {
+        channel: String,
+        payload: Value,
+    },
+    FocusChromeUi,
+    ShortcutTriggered(String),
+    OpenNewTab {
+        url: String,
+        source_tab_id: String,
+    },
+    TabTitleChanged {
+        tab_id: String,
+        title: String,
+    },
+    TabNavigated {
+        tab_id: String,
+        url: String,
+    },
+    TabLoadingChanged {
+        tab_id: String,
+        loading: bool,
+    },
+    TabHistoryChanged {
+        tab_id: String,
+        can_go_back: bool,
+        can_go_forward: bool,
+    },
+    TabFaviconChanged {
+        tab_id: String,
+        favicon: String,
+    },
+    TabAudibleChanged {
+        tab_id: String,
+        is_audible: bool,
+    },
+    HtmlFullScreenChanged {
+        tab_id: String,
+        is_fullscreen: bool,
+    },
+    FindInPageResult {
+        tab_id: String,
+        active_match_ordinal: u32,
+        matches: u32,
+    },
+    DownloadUpdated(DownloadItem),
+    StatusBarTextChanged(String),
+    TranslateDomExtracted {
+        tab_id: String,
+        target_lang: String,
+        ipc_id: String,
+        texts: Vec<String>,
+    },
+    TranslateBatchReady {
+        tab_id: String,
+        target_lang: String,
+        ipc_id: String,
+        translated: Result<Vec<String>, String>,
+    },
+    ShieldStatsChanged,
+    ShieldBlockedRequest {
+        tab_id: String,
+        url: String,
+        resource_type: String,
+        category: String,
+        rule_matched: String,
+        timestamp: u64,
+    },
+    FilterListsUpdated {
+        rules: Vec<String>,
+        statuses: Vec<FilterListStatus>,
+        ipc_id: Option<String>,
+    },
+    NativeContextAction {
+        tab_id: String,
+        action: String,
+        payload: String,
+    },
+    OverlayBackdropReady(Option<String>),
+    SelectionToolbarAction {
+        tab_id: String,
+        action: String,
+        text: String,
+    },
+    SelectionTranslationReady {
+        tab_id: String,
+        translated: String,
+    },
+    FlushCoalesced,
+    TickTelemetry,
+    TickHibernation,
+}

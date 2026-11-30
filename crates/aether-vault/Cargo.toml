@@ -1,0 +1,17 @@
+[package]
+name = "aether-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aether-core = { path = "../aether-core" }
+aes-gcm = "0.10"
+base64 = "0.22"
+rand = "0.8"
+scrypt = "0.11"
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+uuid.workspace = true
+zeroize = "1"

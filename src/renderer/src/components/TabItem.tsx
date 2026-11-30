@@ -1,0 +1,353 @@
+import React, { useState } from 'react';
+import { Loader2, Moon, Pin, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
+import type { Tab } from '@shared/types';
+import { formatKB, getHostname } from '../utils/format';
+
+interface TabItemProps {
+  tab: Tab;
+  isActive: boolean;
+  isInSplit: boolean;
+  variant: 'horizontal' | 'vertical';
+  collapsed?: boolean;
+  favoriteTile?: boolean;
+  groupColorHex?: string;
+  onActivate: (tabId: string) => void;
+  onClose: (tabId: string) => void;
+  onToggleMute: (tabId: string) => void;
+  onContextMenu: (e: React.MouseEvent, tabId: string) => void;
+  onDragStart?: (tabId: string) => void;
+  onDropOnTab?: (targetTabId: string) => void;
+  isDragOver?: boolean;
+  onDragEnterTab?: (tabId: string) => void;
+  onDragEnd?: () => void;
+}
+
+const FALLBACK_PALETTE = [
+  '#6366f1',
+  '#10b981',
+  '#06b6d4',
+  '#8b5cf6',
+  '#f59e0b',
+  '#ec4899',
+  '#14b8a6',
+  '#f97316',
+];
+
+function getDeterministicBadge(url: string, title: string): { letter: string; color: string } {
+  const host = getHostname(url).replace(/^www\./i, '');
+  const seed = host || title || 'A';
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  const color = FALLBACK_PALETTE[Math.abs(hash) % FALLBACK_PALETTE.length];
+  const letter = (seed.charAt(0) || 'A').toUpperCase();
+  return { letter, color };
+}
+
+export const TabItem: React.FC<TabItemProps> = React.memo(
+  ({
+    tab,
+    isActive,
+    isInSplit,
+    variant,
+    collapsed = false,
+    favoriteTile = false,
+    groupColorHex,
+    onActivate,
+    onClose,
+    onToggleMute,
+    onContextMenu,
+    onDragStart,
+    onDropOnTab,
+    isDragOver = false,
+    onDragEnterTab,
+    onDragEnd,
+  }) => {
+    const [faviconFailed, setFaviconFailed] = useState(false);
+
+    const title = tab.title || (tab.url.startsWith('aether://') ? 'Aether' : tab.url) || 'New Tab';
+    const hibernateTooltip = tab.isHibernated
+      ? `${title}\n${tab.url}\nHibernated (~90 MB saved)`
+      : `${title}\n${tab.url}\nRAM: ${formatKB(tab.memoryKB)}`;
+
+    const handleMouseDown = (e: React.MouseEvent) => {
+      if (e.button === 1 && !tab.isPinned) {
+        e.preventDefault();
+      }
+    };
+
+    const handleAuxClick = (e: React.MouseEvent) => {
+      if (e.button === 1 && !tab.isPinned) {
+        e.preventDefault();
+        onClose(tab.id);
+      }
+    };
+
+    const renderIcon = () => {
+      if (tab.isLoading) {
+        return <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />;
+      }
+      if (tab.isHibernated) {
+        return <Moon className="w-3.5 h-3.5 text-amber-400" />;
+      }
+      if (tab.url.startsWith('aether://')) {
+        return <Sparkles className="w-3.5 h-3.5 text-accent" />;
+      }
+      if (tab.favicon && !faviconFailed) {
+        return (
+          <img
+            src={tab.favicon}
+            alt=""
+            className="w-3.5 h-3.5 rounded-sm object-contain"
+            loading="lazy"
+            onError={() => setFaviconFailed(true)}
+          />
+        );
+      }
+      const badge = getDeterministicBadge(tab.url, title);
+      return (
+        <span
+          className="flex items-center justify-center w-4 h-4 rounded-[4px] text-[9px] font-bold text-white leading-none"
+          style={{ backgroundColor: badge.color }}
+        >
+          {badge.letter}
+        </span>
+      );
+    };
+
+    if (variant === 'horizontal') {
+      return (
+        <div
+          role="tab"
+          aria-selected={isActive}
+          draggable
+          title={hibernateTooltip}
+          onClick={() => onActivate(tab.id)}
+          onMouseDown={handleMouseDown}
+          onAuxClick={handleAuxClick}
+          onContextMenu={(e) => onContextMenu(e, tab.id)}
+          onDragStart={(e) => {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', tab.id);
+            onDragStart?.(tab.id);
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            onDragEnterTab?.(tab.id);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            onDropOnTab?.(tab.id);
+          }}
+          onDragEnd={() => onDragEnd?.()}
+          className={`app-no-drag group relative flex items-center gap-1.5 px-2.5 cursor-pointer transition-colors shrink-0 overflow-hidden ${
+            tab.isPinned ? 'w-9 justify-center px-0' : 'min-w-[120px] max-w-[224px] flex-1'
+          } ${
+            isActive
+              ? 'tab-active-connected h-[32px] rounded-t-xl text-chrome'
+              : 'h-[28px] mb-[4px] rounded-lg text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
+          } ${tab.isHibernated ? 'opacity-60' : ''} ${
+            isDragOver ? 'ring-2 ring-inset ring-[var(--aether-accent)]' : ''
+          }`}
+          style={
+            groupColorHex && !isActive
+              ? { borderBottom: `2px solid ${groupColorHex}` }
+              : isInSplit && !isActive
+                ? { borderBottom: '2px solid var(--aether-accent)' }
+                : undefined
+          }
+        >
+          {/* Crisp top accent hairline on active tab */}
+          {isActive && (
+            <span
+              className="absolute top-0 left-3 right-3 h-[2px] rounded-b-full"
+              style={{ backgroundColor: groupColorHex || 'var(--aether-accent)' }}
+            />
+          )}
+
+          {/* Favicon / Loader / Hibernation / Letter fallback */}
+          <div className="relative flex items-center justify-center w-4 h-4 shrink-0">
+            {renderIcon()}
+          </div>
+
+          {/* Title */}
+          {!tab.isPinned && (
+            <span className="truncate text-[12px] font-medium flex-1 leading-none">
+              {title}
+            </span>
+          )}
+
+          {/* Audio / Mute indicator */}
+          {!tab.isPinned && (tab.isAudible || tab.isMuted) && (
+            <button
+              type="button"
+              aria-label={tab.isMuted ? 'Unmute tab' : 'Mute tab'}
+              title={tab.isMuted ? 'Unmute tab' : 'Mute tab'}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleMute(tab.id);
+              }}
+              className="p-0.5 rounded hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
+            >
+              {tab.isMuted ? (
+                <VolumeX className="w-3 h-3 text-rose-400" />
+              ) : (
+                <Volume2 className="w-3 h-3 text-emerald-400" />
+              )}
+            </button>
+          )}
+
+          {/* Close button */}
+          {!tab.isPinned && (
+            <button
+              type="button"
+              aria-label={`Close ${title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose(tab.id);
+              }}
+              className={`p-0.5 rounded hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0 ${
+                isActive ? 'opacity-80 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
+              }`}
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    // Arc-style square Favorites tile for pinned vertical tabs
+    if (favoriteTile) {
+      return (
+        <div
+          role="tab"
+          aria-selected={isActive}
+          draggable
+          title={hibernateTooltip}
+          onClick={() => onActivate(tab.id)}
+          onMouseDown={handleMouseDown}
+          onAuxClick={handleAuxClick}
+          onContextMenu={(e) => onContextMenu(e, tab.id)}
+          onDragStart={(e) => {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', tab.id);
+            onDragStart?.(tab.id);
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            onDragEnterTab?.(tab.id);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            onDropOnTab?.(tab.id);
+          }}
+          onDragEnd={() => onDragEnd?.()}
+          className={`flex items-center justify-center h-11 rounded-xl cursor-pointer transition-colors border ${
+            isActive
+              ? 'bg-chrome-elevated border-accent surface-specular'
+              : 'bg-chrome-bg/70 border-chrome hover:bg-chrome-hover'
+          } ${tab.isHibernated ? 'opacity-60' : ''}`}
+        >
+          <div className="flex items-center justify-center w-5 h-5">{renderIcon()}</div>
+        </div>
+      );
+    }
+
+    // Vertical variant
+    return (
+      <div
+        role="tab"
+        aria-selected={isActive}
+        draggable
+        title={hibernateTooltip}
+        onClick={() => onActivate(tab.id)}
+        onMouseDown={handleMouseDown}
+        onAuxClick={handleAuxClick}
+        onContextMenu={(e) => onContextMenu(e, tab.id)}
+        onDragStart={(e) => {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', tab.id);
+          onDragStart?.(tab.id);
+        }}
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          onDragEnterTab?.(tab.id);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          onDropOnTab?.(tab.id);
+        }}
+        onDragEnd={() => onDragEnd?.()}
+        className={`group relative flex items-center gap-2.5 h-9 rounded-xl px-2.5 cursor-pointer transition-colors overflow-hidden ${
+          collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full'
+        } ${
+          isActive
+            ? 'bg-chrome-elevated text-chrome surface-specular ring-1 ring-inset ring-[var(--aether-border-strong)]'
+            : 'text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
+        } ${tab.isHibernated ? 'opacity-60' : ''} ${
+          isDragOver ? 'border-t-2 border-accent' : ''
+        }`}
+        style={
+          groupColorHex && !collapsed
+            ? { borderLeft: `3px solid ${groupColorHex}` }
+            : isInSplit && !collapsed
+              ? { borderLeft: '3px solid var(--aether-accent)' }
+              : isActive && !collapsed
+                ? { borderLeft: '3px solid var(--aether-accent)' }
+                : undefined
+        }
+      >
+        <div className="relative flex items-center justify-center w-4 h-4 shrink-0">
+          {renderIcon()}
+        </div>
+
+        {!collapsed && (
+          <>
+            <span className="truncate text-[12px] font-medium flex-1">{title}</span>
+
+            {tab.isPinned && <Pin className="w-3 h-3 text-chrome-muted shrink-0" />}
+
+            {(tab.isAudible || tab.isMuted) && (
+              <button
+                type="button"
+                aria-label={tab.isMuted ? 'Unmute tab' : 'Mute tab'}
+                title={tab.isMuted ? 'Unmute tab' : 'Mute tab'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleMute(tab.id);
+                }}
+                className="p-0.5 rounded hover:bg-chrome-bg shrink-0"
+              >
+                {tab.isMuted ? (
+                  <VolumeX className="w-3 h-3 text-rose-400" />
+                ) : (
+                  <Volume2 className="w-3 h-3 text-emerald-400" />
+                )}
+              </button>
+            )}
+
+            {!tab.isPinned && (
+              <button
+                type="button"
+                aria-label={`Close ${title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose(tab.id);
+                }}
+                className="p-0.5 rounded hover:bg-chrome-bg opacity-0 group-hover:opacity-100 shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    );
+  }
+);
+
+TabItem.displayName = 'TabItem';

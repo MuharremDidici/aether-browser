@@ -1,0 +1,38 @@
+[package]
+name = "aether-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aether-browser"
+path = "src/main.rs"
+
+[dependencies]
+aether-core = { path = "../aether-core" }
+aether-shield = { path = "../aether-shield" }
+aether-vault = { path = "../aether-vault" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+url.workspace = true
+dirs.workspace = true
+rust-embed.workspace = true
+mime_guess.workspace = true
+tao.workspace = true
+wry.workspace = true
+sha2 = "0.10"
+base64 = "0.22"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.36"
+windows = { version = "0.60", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }

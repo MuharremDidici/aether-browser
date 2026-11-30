@@ -1,0 +1,81 @@
+! Title: Aether Shield — Global, Regional & YouTube Cosmetic Element-Hiding Rules
+! Format: Adblock Plus / uBlock Origin (compiled by adblock-rust)
+
+! --- Generic Global & Turkish Ad Containers ---
+##.ad-banner
+##.ad-container
+##.ad-wrapper
+##.ad-slot
+##.ad-unit
+##.ad-placeholder
+##.ad-leaderboard
+##.ad-sidebar
+##.ad-box
+##.adsbygoogle
+##ins.adsbygoogle
+##[id^="google_ads_"]
+##[id^="div-gpt-ad"]
+##[data-ad-slot]
+##[data-ad-client]
+##[data-google-query-id]
+##.sponsored-content
+##.sponsored-post
+##.sponsored-card
+##[class*="taboola"]
+##[class*="outbrain"]
+##[class*="mgid"]
+##.taboola-container
+##.OUTBRAIN
+##.mgbox
+##.reklam
+##.reklam-alani
+##.reklam-kutusu
+##.reklam-banner
+##.adv-box
+
+! --- Generic Companion, Ad-Slot & Video Overlay Selectors (Immediate Fallback) ---
+##ytd-companion-slot-renderer
+##ytd-action-companion-ad-renderer
+##ytd-in-feed-ad-layout-renderer
+##ytd-ad-slot-renderer
+###player-ads
+##ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]
+##.ytp-ad-overlay-container
+##.ytp-ad-module
+
+! --- Standard uBO Scriptlet Rules (Evaluated by adblock-rust ResourceStorage) ---
+youtube.com##+js(json-prune, adPlacements playerAds adSlots)
+youtube.com##+js(json-prune, playerResponse.adPlacements playerResponse.playerAds)
+m.youtube.com##+js(json-prune, adPlacements playerAds adSlots)
+
+! --- YouTube Cosmetic Element Hiding ---
+youtube.com##.ytp-ad-module
+youtube.com##.ytp-ad-overlay-container
+youtube.com##.ytp-ad-text-overlay
+youtube.com##.ytp-ad-image-overlay
+youtube.com##.ytp-ad-player-overlay
+youtube.com##ytd-ad-slot-renderer
+youtube.com##ytd-promoted-sparkles-web-renderer
+youtube.com##ytd-promoted-sparkles-text-search-renderer
+youtube.com##ytd-promoted-video-renderer
+youtube.com##ytd-display-ad-renderer
+youtube.com##ytd-in-feed-ad-layout-renderer
+youtube.com##ytd-banner-promo-renderer
+youtube.com##ytd-statement-banner-renderer
+youtube.com##ytd-action-companion-ad-renderer
+youtube.com##ytd-companion-slot-renderer
+youtube.com##ytd-merch-shelf-renderer
+youtube.com##yt-mealbar-promo-renderer
+youtube.com###player-ads
+youtube.com###masthead-ad
+youtube.com##ytd-enforcement-message-view-model
+m.youtube.com##ytm-promoted-sparkles-web-renderer
+m.youtube.com##ytm-companion-ad-renderer
+m.youtube.com##.ad-unit-container
+
+! --- Search Engine Ads ---
+google.com###tads
+google.com###tadsb
+google.com##.commercial-unit-desktop-top
+bing.com##.b_ad
+duckduckgo.com##.result--ad

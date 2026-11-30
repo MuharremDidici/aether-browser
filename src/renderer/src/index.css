@@ -1,0 +1,255 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Crisp Light Theme */
+:root {
+  --aether-bg: #f4f5f8;
+  --aether-surface: #ffffff;
+  --aether-elevated: #eceff5;
+  --aether-hover: #e5e9f2;
+  --aether-border: #e2e5ee;
+  --aether-border-strong: #cdd3e2;
+  --aether-workspace-tint: rgba(99, 102, 241, 0.06);
+  --aether-specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --aether-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.03);
+  --aether-shadow-popover: 0 16px 40px -8px rgba(15, 23, 42, 0.16), 0 4px 12px rgba(15, 23, 42, 0.08);
+  --aether-text: #0f172a;
+  --aether-text-muted: #64748b;
+  --aether-accent: #6366f1;
+  --aether-accent-hover: #4f46e5;
+  --aether-accent-soft: rgba(99, 102, 241, 0.13);
+  --aether-ambient: radial-gradient(ellipse 65% 42% at 50% -6%, rgba(99, 102, 241, 0.12), transparent 72%);
+}
+
+/* Deep Obsidian Dark Theme */
+.dark {
+  --aether-bg: #090a0f;
+  --aether-surface: #0f1118;
+  --aether-elevated: #161a25;
+  --aether-hover: #1d2231;
+  --aether-border: rgba(255, 255, 255, 0.08);
+  --aether-border-strong: rgba(255, 255, 255, 0.14);
+  --aether-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --aether-shadow-card: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --aether-shadow-popover: 0 20px 48px -8px rgba(0, 0, 0, 0.72), 0 4px 16px rgba(0, 0, 0, 0.45);
+  --aether-text: #f1f5f9;
+  --aether-text-muted: #8b95ad;
+  --aether-accent: #6366f1;
+  --aether-accent-hover: #818cf8;
+  --aether-accent-soft: rgba(99, 102, 241, 0.18);
+  --aether-ambient: radial-gradient(ellipse 65% 42% at 50% -6%, rgba(99, 102, 241, 0.16), transparent 72%);
+}
+
+/* Pure Midnight OLED Theme */
+.theme-midnight {
+  --aether-bg: #000000;
+  --aether-surface: #0a0b0f;
+  --aether-elevated: #12141c;
+  --aether-hover: #191d28;
+  --aether-border: rgba(255, 255, 255, 0.075);
+  --aether-border-strong: rgba(255, 255, 255, 0.14);
+  --aether-specular: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --aether-shadow-card: 0 2px 10px rgba(0, 0, 0, 0.65);
+  --aether-shadow-popover: 0 24px 56px -8px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --aether-text: #f8fafc;
+  --aether-text-muted: #7a8399;
+  --aether-accent: #6366f1;
+  --aether-accent-hover: #818cf8;
+  --aether-accent-soft: rgba(99, 102, 241, 0.2);
+  --aether-ambient: radial-gradient(ellipse 65% 42% at 50% -6%, rgba(99, 102, 241, 0.12), transparent 70%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--aether-bg);
+  color: var(--aether-text);
+  font-family: 'Inter', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-size: 13px;
+  letter-spacing: -0.005em;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Refined 6px scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--aether-border-strong);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--aether-text-muted);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Flagship surface utility classes (zero backdrop-blur, 0% idle GPU) */
+.bg-chrome-bg {
+  background-color: var(--aether-bg);
+}
+
+.bg-chrome-surface {
+  background-color: var(--aether-surface);
+}
+
+.bg-chrome-elevated {
+  background-color: var(--aether-elevated);
+}
+
+.hover\:bg-chrome-hover:hover {
+  background-color: var(--aether-hover);
+}
+
+.border-chrome {
+  border-color: var(--aether-border);
+}
+
+.text-chrome {
+  color: var(--aether-text);
+}
+
+.text-chrome-muted {
+  color: var(--aether-text-muted);
+}
+
+.text-accent {
+  color: var(--aether-accent);
+}
+
+.bg-accent {
+  background-color: var(--aether-accent);
+}
+
+.bg-accent-soft {
+  background-color: var(--aether-accent-soft);
+}
+
+.border-accent {
+  border-color: var(--aether-accent);
+}
+
+.surface-specular {
+  box-shadow: var(--aether-specular), var(--aether-shadow-card);
+}
+
+.surface-popover {
+  box-shadow: var(--aether-specular), var(--aether-shadow-popover);
+}
+
+.ambient-newtab {
+  background-image: var(--aether-ambient);
+}
+
+/* Curated pure-CSS ambient backdrops for New Tab (0% GPU animation cost, zero backdrop-blur) */
+.backdrop-aurora {
+  background-image:
+    radial-gradient(ellipse 70% 48% at 50% -10%, rgba(99, 102, 241, 0.22), transparent 72%),
+    radial-gradient(ellipse 45% 35% at 85% 15%, rgba(168, 85, 247, 0.12), transparent 70%);
+}
+
+.backdrop-ocean {
+  background-image:
+    radial-gradient(ellipse 75% 50% at 50% -8%, rgba(6, 182, 212, 0.22), transparent 72%),
+    radial-gradient(ellipse 50% 35% at 15% 12%, rgba(59, 130, 246, 0.14), transparent 70%);
+}
+
+.backdrop-emerald {
+  background-image:
+    radial-gradient(ellipse 70% 48% at 50% -10%, rgba(16, 185, 129, 0.2), transparent 72%),
+    radial-gradient(ellipse 45% 32% at 80% 10%, rgba(20, 184, 166, 0.12), transparent 70%);
+}
+
+.backdrop-dusk {
+  background-image:
+    radial-gradient(ellipse 72% 48% at 50% -10%, rgba(245, 158, 11, 0.18), transparent 72%),
+    radial-gradient(ellipse 48% 35% at 20% 14%, rgba(244, 63, 94, 0.12), transparent 70%);
+}
+
+.backdrop-minimal {
+  background-image: none;
+}
+
+/* Seamless connected active browser tab silhouette */
+.tab-active-connected {
+  background-color: var(--aether-surface);
+  border-top: 1px solid var(--aether-border-strong);
+  border-left: 1px solid var(--aether-border);
+  border-right: 1px solid var(--aether-border);
+  border-bottom: 1px solid var(--aether-surface);
+  box-shadow: var(--aether-specular);
+  margin-bottom: -1px;
+  z-index: 10;
+}
+
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.5rem;
+  color: var(--aether-text-muted);
+  transition: background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background-color: var(--aether-hover);
+  color: var(--aether-text);
+}
+
+.btn-ghost:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+/* Unified Atmospheric Workspace Frame (Vivaldi 8.0 / Arc / Zen) — zero backdrop-blur */
+.unified-frame {
+  background-color: var(--aether-bg);
+  background-image: linear-gradient(180deg, var(--aether-workspace-tint) 0%, transparent 110px);
+}
+
+/* Smooth 150ms transitions for interactive elements */
+button,
+input,
+select {
+  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition-duration: 150ms;
+}
+
+/* Eco mode disables animations/transitions to keep GPU near 0% */
+.eco-reduced-motion *,
+.eco-reduced-motion *::before,
+.eco-reduced-motion *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+}
