@@ -97,6 +97,35 @@ fn resolve_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
     candidate
 }
 
+/// Returns `true` when `raw_url` is an `https://` interactive OAuth / SSO sign-in popup URL
+/// whose `window.opener` and cookie flow must stay intact.
+pub(crate) fn is_trusted_oauth_popup_url(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let host = parsed
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let path = parsed.path().to_ascii_lowercase();
+
+    match host.as_str() {
+        "accounts.google.com"
+        | "appleid.apple.com"
+        | "login.microsoftonline.com"
+        | "login.live.com" => true,
+        "github.com" => path.starts_with("/login/oauth") || path.starts_with("/sessions/"),
+        "x.com" | "api.x.com" | "twitter.com" | "api.twitter.com" => {
+            path.starts_with("/i/oauth") || path.starts_with("/oauth/") || path.starts_with("/i/flow/")
+        }
+        _ => false,
+    }
+}
+
 /// Builds Chromium / WebView2 `AdditionalBrowserArguments` for:
 /// - DNS-over-HTTPS (Cloudflare / Quad9 / Mullvad / NextDNS / Custom HTTPS template)
 /// - WebRTC IP leak protection (`--webrtc-ip-handling-policy=disable_non_proxied_udp`)
@@ -248,7 +277,7 @@ mod imp {
         COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER, COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN,
         COREWEBVIEW2_PROCESS_KIND_RENDERER, COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER,
         COREWEBVIEW2_PROCESS_KIND_UTILITY, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
-        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
@@ -758,11 +787,9 @@ mod imp {
     }
 
     /// Updates WebView2 Tracking Prevention level on a live WebView2 profile.
-    pub fn update_tracking_prevention(
-        webview: &WebView,
-        block_third_party_cookies: bool,
-        strict: bool,
-    ) {
+    /// Uses `BALANCED` instead of `STRICT` when enabled so cross-domain OAuth/SSO & anti-bot
+    /// flows (e.g. X/Twitter, Arkose, Google Sign-In) are not broken while Shield enforces tracker rules.
+    pub fn update_tracking_prevention(webview: &WebView, block_third_party_cookies: bool) {
         unsafe {
             if let Ok(core) = webview.controller().CoreWebView2() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
@@ -770,8 +797,6 @@ mod imp {
                         if let Ok(profile3) = profile.cast::<ICoreWebView2Profile3>() {
                             let level = if !block_third_party_cookies {
                                 COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE
-                            } else if strict {
-                                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
                             } else {
                                 COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
                             };
@@ -2056,7 +2081,6 @@ mod imp {
                 update_tracking_prevention(
                     webview,
                     cfg.enabled && cfg.block_third_party_cookies,
-                    cfg.enabled && cfg.anti_fingerprint,
                 );
             }
 
@@ -2262,24 +2286,27 @@ mod imp {
                             }
 
                             // Gate 3: Single-pass HTTPS-Only upgrade + tracking query param stripping
-                            // (Redirects on either scheme upgrade OR stripped params so https_upgrades
-                            // is never double-counted in WebResourceRequested!)
-                            let sanitized_redirect = shield_nav.lock().ok().and_then(|mut g| {
-                                if !g.config().enabled {
-                                    return None;
-                                }
-                                let (clean, stripped) = g.sanitize_url_with_count(&uri);
-                                let upgraded_https =
-                                    uri.starts_with("http://") && clean.starts_with("https://");
-                                if (stripped > 0 || upgraded_https)
-                                    && clean != uri
-                                    && clean != "about:blank"
-                                {
-                                    Some(clean)
-                                } else {
-                                    None
-                                }
-                            });
+                            // Skip redirect rewriting on trusted OAuth/SSO endpoints so POST callbacks are never turned into GETs
+                            let sanitized_redirect = if super::is_trusted_oauth_popup_url(&uri) {
+                                None
+                            } else {
+                                shield_nav.lock().ok().and_then(|mut g| {
+                                    if !g.config().enabled {
+                                        return None;
+                                    }
+                                    let (clean, stripped) = g.sanitize_url_with_count(&uri);
+                                    let upgraded_https =
+                                        uri.starts_with("http://") && clean.starts_with("https://");
+                                    if (stripped > 0 || upgraded_https)
+                                        && clean != uri
+                                        && clean != "about:blank"
+                                    {
+                                        Some(clean)
+                                    } else {
+                                        None
+                                    }
+                                })
+                            };
                             if let Some(clean_url) = sanitized_redirect {
                                 let _ = args.SetCancel(true);
                                 let _ = sender.Navigate(&HSTRING::from(clean_url));
@@ -2479,14 +2506,13 @@ mod imp {
                     let _ = args.ResourceContext(&mut ctx);
                     let res_type = resource_context_to_str(ctx);
 
-                    // Inject Sec-GPC: 1 header on outgoing HTTP(S) requests when privacy shield is active
-                    if uri.starts_with("http://") || uri.starts_with("https://") {
+                    // Inject Sec-GPC: 1 header strictly on document navigations (never XHR/fetch CORS requests)
+                    if res_type == "document"
+                        && (uri.starts_with("http://") || uri.starts_with("https://"))
+                    {
                         let send_gpc = shield_req
                             .lock()
-                            .map(|s| {
-                                s.config().enabled
-                                    && (s.config().anti_fingerprint || s.config().block_trackers)
-                            })
+                            .map(|s| s.should_send_gpc_for(&uri))
                             .unwrap_or(false);
                         if send_gpc {
                             if let Ok(hdrs) = request.Headers() {
@@ -2607,11 +2633,32 @@ mod imp {
                                     }
                                 }
                                 if !served_surrogate {
+                                    let req_origin = request
+                                        .Headers()
+                                        .ok()
+                                        .and_then(|hdrs| {
+                                            let mut orig_raw = PWSTR::null();
+                                            hdrs.GetHeader(w!("Origin"), &mut orig_raw)
+                                                .ok()
+                                                .map(|_| take_pwstr(orig_raw))
+                                        })
+                                        .filter(|s| {
+                                            !s.is_empty() && !s.contains('\r') && !s.contains('\n')
+                                        });
+                                    let headers_str = if let Some(origin) = req_origin {
+                                        format!(
+                                            "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nCache-Control: no-store"
+                                        )
+                                    } else {
+                                        "Access-Control-Allow-Origin: *\r\nCache-Control: no-store"
+                                            .to_string()
+                                    };
+                                    let headers_h = HSTRING::from(headers_str);
                                     if let Ok(resp) = env.CreateWebResourceResponse(
                                         None,
                                         204,
                                         w!("No Content"),
-                                        w!("Cache-Control: no-store"),
+                                        &headers_h,
                                     ) {
                                         let _ = args.SetResponse(&resp);
                                     }
@@ -2684,10 +2731,12 @@ mod imp {
                             return Ok(());
                         }
 
-                        // Block non-user-initiated popups when block_popups is enabled
+                        let is_oauth_popup = super::is_trusted_oauth_popup_url(&raw_url);
+
+                        // Block non-user-initiated popups when block_popups is enabled (never block trusted OAuth/SSO popups)
                         let mut user_initiated = windows::core::BOOL(0);
                         let _ = args.IsUserInitiated(&mut user_initiated);
-                        if !user_initiated.as_bool() {
+                        if !user_initiated.as_bool() && !is_oauth_popup {
                             let block_popup = shield_nw
                                 .lock()
                                 .map(|mut g| {
@@ -2715,7 +2764,11 @@ mod imp {
                             is_popup = has_size.as_bool() || has_pos.as_bool();
                         }
 
-                        if is_popup {
+                        if is_popup
+                            || is_oauth_popup
+                            || (raw_url.eq_ignore_ascii_case("about:blank")
+                                && user_initiated.as_bool())
+                        {
                             let _ = args.SetHandled(false);
                             return Ok(());
                         }
@@ -3135,12 +3188,7 @@ mod imp {
         _is_private: bool,
     ) {
     }
-    pub fn update_tracking_prevention(
-        _webview: &WebView,
-        _block_third_party_cookies: bool,
-        _strict: bool,
-    ) {
-    }
+    pub fn update_tracking_prevention(_webview: &WebView, _block_third_party_cookies: bool) {}
     pub fn refresh_tab_shield_scripts(
         _webview: &WebView,
         _tab_id: &str,
@@ -3294,3 +3342,29 @@ pub use imp::{
     suspend_webview, sync_webview_to_client_rect, update_tracking_prevention,
     write_text_to_clipboard,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::is_trusted_oauth_popup_url;
+
+    #[test]
+    fn trusted_oauth_popup_url_classification() {
+        assert!(is_trusted_oauth_popup_url(
+            "https://accounts.google.com/gsi/select?client_id=123"
+        ));
+        assert!(is_trusted_oauth_popup_url(
+            "https://appleid.apple.com/auth/authorize?response_type=code"
+        ));
+        assert!(is_trusted_oauth_popup_url(
+            "https://api.x.com/oauth/authenticate?oauth_token=abc"
+        ));
+
+        assert!(!is_trusted_oauth_popup_url(
+            "http://accounts.google.com/gsi/select"
+        ));
+        assert!(!is_trusted_oauth_popup_url(
+            "https://accounts.google.com.evil.test/gsi/select"
+        ));
+        assert!(!is_trusted_oauth_popup_url("https://example.com/login"));
+    }
+}

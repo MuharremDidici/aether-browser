@@ -982,11 +982,25 @@ impl ShieldEngine {
                     selectors.join(", ")
                 );
                 let css_json = serde_json::to_string(&css_rule).unwrap_or_else(|_| "\"\"".into());
+                let excluded_cosmetic_json = if is_wildcard {
+                    let excluded = self.cosmetic_excluded_hosts();
+                    serde_json::to_string(&excluded).unwrap_or_else(|_| "[]".into())
+                } else {
+                    "[]".to_string()
+                };
                 // Runs in BOTH main frame AND subframes (removes `window !== window.top` bypass!)
                 parts.push(format!(
                     r#"(function(){{
   try {{
     if (document.contentType && !document.contentType.includes('html')) return;
+    var excluded = {excluded_cosmetic_json};
+    if (excluded.length > 0) {{
+      var h = ((location && location.hostname) || '').toLowerCase();
+      for (var i = 0; i < excluded.length; i++) {{
+        var d = excluded[i];
+        if (h === d || (h.length > d.length && h.endsWith('.' + d))) return;
+      }}
+    }}
     var css = {css_json};
     var inject = function() {{
       try {{
@@ -1012,10 +1026,52 @@ impl ShieldEngine {
 
         // 2. Deterministic Per-Session + Per-eTLD+1 Anti-Fingerprinting (main frame + all iframes)
         if policy.anti_fingerprint {
-            parts.push(scriptlets::build_anti_fingerprint_script(self.session_seed));
+            let excluded = self.anti_fp_excluded_hosts();
+            parts.push(scriptlets::build_anti_fingerprint_script_with_exclusions(
+                self.session_seed,
+                &excluded,
+            ));
         }
 
         parts.join("\n")
+    }
+
+    /// Returns true if `Sec-GPC: 1` should be attached to top-level document navigations for `url`.
+    /// Disabled on whitelisted sites and auth/SSO/challenge hosts where extra/GPC headers break login.
+    pub fn should_send_gpc_for(&self, url: &str) -> bool {
+        if !self.config.enabled || self.is_whitelisted(url) {
+            return false;
+        }
+        let policy = self.effective_policy_for(url);
+        if !policy.enabled || !(policy.anti_fingerprint || policy.block_trackers) {
+            return false;
+        }
+        let host = normalize_hostname(url);
+        !is_gpc_sensitive_auth_host(&host)
+    }
+
+    fn anti_fp_excluded_hosts(&self) -> Vec<String> {
+        let mut set: HashSet<String> = self.whitelist.iter().cloned().collect();
+        for (host, ov) in &self.site_overrides {
+            if !ov.enabled || !ov.anti_fingerprint {
+                set.insert(host.clone());
+            }
+        }
+        let mut out: Vec<String> = set.into_iter().collect();
+        out.sort();
+        out
+    }
+
+    fn cosmetic_excluded_hosts(&self) -> Vec<String> {
+        let mut set: HashSet<String> = self.whitelist.iter().cloned().collect();
+        for (host, ov) in &self.site_overrides {
+            if !ov.enabled {
+                set.insert(host.clone());
+            }
+        }
+        let mut out: Vec<String> = set.into_iter().collect();
+        out.sort();
+        out
     }
 
     /// Computes `SiteSecurityInfo` for a URL without fabricating fake TLS certificate data.
@@ -1499,17 +1555,105 @@ fn is_tracking_query_param(lower_key: &str) -> bool {
         || TRACKING_QUERY_PARAMS.contains(&lower_key)
 }
 
-/// Strictly checks ONLY the parsed URL path (never query string or fragment) for standard
-/// ACME/OIDC `.well-known/` or Cloudflare Turnstile/Challenge infrastructure paths.
+fn host_matches_domain(host: &str, domain: &str) -> bool {
+    if host == domain {
+        return true;
+    }
+    let prefix_len = host.len().checked_sub(domain.len() + 1);
+    matches!(prefix_len, Some(idx) if host.as_bytes().get(idx) == Some(&b'.') && host.ends_with(domain))
+}
+
+fn is_gpc_sensitive_auth_host(host: &str) -> bool {
+    const AUTH_HOSTS: &[&str] = &[
+        "x.com",
+        "twitter.com",
+        "arkoselabs.com",
+        "funcaptcha.com",
+        "accounts.google.com",
+        "appleid.apple.com",
+        "login.microsoftonline.com",
+    ];
+    !host.is_empty() && AUTH_HOSTS.iter().any(|d| host_matches_domain(host, d))
+}
+
+/// Strictly checks ONLY the parsed URL host and path (never query string or fragment) for
+/// standard ACME/OIDC `.well-known/`, WAF/CAPTCHA challenges, and critical SSO/onboarding paths.
 fn is_exempt_infrastructure_path(raw_url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw_url) else {
         return false;
     };
+    let host = parsed
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     let path = parsed.path().to_ascii_lowercase();
-    path.starts_with("/.well-known/")
+    if path.starts_with("/.well-known/")
         || path.starts_with("/cdn-cgi/challenge-platform/")
         || path.starts_with("/cdn-cgi/turnstile/")
         || path.starts_with("/cdn-cgi/l/chk_")
+    {
+        return true;
+    }
+
+    // Challenge / CAPTCHA providers (never match query params)
+    const CHALLENGE_HOSTS: &[&str] = &[
+        "arkoselabs.com",
+        "funcaptcha.com",
+        "challenges.cloudflare.com",
+        "hcaptcha.com",
+        "recaptcha.net",
+    ];
+    if CHALLENGE_HOSTS.iter().any(|d| host_matches_domain(&host, d)) {
+        return true;
+    }
+    if (host == "www.google.com" || host == "google.com") && path.starts_with("/recaptcha/") {
+        return true;
+    }
+
+    // Identity / SSO providers
+    if host == "accounts.google.com"
+        && (path.starts_with("/gsi/")
+            || path.starts_with("/o/oauth2/")
+            || path.starts_with("/v3/signin/")
+            || path.starts_with("/_/signin/")
+            || path.starts_with("/servicelogin")
+            || path.starts_with("/checkcookie")
+            || path.starts_with("/accountchooser"))
+    {
+        return true;
+    }
+    if host_matches_domain(&host, "appleid.apple.com")
+        || host_matches_domain(&host, "appleid.cdn-apple.com")
+        || host_matches_domain(&host, "login.microsoftonline.com")
+    {
+        return true;
+    }
+
+    // X / Twitter auth, onboarding & guest-session endpoints (prevents EasyPrivacy breakages)
+    if host_matches_domain(&host, "x.com") || host_matches_domain(&host, "twitter.com") {
+        const X_AUTH_PREFIXES: &[&str] = &[
+            "/i/flow/",
+            "/i/js_inst",
+            "/1.1/onboarding/",
+            "/i/api/1.1/onboarding/",
+            "/1.1/guest/activate",
+            "/i/api/1.1/guest/activate",
+            "/i/api/1.1/graphql/user_flow.json",
+            "/1.1/graphql/user_flow.json",
+            "/i/api/1.1/graphql/app_context.json",
+            "/1.1/graphql/app_context.json",
+            "/i/api/1.1/flow/viewer.json",
+            "/i/oauth",
+            "/oauth/",
+            "/account/access",
+        ];
+        if X_AUTH_PREFIXES.iter().any(|p| path.starts_with(p)) {
+            return true;
+        }
+    }
+
+    false
 }
 
 fn is_cryptominer(url: &str, matched_rule: Option<&str>) -> bool {
@@ -2316,5 +2460,72 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auth_and_challenge_endpoints_are_exempt_from_tracker_blocking() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-shield-auth-{}",
+            aether_core::models::now_millis()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let privacy_rules = concat!(
+            "||x.com/i/api/1.1/graphql/user_flow.json\n",
+            "||x.com/i/api/1.1/graphql/app_context.json\n",
+            "||api.x.com/1.1/onboarding/\n",
+            "||arkoselabs.com/metrics/\n",
+            "||accounts.google.com/gsi/log\n",
+            "||doubleclick.net^\n",
+        );
+        fs::write(dir.join("easyprivacy.txt"), privacy_rules).unwrap();
+
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+        shield.load_cached_lists(&dir);
+
+        let exempt_urls = [
+            "https://x.com/i/api/1.1/graphql/user_flow.json",
+            "https://x.com/i/api/1.1/graphql/app_context.json",
+            "https://api.x.com/1.1/onboarding/task.json",
+            "https://client-api.arkoselabs.com/metrics/event",
+            "https://accounts.google.com/gsi/log",
+        ];
+        for url in exempt_urls {
+            assert!(
+                !shield
+                    .check_request_with_frame(url, "xhr", "https://x.com/i/flow/login", None, false)
+                    .blocked,
+                "Expected auth/challenge endpoint to be exempt: {url}"
+            );
+        }
+
+        assert!(
+            shield
+                .check_request_with_frame(
+                    "https://stats.doubleclick.net/collect",
+                    "xhr",
+                    "https://news.example.com/",
+                    None,
+                    false
+                )
+                .blocked
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gpc_and_anti_fp_respect_auth_hosts_and_user_whitelist() {
+        let mut cfg = ShieldConfig::default();
+        cfg.custom_whitelist.push("custom-bypass.example".to_string());
+        let shield = ShieldEngine::new(cfg);
+
+        assert!(!shield.should_send_gpc_for("https://x.com/i/flow/login"));
+        assert!(!shield.should_send_gpc_for("https://api.x.com/1.1/onboarding/task.json"));
+        assert!(!shield.should_send_gpc_for("https://accounts.google.com/o/oauth2/v2/auth"));
+        assert!(!shield.should_send_gpc_for("https://custom-bypass.example/account"));
+        assert!(shield.should_send_gpc_for("https://example.com/article"));
+
+        let wildcard_script = shield.cosmetic_script("*");
+        assert!(wildcard_script.contains("custom-bypass.example"));
     }
 }

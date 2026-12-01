@@ -799,9 +799,8 @@ impl BrowserEngine {
     fn refresh_all_tab_shields(&self) {
         if let Ok(guard) = self.shield.lock() {
             let block_3p = guard.config().enabled && guard.config().block_third_party_cookies;
-            let strict = guard.config().anti_fingerprint;
             for (tid, wv) in &self.tab_webviews {
-                webview2_hooks::update_tracking_prevention(wv, block_3p, strict);
+                webview2_hooks::update_tracking_prevention(wv, block_3p);
                 webview2_hooks::refresh_tab_shield_scripts(wv, tid, &guard);
             }
         }

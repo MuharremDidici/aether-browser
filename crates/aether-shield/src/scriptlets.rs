@@ -513,21 +513,84 @@ pub fn decode_adblock_redirect_data_url(data_url: &str) -> Option<(String, Vec<u
 ///   Audio (`getChannelData`, `copyFromChannel`, `AnalyserNode`), Client Hints / `userAgentData`,
 ///   `hardwareConcurrency`/`deviceMemory`, Battery, Gamepad, MediaDevices, SpeechSynthesis, and GPC.
 pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
+    build_anti_fingerprint_script_with_exclusions(session_seed, &[])
+}
+
+pub fn build_anti_fingerprint_script_with_exclusions(
+    session_seed: u64,
+    excluded_hosts: &[String],
+) -> String {
     let seed_lo = (session_seed & 0xffff_ffff) as u32;
     let seed_hi = ((session_seed >> 32) & 0xffff_ffff) as u32;
+    let excluded_json = serde_json::to_string(excluded_hosts).unwrap_or_else(|_| "[]".to_string());
     format!(
         r#"(function(){{
   try {{
     if (document.contentType && !document.contentType.includes('html') && !document.contentType.includes('xml')) return;
     if (window.__aetherAntiFpV2) return;
+
+    // Never tamper with prototypes on user-whitelisted sites, strict auth/SSO, or CAPTCHA challenge origins
+    var excludedHosts = {excluded_json};
+    var authChallengeHosts = [
+      'arkoselabs.com', 'funcaptcha.com', 'challenges.cloudflare.com',
+      'hcaptcha.com', 'recaptcha.net', 'accounts.google.com',
+      'appleid.apple.com', 'login.microsoftonline.com', 'login.live.com',
+      'x.com', 'twitter.com'
+    ];
+    var curHost = '';
+    var topHost = '';
+    try {{ curHost = ((location && location.hostname) || '').toLowerCase(); }} catch (_) {{}}
+    try {{ topHost = ((window.top && window.top.location && window.top.location.hostname) || '').toLowerCase(); }} catch (_) {{}}
+    var hostMatches = function(h, d) {{
+      if (!h || !d) return false;
+      return h === d || (h.length > d.length && h.endsWith('.' + d));
+    }};
+    var isExcludedHost = function(list) {{
+      for (var i = 0; i < list.length; i++) {{
+        var d = String(list[i] || '').toLowerCase();
+        if (hostMatches(curHost, d) || hostMatches(topHost, d)) return true;
+      }}
+      return false;
+    }};
+    if (isExcludedHost(excludedHosts) || isExcludedHost(authChallengeHosts)) return;
+
     Object.defineProperty(window, '__aetherAntiFpV2', {{ value: true, enumerable: false, configurable: false }});
+
+    // Preserve native [native code] signature on patched prototype methods
+    var nativeNames = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+    try {{
+      if (nativeNames && !Function.prototype.toString.__aetherMasked) {{
+        var origFnToString = Function.prototype.toString;
+        var wrappedToString = function toString() {{
+          var maskedName = nativeNames.get(this);
+          if (typeof maskedName === 'string') {{
+            return 'function ' + maskedName + '() {{ [native code] }}';
+          }}
+          return origFnToString.apply(this, arguments);
+        }};
+        nativeNames.set(wrappedToString, 'toString');
+        Object.defineProperty(wrappedToString, '__aetherMasked', {{ value: true, enumerable: false }});
+        Object.defineProperty(Function.prototype, 'toString', {{
+          value: wrappedToString,
+          writable: true,
+          configurable: true
+        }});
+      }}
+    }} catch (_) {{}}
+    var maskNative = function(fn, name) {{
+      try {{
+        if (typeof fn === 'function') {{
+          if (nativeNames) nativeNames.set(fn, name || fn.name || '');
+          try {{ Object.defineProperty(fn, 'name', {{ value: name || '', configurable: true }}); }} catch (_) {{}}
+        }}
+      }} catch (_) {{}}
+      return fn;
+    }};
 
     // Derive deterministic per-session + per-eTLD+1 seed (works in top window AND iframes)
     var getSiteKey = function() {{
       try {{
-        var host = '';
-        try {{ host = (window.top && window.top.location && window.top.location.hostname) || ''; }} catch (_) {{}}
-        if (!host) host = (location && location.hostname) || 'opaque';
+        var host = topHost || curHost || 'opaque';
         var parts = host.toLowerCase().split('.').filter(Boolean);
         if (parts.length <= 2) return host.toLowerCase();
         var sld = parts[parts.length - 2];
@@ -562,7 +625,7 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
     // 1. Global Privacy Control + DNT
     try {{
       Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', {{
-        get: function() {{ return true; }},
+        get: maskNative(function() {{ return true; }}, 'get globalPrivacyControl'),
         configurable: true
       }});
     }} catch (_) {{}}
@@ -574,7 +637,7 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
       var realCores = navigator.hardwareConcurrency || 4;
       var exposedCores = Math.min(realCores, chosenCores);
       Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {{
-        get: function() {{ return exposedCores; }},
+        get: maskNative(function() {{ return exposedCores; }}, 'get hardwareConcurrency'),
         configurable: true
       }});
     }} catch (_) {{}}
@@ -582,7 +645,7 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
       var memBuckets = [4, 8];
       var chosenMem = memBuckets[(siteSeed >>> 3) % memBuckets.length];
       Object.defineProperty(Navigator.prototype, 'deviceMemory', {{
-        get: function() {{ return chosenMem; }},
+        get: maskNative(function() {{ return chosenMem; }}, 'get deviceMemory'),
         configurable: true
       }});
     }} catch (_) {{}}
@@ -592,7 +655,7 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
       if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function') {{
         var uadProto = Object.getPrototypeOf(navigator.userAgentData);
         var origHigh = uadProto.getHighEntropyValues;
-        uadProto.getHighEntropyValues = function(hints) {{
+        uadProto.getHighEntropyValues = maskNative(function(hints) {{
           return origHigh.apply(this, arguments).then(function(res) {{
             try {{
               var out = Object.assign({{}}, res);
@@ -608,7 +671,7 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
               return out;
             }} catch (_) {{ return res; }}
           }});
-        }};
+        }}, 'getHighEntropyValues');
       }}
     }} catch (_) {{}}
 
@@ -639,43 +702,43 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
 
     var origGetImageData = typeof CanvasRenderingContext2D !== 'undefined' && CanvasRenderingContext2D.prototype.getImageData;
     if (origGetImageData) {{
-      CanvasRenderingContext2D.prototype.getImageData = function() {{
+      CanvasRenderingContext2D.prototype.getImageData = maskNative(function() {{
         var img = origGetImageData.apply(this, arguments);
         try {{
           if (img && img.data) farblePixels(img.data, img.width, img.height);
         }} catch (_) {{}}
         return img;
-      }};
+      }}, 'getImageData');
     }}
 
     if (typeof HTMLCanvasElement !== 'undefined') {{
       var origToDataURL = HTMLCanvasElement.prototype.toDataURL;
       if (origToDataURL) {{
-        HTMLCanvasElement.prototype.toDataURL = function() {{
+        HTMLCanvasElement.prototype.toDataURL = maskNative(function() {{
           try {{
             if (this.width > 0 && this.height > 0 && this.width * this.height <= 4194304) {{
               return origToDataURL.apply(cloneFarbledCanvas(this), arguments);
             }}
           }} catch (_) {{}}
           return origToDataURL.apply(this, arguments);
-        }};
+        }}, 'toDataURL');
       }}
       var origToBlob = HTMLCanvasElement.prototype.toBlob;
       if (origToBlob) {{
-        HTMLCanvasElement.prototype.toBlob = function() {{
+        HTMLCanvasElement.prototype.toBlob = maskNative(function() {{
           try {{
             if (this.width > 0 && this.height > 0 && this.width * this.height <= 4194304) {{
               return origToBlob.apply(cloneFarbledCanvas(this), arguments);
             }}
           }} catch (_) {{}}
           return origToBlob.apply(this, arguments);
-        }};
+        }}, 'toBlob');
       }}
     }}
 
     if (typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype.convertToBlob) {{
       var origConvertToBlob = OffscreenCanvas.prototype.convertToBlob;
-      OffscreenCanvas.prototype.convertToBlob = function() {{
+      OffscreenCanvas.prototype.convertToBlob = maskNative(function() {{
         try {{
           var ctx = this.getContext && this.getContext('2d');
           if (ctx && ctx.getImageData && this.width > 0 && this.height > 0 && this.width * this.height <= 4194304) {{
@@ -685,63 +748,62 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
           }}
         }} catch (_) {{}}
         return origConvertToBlob.apply(this, arguments);
-      }};
+      }}, 'convertToBlob');
     }}
 
     if (typeof CanvasRenderingContext2D !== 'undefined' && CanvasRenderingContext2D.prototype.measureText) {{
       var origMeasureText = CanvasRenderingContext2D.prototype.measureText;
       var textJitter = (makePrng(0x7F4A7C15)() - 0.5) * 1e-4;
-      CanvasRenderingContext2D.prototype.measureText = function(text) {{
+      CanvasRenderingContext2D.prototype.measureText = maskNative(function(text) {{
         var m = origMeasureText.apply(this, arguments);
         try {{
-          var w = m.width + textJitter;
-          return new Proxy(m, {{
-            get: function(target, prop) {{
-              if (prop === 'width') return w;
-              var val = target[prop];
-              return typeof val === 'function' ? val.bind(target) : val;
-            }}
-          }});
-        }} catch (_) {{ return m; }}
-      }};
+          if (m && typeof m.width === 'number') {{
+            var jittered = m.width + textJitter;
+            Object.defineProperty(m, 'width', {{
+              value: jittered,
+              writable: false,
+              configurable: true
+            }});
+          }}
+        }} catch (_) {{}}
+        return m;
+      }}, 'measureText');
     }}
 
-    // 5. WebGL 1 & 2 Farbling (getParameter, readPixels, getSupportedExtensions)
+    // 5. WebGL 1 & 2 Farbling (readPixels farbling + extension order shuffle without synthetic renderer mismatches)
     try {{
       var patchGL = function(proto) {{
         if (!proto) return;
         if (proto.getParameter) {{
           var origGetParam = proto.getParameter;
-          proto.getParameter = function(p) {{
-            if (p === 0x9245) return 'Google Inc. (Generic)';
-            if (p === 0x9246) return 'ANGLE (Generic GPU Direct3D11 vs_5_0 ps_5_0)';
+          proto.getParameter = maskNative(function(p) {{
             return origGetParam.apply(this, arguments);
-          }};
+          }}, 'getParameter');
         }}
         if (proto.readPixels) {{
           var origReadPixels = proto.readPixels;
-          proto.readPixels = function(x, y, width, height, format, type, pixels) {{
+          proto.readPixels = maskNative(function(x, y, width, height, format, type, pixels) {{
             origReadPixels.apply(this, arguments);
             try {{
               if (pixels && pixels.length >= 4 && (pixels instanceof Uint8Array || pixels instanceof Uint8ClampedArray)) {{
                 farblePixels(pixels, width, height);
               }}
             }} catch (_) {{}}
-          }};
+          }}, 'readPixels');
         }}
         if (proto.getSupportedExtensions) {{
           var origExts = proto.getSupportedExtensions;
-          proto.getSupportedExtensions = function() {{
+          proto.getSupportedExtensions = maskNative(function() {{
             var exts = origExts.apply(this, arguments);
             if (!Array.isArray(exts)) return exts;
             var rng = makePrng(0x55AA33CC);
-            var out = exts.filter(function(e) {{ return e !== 'WEBGL_debug_renderer_info'; }});
+            var out = exts.slice();
             for (var i = out.length - 1; i > 0; i--) {{
               var j = Math.floor(rng() * (i + 1));
               var tmp = out[i]; out[i] = out[j]; out[j] = tmp;
             }}
             return out;
-          }};
+          }}, 'getSupportedExtensions');
         }}
       }};
       if (typeof WebGLRenderingContext !== 'undefined') patchGL(WebGLRenderingContext.prototype);
@@ -754,7 +816,7 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
       if (typeof AudioBuffer !== 'undefined') {{
         if (AudioBuffer.prototype.getChannelData) {{
           var origChannel = AudioBuffer.prototype.getChannelData;
-          AudioBuffer.prototype.getChannelData = function() {{
+          AudioBuffer.prototype.getChannelData = maskNative(function() {{
             var data = origChannel.apply(this, arguments);
             try {{
               if (data && data.length > 0 && !data.__aetherFarbled) {{
@@ -766,11 +828,11 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
               }}
             }} catch (_) {{}}
             return data;
-          }};
+          }}, 'getChannelData');
         }}
         if (AudioBuffer.prototype.copyFromChannel) {{
           var origCopy = AudioBuffer.prototype.copyFromChannel;
-          AudioBuffer.prototype.copyFromChannel = function(dest) {{
+          AudioBuffer.prototype.copyFromChannel = maskNative(function(dest) {{
             origCopy.apply(this, arguments);
             try {{
               if (dest && dest.length > 0) {{
@@ -780,13 +842,13 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
                 }}
               }}
             }} catch (_) {{}}
-          }};
+          }}, 'copyFromChannel');
         }}
       }}
       if (typeof AnalyserNode !== 'undefined') {{
         if (AnalyserNode.prototype.getFloatFrequencyData) {{
           var origFloatFreq = AnalyserNode.prototype.getFloatFrequencyData;
-          AnalyserNode.prototype.getFloatFrequencyData = function(arr) {{
+          AnalyserNode.prototype.getFloatFrequencyData = maskNative(function(arr) {{
             origFloatFreq.apply(this, arguments);
             try {{
               if (arr && arr.length > 0) {{
@@ -794,18 +856,18 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
                 for (var i = 0; i < arr.length; i += step) arr[i] = arr[i] + audioDelta * 10;
               }}
             }} catch (_) {{}}
-          }};
+          }}, 'getFloatFrequencyData');
         }}
         if (AnalyserNode.prototype.getByteFrequencyData) {{
           var origByteFreq = AnalyserNode.prototype.getByteFrequencyData;
-          AnalyserNode.prototype.getByteFrequencyData = function(arr) {{
+          AnalyserNode.prototype.getByteFrequencyData = maskNative(function(arr) {{
             origByteFreq.apply(this, arguments);
             try {{
               if (arr && arr.length > 0 && arr[0] > 0 && arr[0] < 255) {{
                 arr[0] = arr[0] + (siteSeed & 1 ? 1 : -1);
               }}
             }} catch (_) {{}}
-          }};
+          }}, 'getByteFrequencyData');
         }}
       }}
     }} catch (_) {{}}
@@ -813,7 +875,7 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
     // 7. Battery API, Gamepad API, MediaDevices & SpeechSynthesis Hardening
     try {{
       if (Navigator.prototype.getBattery) {{
-        Navigator.prototype.getBattery = function() {{
+        Navigator.prototype.getBattery = maskNative(function() {{
           return Promise.resolve({{
             charging: true,
             chargingTime: 0,
@@ -822,13 +884,13 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
             addEventListener: function() {{}},
             removeEventListener: function() {{}}
           }});
-        }};
+        }}, 'getBattery');
       }}
     }} catch (_) {{}}
 
     try {{
       if (Navigator.prototype.getGamepads) {{
-        Navigator.prototype.getGamepads = function() {{ return [null, null, null, null]; }};
+        Navigator.prototype.getGamepads = maskNative(function() {{ return [null, null, null, null]; }}, 'getGamepads');
       }}
     }} catch (_) {{}}
 
@@ -836,7 +898,7 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
       if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {{
         var mdProto = Object.getPrototypeOf(navigator.mediaDevices);
         var origEnum = mdProto.enumerateDevices;
-        mdProto.enumerateDevices = function() {{
+        mdProto.enumerateDevices = maskNative(function() {{
           return origEnum.apply(this, arguments).then(function(list) {{
             if (!Array.isArray(list)) return list;
             return list.map(function(d) {{
@@ -849,17 +911,17 @@ pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
               }};
             }});
           }});
-        }};
+        }}, 'enumerateDevices');
       }}
     }} catch (_) {{}}
 
     try {{
       if (typeof window.speechSynthesis !== 'undefined' && typeof window.speechSynthesis.getVoices === 'function') {{
         var origVoices = window.speechSynthesis.getVoices.bind(window.speechSynthesis);
-        window.speechSynthesis.getVoices = function() {{
+        window.speechSynthesis.getVoices = maskNative(function() {{
           var voices = origVoices();
           return Array.isArray(voices) ? voices.slice(0, 2) : [];
-        }};
+        }}, 'getVoices');
       }}
     }} catch (_) {{}}
   }} catch (_) {{}}
