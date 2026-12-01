@@ -80,17 +80,6 @@ fn configure_webview2_browser_args() {
     }
 }
 
-fn is_allowed_chrome_uri(uri: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(uri) else {
-        return false;
-    };
-    parsed.scheme() == "aether"
-        && parsed
-            .host_str()
-            .map(|h| h.eq_ignore_ascii_case("localhost"))
-            .unwrap_or(false)
-}
-
 fn main() {
     // Sweep any stale ephemeral private profile dirs left behind by a prior crash
     let _ = limiter::sweep_orphan_private_profiles();
@@ -125,10 +114,10 @@ fn main() {
             assets::handle_aether_protocol(&request.uri().to_string())
         })
         .with_url("aether://localhost/index.html")
-        .with_navigation_handler(|uri| is_allowed_chrome_uri(&uri))
+        .with_navigation_handler(|uri| assets::is_allowed_chrome_uri(&uri))
         .with_ipc_handler(move |request| {
             let origin_uri = request.uri().to_string();
-            if is_allowed_chrome_uri(&origin_uri) {
+            if assets::is_allowed_chrome_uri(&origin_uri) {
                 let _ = ipc_proxy.send_event(UserEvent::IpcRequest(request.body().to_string()));
             }
         })
