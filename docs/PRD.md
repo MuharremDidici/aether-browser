@@ -1,112 +1,119 @@
 # Aether Browser v2 — Product Requirements Document (PRD)
 
 **Version:** 2.0 (Native Rust + System WebView2 Architecture)  
-**Status:** Canonical Specification  
+**Status:** Implemented & Verified Specification  
 **Target Platform:** Windows 10 / 11 (x64)  
-**Runtime Stack:** Native Rust (`tao` + `wry` + `webview2-com` + `adblock-rust`) · System WebView2 · React + TypeScript + Vite + Tailwind Chrome UI
+**Runtime Stack:** Native Rust (`stable-x86_64-pc-windows-msvc` · `tao` + `wry` + `webview2-com` + `adblock-rust`) · System WebView2 · React 19 + TypeScript + Pure Vite + Tailwind Chrome UI
 
 ---
 
 ## 1. Executive Summary & Problem Statement
 
 ### 1.1 Vision
-**Aether Browser v2** is a next-generation native Windows desktop web browser engineered for **ultra-low CPU, GPU, and RAM consumption**, **real network + cosmetic ad blocking**, and **maximum default security**. By combining a **pure-Rust native host (`aether-browser.exe`)** with the OS-native **Microsoft Edge WebView2** rendering engine and Brave's **`adblock-rust`** filter engine, Aether delivers 100% modern web compatibility at a fraction of the footprint of Chromium/Electron browsers.
+**Aether Browser v2** is a next-generation native Windows desktop web browser engineered for **ultra-low CPU, GPU, and RAM consumption**, **real 4-engine network + cosmetic + scriptlet ad blocking**, **active GX+ resource limiters**, and **maximum default security**. By combining a **pure-Rust native host (`aether-browser.exe`)** with the OS-native **Microsoft Edge WebView2** rendering engine and Brave's **`adblock-rust`** filter engine, Aether delivers 100% modern web compatibility at a fraction of the footprint of mainstream Chromium or Electron browsers.
 
-### 1.2 Why Modern Browsers Bloat — and Why We Migrated from Electron to Native Rust
-Modern mainstream browsers (Chrome, Edge, Firefox) and Electron-based shells routinely consume **4 GB–12 GB of RAM** and **10%–35% idle CPU/GPU** during a normal 20–40 tab workflow. Aether v1 proved the UX and architecture on Electron, and **Aether v2** eliminates Electron's remaining runtime overhead by migrating the entire browser host to **Native Rust + System WebView2**:
+### 1.2 Why Modern Browsers Bloat — and Why Aether v2 Eliminated Electron
+Mainstream browsers (Chrome, Edge, Firefox) and Electron shells routinely consume **4 GB–12 GB of RAM** and **10%–35% idle CPU/GPU** during a 20–40 tab workflow. Aether v2 completely purged all Electron v1 runtime/build dependencies (`electron`, `electron-vite`, `src/main/`, `src/preload/`) in favor of **Pure Vite (`vite.config.ts` → `out/renderer/`)** embedded into a **Native Rust + System WebView2** executable:
 
-| Dimension | Electron (v1) | Native Rust + WebView2 (v2) | Improvement |
+| Dimension | Electron (v1, Purged) | Native Rust + WebView2 (v2.0) | Improvement |
 | :--- | :--- | :--- | :--- |
-| **Host Process Runtime** | Node.js + V8 + Bundled Chromium | Pure compiled Rust (`aether-browser.exe`) | **Zero Node.js / V8 overhead** |
-| **Distributable Binary Size** | ~180–220 MB | **~10–15 MB** (embeds `out/renderer/` via `rust-embed`) | **~92% smaller binary** |
-| **Idle CPU Utilization** | ~0.8% – 2.0% | **~0.1%** (with `ICoreWebView2_3::TrySuspend()`) | **~85–95% lower idle CPU** |
-| **Baseline RAM Footprint** | ~180–300 MB | **60%–75% lower RAM** (shares OS WebView2 runtime) | **60–75% lower RAM** |
-| **Background Tab Power** | Chromium throttling only | **OS-level `TrySuspend()` (0% CPU/GPU) + Full Destruction (0 MB)** | **True zero-CPU background tabs** |
-| **Ad & Tracker Blocking** | JS-based domain list | **Brave `adblock-rust` (EasyList/EasyPrivacy/uBlock + Cosmetic CSS + YouTube Ad Cleaner)** | **Sub-millisecond Rust engine** |
-| **Vault Cryptography** | Node `crypto` JS Buffers | **Pure-Rust `aes-gcm` + `scrypt` + `zeroize`** | **Memory-safe, guaranteed key zeroing** |
+| **Host Process Runtime** | Node.js + V8 + Bundled Chromium | Pure compiled Rust (`aether-browser.exe`) | **Zero Node.js / V8 host attack surface** |
+| **Frontend Toolchain** | `electron-vite` + `electron` | Pure Vite 6 + React 19 + Vitest | **Zero Electron dependency bloat** |
+| **Distributable Binary Size** | ~180–220 MB | **~10–15 MB** (`rust-embed` embeds `out/renderer/`) | **~92% smaller binary** |
+| **Idle CPU Utilization** | ~0.8% – 2.0% | **~0.1%** (delayed `ICoreWebView2_3::TrySuspend()`) | **~85–95% lower idle CPU** |
+| **Baseline RAM Footprint** | ~180–300 MB | **60%–75% lower RAM** (shared OS WebView2 + `EmptyWorkingSet`) | **60–75% lower RAM** |
+| **Resource Governance** | Chromium timer throttling only | **Delayed `TrySuspend()` + Full Hibernation + Win32 Job CPU Cap + RAM Cap + CDP Network Cap** | **True active resource ceilings** |
+| **Ad & Tracker Blocking** | JS domain matcher | **4-Engine `adblock-rust`** + `$redirect` surrogates + 37+ scriptlets + `< 5 ms` binary snapshot cache | **Sub-millisecond Rust engine** |
+| **Vault Cryptography** | Node `crypto` JS Buffers | **Pure-Rust `aes-gcm` + AAD + `scrypt` (`N=2^17`) + HMAC-SHA256 + `zeroize` + TOTP** | **Memory-safe, guaranteed key wiping** |
 
 ---
 
-## 2. Quantitative Performance Targets (v2)
+## 2. Quantitative Performance Targets (v2.0)
 
 Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB RAM, integrated GPU):
 
-| Metric | v2 Target | Measurement Methodology |
+| Metric | v2.0 Target | Measurement / Mechanism |
 | :--- | :--- | :--- |
-| **Idle CPU Usage** (10 open tabs, 1 active static page) | **~0.1% (strictly < 0.5%)** | OS-level process telemetry via `sysinfo` across all Aether & WebView2 processes over 60 s idle. |
-| **Idle GPU Usage** (browser focused, static page) | **~0% (strictly < 0.5%)** | Zero `backdrop-blur` / idle CSS animations in Chrome UI; suspended background WebViews. |
-| **Suspended Tab CPU / GPU** (`TrySuspend()`) | **0.0% CPU / 0.0% GPU** | Windows OS suspends the hidden WebView2 renderer process via `ICoreWebView2_3::TrySuspend()`. |
+| **Idle CPU Usage** (10 open tabs, 1 active static page) | **~0.1% (strictly < 0.5%)** | Aether-PID-scoped `sysinfo` telemetry over 60 s idle. |
+| **Idle GPU Usage** (browser focused, static page) | **~0% (strictly < 0.5%)** | Zero `backdrop-blur` / `backdrop-filter` / `animate-pulse` in Chrome UI; suspended background WebViews. |
+| **Suspended Tab CPU / GPU** (`TrySuspend()`) | **0.0% CPU / 0.0% GPU** | Smart delayed `ICoreWebView2_3::TrySuspend()` skipping active/split/pinned/audible tabs. |
 | **Hibernated Tab RAM Footprint** | **0 MB renderer RAM** (~2 KB Rust struct) | Child `WebView2` completely destroyed; zero OS renderer PID until restored. |
-| **Native Executable Size** | **~10–15 MB** | `cargo build --release` single native binary with embedded React Chrome UI (`rust-embed`). |
-| **Cold Startup Time** (launch to interactive Omnibox) | **< 500 ms** | Native Rust binary init + local `aether://` custom protocol mount. |
+| **Filter Engine Cold Init** | **< 5 ms** (warm cache) | Pre-serialized `adblock-rust` binary snapshot cache on disk. |
+| **Native Executable Size** | **~10–15 MB** | `cargo build --release` single MSVC binary with embedded `out/renderer/` (`rust-embed`). |
+| **Cold Startup Time** (launch to interactive Omnibox) | **< 500 ms** | Native Rust binary init + local `aether://localhost` custom protocol mount. |
 | **Warm Tab Switch Latency** (live/suspended tab) | **< 25 ms** | `ICoreWebView2_3::Resume()` + native `set_bounds` activation. |
-| **Network Shield (`adblock-rust`) Latency** | **< 0.1 ms per request** | Rust compiled EasyList/EasyPrivacy/uBlock evaluation inside `add_WebResourceRequested`. |
-| **Telemetry Monitor Overhead** | **< 0.05% CPU** | Native `sysinfo` crate polling in Rust background task. |
+| **Network Shield (`adblock-rust`) Latency** | **< 0.1 ms per request** | 4-engine evaluation inside `add_WebResourceRequested` (`RwLock` read concurrency). |
+| **Telemetry Monitor Overhead** | **< 0.05% CPU** | Dedicated background Rust thread refreshing only Aether + child WebView2 PIDs. |
 
 ---
 
 ## 3. Complete Professional Browser Feature Matrix
 
-### 3.1 Tab Management & Workspaces
+### 3.1 Tab Management, Containers & Workspaces
 | Feature | Priority | Detailed Requirement |
 | :--- | :--- | :--- |
-| **Horizontal & Vertical Tab Layouts** | P0 | Instant toggle (`Ctrl+Shift+V`) between classic horizontal tab strip and collapsible vertical tab sidebar with search. |
-| **Tab Groups** | P0 | Create, rename, color-code, collapse/expand, and organize tabs into groups. |
-| **Pinned Tabs** | P0 | Compact icon-only pinned tabs protected from accidental close and automatic hibernation. |
-| **Two-Tier Suspension & Hibernation** | P0 | **Tier 1:** Automatic OS-level `ICoreWebView2_3::TrySuspend()` on background tabs (`0% CPU/GPU`, instant resume). **Tier 2:** Full `WebView2` destruction after idle threshold (`0 MB` renderer RAM), preserving URL/title/favicon/group/workspace; one-click manual hibernate & "Hibernate All Inactive". Never hibernates active, split-view, pinned, or audible tabs. |
+| **Horizontal & Vertical Tab Layouts** | P0 | Instant toggle (`Ctrl+Shift+V`) between classic horizontal tab strip and collapsible vertical tab sidebar with search, plus Compact Mode density toggle. |
+| **Tab Groups & Auto Tab Islands** | P0 | Create, rename, color-code, collapse/expand tab groups, plus automatic domain-based **Tab Islands** (`autoTabIslands`). |
+| **Pinned Tabs** | P0 | Compact icon-only pinned tabs protected from accidental close, suspension, and automatic hibernation. |
+| **Two-Tier Suspension & Hibernation** | P0 | **Tier 1:** Delayed OS-level `ICoreWebView2_3::TrySuspend()` (`Balanced: 30 s`, `Eco: 10 s`, `Ultra-Eco: 0 s`), strictly sparing active, split-view, pinned, audible, internal, and `about:blank` tabs. **Tier 2:** Full `WebView2` destruction after `hibernateAfterMinutes` (`0 MB` renderer RAM) or manual Hibernate (`Ctrl+Shift+E`). |
 | **Split View** | P0 | Side-by-side dual `WebView2` panes (`Ctrl+\`) with draggable ratio divider (`0.20`–`0.80`), independent focus, swap panes, and deterministic Rust `compute_split_bounds` geometry. |
-| **Workspaces / Profiles** | P0 | Isolated workspaces (*Default*, *Work*, *Research*, *Private*) with custom icons/colors and dedicated WebView2 data directories / ephemeral Private mode. |
-| **Tab Utilities** | P0 | New tab, close, reopen closed stack (`Ctrl+Shift+T`), duplicate, mute/unmute, zoom (`Ctrl++`/`Ctrl+-`/`Ctrl+0`). |
+| **Multi-Account Container Workspaces** | P0 | Four default workspaces (**Personal** `persist:personal`, **Work** `persist:work`, **Research** `persist:research`, **Private** `private:ephemeral`), each backed by its own dedicated WebView2 data directory for true cookie/storage isolation, inline rename/icon/color edit (`workspace:update`), Container badge in Omnibox/Tabs, "Move to Container" menu, and ephemeral Private temp-folder sweep on startup/exit. |
+| **Visual Tab Switcher & Tab Search** | P0 | Keyboard-navigable Visual Tab Switcher (`Ctrl+Shift+Y`) and Tab Search (`Ctrl+Shift+A`) across open & recently closed tabs (`Ctrl+Shift+T`). |
 
-### 3.2 Navigation & Omnibox
+### 3.2 Navigation, Omnibox & Gestures
 | Feature | Priority | Detailed Requirement |
 | :--- | :--- | :--- |
-| **Unified Omnibox** | P0 | Rust-powered (`aether-core::omnibox`) URL/domain/localhost detection vs. search query dispatch with inline security grade badge. |
-| **Intelligent Autocomplete** | P0 | Ranked dropdown combining open tabs, bookmarks, history, and search suggestions. |
-| **Search Bangs** | P0 | Instant prefix routing: `!g` (Google), `!ddg` (DuckDuckGo), `!gh` (GitHub), `!w` (Wikipedia), `!yt` (YouTube), `!mdn` (MDN), `!npm` (npm). |
-| **Safe Inline Calculator** | P0 | Pure-Rust safe arithmetic parser (`= (128 * 4) / 16` → `32`) with zero `eval()` and one-click clipboard copy. |
+| **Unified Omnibox** | P0 | Rust-powered (`aether-core::omnibox`) strict URL/domain/localhost/IPv4 detection vs. search dispatch with inline Container badge & security indicator. |
+| **Intelligent Autocomplete & Privacy Isolation** | P0 | Ranked dropdown combining open tabs, bookmarks, history (excluding private tabs when `exclude_private` is set), and search suggestions. |
+| **Built-In + Custom Search Engines & Bangs** | P0 | Built-in engines (DuckDuckGo, Google, Brave, Startpage, Kagi, Wikipedia), user-managed `customSearchEngines` usable in both Omnibox (`@keyword`/`!keyword`) and New Tab Page, plus instant bangs (`!g`, `!ddg`, `!gh`, `!w`, `!yt`, `!mdn`, `!npm`, `!so`, `!r`, `!a`). |
+| **Safe Inline Calculator** | P0 | Pure-Rust recursive-descent calculator supporting both raw expressions and leading `=` (`= (128 * 4) / 16` → `32`) with overflow/depth guards and zero `eval()`. |
+| **Mouse Gestures** | P1 | Optional right-button drag gestures (`mouseGesturesEnabled`) with non-intrusive HUD for Back, Forward, New Tab, and Close Tab. |
 
 ### 3.3 Security & Privacy Shield (`aether-shield` & `aether-vault`)
 | Feature | Priority | Detailed Requirement |
 | :--- | :--- | :--- |
-| **Network-Level Ad, Tracker & Cryptominer Shield** | P0 | Powered by Brave's **`adblock-rust`** hooked into `ICoreWebView2::add_WebResourceRequested`. Returns an empty `204` response *before* download/JS parse for EasyList, EasyPrivacy, uBlock, cryptominer, and custom rules. Live per-tab and global block counters + per-site allowlist. |
-| **Cosmetic CSS Element Hiding & YouTube Ad Cleaner** | P0 | Injected via `AddScriptToExecuteOnDocumentCreated` to hide ad containers, sponsored slots, cookie banners, and auto-skip/clean YouTube ad overlays. |
-| **Anti-Fingerprinting** | P0 | Deterministic Canvas 2D noise, WebGL vendor/renderer spoofing, AudioContext jitter, `navigator.hardwareConcurrency` / `deviceMemory` clamping, and `navigator.globalPrivacyControl = true`. |
-| **HTTPS-Only & Tracking Param Stripping** | P0 | Automatic `http://` → `https://` upgrades (excluding localhost/exemptions) and stripping of `utm_*`, `fbclid`, `gclid`, `mc_eid` parameters. |
-| **Pure-Rust Encrypted Password Vault** | P0 | `crates/aether-vault` using `aes-gcm` (AES-256-GCM), `scrypt` KDF with random salt, and `zeroize` automatic memory wiping; master password unlock, auto-lock, CRUD, unbiased CSPRNG password generator, and auto-clearing clipboard. |
+| **4-Engine Network Shield + Surrogates** | P0 | Isolated `ad_engine`, `tracker_engine`, `malware_engine`, and `annoyance_engine` (`adblock-rust`) hooked into `ICoreWebView2::add_WebResourceRequested`. Blocks third-party iframes (`document` → `subdocument`), serves built-in `$redirect` surrogates (`200 OK` with exact MIME + CORS) or `204 No Content`, and supports per-site granular Shield overrides (`SiteShieldOverride`). |
+| **Cosmetic CSS, Cookie Banners & 37+ Scriptlets** | P0 | All-frame `AddScriptToExecuteOnDocumentCreated` injection (including iframes) providing domain cosmetic CSS, cookie banner auto-dismissal, YouTube ad cleaning, and 37+ uBO/Brave scriptlets. |
+| **Safe Browsing, IDN Homograph Guard & Popup Blocker** | P0 | Main-frame and `NewWindowRequested` threat checks blocking malware/phishing domains, RFC 3492 punycode/mixed-script/brand homograph attacks, dangerous URI schemes (`javascript:`, `file:`, `vbscript:`, `ms-msdt:`, `search-ms:`, `data:text/html`), and non-user-initiated popups. |
+| **Default-On Anti-Fingerprinting, `Sec-GPC: 1`, DoH & WebRTC** | P0 | Deterministic all-frame Canvas (`toDataURL`/`toBlob`/`getImageData`), WebGL, and AudioContext noise; `Sec-GPC: 1` HTTP header + `navigator.globalPrivacyControl = true`; DNS-over-HTTPS (`cloudflare`/`quad9`/`mullvad`/`nextdns`/`adguard`/`custom`); WebRTC non-proxied UDP block; Privacy Sandbox disabled; WebView2 Tracking Prevention aligned with `blockThirdPartyCookies`. |
+| **HTTPS-Only & Tracking Param Stripping** | P0 | Single-pass `NavigationStarting` tracking parameter stripping (`utm_*`, `fbclid`, `gclid`, `mc_eid`, etc.) and `http://` → `https://` upgrades respecting localhost, allowlist, and per-site overrides. |
+| **Per-Site Permissions & Panic Burn** | P0 | Persistent per-origin permissions (`permissions.json`) for camera, microphone, geolocation, notifications, clipboard, media, and external links via WebView2 `PermissionRequested`, selective Clear Browsing Data, and one-click **Panic Burn** (`security:panic-burn`). |
+| **Pure-Rust Password Vault Pro** | P0 | `crates/aether-vault`: 10-char min master password, `scrypt` (`log_n = 17` prod / `12` test), per-entry AES-256-GCM with AAD, whole-vault HMAC-SHA256 integrity MAC, 5-fail exponential lockout, idle auto-lock (`autoLockMinutes`), full `zeroize` on lock/drop, **RFC 6238 TOTP 2FA Authenticator**, **CSPRNG Password Generator**, and **Password Health Dashboard** (0–100 score, weak/short/reused/old/missing-2FA analysis). |
 
-### 3.4 Productivity, Data & Developer Tools
+### 3.4 Productivity, AI, Media & Developer Tools
 | Feature | Priority | Detailed Requirement |
 | :--- | :--- | :--- |
-| **Bookmarks & History** | P0 | Atomic JSON persistence in `%APPDATA%/AetherBrowser`; Bookmarks Bar (`Ctrl+Shift+B`), Netscape HTML import/export, date-grouped searchable History with range clearing. |
-| **Downloads with SHA-256 Verification** | P0 | Progress/speed tracking, pause/resume/cancel, open/reveal in Explorer, native Rust `sha2` SHA-256 checksum computation, and dangerous extension flagging (`.exe`, `.msi`, `.bat`, `.ps1`, `.scr`, etc.). |
-| **Command Palette (`Ctrl+K`) & Find in Page (`Ctrl+F`)** | P0 | Fuzzy-searchable modal for tabs/actions/Eco modes; floating Find bar with live match counts. |
-| **Reader Mode, Screenshot, Print/PDF & DevTools** | P0 | Distraction-free Reader overlay (font/theme controls), viewport capture, Print/PDF, and WebView2 DevTools (`F12`). |
+| **Opera-Style Sidebar Apps & Privacy-First AI Assistant** | P0 | Slim collapsible Sidebar Apps rail (WhatsApp, Telegram, Discord, ChatGPT, or custom web apps) plus **AI Assistant** panel supporting **Local Ollama** (100% private) or BYOK (OpenAI / Anthropic / Custom) with one-click **Summarize Current Page** (`ai:summarize-tab`) and multi-turn chat (`ai:chat`). |
+| **Global Media & PiP Hub** | P0 | Lists all audible/media tabs across workspaces (`media:list`) with Play/Pause, Mute/Unmute, Video Pop-out (PiP), Jump-to-Tab, Pause All, and Mute All (`media:control`). |
+| **Page Snapshot (Visible & Full-Page CDP Screenshots)** | P0 | Viewport or full-page CDP (`Page.captureScreenshot`) capture (`screenshot:capture`) with preview, Copy PNG to Clipboard, and Save PNG. |
+| **Firefox-Grade Reader View + TTS Read Aloud** | P0 | XSS-safe structured `{ tag, text }` block extraction (zero `dangerouslySetInnerHTML`), Serif/Sans/Mono/Dyslexic fonts, line-height/width/theme controls, and Web Speech API **Read Aloud** (Play/Pause/Stop + 0.75x–2x rate). |
+| **1-Click Browser Data Importer** | P0 | Detects installed **Chrome, Edge, Brave, Opera, Opera GX, and Firefox** profiles (`importer:detect`) and imports bookmarks/profiles (`importer:run`) without locking running browsers. |
+| **Bookmarks, History, Downloads, Boosts & Sessions** | P0 | 250 ms debounced async atomic JSON persistence in `%APPDATA%\AetherBrowser`; Netscape HTML bookmark import/export; searchable History; streaming SHA-256 + NTFS MOTW (`Zone.Identifier`) + safe `ShellExecuteW` Downloads; persistent per-site **Site Boosts** (Force Dark/CSS); **Quick Notes**, **Reading List**, **Focus Timer**, **QR Share**, **Saved Sessions**, and **Crash Recovery Banner**. |
 
-### 3.5 Performance Monitor, Zero-GPU Chrome UI & Customization
+### 3.5 Performance Monitor, GX+ Limiters & Zero-GPU Chrome UI
 | Feature | Priority | Detailed Requirement |
 | :--- | :--- | :--- |
-| **Live Performance & Resource Monitor** | P0 | Native `sysinfo`-powered dashboard displaying real OS CPU%, RAM (MB), per-process breakdown, RAM/CPU saved by suspension/hibernation/ad-blocking, and one-click hibernate/kill. |
-| **Eco Mode Profiles** | P0 | `Performance`, `Balanced`, `Eco`, and `Ultra-Eco` profiles dynamically tuning suspension delay, hibernation threshold, media blocking, and visual effects. |
-| **Zero-GPU Chrome UI & Themes** | P0 | React + Tailwind UI served over `aether://` with zero `backdrop-blur-*`, zero idle animations, and Dark / Light / Midnight OLED / System themes. |
+| **GX+ Resource Limiter & Live Task Manager** | P0 | Real-time Win32 Job Object **CPU Limiter** (10–100%), progressive **RAM Limiter** (256–16384 MB + Hard Limit + `EmptyWorkingSet` + `SetMemoryUsageTargetLevel`), CDP **Network Limiter** (Down/Up KB/s), one-click **Trim Memory**, and per-process/per-tab CPU/RAM table with Hibernate, Wake, and Kill Tab Process. |
+| **Eco Mode Profiles** | P0 | `Performance`, `Balanced`, `Eco` (default), and `Ultra-Eco` profiles controlling `trySuspendDelaySecs`, `hibernateAfterMinutes`, `memoryTrimEnabled`, `memoryUsageTargetLow`, and motion reduction. |
+| **Zero-GPU Chrome UI & Instant 5-Language i18n** | P0 | Granular split React contexts (`Settings`, `Telemetry`, `Overlay`, `Tabs`), conditional overlay mounting, matte `.surface-popover` depth (zero `backdrop-blur`/`animate-pulse`), customizable New Tab Page widgets (`ntpWidgets`), Dark / Light / Midnight OLED / System themes, and 100% key-parity localization across `TR`, `EN`, `DE`, `FR`, and `ES`. |
 
 ---
 
 ## 4. User Personas
 
-1. **Elena — Senior Systems / Full-Stack Engineer ("40-Tab Power User"):** Runs Rust/Docker/VS Code alongside 40+ docs and localhost tabs. Needs `< 1%` idle CPU, instant Split View, Workspaces, and Hibernation so builds never swap to disk.
-2. **Marcus — Privacy Researcher ("Zero-Track Maximalist"):** Demands real EasyList/EasyPrivacy/YouTube ad blocking without installing third-party extensions, strict anti-fingerprinting, SHA-256 download verification, and an offline pure-Rust AES-256-GCM vault.
-3. **Priya — Mobile/Laptop Executive ("All-Day Battery"):** Relies on `ICoreWebView2_3::TrySuspend()` + `Eco`/`Ultra-Eco` modes and zero-GPU matte UI to maximize battery life on Windows laptops.
-4. **David — Security Architect ("Hardened Desktop Auditor"):** Values memory-safe Rust host code, zero Node.js runtime attack surface, OS AppContainer WebView2 isolation, and zero external telemetry.
+1. **Elena — Senior Systems / Full-Stack Engineer ("40-Tab Power User"):** Runs Rust/Docker/VS Code alongside 40+ docs and localhost tabs. Uses Work/Research Containers, Split View, Auto Tab Islands, and RAM/CPU Limiters so builds never swap to disk.
+2. **Marcus — Privacy Researcher ("Zero-Track Maximalist"):** Relies on 4-engine `adblock-rust` + 37+ scriptlets, DoH, default-on Anti-Fingerprinting, Panic Burn, and the offline pure-Rust Vault Pro (with built-in TOTP & Health auditing).
+3. **Priya — Mobile/Laptop Executive ("All-Day Battery"):** Uses delayed `ICoreWebView2_3::TrySuspend()`, `Eco`/`Ultra-Eco` modes, Reader View Read Aloud, and the Zero-GPU matte UI for maximum Windows laptop battery life.
+4. **David — Security Architect ("Hardened Desktop Auditor"):** Audits memory-safe Rust host code, zero Electron/Node.js host attack surface, authenticated CSPRNG WebMessage boundaries, NTFS MOTW download tagging, and strict CSP on `aether://localhost`.
 
 ---
 
 ## 5. Non-Functional Requirements
 
-- **Memory Safety & Security:** Host browser logic written in safe Rust (`aether-core`, `aether-shield`, `aether-vault`, `aether-app`); zero Node.js/V8 in the host process; all web pages isolated in OS-sandboxed WebView2 processes.
-- **Reliability:** Atomic write-then-rename persistence (`*.tmp` → `rename`) in `%APPDATA%/AetherBrowser`; crash-safe session restore.
-- **Frontend Compatibility:** `aether-core` serializes all IPC payloads in `camelCase` (`#[serde(rename_all = "camelCase")]`), allowing the exact same React Chrome UI (`src/renderer/`) to run seamlessly on Native Rust WebView2 (`window.ipc`), Electron fallback (`window.aether`), or standalone preview.
-- **Zero Telemetry:** Zero analytics, crash uploads, or background phone-home requests.
+- **Memory Safety & Security:** Host browser logic written in safe Rust (`aether-core`, `aether-shield`, `aether-vault`, `aether-app`); zero Node.js/V8 in the host process; all web pages isolated in OS AppContainer WebView2 processes.
+- **Reliability & Crash Recovery:** 250 ms debounced background atomic write-then-rename (`*.tmp` → `rename`) in `%APPDATA%\AetherBrowser`, with `session.active` crash sentinel and one-click crash session restoration (`session:restore-crash`).
+- **Frontend Transport:** `aether-core` serializes all IPC payloads in `camelCase` (`#[serde(rename_all = "camelCase")]`). `aetherClient.ts` communicates over the native Rust WebView2 JSON-RPC bridge (`window.ipc`) with a lightweight in-memory preview fallback for `pnpm dev` and Vitest unit tests.
+- **Privacy & Network Transparency:** Zero analytics, zero crash uploads, and zero user-tracking beacons. Automatic background network activity is strictly limited to optional community filter list updates (`crates/aether-shield/src/updater.rs`, 15 MiB cap, ETag/304) so ad/malware protection stays current; translation and AI requests occur only when explicitly invoked by the user.
 
 ---
 
@@ -114,8 +121,6 @@ Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB R
 
 | Milestone | Scope | Exit Criteria |
 | :--- | :--- | :--- |
-| **v1.0 (Complete)** | Electron + TypeScript + React prototype, 43/43 Vitest tests, full UI & architecture validation. | Verified end-to-end baseline. |
-| **v2.0-M1: Rust Workspace & Core** | Rust toolchain (`stable-x86_64-pc-windows-gnu`), Cargo workspace, `crates/aether-core` (models, hibernation, layout, omnibox, storage, `sysinfo` telemetry). | `cargo test -p aether-core` green. |
-| **v2.0-M2: Rust Shield & Vault** | `crates/aether-shield` (`adblock-rust` + cosmetic CSS + YouTube cleaner + anti-FP) & `crates/aether-vault` (`aes-gcm` + `scrypt` + `zeroize`). | `cargo test -p aether-shield -p aether-vault` green. |
-| **v2.0-M3: Native App & Zero-GPU UI** | `crates/aether-app` (`tao` + `wry` + `webview2-com` + `TrySuspend()` + `add_WebResourceRequested` + `rust-embed`) + `aetherClient.ts` native IPC bridge + zero-GPU CSS audit. | `pnpm build:renderer` & `cargo build --release` succeed; `aether-browser.exe` launches cleanly. |
-| **v2.0-GA: Full Verification** | Full `cargo test --workspace`, `pnpm test`, `pnpm typecheck`, release binary smoke verification & security audit. | Zero errors, all Rust & Vitest tests passing. |
+| **v1.0 (Archived / Purged)** | Legacy Electron + TypeScript prototype; fully removed in v2.0. | Replaced by Pure Vite + Native Rust. |
+| **v2.0-Wave 1: Core, Shield, Vault & Pure Vite** | MSVC Cargo workspace (`stable-x86_64-pc-windows-msvc`), `aether-core` (models, hibernation, importer, omnibox, async storage, scoped telemetry), `aether-shield` (4-engine, surrogates, 37+ scriptlets, IDN/Safe Browsing, snapshot cache), `aether-vault` (`scrypt N=2^17`, AAD + HMAC-SHA256, lockout, TOTP, Health), Pure Vite + split React contexts + 5-locale i18n + Vitest suite. | `cargo test` & `cargo clippy -D warnings` green; `pnpm typecheck`, `pnpm test`, `pnpm build:renderer` green. |
+| **v2.0-Wave 2: Native App, Limiters & Flagship UI** | `aether-app` (`limiter.rs` Win32 Job CPU/RAM/MOTW/ShellExecuteW, `webview2_hooks.rs` security/CDP throttle/full-page screenshot/media/XSS-safe Reader/DoH, `browser.rs` Containers/AI/Importer/Permissions/Panic Burn) + full Wave 2 Chrome UI, popovers, panels, and internal pages. | Full workspace `cargo test`, `cargo clippy --all-targets -- -D warnings`, `pnpm typecheck`, `pnpm test`, `pnpm build:renderer`, and release binary verification green. |

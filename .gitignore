@@ -8,6 +8,7 @@ dist/
 build/
 release/
 target/
+*.tsbuildinfo
 
 # Logs
 *.log

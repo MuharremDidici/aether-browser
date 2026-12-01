@@ -1,6 +1,7 @@
-use aether_core::models::DownloadItem;
+use aether_core::models::{DownloadItem, SystemMetrics};
 use aether_shield::FilterListStatus;
 use serde_json::Value;
+use std::path::PathBuf;
 
 #[derive(Debug)]
 pub enum UserEvent {
@@ -100,4 +101,22 @@ pub enum UserEvent {
     FlushCoalesced,
     TickTelemetry,
     TickHibernation,
+
+    // Wave 2B native engine events
+    RequestExit,
+    MetricsReady(SystemMetrics),
+    SaveImageFinished {
+        ipc_id: String,
+        tab_id: String,
+        url: String,
+        result: Result<(PathBuf, u64), String>,
+    },
+    AiPageContextReady {
+        ipc_id: String,
+        messages: Vec<(String, String)>,
+        page_title: String,
+        page_url: String,
+        page_text: String,
+        summarize_lang: Option<String>,
+    },
 }

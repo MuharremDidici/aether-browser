@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Loader2, Moon, Pin, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import type { Tab } from '@shared/types';
 import { formatKB, getHostname } from '../utils/format';
@@ -11,6 +11,8 @@ interface TabItemProps {
   collapsed?: boolean;
   favoriteTile?: boolean;
   groupColorHex?: string;
+  islandColorHex?: string;
+  workspaceColorHex?: string;
   onActivate: (tabId: string) => void;
   onClose: (tabId: string) => void;
   onToggleMute: (tabId: string) => void;
@@ -54,6 +56,8 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     collapsed = false,
     favoriteTile = false,
     groupColorHex,
+    islandColorHex,
+    workspaceColorHex,
     onActivate,
     onClose,
     onToggleMute,
@@ -66,10 +70,21 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
   }) => {
     const [faviconFailed, setFaviconFailed] = useState(false);
 
+    // Reset favicon error state whenever tab.favicon updates on navigation
+    useEffect(() => {
+      setFaviconFailed(false);
+    }, [tab.favicon]);
+
     const title = tab.title || (tab.url.startsWith('aether://') ? 'Aether' : tab.url) || 'New Tab';
-    const hibernateTooltip = tab.isHibernated
-      ? `${title}\n${tab.url}\nHibernated (~90 MB saved)`
-      : `${title}\n${tab.url}\nRAM: ${formatKB(tab.memoryKB)}`;
+    const isSleeping = Boolean(tab.isHibernated || tab.isSuspended);
+    const accentLineColor = groupColorHex || islandColorHex || workspaceColorHex;
+
+    const statusLine = tab.isHibernated
+      ? 'Hibernated (~90 MB saved)'
+      : tab.isSuspended
+        ? 'Suspended (low RAM)'
+        : `RAM: ${formatKB(tab.memoryKB)}`;
+    const hibernateTooltip = `${title}\n${tab.url}\n${statusLine}`;
 
     const handleMouseDown = (e: React.MouseEvent) => {
       if (e.button === 1 && !tab.isPinned) {
@@ -99,7 +114,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           <img
             src={tab.favicon}
             alt=""
-            className="w-3.5 h-3.5 rounded-sm object-contain"
+            className={`w-3.5 h-3.5 rounded-sm object-contain ${tab.isSuspended ? 'opacity-65' : ''}`}
             loading="lazy"
             onError={() => setFaviconFailed(true)}
           />
@@ -148,28 +163,34 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             isActive
               ? 'tab-active-connected h-[32px] rounded-t-xl text-chrome'
               : 'h-[28px] mb-[4px] rounded-lg text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
-          } ${tab.isHibernated ? 'opacity-60' : ''} ${
+          } ${isSleeping ? 'opacity-65' : ''} ${
             isDragOver ? 'ring-2 ring-inset ring-[var(--aether-accent)]' : ''
           }`}
           style={
-            groupColorHex && !isActive
-              ? { borderBottom: `2px solid ${groupColorHex}` }
+            (groupColorHex || islandColorHex) && !isActive
+              ? { borderBottom: `2px solid ${groupColorHex || islandColorHex}` }
               : isInSplit && !isActive
                 ? { borderBottom: '2px solid var(--aether-accent)' }
                 : undefined
           }
         >
-          {/* Crisp top accent hairline on active tab */}
+          {/* Crisp top accent hairline on active tab (container / group / island aware) */}
           {isActive && (
             <span
               className="absolute top-0 left-3 right-3 h-[2px] rounded-b-full"
-              style={{ backgroundColor: groupColorHex || 'var(--aether-accent)' }}
+              style={{ backgroundColor: accentLineColor || 'var(--aether-accent)' }}
             />
           )}
 
-          {/* Favicon / Loader / Hibernation / Letter fallback */}
+          {/* Favicon / Loader / Hibernation / Suspended dot / Letter fallback */}
           <div className="relative flex items-center justify-center w-4 h-4 shrink-0">
             {renderIcon()}
+            {tab.isSuspended && !tab.isHibernated && (
+              <span
+                title="Suspended"
+                className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400 ring-1 ring-[var(--aether-surface)]"
+              />
+            )}
           </div>
 
           {/* Title */}
@@ -249,9 +270,14 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             isActive
               ? 'bg-chrome-elevated border-accent surface-specular'
               : 'bg-chrome-bg/70 border-chrome hover:bg-chrome-hover'
-          } ${tab.isHibernated ? 'opacity-60' : ''}`}
+          } ${isSleeping ? 'opacity-65' : ''}`}
         >
-          <div className="flex items-center justify-center w-5 h-5">{renderIcon()}</div>
+          <div className="relative flex items-center justify-center w-5 h-5">
+            {renderIcon()}
+            {tab.isSuspended && !tab.isHibernated && (
+              <span className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
+            )}
+          </div>
         </div>
       );
     }
@@ -288,21 +314,24 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           isActive
             ? 'bg-chrome-elevated text-chrome surface-specular ring-1 ring-inset ring-[var(--aether-border-strong)]'
             : 'text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
-        } ${tab.isHibernated ? 'opacity-60' : ''} ${
+        } ${isSleeping ? 'opacity-65' : ''} ${
           isDragOver ? 'border-t-2 border-accent' : ''
         }`}
         style={
-          groupColorHex && !collapsed
-            ? { borderLeft: `3px solid ${groupColorHex}` }
+          (groupColorHex || islandColorHex) && !collapsed
+            ? { borderLeft: `3px solid ${groupColorHex || islandColorHex}` }
             : isInSplit && !collapsed
               ? { borderLeft: '3px solid var(--aether-accent)' }
               : isActive && !collapsed
-                ? { borderLeft: '3px solid var(--aether-accent)' }
+                ? { borderLeft: `3px solid ${workspaceColorHex || 'var(--aether-accent)'}` }
                 : undefined
         }
       >
         <div className="relative flex items-center justify-center w-4 h-4 shrink-0">
           {renderIcon()}
+          {tab.isSuspended && !tab.isHibernated && (
+            <span className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
+          )}
         </div>
 
         {!collapsed && (

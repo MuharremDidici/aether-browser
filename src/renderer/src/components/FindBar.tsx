@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const FindBar: React.FC = () => {
-  const { api, activeTabId, findBarOpen, setFindBarOpen, findResult } = useBrowser();
+  const { api } = useSettings();
+  const { activeTabId, findResult } = useTabs();
+  const { findBarOpen, setFindBarOpen } = useOverlay();
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [matchCase, setMatchCase] = useState(false);

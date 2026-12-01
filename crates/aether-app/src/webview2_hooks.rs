@@ -1,16 +1,21 @@
-//! Native Windows WebView2 COM hooks for:
-//! - Global browser keyboard shortcuts (`ICoreWebView2Controller::add_AcceleratorKeyPressed`)
-//! - Real network-level Ad/Tracker/Cryptominer blocking (`ICoreWebView2::add_WebResourceRequested`)
-//! - Generic + Per-URL Cosmetic CSS, YouTube cleaner & Anti-Fingerprinting (`AddScriptToExecuteOnDocumentCreated` + `add_DOMContentLoaded`)
-//! - Real `target="_blank"` / `window.open` (`add_NewWindowRequested`)
-//! - Real Navigation History (`add_HistoryChanged`) & Favicon (`ICoreWebView2_15::add_FaviconChanged`)
-//! - Real Downloads (`ICoreWebView2_4::add_DownloadStarting` + SHA-256 + pause/resume/cancel)
-//! - True OS-level background tab suspension (`ICoreWebView2_3::TrySuspend` / `Resume`)
-//! - Per-tab audio muting (`ICoreWebView2_8::SetIsMuted`), native zoom (`SetZoomFactor`),
-//!   PNG screenshots (`CapturePreview`), Find-in-Page, and Reader Mode extraction.
+//! Native Windows WebView2 COM hooks for Aether Browser v2:
+//! - Hardened WebView2 privacy defaults (Edge autofill/password autosave OFF, Tracking Prevention ON)
+//! - Per-tab CSPRNG-authenticated `WebMessage` selection mini-toolbar bridge
+//! - Real network-level Ad/Tracker/Cryptominer/Malware/Annoyance blocking (`add_WebResourceRequested`)
+//!   with accurate main-frame vs iframe (`subdocument`) detection, `$redirect` surrogates,
+//!   `Sec-GPC: 1` header injection, per-site HTTPS-Only upgrades, and zero fingerprinting header oracles
+//! - Navigation security gate (`add_NavigationStarting` & `add_NewWindowRequested`):
+//!   protocol allowlist, Safe Browsing / IDN homograph warning interstitial, tracking param stripping,
+//!   and user-initiated popup blocking
+//! - Real per-site Permissions Manager (`add_PermissionRequested`)
+//! - Exact `IStream::Stat().cbSize` screenshot/backdrop capture + CDP full-page screenshot
+//! - Opera GX+ CDP Network Limiter (`apply_network_throttle_cdp`), `ICoreWebView2_19` Low Memory Target,
+//!   real WebView2 Process PID enumeration (`ICoreWebView2Environment8::GetProcessInfos`),
+//!   Global Media/PiP controller, Chromium/DoH hardening flags builder, and XSS-safe Reader extraction.
 
 use crate::events::UserEvent;
-use aether_core::models::{now_millis, DownloadItem};
+use crate::limiter;
+use aether_core::models::{now_millis, DownloadItem, ShieldConfig};
 use aether_shield::ShieldEngine;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -20,10 +25,15 @@ use std::sync::{Arc, Mutex};
 use tao::event_loop::EventLoopProxy;
 use wry::WebView;
 
+/// Shared per-origin permission store keyed by `(origin, permission_kind)` -> `"allow" | "deny" | "ask"`.
+pub type PermissionsStore = Arc<Mutex<HashMap<(String, String), String>>>;
+
 const DANGEROUS_EXTENSIONS: &[&str] = &[
     ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".scr",
     ".pif", ".com", ".cpl", ".hta", ".jar", ".reg", ".dll", ".sys", ".iso", ".img", ".lnk", ".sh",
 ];
+
+const MAX_SELECTION_TEXT_LEN: usize = 8192;
 
 pub fn inspect_download_safety(filename: &str) -> (bool, Option<String>) {
     let lower = filename.trim().to_ascii_lowercase();
@@ -57,19 +67,7 @@ pub fn compute_file_sha256(path: &Path) -> Option<String> {
 }
 
 fn resolve_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
-    let safe_name: String = filename
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            c if (c as u32) < 0x20 => '_',
-            other => other,
-        })
-        .collect();
-    let safe_name = if safe_name.is_empty() {
-        "download.bin".to_string()
-    } else {
-        safe_name
-    };
+    let safe_name = limiter::sanitize_filename(filename);
     let stem = Path::new(&safe_name)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -89,47 +87,185 @@ fn resolve_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
     candidate
 }
 
+/// Builds Chromium / WebView2 `AdditionalBrowserArguments` for:
+/// - DNS-over-HTTPS (Cloudflare / Quad9 / Mullvad / NextDNS / Custom HTTPS template)
+/// - WebRTC IP leak protection (`--webrtc-ip-handling-policy=disable_non_proxied_udp`)
+/// - Disabling Google Privacy Sandbox (Topics, FLEDGE, Attribution Reporting)
+/// - Enabling Partitioned Cookies (CHIPS) & Strict Origin Isolation
+/// - Disabling GPU acceleration when `hardware_accel == false` (Ultra-Eco mode)
+pub fn build_chromium_hardening_args(shield_config: &ShieldConfig, hardware_accel: bool) -> String {
+    let mut args: Vec<String> = vec![
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+        "--disable-features=InterestFeedContentSuggestions,Topics,Fledge,PrivacySandboxAdsAPIsOverride,AttributionReporting,BrowsingTopics,InterestGroupStorage,AdInterestGroupAPI,FencedFrames".to_string(),
+        "--enable-features=PartitionedCookies,StrictOriginIsolation".to_string(),
+    ];
+
+    if shield_config.enabled && shield_config.doh_enabled {
+        let template = match shield_config.doh_provider.trim().to_ascii_lowercase().as_str() {
+            "quad9" => Some("https://dns.quad9.net/dns-query"),
+            "mullvad" => Some("https://dns.mullvad.net/dns-query"),
+            "nextdns" => Some("https://dns.nextdns.io/dns-query"),
+            "adguard" => Some("https://dns.adguard-dns.com/dns-query"),
+            "custom" => {
+                let custom = shield_config.doh_custom_url.trim();
+                let valid = !custom.is_empty()
+                    && !custom
+                        .chars()
+                        .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c.is_control())
+                    && url::Url::parse(custom)
+                        .map(|u| u.scheme() == "https" && u.host_str().is_some())
+                        .unwrap_or(false);
+                if valid {
+                    Some(custom)
+                } else {
+                    None
+                }
+            }
+            _ => Some("https://cloudflare-dns.com/dns-query"),
+        };
+
+        if let Some(tpl) = template {
+            args.push(format!("--dns-over-https-templates={tpl}"));
+            args.push("--dns-over-https-mode=secure".to_string());
+        }
+    }
+
+    if !hardware_accel {
+        args.push("--disable-gpu".to_string());
+        args.push("--disable-gpu-compositing".to_string());
+    }
+
+    args.join(" ")
+}
+
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn build_safe_browsing_warning_html(url: &str, kind: &str, reason: &str) -> String {
+    let safe_url = escape_html(url);
+    let safe_kind = escape_html(&kind.to_ascii_uppercase());
+    let safe_reason = escape_html(reason);
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<title>Aether Shield — Security Warning</title>
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: #140d12; color: #f3f4f6; font-family: -apple-system, Segoe UI, Inter, sans-serif;
+    padding: 24px;
+  }}
+  .card {{
+    max-width: 560px; width: 100%; background: #1e131a; border: 1px solid #ef4444;
+    border-radius: 14px; padding: 28px;
+  }}
+  .badge {{
+    display: inline-block; background: rgba(239,68,68,0.18); color: #fca5a5;
+    border: 1px solid rgba(239,68,68,0.4); border-radius: 999px;
+    padding: 4px 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+  }}
+  h1 {{ margin: 14px 0 10px; font-size: 22px; color: #fecaca; }}
+  p {{ margin: 0 0 14px; font-size: 14px; line-height: 1.55; color: #d1d5db; }}
+  .url {{
+    background: #120b0f; border: 1px solid #3f2431; border-radius: 8px; padding: 10px 12px;
+    font-family: Consolas, monospace; font-size: 12px; color: #fca5a5; word-break: break-all;
+    margin-bottom: 18px;
+  }}
+  button {{
+    background: #ef4444; color: #fff; border: none; border-radius: 8px;
+    padding: 10px 18px; font-size: 13px; font-weight: 600; cursor: pointer;
+  }}
+  button:hover {{ background: #dc2626; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">AETHER SHIELD · {safe_kind} BLOCKED</span>
+    <h1>Dangerous site blocked</h1>
+    <p>{safe_reason}</p>
+    <div class="url">{safe_url}</div>
+    <button type="button" onclick="history.back()">Go Back to Safety</button>
+  </div>
+</body>
+</html>"#
+    )
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
     use base64::Engine;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2DownloadOperation, ICoreWebView2Environment9, ICoreWebView2Profile2,
-        ICoreWebView2Profile3, ICoreWebView2Settings2, ICoreWebView2Settings4, ICoreWebView2_11,
-        ICoreWebView2_12, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_2, ICoreWebView2_3,
-        ICoreWebView2_4, ICoreWebView2_7, ICoreWebView2_8,
-        COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+        ICoreWebView2DownloadOperation, ICoreWebView2Environment8, ICoreWebView2Environment9,
+        ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Settings2,
+        ICoreWebView2Settings4, ICoreWebView2_11, ICoreWebView2_12, ICoreWebView2_13,
+        ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4,
+        ICoreWebView2_7, ICoreWebView2_8, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
         COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE, COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_VIDEO,
         COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
         COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
-        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+        COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+        COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+        COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
+        COREWEBVIEW2_PROCESS_KIND_BROWSER, COREWEBVIEW2_PROCESS_KIND_GPU,
+        COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER, COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN,
+        COREWEBVIEW2_PROCESS_KIND_RENDERER, COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER,
+        COREWEBVIEW2_PROCESS_KIND_UTILITY, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
     };
     use webview2_com::{
         take_pwstr, AcceleratorKeyPressedEventHandler,
         AddScriptToExecuteOnDocumentCreatedCompletedHandler, BytesReceivedChangedEventHandler,
-        CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
-        ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
-        CustomItemSelectedEventHandler, DOMContentLoadedEventHandler, DownloadStartingEventHandler,
-        ExecuteScriptCompletedHandler, FaviconChangedEventHandler, HistoryChangedEventHandler,
+        CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
+        ClearBrowsingDataCompletedHandler, ContainsFullScreenElementChangedEventHandler,
+        ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
+        DOMContentLoadedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+        FaviconChangedEventHandler, HistoryChangedEventHandler,
         IsDocumentPlayingAudioChangedEventHandler, NavigationStartingEventHandler,
-        NewWindowRequestedEventHandler, PrintToPdfCompletedHandler, SourceChangedEventHandler,
-        StateChangedEventHandler, StatusBarTextChangedEventHandler, TrySuspendCompletedHandler,
+        NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
+        PrintToPdfCompletedHandler, SourceChangedEventHandler, StateChangedEventHandler,
+        StatusBarTextChangedEventHandler, TrySuspendCompletedHandler,
         WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     };
     use windows::core::{w, Interface, HSTRING, PWSTR};
-    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use windows::Win32::System::Com::StructuredStorage::{
         CreateStreamOnHGlobal, GetHGlobalFromStream,
     };
+    use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
     };
@@ -141,9 +277,16 @@ mod imp {
     };
     use wry::WebViewExtWindows;
 
-    // UI-thread-local registry of active WebView2 download COM operations for pause/resume/cancel
+    // UI-thread-local registries for active download COM operations & generic Shield script IDs
     thread_local! {
         static DOWNLOAD_OPS: RefCell<HashMap<String, ICoreWebView2DownloadOperation>> = RefCell::new(HashMap::new());
+        static TAB_GENERIC_SCRIPTS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    }
+
+    pub fn cleanup_tab_hooks(tab_id: &str) {
+        TAB_GENERIC_SCRIPTS.with(|m| {
+            m.borrow_mut().remove(tab_id);
+        });
     }
 
     pub fn pause_download(id: &str) -> bool {
@@ -168,12 +311,72 @@ mod imp {
 
     pub fn cancel_download(id: &str) -> bool {
         DOWNLOAD_OPS.with(|map| {
-            if let Some(op) = map.borrow().get(id) {
+            let mut guard = map.borrow_mut();
+            if let Some(op) = guard.remove(id) {
                 unsafe { op.Cancel().is_ok() }
             } else {
                 false
             }
         })
+    }
+
+    /// Reads the exact byte payload from an `IStream` using `IStream::Stat().cbSize`
+    /// (prevents trailing uninitialized `GlobalSize` padding bytes in PNG/JPEG captures).
+    fn read_exact_istream_bytes(stream: &IStream) -> Vec<u8> {
+        unsafe {
+            let mut stat = STATSTG::default();
+            let exact_len = if stream.Stat(&mut stat, STATFLAG_NONAME).is_ok() {
+                stat.cbSize as usize
+            } else {
+                0
+            };
+            let mut bytes = Vec::new();
+            if let Ok(hglobal) = GetHGlobalFromStream(stream) {
+                let alloc_size = GlobalSize(hglobal);
+                let copy_len = if exact_len > 0 {
+                    exact_len.min(alloc_size)
+                } else {
+                    alloc_size
+                };
+                if copy_len > 0 {
+                    let ptr = GlobalLock(hglobal) as *const u8;
+                    if !ptr.is_null() {
+                        bytes.extend_from_slice(std::slice::from_raw_parts(ptr, copy_len));
+                        let _ = GlobalUnlock(hglobal);
+                    }
+                }
+            }
+            bytes
+        }
+    }
+
+    /// Creates a COM `IStream` owning a copy of `bytes` for serving `$redirect` surrogate responses.
+    fn bytes_to_istream(bytes: &[u8]) -> Option<IStream> {
+        unsafe {
+            if bytes.is_empty() {
+                return CreateStreamOnHGlobal(HGLOBAL::default(), true).ok();
+            }
+            let hglobal = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+            let ptr = GlobalLock(hglobal) as *mut u8;
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(hglobal));
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+            let _ = GlobalUnlock(hglobal);
+            match CreateStreamOnHGlobal(hglobal, true) {
+                Ok(stream) => {
+                    // Explicitly clamp stream logical size so GlobalAlloc alignment padding
+                    // never appends uninitialized heap bytes to surrogate responses.
+                    let _ = stream.SetSize(bytes.len() as u64);
+                    Some(stream)
+                }
+                Err(_) => {
+                    let _ = GlobalFree(Some(hglobal));
+                    None
+                }
+            }
+        }
     }
 
     fn resource_context_to_str(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
@@ -198,6 +401,37 @@ mod imp {
         }
     }
 
+    fn permission_kind_to_str(kind: COREWEBVIEW2_PERMISSION_KIND) -> (&'static str, bool) {
+        // Returns (canonical_name, is_sensitive_in_private)
+        if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+            ("camera", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+            ("microphone", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+            ("geolocation", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+            ("notifications", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+            ("clipboard", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS {
+            ("sensors", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY {
+            ("autoplay", false)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS {
+            ("local-fonts", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE {
+            ("file-read-write", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES {
+            ("midi", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS {
+            ("multiple-downloads", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT {
+            ("window-management", true)
+        } else {
+            ("other", false)
+        }
+    }
+
     fn map_accelerator_to_shortcut(
         vk: u32,
         ctrl: bool,
@@ -207,29 +441,29 @@ mod imp {
         // Returns (shortcut_id, should_swallow_in_webview)
         match (ctrl, shift, alt, vk) {
             // Tabs
-            (true, false, false, 0x54) => Some(("tab.new", true)),          // Ctrl+T
-            (true, false, false, 0x57) => Some(("tab.close", true)),        // Ctrl+W
-            (true, false, false, 0x73) => Some(("tab.close", true)),        // Ctrl+F4
-            (true, true, false, 0x54) => Some(("tab.reopen", true)),        // Ctrl+Shift+T
-            (true, true, false, 0x41) => Some(("tab.search", true)),        // Ctrl+Shift+A
-            (true, true, false, 0x45) => Some(("tab.visual-switcher", true)), // Ctrl+Shift+E
-            (true, true, false, 0x43) => Some(("nav.copy-clean-url", true)), // Ctrl+Shift+C
+            (true, false, false, 0x54) => Some(("tab.new", true)),            // Ctrl+T
+            (true, false, false, 0x57) => Some(("tab.close", true)),          // Ctrl+W
+            (true, false, false, 0x73) => Some(("tab.close", true)),          // Ctrl+F4
+            (true, true, false, 0x54) => Some(("tab.reopen", true)),          // Ctrl+Shift+T
+            (true, true, false, 0x41) => Some(("tab.search", true)),          // Ctrl+Shift+A
+            (true, true, false, 0x45) => Some(("tab.hibernateAll", true)),    // Ctrl+Shift+E
+            (true, true, false, 0x43) => Some(("nav.copy-clean-url", true)),  // Ctrl+Shift+C
             (false, false, true, 0x5A) => Some(("ui.toggle-zen-mode", true)), // Alt+Z
-            (true, true, false, 0x2E) => Some(("privacy.clear-data", true)), // Ctrl+Shift+Delete
-            (true, true, false, 0x4E) => Some(("privacy.privateTab", true)), // Ctrl+Shift+N
-            (true, false, false, 0x09) => Some(("tab.next", true)),         // Ctrl+Tab
-            (true, false, false, 0x22) => Some(("tab.next", true)),         // Ctrl+PageDown
-            (true, true, false, 0x09) => Some(("tab.prev", true)),          // Ctrl+Shift+Tab
-            (true, false, false, 0x21) => Some(("tab.prev", true)),         // Ctrl+PageUp
-            (true, false, false, 0x31) => Some(("tab.index.1", true)),      // Ctrl+1
-            (true, false, false, 0x32) => Some(("tab.index.2", true)),      // Ctrl+2
-            (true, false, false, 0x33) => Some(("tab.index.3", true)),      // Ctrl+3
-            (true, false, false, 0x34) => Some(("tab.index.4", true)),      // Ctrl+4
-            (true, false, false, 0x35) => Some(("tab.index.5", true)),      // Ctrl+5
-            (true, false, false, 0x36) => Some(("tab.index.6", true)),      // Ctrl+6
-            (true, false, false, 0x37) => Some(("tab.index.7", true)),      // Ctrl+7
-            (true, false, false, 0x38) => Some(("tab.index.8", true)),      // Ctrl+8
-            (true, false, false, 0x39) => Some(("tab.index.9", true)),      // Ctrl+9
+            (true, true, false, 0x2E) => Some(("privacy.clear-data", true)),  // Ctrl+Shift+Delete
+            (true, true, false, 0x4E) => Some(("privacy.privateTab", true)),  // Ctrl+Shift+N
+            (true, false, false, 0x09) => Some(("tab.next", true)),           // Ctrl+Tab
+            (true, false, false, 0x22) => Some(("tab.next", true)),           // Ctrl+PageDown
+            (true, true, false, 0x09) => Some(("tab.prev", true)),            // Ctrl+Shift+Tab
+            (true, false, false, 0x21) => Some(("tab.prev", true)),           // Ctrl+PageUp
+            (true, false, false, 0x31) => Some(("tab.index.1", true)),        // Ctrl+1
+            (true, false, false, 0x32) => Some(("tab.index.2", true)),        // Ctrl+2
+            (true, false, false, 0x33) => Some(("tab.index.3", true)),        // Ctrl+3
+            (true, false, false, 0x34) => Some(("tab.index.4", true)),        // Ctrl+4
+            (true, false, false, 0x35) => Some(("tab.index.5", true)),        // Ctrl+5
+            (true, false, false, 0x36) => Some(("tab.index.6", true)),        // Ctrl+6
+            (true, false, false, 0x37) => Some(("tab.index.7", true)),        // Ctrl+7
+            (true, false, false, 0x38) => Some(("tab.index.8", true)),        // Ctrl+8
+            (true, false, false, 0x39) => Some(("tab.index.9", true)),        // Ctrl+9
 
             // Navigation & Omnibox
             (true, false, false, 0x4C) => Some(("nav.focusOmnibox", true)), // Ctrl+L
@@ -244,15 +478,20 @@ mod imp {
             (false, false, true, 0x25) => Some(("nav.back", true)),         // Alt+Left
             (false, false, true, 0x27) => Some(("nav.forward", true)),      // Alt+Right
             (false, false, true, 0x24) => Some(("nav.home", true)),         // Alt+Home
-            (false, false, false, 0x1B) => Some(("nav.escape", false)),     // Escape (don't swallow so fullscreen/modals inside pages still work)
+            (false, false, false, 0x1B) => Some(("nav.escape", false)),     // Escape
 
-            // Tools & Panels
+            // Tools, Security & Panels
             (true, false, false, 0x46) => Some(("tools.findInPage", true)), // Ctrl+F
             (true, false, false, 0x48) => Some(("tools.history", true)),    // Ctrl+H
             (true, false, false, 0x4A) => Some(("tools.downloads", true)),  // Ctrl+J
             (true, false, false, 0x44) => Some(("tools.bookmark", true)),   // Ctrl+D
+            (true, false, false, 0x42) => Some(("view.bookmarksBar", true)), // Ctrl+B
             (true, true, false, 0x42) => Some(("view.bookmarksBar", true)), // Ctrl+Shift+B
-            (true, false, false, 0xBC) => Some(("view.settings", true)),    // Ctrl+,
+            (true, true, false, 0x56) => Some(("view.verticalTabs", true)), // Ctrl+Shift+V
+            (true, false, true, 0x52) => Some(("tools.readerMode", true)),  // Ctrl+Alt+R
+            (true, true, false, 0x53) => Some(("tools.screenshot", true)),  // Ctrl+Shift+S
+            (true, true, false, 0x55) => Some(("security.shieldPopover", true)), // Ctrl+Shift+U
+            (true, false, false, 0xBC) => Some(("app.settings", true)),     // Ctrl+,
             (true, false, false, 0x50) => Some(("tools.print", true)),      // Ctrl+P
             (true, false, false, 0x55) => Some(("tools.viewSource", true)), // Ctrl+U
             (true, false, false, 0xDC) => Some(("view.splitView", true)),   // Ctrl+\
@@ -261,8 +500,8 @@ mod imp {
             (true, true, false, 0x49) => Some(("tools.devTools", true)),    // Ctrl+Shift+I
 
             // Zoom
-            (true, _, false, 0xBB | 0x6B) => Some(("view.zoomIn", true)),   // Ctrl+= / Ctrl++
-            (true, _, false, 0xBD | 0x6D) => Some(("view.zoomOut", true)),  // Ctrl+-
+            (true, _, false, 0xBB | 0x6B) => Some(("view.zoomIn", true)),       // Ctrl+= / Ctrl++
+            (true, _, false, 0xBD | 0x6D) => Some(("view.zoomOut", true)),      // Ctrl+-
             (true, false, false, 0x30 | 0x60) => Some(("view.zoomReset", true)), // Ctrl+0
 
             _ => None,
@@ -291,7 +530,8 @@ mod imp {
                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
                 let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
 
-                if let Some((shortcut_id, swallow)) = map_accelerator_to_shortcut(vk, ctrl, shift, alt)
+                if let Some((shortcut_id, swallow)) =
+                    map_accelerator_to_shortcut(vk, ctrl, shift, alt)
                 {
                     if swallow {
                         let _ = args.SetHandled(true);
@@ -323,6 +563,293 @@ mod imp {
                     let _ = core3.Resume();
                 }
             }
+        }
+    }
+
+    /// Sets WebView2 memory usage target level (`ICoreWebView2_19::SetMemoryUsageTargetLevel`).
+    /// Returns `true` if applied, or `false` cleanly on older WebView2 runtimes.
+    pub fn set_memory_usage_target_low(webview: &WebView, low: bool) -> bool {
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return false;
+            };
+            let Ok(core19) = core.cast::<ICoreWebView2_19>() else {
+                return false;
+            };
+            let level = if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            };
+            core19.SetMemoryUsageTargetLevel(level).is_ok()
+        }
+    }
+
+    /// Enumerates real Aether-owned WebView2 process PIDs & kinds via `BrowserProcessId()`
+    /// and `ICoreWebView2Environment8::GetProcessInfos()`.
+    pub fn get_webview_process_pids(webview: &WebView) -> Vec<(u32, String)> {
+        let mut out: Vec<(u32, String)> = Vec::new();
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return out;
+            };
+            let mut browser_pid = 0u32;
+            if core.BrowserProcessId(&mut browser_pid).is_ok() && browser_pid > 0 {
+                out.push((browser_pid, "browser".to_string()));
+            }
+            let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
+                return out;
+            };
+            let Ok(env) = core2.Environment() else {
+                return out;
+            };
+            let Ok(env8) = env.cast::<ICoreWebView2Environment8>() else {
+                return out;
+            };
+            let Ok(collection) = env8.GetProcessInfos() else {
+                return out;
+            };
+            let mut count = 0u32;
+            if collection.Count(&mut count).is_err() {
+                return out;
+            }
+            for i in 0..count {
+                if let Ok(info) = collection.GetValueAtIndex(i) {
+                    let mut pid_i32 = 0i32;
+                    let mut kind = COREWEBVIEW2_PROCESS_KIND_BROWSER;
+                    if info.ProcessId(&mut pid_i32).is_ok() && pid_i32 > 0 {
+                        let _ = info.Kind(&mut kind);
+                        let kind_str = if kind == COREWEBVIEW2_PROCESS_KIND_GPU {
+                            "gpu"
+                        } else if kind == COREWEBVIEW2_PROCESS_KIND_RENDERER {
+                            "renderer"
+                        } else if kind == COREWEBVIEW2_PROCESS_KIND_UTILITY {
+                            "utility"
+                        } else if kind == COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER {
+                            "sandbox"
+                        } else if kind == COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN
+                            || kind == COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER
+                        {
+                            "plugin"
+                        } else {
+                            "browser"
+                        };
+                        let pid = pid_i32 as u32;
+                        if !out.iter().any(|(p, _)| *p == pid) {
+                            out.push((pid, kind_str.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Applies real Opera GX+ per-tab network throttling via Chrome DevTools Protocol
+    /// (`Network.enable` + `Network.emulateNetworkConditions`).
+    pub fn apply_network_throttle_cdp(
+        webview: &WebView,
+        enabled: bool,
+        download_kbps: u64,
+        upload_kbps: u64,
+    ) -> bool {
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return false;
+            };
+            let _ = core.CallDevToolsProtocolMethod(w!("Network.enable"), w!("{}"), None);
+            let dl_bps: i64 = if enabled && download_kbps > 0 {
+                (download_kbps.saturating_mul(1024)) as i64
+            } else {
+                -1
+            };
+            let ul_bps: i64 = if enabled && upload_kbps > 0 {
+                (upload_kbps.saturating_mul(1024)) as i64
+            } else {
+                -1
+            };
+            let params = json!({
+                "offline": false,
+                "latency": 0,
+                "downloadThroughput": dl_bps,
+                "uploadThroughput": ul_bps
+            })
+            .to_string();
+            let params_h = HSTRING::from(params);
+            core.CallDevToolsProtocolMethod(w!("Network.emulateNetworkConditions"), &params_h, None)
+                .is_ok()
+        }
+    }
+
+    /// Captures a full-page PNG screenshot via CDP `Page.captureScreenshot` (`captureBeyondViewport: true`)
+    /// and delivers the decoded PNG bytes to `callback`.
+    pub fn capture_fullpage_screenshot_cdp<F>(webview: &WebView, callback: F)
+    where
+        F: FnOnce(Option<Vec<u8>>) + Send + 'static,
+    {
+        let cb_slot = Arc::new(Mutex::new(Some(callback)));
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(None);
+                }
+                return;
+            };
+            let cb_done = cb_slot.clone();
+            let handler =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
+                    let bytes = if hr.is_ok() {
+                        serde_json::from_str::<Value>(&raw)
+                            .ok()
+                            .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(String::from))
+                            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+                    } else {
+                        None
+                    };
+                    if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
+                        cb(bytes);
+                    }
+                    Ok(())
+                }));
+            let params = w!(r#"{"format":"png","captureBeyondViewport":true}"#);
+            if core
+                .CallDevToolsProtocolMethod(w!("Page.captureScreenshot"), params, &handler)
+                .is_err()
+            {
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(None);
+                }
+            }
+        }
+    }
+
+    /// Controls HTML5 media playback (`play`, `pause`, `toggle`, `pip`) inside a tab for the Media Hub.
+    pub fn control_tab_media(webview: &WebView, action: &str) {
+        let script = match action {
+            "play" => {
+                "(() => { document.querySelectorAll('video,audio').forEach(m => { try { m.play(); } catch (_) {} }); })()"
+            }
+            "pause" => {
+                "(() => { document.querySelectorAll('video,audio').forEach(m => { try { m.pause(); } catch (_) {} }); })()"
+            }
+            "toggle" => {
+                "(() => { const list = Array.from(document.querySelectorAll('video,audio')); const playing = list.some(m => !m.paused); list.forEach(m => { try { if (playing) m.pause(); else m.play(); } catch (_) {} }); })()"
+            }
+            "pip" => {
+                "(async()=>{try{const v=document.querySelector('video');if(!v)return;if(document.pictureInPictureElement){await document.exitPictureInPicture();}else{await v.requestPictureInPicture();}}catch(_){}})()"
+            }
+            _ => return,
+        };
+        let _ = webview.evaluate_script(script);
+    }
+
+    /// Updates WebView2 Tracking Prevention level on a live WebView2 profile.
+    pub fn update_tracking_prevention(
+        webview: &WebView,
+        block_third_party_cookies: bool,
+        strict: bool,
+    ) {
+        unsafe {
+            if let Ok(core) = webview.controller().CoreWebView2() {
+                if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
+                    if let Ok(profile) = core13.Profile() {
+                        if let Ok(profile3) = profile.cast::<ICoreWebView2Profile3>() {
+                            let level = if !block_third_party_cookies {
+                                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE
+                            } else if strict {
+                                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
+                            } else {
+                                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+                            };
+                            let _ = profile3.SetPreferredTrackingPreventionLevel(level);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Refreshes the generic `document_start` Shield script on a live tab after config changes,
+    /// removing the previous registered script ID so disabled features never linger.
+    pub fn refresh_tab_shield_scripts(webview: &WebView, tab_id: &str, shield: &ShieldEngine) {
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return;
+            };
+            let prev_id = TAB_GENERIC_SCRIPTS.with(|m| m.borrow_mut().remove(tab_id));
+            if let Some(old_id) = prev_id {
+                let _ = core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old_id));
+            }
+            let cosmetic_js = shield.cosmetic_script("*");
+            if !cosmetic_js.is_empty() {
+                let tid = tab_id.to_string();
+                let done =
+                    AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                        move |_hr, id_str| {
+                            if !id_str.is_empty() {
+                                TAB_GENERIC_SCRIPTS.with(|m| {
+                                    m.borrow_mut().insert(tid.clone(), id_str);
+                                });
+                            }
+                            Ok(())
+                        },
+                    ));
+                let _ =
+                    core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(cosmetic_js), &done);
+            }
+        }
+    }
+
+    /// Hooks `ICoreWebView2::add_PermissionRequested` for real per-origin permissions management.
+    pub fn attach_permission_handler(
+        webview: &WebView,
+        permissions_store: PermissionsStore,
+        is_private: bool,
+    ) {
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return;
+            };
+            let handler =
+                PermissionRequestedEventHandler::create(Box::new(move |_sender, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let mut uri_raw = PWSTR::null();
+                    let uri = if args.Uri(&mut uri_raw).is_ok() {
+                        take_pwstr(uri_raw)
+                    } else {
+                        String::new()
+                    };
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND_CAMERA;
+                    let _ = args.PermissionKind(&mut kind);
+                    let (perm_name, sensitive_in_private) = permission_kind_to_str(kind);
+
+                    let origin = url::Url::parse(&uri)
+                        .ok()
+                        .map(|u| u.origin().ascii_serialization())
+                        .unwrap_or_else(|| uri.clone());
+
+                    let decision = permissions_store
+                        .lock()
+                        .ok()
+                        .and_then(|map| {
+                            map.get(&(origin.clone(), perm_name.to_string())).cloned()
+                        });
+
+                    let state = match decision.as_deref() {
+                        Some("allow") => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                        Some("deny") => COREWEBVIEW2_PERMISSION_STATE_DENY,
+                        _ if is_private && sensitive_in_private => {
+                            COREWEBVIEW2_PERMISSION_STATE_DENY
+                        }
+                        _ => COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                    };
+                    let _ = args.SetState(state);
+                    Ok(())
+                }));
+            let mut token = 0i64;
+            let _ = core.add_PermissionRequested(&handler, &mut token);
         }
     }
 
@@ -394,12 +921,6 @@ mod imp {
         }
     }
 
-    pub fn toggle_pip(webview: &WebView) {
-        let _ = webview.evaluate_script(
-            "(async()=>{try{const v=document.querySelector('video');if(!v)return;if(document.pictureInPictureElement){await document.exitPictureInPicture();}else{await v.requestPictureInPicture();}}catch(e){}})()",
-        );
-    }
-
     pub fn build_site_boost_script(css: &str) -> String {
         let trimmed = css.trim();
         if trimmed.is_empty() {
@@ -417,6 +938,7 @@ mod imp {
         let _ = webview.evaluate_script(&script);
     }
 
+    /// Writes UTF-16 text to the Windows clipboard, properly freeing `HGLOBAL` on any error.
     pub fn write_text_to_clipboard(text: &str) -> bool {
         let mut wide: Vec<u16> = text.encode_utf16().collect();
         wide.push(0);
@@ -426,17 +948,24 @@ mod imp {
             }
             let _ = EmptyClipboard();
             let byte_len = wide.len() * std::mem::size_of::<u16>();
+            let mut ok = false;
             if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) {
                 let ptr = GlobalLock(hmem) as *mut u16;
-                if !ptr.is_null() {
+                if ptr.is_null() {
+                    let _ = GlobalFree(Some(hmem));
+                } else {
                     std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
                     let _ = GlobalUnlock(hmem);
-                    // CF_UNICODETEXT = 13
-                    let _ = SetClipboardData(13, Some(HANDLE(hmem.0)));
+                    // CF_UNICODETEXT = 13; on success Windows owns hmem, on failure we must free it
+                    if SetClipboardData(13, Some(HANDLE(hmem.0))).is_ok() {
+                        ok = true;
+                    } else {
+                        let _ = GlobalFree(Some(hmem));
+                    }
                 }
             }
             let _ = CloseClipboard();
-            true
+            ok
         }
     }
 
@@ -524,8 +1053,10 @@ mod imp {
         );
     }
 
+    /// Sets User-Agent preset; `"default"` or empty string resets back to WebView2's native UA!
     pub fn apply_user_agent_preset(webview: &WebView, preset: &str) {
         let ua = match preset {
+            "default" | "" => "",
             "chrome-win" => "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
             "chrome-mac" => "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
             "mobile-ios" => "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
@@ -548,7 +1079,8 @@ mod imp {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
                     if let Ok(profile) = core13.Profile() {
                         if let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() {
-                            let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|_hr| Ok(())));
+                            let handler =
+                                ClearBrowsingDataCompletedHandler::create(Box::new(|_hr| Ok(())));
                             let _ = profile2.ClearBrowsingDataAll(&handler);
                         }
                     }
@@ -724,17 +1256,7 @@ mod imp {
                     let _ = proxy.send_event(UserEvent::OverlayBackdropReady(None));
                     return Ok(());
                 }
-                let mut bytes = Vec::new();
-                if let Ok(hglobal) = GetHGlobalFromStream(&stream_clone) {
-                    let size = GlobalSize(hglobal);
-                    if size > 0 {
-                        let ptr = GlobalLock(hglobal) as *const u8;
-                        if !ptr.is_null() {
-                            bytes.extend_from_slice(std::slice::from_raw_parts(ptr, size));
-                            let _ = GlobalUnlock(hglobal);
-                        }
-                    }
-                }
+                let bytes = read_exact_istream_bytes(&stream_clone);
                 let data_url = if bytes.is_empty() {
                     None
                 } else {
@@ -762,98 +1284,115 @@ mod imp {
         let _ = webview.evaluate_script(&js);
     }
 
-    const SELECTION_MINI_TOOLBAR_JS: &str = r#"(() => {
+    /// Builds the Floating Selection Mini-Toolbar script with a closure-scoped per-tab CSPRNG
+    /// authentication token (NEVER exposed on `window`, preventing untrusted page JS from spoofing
+    /// `window.chrome.webview.postMessage`!).
+    fn build_selection_mini_toolbar_js(token: &str) -> String {
+        // Pre-serialize the hex token as a JSON string literal so it is NEVER passed inside an
+        // object to JSON.stringify (defeats Object.prototype.toJSON / String.prototype.toJSON leaks!).
+        let token_literal = serde_json::to_string(&format!("\"{token}\""))
+            .unwrap_or_else(|_| "\"\\\"\\\"\"".into());
+        format!(
+            r#"(() => {{
   if (window !== window.top) return;
   if (window.__aetherSelectionInit) return;
-  window.__aetherSelectionInit = true;
+  Object.defineProperty(window, '__aetherSelectionInit', {{ value: true, enumerable: false }});
+  const TOKEN_JSON = {token_literal};
+  const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
+    ? window.chrome.webview.postMessage.bind(window.chrome.webview)
+    : null;
+  const jsonStringify = JSON.stringify;
+  const strFn = String;
+  const strSlice = String.prototype.slice;
   let host = null, shadow = null, transBox = null, lastText = '';
 
-  const removePill = () => {
+  const sendAuthenticated = (action, text) => {{
+    if (!postMsg || !TOKEN_JSON || !text) return;
+    if (action !== 'copy' && action !== 'search' && action !== 'open' && action !== 'translate') return;
+    const safeText = strSlice.call(strFn(text), 0, 8192);
+    const encodedText = jsonStringify(safeText);
+    if (typeof encodedText !== 'string') return;
+    postMsg('{{"__aetherToken":' + TOKEN_JSON + ',"__aetherSelection":"' + action + '","text":' + encodedText + '}}');
+  }};
+
+  const removePill = () => {{
     if (host && host.parentNode) host.parentNode.removeChild(host);
     host = null; shadow = null; transBox = null;
-  };
+  }};
 
-  window.__aetherShowSelectionTranslation = (translated) => {
+  window.__aetherShowSelectionTranslation = (translated) => {{
     if (!transBox) return;
     transBox.style.display = 'block';
     transBox.textContent = translated || '';
-  };
+  }};
 
   const looksLikeUrl = (s) => /^(https?:\/\/\S+|[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?)$/i.test(s.trim());
 
-  const showPill = () => {
+  const showPill = () => {{
     const active = document.activeElement;
-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {{
       removePill(); return;
-    }
+    }}
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) { removePill(); return; }
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {{ removePill(); return; }}
     const text = sel.toString().trim();
-    if (text.length < 2 || text.length > 500) { removePill(); return; }
+    if (text.length < 2 || text.length > 500) {{ removePill(); return; }}
     const rect = sel.getRangeAt(0).getBoundingClientRect();
-    if (!rect || (rect.width === 0 && rect.height === 0)) { removePill(); return; }
+    if (!rect || (rect.width === 0 && rect.height === 0)) {{ removePill(); return; }}
 
     lastText = text;
     removePill();
 
     host = document.createElement('div');
     host.style.cssText = 'position:fixed;z-index:2147483647;top:0;left:0;pointer-events:none;';
-    shadow = host.attachShadow({ mode: 'closed' });
+    shadow = host.attachShadow({{ mode: 'closed' }});
 
     const top = rect.top > 52 ? rect.top - 42 : rect.bottom + 8;
     const left = Math.max(8, Math.min(window.innerWidth - 280, rect.left + rect.width / 2 - 115));
 
     const wrap = document.createElement('div');
-    wrap.style.cssText = `position:fixed;top:${Math.round(top)}px;left:${Math.round(left)}px;pointer-events:auto;font-family:-apple-system,Segoe UI,Inter,sans-serif;font-size:12px;background:#12151f;color:#e5e7eb;border:1px solid rgba(255,255,255,0.14);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.45);padding:4px;display:flex;flex-direction:column;gap:4px;max-width:340px;`;
+    wrap.style.cssText = `position:fixed;top:${{Math.round(top)}}px;left:${{Math.round(left)}}px;pointer-events:auto;font-family:-apple-system,Segoe UI,Inter,sans-serif;font-size:12px;background:#12151f;color:#e5e7eb;border:1px solid rgba(255,255,255,0.14);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.45);padding:4px;display:flex;flex-direction:column;gap:4px;max-width:340px;`;
 
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:center;gap:2px;';
 
-    const mkBtn = (label, onClick) => {
+    const mkBtn = (label, onClick) => {{
       const b = document.createElement('button');
       b.type = 'button';
       b.textContent = label;
       b.style.cssText = 'background:transparent;color:#e5e7eb;border:none;border-radius:7px;padding:5px 9px;cursor:pointer;font-size:12px;font-weight:500;white-space:nowrap;';
-      b.onmouseenter = () => { b.style.background = 'rgba(255,255,255,0.1)'; };
-      b.onmouseleave = () => { b.style.background = 'transparent'; };
-      b.onmousedown = (e) => { e.preventDefault(); e.stopPropagation(); onClick(b); };
+      b.onmouseenter = () => {{ b.style.background = 'rgba(255,255,255,0.1)'; }};
+      b.onmouseleave = () => {{ b.style.background = 'transparent'; }};
+      b.onmousedown = (e) => {{ e.preventDefault(); e.stopPropagation(); onClick(b); }};
       return b;
-    };
+    }};
 
-    row.appendChild(mkBtn('Copy', (b) => {
-      try { navigator.clipboard.writeText(lastText); } catch (_) {}
-      if (window.chrome?.webview?.postMessage) {
-        window.chrome.webview.postMessage(JSON.stringify({ __aetherSelection: 'copy', text: lastText }));
-      }
+    row.appendChild(mkBtn('Copy', (b) => {{
+      try {{ navigator.clipboard.writeText(lastText); }} catch (_) {{}}
+      sendAuthenticated('copy', lastText);
       b.textContent = '✓';
       setTimeout(removePill, 450);
-    }));
+    }}));
 
-    row.appendChild(mkBtn('Search', () => {
-      if (window.chrome?.webview?.postMessage) {
-        window.chrome.webview.postMessage(JSON.stringify({ __aetherSelection: 'search', text: lastText }));
-      }
+    row.appendChild(mkBtn('Search', () => {{
+      sendAuthenticated('search', lastText);
       removePill();
-    }));
+    }}));
 
-    if (looksLikeUrl(lastText)) {
-      row.appendChild(mkBtn('Open', () => {
-        if (window.chrome?.webview?.postMessage) {
-          window.chrome.webview.postMessage(JSON.stringify({ __aetherSelection: 'open', text: lastText }));
-        }
+    if (looksLikeUrl(lastText)) {{
+      row.appendChild(mkBtn('Open', () => {{
+        sendAuthenticated('open', lastText);
         removePill();
-      }));
-    }
+      }}));
+    }}
 
-    row.appendChild(mkBtn('Translate', () => {
-      if (transBox) {
+    row.appendChild(mkBtn('Translate', () => {{
+      if (transBox) {{
         transBox.style.display = 'block';
         transBox.textContent = '...';
-      }
-      if (window.chrome?.webview?.postMessage) {
-        window.chrome.webview.postMessage(JSON.stringify({ __aetherSelection: 'translate', text: lastText }));
-      }
-    }));
+      }}
+      sendAuthenticated('translate', lastText);
+    }}));
 
     transBox = document.createElement('div');
     transBox.style.cssText = 'display:none;padding:6px 8px;border-top:1px solid rgba(255,255,255,0.1);color:#c7d2fe;font-size:12px;line-height:1.4;max-height:140px;overflow:auto;user-select:text;';
@@ -862,15 +1401,17 @@ mod imp {
     wrap.appendChild(transBox);
     shadow.appendChild(wrap);
     document.documentElement.appendChild(host);
-  };
+  }};
 
   let timer = null;
-  const schedule = () => { clearTimeout(timer); timer = setTimeout(showPill, 80); };
+  const schedule = () => {{ clearTimeout(timer); timer = setTimeout(showPill, 80); }};
   document.addEventListener('mouseup', schedule, true);
-  document.addEventListener('keyup', (e) => { if (e.shiftKey) schedule(); }, true);
-  document.addEventListener('mousedown', (e) => { if (host && e.target !== host) removePill(); }, true);
+  document.addEventListener('keyup', (e) => {{ if (e.shiftKey) schedule(); }}, true);
+  document.addEventListener('mousedown', (e) => {{ if (host && e.target !== host) removePill(); }}, true);
   document.addEventListener('scroll', removePill, true);
-})();"#;
+}})();"#
+        )
+    }
 
     pub fn capture_screenshot_async(
         webview: &WebView,
@@ -905,17 +1446,7 @@ mod imp {
                     });
                     return Ok(());
                 }
-                let mut bytes = Vec::new();
-                if let Ok(hglobal) = GetHGlobalFromStream(&stream_clone) {
-                    let size = GlobalSize(hglobal);
-                    if size > 0 {
-                        let ptr = GlobalLock(hglobal) as *const u8;
-                        if !ptr.is_null() {
-                            bytes.extend_from_slice(std::slice::from_raw_parts(ptr, size));
-                            let _ = GlobalUnlock(hglobal);
-                        }
-                    }
-                }
+                let bytes = read_exact_istream_bytes(&stream_clone);
                 if bytes.is_empty() {
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id.clone(),
@@ -954,6 +1485,8 @@ mod imp {
         }
     }
 
+    /// XSS-safe Reader Mode extractor: extracts ONLY structured plain-text `{ tag, text }` blocks
+    /// inside page JS and performs all HTML tag allowlisting + escaping in trusted Rust!
     pub fn extract_reader_content_async(
         webview: &WebView,
         tab_id: String,
@@ -967,31 +1500,19 @@ mod imp {
     || document.querySelector('[rel="author"], .author, .byline')?.textContent?.trim() || '';
   const siteName = document.querySelector('meta[property="og:site_name"]')?.getAttribute('content') || location.hostname;
   const root = document.querySelector('article, main, [role="main"]') || document.body;
+  if (!root) return { title, byline, siteName, blocks: [], fallbackText: '' };
   const clone = root.cloneNode(true);
   clone.querySelectorAll('script, style, nav, footer, aside, iframe, form, button, svg, noscript, [aria-hidden="true"]').forEach(el => el.remove());
-  const blocks = Array.from(clone.querySelectorAll('h1,h2,h3,h4,p,blockquote,pre,ul,ol,figure'));
-  const htmlParts = [];
-  const textParts = [];
-  for (const el of blocks) {
+  const nodes = Array.from(clone.querySelectorAll('h1,h2,h3,h4,p,blockquote,pre,li'));
+  const blocks = [];
+  for (const el of nodes) {
+    if (blocks.length >= 600) break;
     const txt = (el.textContent || '').trim();
     if (txt.length < 20 && !/^H[1-4]$/.test(el.tagName)) continue;
-    textParts.push(txt);
-    const tag = el.tagName.toLowerCase();
-    const safe = txt.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    htmlParts.push('<' + tag + '>' + safe + '</' + tag + '>');
+    blocks.push({ tag: el.tagName.toLowerCase(), text: txt.slice(0, 8000) });
   }
-  const textContent = textParts.join('\n\n') || (clone.textContent || '').trim().slice(0, 15000);
-  const words = textContent.split(/\s+/).filter(Boolean).length;
-  return {
-    title,
-    byline: byline || undefined,
-    siteName,
-    excerpt: textParts[0]?.slice(0, 220),
-    contentHtml: htmlParts.join('\n') || '<p>' + textContent.replace(/&/g,'&amp;').replace(/</g,'&lt;') + '</p>',
-    textContent,
-    wordCount: words,
-    readingTimeMinutes: Math.max(1, Math.ceil(words / 220))
-  };
+  const fallbackText = (clone.textContent || '').trim().slice(0, 15000);
+  return { title, byline, siteName, blocks, fallbackText };
 })()"#;
 
         unsafe {
@@ -1005,15 +1526,99 @@ mod imp {
             };
             let script_h = HSTRING::from(script);
             let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, raw| {
-                let mut val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("tabId".into(), json!(tab_id));
-                    obj.insert("url".into(), json!(url));
+                let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                let title = val
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let byline = val
+                    .get("byline")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let site_name = val
+                    .get("siteName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+
+                let mut clean_blocks: Vec<Value> = Vec::new();
+                let mut html_parts: Vec<String> = Vec::new();
+                let mut text_parts: Vec<String> = Vec::new();
+
+                if let Some(arr) = val.get("blocks").and_then(|v| v.as_array()) {
+                    for b in arr.iter().take(600) {
+                        let raw_tag = b
+                            .get("tag")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("p")
+                            .to_ascii_lowercase();
+                        let safe_tag = match raw_tag.as_str() {
+                            "h1" | "h2" | "h3" | "h4" | "p" | "blockquote" | "pre" | "li" => {
+                                raw_tag.as_str()
+                            }
+                            _ => "p",
+                        };
+                        let text = b
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if text.is_empty() {
+                            continue;
+                        }
+                        clean_blocks.push(json!({ "tag": safe_tag, "text": text }));
+                        text_parts.push(text.to_string());
+                        html_parts.push(format!(
+                            "<{safe_tag}>{}</{safe_tag}>",
+                            escape_html(text)
+                        ));
+                    }
                 }
+
+                let text_content = if !text_parts.is_empty() {
+                    text_parts.join("\n\n")
+                } else {
+                    val.get("fallbackText")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                };
+                let content_html = if !html_parts.is_empty() {
+                    html_parts.join("\n")
+                } else if !text_content.is_empty() {
+                    format!("<p>{}</p>", escape_html(&text_content))
+                } else {
+                    String::new()
+                };
+                let words = text_content.split_whitespace().count();
+                let excerpt = text_parts
+                    .first()
+                    .map(|s| s.chars().take(220).collect::<String>());
+
+                let payload = json!({
+                    "tabId": tab_id,
+                    "url": url,
+                    "title": title,
+                    "byline": byline,
+                    "siteName": site_name,
+                    "excerpt": excerpt,
+                    "blocks": clean_blocks,
+                    "contentHtml": content_html,
+                    "textContent": text_content,
+                    "wordCount": words,
+                    "readingTimeMinutes": (words / 220).max(1),
+                });
+
                 let _ = proxy.send_event(UserEvent::ResolveIpc {
                     id: ipc_id.clone(),
                     ok: true,
-                    payload: val,
+                    payload,
                 });
                 Ok(())
             }));
@@ -1036,7 +1641,8 @@ mod imp {
                 return;
             };
 
-            // 0. Configure standard browser WebView2 settings for 100% web & login compatibility
+            // 0. Hardened WebView2 privacy & security defaults:
+            //    Disable Edge built-in autofill & password autosave so credentials stay in aether-vault!
             if let Ok(settings) = core.Settings() {
                 let _ = settings.SetAreDefaultScriptDialogsEnabled(true);
                 let _ = settings.SetIsWebMessageEnabled(true);
@@ -1044,39 +1650,39 @@ mod imp {
                 let _ = settings.SetIsBuiltInErrorPageEnabled(true);
                 let _ = settings.SetIsStatusBarEnabled(false);
                 if let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() {
-                    let _ = settings4.SetIsGeneralAutofillEnabled(true);
-                    let _ = settings4.SetIsPasswordAutosaveEnabled(true);
+                    let _ = settings4.SetIsGeneralAutofillEnabled(false);
+                    let _ = settings4.SetIsPasswordAutosaveEnabled(false);
                 }
             }
 
-            // 0b. Disable WebView2's built-in Tracking Prevention (prevents storage blocks on
-            //     WAF/challenge/OAuth flows; Aether Shield handles ad & tracker blocking cleanly)
-            if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
-                if let Ok(profile) = core13.Profile() {
-                    if let Ok(profile3) = profile.cast::<ICoreWebView2Profile3>() {
-                        let _ = profile3.SetPreferredTrackingPreventionLevel(
-                            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
-                        );
-                    }
-                }
-            }
-
-            // 1. Generic cosmetic CSS + video ad-skipper + anti-FP before document scripts
+            // 0b. Enable WebView2 Tracking Prevention aligned with ShieldConfig.block_third_party_cookies
             if let Ok(guard) = shield.lock() {
-                let cosmetic_js = guard.cosmetic_script("*");
-                if !cosmetic_js.is_empty() {
-                    let script_h = HSTRING::from(cosmetic_js);
-                    let _ = core.AddScriptToExecuteOnDocumentCreated(&script_h, None);
-                }
+                let cfg = guard.config();
+                update_tracking_prevention(
+                    webview,
+                    cfg.enabled && cfg.block_third_party_cookies,
+                    cfg.enabled && cfg.anti_fingerprint,
+                );
             }
 
-            // 1a. Floating Text Selection Mini-Toolbar (closed Shadow DOM) + WebMessage listener
+            // 1. Generic cosmetic CSS + video ad-skipper + Next-Gen Anti-FP (tracked by ID for live updates)
+            if let Ok(guard) = shield.lock() {
+                refresh_tab_shield_scripts(webview, &tab_id, &guard);
+            }
+
+            // 1a. Per-tab CSPRNG-authenticated Selection Mini-Toolbar WebMessage bridge
             {
-                let sel_h = HSTRING::from(SELECTION_MINI_TOOLBAR_JS);
-                let _ = core.AddScriptToExecuteOnDocumentCreated(&sel_h, None);
+                let auth_token = format!(
+                    "{}{}",
+                    uuid::Uuid::new_v4().simple(),
+                    uuid::Uuid::new_v4().simple()
+                );
+                let sel_js = build_selection_mini_toolbar_js(&auth_token);
+                let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(sel_js), None);
 
                 let tab_id_msg = tab_id.clone();
                 let proxy_msg = proxy.clone();
+                let expected_token = auth_token;
                 let msg_handler =
                     WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
                         let Some(args) = args else {
@@ -1086,20 +1692,32 @@ mod imp {
                         if args.TryGetWebMessageAsString(&mut raw).is_ok() {
                             let s = take_pwstr(raw);
                             if let Ok(val) = serde_json::from_str::<Value>(&s) {
+                                // Strictly require exact per-tab CSPRNG token (blocks untrusted page spoofing!)
+                                let token_ok = val
+                                    .get("__aetherToken")
+                                    .and_then(|v| v.as_str())
+                                    .map(|t| t == expected_token)
+                                    .unwrap_or(false);
+                                if !token_ok {
+                                    return Ok(());
+                                }
                                 if let Some(action) =
                                     val.get("__aetherSelection").and_then(|v| v.as_str())
                                 {
+                                    if !matches!(action, "copy" | "search" | "open" | "translate") {
+                                        return Ok(());
+                                    }
                                     let text = val
                                         .get("text")
                                         .and_then(|v| v.as_str())
                                         .unwrap_or("")
-                                        .to_string();
-                                    if !text.is_empty() {
+                                        .trim();
+                                    if !text.is_empty() && text.len() <= MAX_SELECTION_TEXT_LEN {
                                         let _ = proxy_msg.send_event(
                                             UserEvent::SelectionToolbarAction {
                                                 tab_id: tab_id_msg.clone(),
                                                 action: action.to_string(),
-                                                text,
+                                                text: text.to_string(),
                                             },
                                         );
                                     }
@@ -1112,10 +1730,19 @@ mod imp {
                 let _ = core.add_WebMessageReceived(&msg_handler, &mut token);
             }
 
-            // 1b. Per-URL document_start scriptlets (uBlock ##+js(json-prune, ...)) + site CSS
-            //     Registered on NavigationStarting (replacing previous URL's script ID so it never leaks)
+            // Track active top-level navigating URL for accurate main-frame vs iframe detection
+            let current_top_url: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+
+            // 1b. NavigationStarting Security Gate:
+            //     1) Protocol allowlist (`is_url_allowed`) -> cancel dangerous schemes
+            //     2) Safe Browsing & IDN Homograph Guard (`check_main_frame_threat`) -> warning page
+            //     3) Tracking param stripping (`sanitize_url_with_count`) -> clean redirect
+            //     4) Per-URL document_start scriptlets + site CSS (cleanly replacing previous ID)
             {
                 let shield_nav = shield.clone();
+                let proxy_nav = proxy.clone();
+                let tab_id_nav = tab_id.clone();
+                let top_url_nav = current_top_url.clone();
                 let prev_script_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
                 let nav_handler = NavigationStartingEventHandler::create(Box::new(
                     move |sender, args| {
@@ -1123,35 +1750,106 @@ mod imp {
                             return Ok(());
                         };
                         let mut uri_raw = PWSTR::null();
-                        if args.Uri(&mut uri_raw).is_ok() {
-                            let uri = take_pwstr(uri_raw);
-                            if uri.starts_with("http://") || uri.starts_with("https://") {
-                                if let Ok(mut prev) = prev_script_id.lock() {
-                                    if let Some(old_id) = prev.take() {
-                                        let old_h = HSTRING::from(old_id);
-                                        let _ = sender.RemoveScriptToExecuteOnDocumentCreated(&old_h);
-                                    }
+                        if args.Uri(&mut uri_raw).is_err() {
+                            return Ok(());
+                        }
+                        let uri = take_pwstr(uri_raw);
+                        if uri.is_empty() || uri.eq_ignore_ascii_case("about:blank") {
+                            return Ok(());
+                        }
+
+                        // Gate 1: Strict protocol allowlist (fail closed on lock poison)
+                        let allowed = shield_nav
+                            .lock()
+                            .map(|g| g.is_url_allowed(&uri))
+                            .unwrap_or(false);
+                        if !allowed {
+                            let _ = args.SetCancel(true);
+                            return Ok(());
+                        }
+
+                        if uri.starts_with("http://") || uri.starts_with("https://") {
+                            // Gate 2: Safe Browsing & IDN Homograph Guard
+                            let threat = shield_nav
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.check_main_frame_threat(&uri));
+                            if let Some(t) = threat {
+                                let _ = args.SetCancel(true);
+                                let warning_html =
+                                    build_safe_browsing_warning_html(&uri, &t.kind, &t.reason);
+                                let _ = sender.NavigateToString(&HSTRING::from(warning_html));
+                                let _ = proxy_nav.send_event(UserEvent::ShieldBlockedRequest {
+                                    tab_id: tab_id_nav.clone(),
+                                    url: uri,
+                                    resource_type: "document".to_string(),
+                                    category: t.kind,
+                                    rule_matched: t
+                                        .rule
+                                        .unwrap_or_else(|| "aether:safe-browsing".to_string()),
+                                    timestamp: now_millis(),
+                                });
+                                let _ = proxy_nav.send_event(UserEvent::ShieldStatsChanged);
+                                return Ok(());
+                            }
+
+                            // Gate 3: Single-pass HTTPS-Only upgrade + tracking query param stripping
+                            // (Redirects on either scheme upgrade OR stripped params so https_upgrades
+                            // is never double-counted in WebResourceRequested!)
+                            let sanitized_redirect = shield_nav.lock().ok().and_then(|mut g| {
+                                if !g.config().enabled {
+                                    return None;
                                 }
-                                let site_js = shield_nav
-                                    .lock()
-                                    .map(|g| g.cosmetic_script(&uri))
-                                    .unwrap_or_default();
-                                if !site_js.is_empty() {
-                                    let h = HSTRING::from(site_js);
-                                    let id_store = prev_script_id.clone();
-                                    let done =
-                                        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
-                                            Box::new(move |_hr, id_str| {
-                                                if !id_str.is_empty() {
-                                                    if let Ok(mut prev) = id_store.lock() {
-                                                        *prev = Some(id_str);
-                                                    }
+                                let (clean, stripped) = g.sanitize_url_with_count(&uri);
+                                let upgraded_https =
+                                    uri.starts_with("http://") && clean.starts_with("https://");
+                                if (stripped > 0 || upgraded_https)
+                                    && clean != uri
+                                    && clean != "about:blank"
+                                {
+                                    Some(clean)
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(clean_url) = sanitized_redirect {
+                                let _ = args.SetCancel(true);
+                                let _ = sender.Navigate(&HSTRING::from(clean_url));
+                                let _ = proxy_nav.send_event(UserEvent::ShieldStatsChanged);
+                                return Ok(());
+                            }
+
+                            // Record authoritative top-level target URL for iframe detection
+                            if let Ok(mut top) = top_url_nav.lock() {
+                                *top = uri.clone();
+                            }
+
+                            // Gate 4: Register per-URL document_start scriptlets + site CSS
+                            if let Ok(mut prev) = prev_script_id.lock() {
+                                if let Some(old_id) = prev.take() {
+                                    let _ = sender
+                                        .RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old_id));
+                                }
+                            }
+                            let site_js = shield_nav
+                                .lock()
+                                .map(|g| g.cosmetic_script(&uri))
+                                .unwrap_or_default();
+                            if !site_js.is_empty() {
+                                let h = HSTRING::from(site_js);
+                                let id_store = prev_script_id.clone();
+                                let done =
+                                    AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
+                                        Box::new(move |_hr, id_str| {
+                                            if !id_str.is_empty() {
+                                                if let Ok(mut prev) = id_store.lock() {
+                                                    *prev = Some(id_str);
                                                 }
-                                                Ok(())
-                                            }),
-                                        );
-                                    let _ = sender.AddScriptToExecuteOnDocumentCreated(&h, &done);
-                                }
+                                            }
+                                            Ok(())
+                                        }),
+                                    );
+                                let _ = sender.AddScriptToExecuteOnDocumentCreated(&h, &done);
                             }
                         }
                         Ok(())
@@ -1161,9 +1859,10 @@ mod imp {
                 let _ = core.add_NavigationStarting(&nav_handler, &mut token);
             }
 
-            // 1c. SPA route-change cosmetic & scriptlet re-injection (e.g. `/` -> `/watch?v=...`)
+            // 1c. SPA route-change cosmetic & scriptlet re-injection
             {
                 let shield_src = shield.clone();
+                let top_url_src = current_top_url.clone();
                 let src_handler =
                     SourceChangedEventHandler::create(Box::new(move |sender, _args| {
                         let Some(sender) = sender else {
@@ -1175,13 +1874,15 @@ mod imp {
                             if current_url.starts_with("http://")
                                 || current_url.starts_with("https://")
                             {
+                                if let Ok(mut top) = top_url_src.lock() {
+                                    *top = current_url.clone();
+                                }
                                 let site_js = shield_src
                                     .lock()
                                     .map(|g| g.cosmetic_script(&current_url))
                                     .unwrap_or_default();
                                 if !site_js.is_empty() {
-                                    let h = HSTRING::from(site_js);
-                                    let _ = sender.ExecuteScript(&h, None);
+                                    let _ = sender.ExecuteScript(&HSTRING::from(site_js), None);
                                 }
                             }
                         }
@@ -1207,11 +1908,9 @@ mod imp {
                                 if let Ok(guard) = shield_dom.lock() {
                                     let site_js = guard.cosmetic_script(&current_url);
                                     if !site_js.is_empty() {
-                                        let h = HSTRING::from(site_js);
-                                        let _ = sender.ExecuteScript(&h, None);
+                                        let _ = sender.ExecuteScript(&HSTRING::from(site_js), None);
                                     }
                                 }
-                                // Auto-reapply persisted Site Boost CSS for this origin
                                 if let Ok(parsed) = url::Url::parse(&current_url) {
                                     let origin = parsed.origin().ascii_serialization();
                                     let boost_css = boosts_dom
@@ -1221,8 +1920,8 @@ mod imp {
                                     if let Some(css) = boost_css {
                                         if !css.trim().is_empty() {
                                             let boost_js = build_site_boost_script(&css);
-                                            let h = HSTRING::from(boost_js);
-                                            let _ = sender.ExecuteScript(&h, None);
+                                            let _ = sender
+                                                .ExecuteScript(&HSTRING::from(boost_js), None);
                                         }
                                     }
                                 }
@@ -1234,7 +1933,7 @@ mod imp {
                 let _ = core2.add_DOMContentLoaded(&dom_handler, &mut token);
             }
 
-            // 2b. Live Audio Playback State (powers Background Audio Media Pill)
+            // 2b. Live Audio Playback State
             if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
                 let tab_id_aud = tab_id.clone();
                 let proxy_aud = proxy.clone();
@@ -1258,7 +1957,7 @@ mod imp {
                 let _ = core8.add_IsDocumentPlayingAudioChanged(&aud_handler, &mut token);
             }
 
-            // 2c. True Edge-to-Edge HTML5 Video Fullscreen (ICoreWebView2::add_ContainsFullScreenElementChanged)
+            // 2c. True Edge-to-Edge HTML5 Video Fullscreen
             {
                 let tab_id_fs = tab_id.clone();
                 let proxy_fs = proxy.clone();
@@ -1280,7 +1979,7 @@ mod imp {
                 let _ = core.add_ContainsFullScreenElementChanged(&fs_handler, &mut token);
             }
 
-            // 3. Real Network-Level Ad/Tracker/Cryptominer Blocking (204 before download)
+            // 3. Real Network-Level Shield (Sec-GPC: 1, HTTPS-Only, Iframe Blocking, $redirect Surrogates)
             let _ = core.AddWebResourceRequestedFilter(
                 w!("*"),
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
@@ -1293,6 +1992,7 @@ mod imp {
             let tab_id_req = tab_id.clone();
             let shield_req = shield.clone();
             let proxy_req = proxy.clone();
+            let top_url_req = current_top_url.clone();
             let req_handler =
                 WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
                     let Some(args) = args else {
@@ -1311,7 +2011,23 @@ mod imp {
                     let _ = args.ResourceContext(&mut ctx);
                     let res_type = resource_context_to_str(ctx);
 
-                    // Extract accurate source_url from request Referer header (fallback to sender Source)
+                    // Inject Sec-GPC: 1 header on outgoing HTTP(S) requests when privacy shield is active
+                    if uri.starts_with("http://") || uri.starts_with("https://") {
+                        let send_gpc = shield_req
+                            .lock()
+                            .map(|s| {
+                                s.config().enabled
+                                    && (s.config().anti_fingerprint || s.config().block_trackers)
+                            })
+                            .unwrap_or(false);
+                        if send_gpc {
+                            if let Ok(hdrs) = request.Headers() {
+                                let _ = hdrs.SetHeader(w!("Sec-GPC"), w!("1"));
+                            }
+                        }
+                    }
+
+                    // Extract Referer & top-level URL to accurately distinguish main-frame vs iframe
                     let referer_url = request
                         .Headers()
                         .ok()
@@ -1323,82 +2039,124 @@ mod imp {
                         })
                         .filter(|s| !s.is_empty());
 
-                    let source_url = referer_url.unwrap_or_else(|| {
-                        sender
-                            .and_then(|s| {
-                                let mut src_raw = PWSTR::null();
-                                s.Source(&mut src_raw).ok().map(|_| take_pwstr(src_raw))
-                            })
-                            .unwrap_or_default()
-                    });
+                    let sender_source = sender
+                        .and_then(|s| {
+                            let mut src_raw = PWSTR::null();
+                            s.Source(&mut src_raw).ok().map(|_| take_pwstr(src_raw))
+                        })
+                        .unwrap_or_default();
 
-                    // Never intercept standard protocol/WAF challenge infrastructure paths
-                    let uri_lower = uri.to_ascii_lowercase();
-                    if uri_lower.contains("/.well-known/") || uri_lower.contains("/cdn-cgi/") {
-                        return Ok(());
-                    }
+                    let nav_top = top_url_req
+                        .lock()
+                        .map(|s| s.clone())
+                        .unwrap_or_default();
 
-                    // 3a. Real Network-Level HTTPS-Only Upgrade (307 Temporary Redirect on insecure http:// document navigations)
-                    if res_type == "document" && uri.starts_with("http://") {
+                    let uri_no_frag = uri.split('#').next().unwrap_or(&uri);
+                    let nav_top_no_frag = nav_top.split('#').next().unwrap_or(&nav_top);
+                    let src_no_frag = sender_source.split('#').next().unwrap_or(&sender_source);
+
+                    let is_main_frame = res_type == "document"
+                        && ((!nav_top_no_frag.is_empty() && uri_no_frag == nav_top_no_frag)
+                            || (referer_url.is_none()
+                                && (src_no_frag.is_empty()
+                                    || src_no_frag == "about:blank"
+                                    || src_no_frag == uri_no_frag)));
+
+                    let source_url = if is_main_frame {
+                        uri.clone()
+                    } else if !nav_top.is_empty() {
+                        nav_top
+                    } else if !sender_source.is_empty() && sender_source != "about:blank" {
+                        sender_source
+                    } else {
+                        referer_url.unwrap_or_default()
+                    };
+
+                    // 3a. Network-Level HTTPS-Only Upgrade (respects per-site whitelist & overrides, updates stats)
+                    if is_main_frame && uri.starts_with("http://") {
                         let should_upgrade = shield_req
                             .lock()
-                            .map(|s| s.config().enabled && s.config().https_only)
+                            .map(|mut s| {
+                                if s.is_https_only_for(&uri) {
+                                    s.record_https_upgrade();
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
                             .unwrap_or(false);
                         if should_upgrade {
-                            let is_local = url::Url::parse(&uri)
-                                .ok()
-                                .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-                                .map(|h| {
-                                    h == "localhost"
-                                        || h == "127.0.0.1"
-                                        || h == "::1"
-                                        || h == "[::1]"
-                                        || h.ends_with(".local")
-                                })
-                                .unwrap_or(true);
-                            if !is_local {
-                                if let Some(ref env) = env {
-                                    let upgraded = format!("https://{}", &uri[7..]);
-                                    let headers_h = HSTRING::from(format!(
-                                        "Location: {upgraded}\r\nCache-Control: no-store"
-                                    ));
-                                    if let Ok(resp) = env.CreateWebResourceResponse(
-                                        None,
-                                        307,
-                                        w!("Temporary Redirect"),
-                                        &headers_h,
-                                    ) {
-                                        let _ = args.SetResponse(&resp);
-                                        let _ = proxy_req.send_event(UserEvent::ShieldStatsChanged);
-                                        return Ok(());
-                                    }
+                            if let Some(ref env) = env {
+                                let upgraded = format!("https://{}", &uri[7..]);
+                                let headers_h = HSTRING::from(format!(
+                                    "Location: {upgraded}\r\nCache-Control: no-store"
+                                ));
+                                if let Ok(resp) = env.CreateWebResourceResponse(
+                                    None,
+                                    307,
+                                    w!("Temporary Redirect"),
+                                    &headers_h,
+                                ) {
+                                    let _ = args.SetResponse(&resp);
+                                    let _ = proxy_req.send_event(UserEvent::ShieldStatsChanged);
+                                    return Ok(());
                                 }
                             }
                         }
                     }
 
-                    // 3b. Network-Level Ad/Tracker/Cryptominer Blocking (204 before download)
-                    let decision = shield_req
-                        .lock()
-                        .ok()
-                        .map(|mut s| s.should_block(&uri, res_type, &source_url, Some(&tab_id_req)));
+                    // 3b. Multi-Category Network Blocking with `$redirect` Surrogates (zero fingerprint header oracle!)
+                    let decision = shield_req.lock().ok().map(|mut s| {
+                        s.check_request_with_frame(
+                            &uri,
+                            res_type,
+                            &source_url,
+                            Some(&tab_id_req),
+                            is_main_frame,
+                        )
+                    });
 
                     if let Some(dec) = decision {
                         if dec.blocked {
                             if let Some(ref env) = env {
-                                if let Ok(resp) = env.CreateWebResourceResponse(
-                                    None,
-                                    204,
-                                    w!("No Content"),
-                                    w!("Access-Control-Allow-Origin: *\r\nX-Aether-Shield: blocked\r\nCache-Control: no-store"),
-                                ) {
-                                    let _ = args.SetResponse(&resp);
+                                let mut served_surrogate = false;
+                                if let (Some(mime), Some(bytes)) =
+                                    (dec.redirect_mime.as_deref(), dec.redirect_bytes())
+                                {
+                                    if let Some(stream) = bytes_to_istream(&bytes) {
+                                        let headers_h = HSTRING::from(format!(
+                                            "Content-Type: {mime}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store"
+                                        ));
+                                        if let Ok(resp) = env.CreateWebResourceResponse(
+                                            &stream,
+                                            200,
+                                            w!("OK"),
+                                            &headers_h,
+                                        ) {
+                                            let _ = args.SetResponse(&resp);
+                                            served_surrogate = true;
+                                        }
+                                    }
+                                }
+                                if !served_surrogate {
+                                    if let Ok(resp) = env.CreateWebResourceResponse(
+                                        None,
+                                        204,
+                                        w!("No Content"),
+                                        w!("Cache-Control: no-store"),
+                                    ) {
+                                        let _ = args.SetResponse(&resp);
+                                    }
                                 }
                             }
                             let _ = proxy_req.send_event(UserEvent::ShieldBlockedRequest {
                                 tab_id: tab_id_req.clone(),
                                 url: uri,
-                                resource_type: res_type.to_string(),
+                                resource_type: if !is_main_frame && res_type == "document" {
+                                    "subdocument".to_string()
+                                } else {
+                                    res_type.to_string()
+                                },
                                 category: dec.category.unwrap_or_else(|| "ad".to_string()),
                                 rule_matched: dec.rule.unwrap_or_else(|| "filter".to_string()),
                                 timestamp: now_millis(),
@@ -1411,12 +2169,10 @@ mod imp {
             let mut token = 0i64;
             let _ = core.add_WebResourceRequested(&req_handler, &mut token);
 
-            // 4. Standard Web Platform popup vs tab routing:
-            //    Popups with explicit WindowFeatures geometry (window.open(..., "width=...,height=..."))
-            //    stay as native child popups with window.opener + shared session cookies intact;
-            //    standard target="_blank" links open cleanly in a new Aether tab.
+            // 4. Hardened NewWindowRequested: protocol gate + user-initiated popup blocker + tracking strip
             let tab_id_nw = tab_id.clone();
             let proxy_nw = proxy.clone();
+            let shield_nw = shield.clone();
             let nw_handler =
                 NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
                     let Some(args) = args else {
@@ -1424,25 +2180,86 @@ mod imp {
                     };
                     let mut uri_raw = PWSTR::null();
                     if args.Uri(&mut uri_raw).is_ok() {
-                        let url = take_pwstr(uri_raw);
-                        if !url.is_empty() {
-                            let mut is_popup = false;
-                            if let Ok(features) = args.WindowFeatures() {
-                                let mut has_size = windows::core::BOOL(0);
-                                let mut has_pos = windows::core::BOOL(0);
-                                let _ = features.HasSize(&mut has_size);
-                                let _ = features.HasPosition(&mut has_pos);
-                                is_popup = has_size.as_bool() || has_pos.as_bool();
-                            }
+                        let raw_url = take_pwstr(uri_raw);
+                        if raw_url.is_empty() {
+                            return Ok(());
+                        }
 
-                            if is_popup {
-                                let _ = args.SetHandled(false);
+                        // Reject disallowed schemes (javascript:, file:, ms-msdt:, etc.) — fail closed!
+                        let allowed = shield_nw
+                            .lock()
+                            .map(|g| g.is_url_allowed(&raw_url))
+                            .unwrap_or(false);
+                        if !allowed {
+                            let _ = args.SetHandled(true);
+                            return Ok(());
+                        }
+
+                        // Safe Browsing & IDN Homograph Guard on ALL popups / new windows
+                        let popup_threat = shield_nw
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.check_main_frame_threat(&raw_url));
+                        if let Some(t) = popup_threat {
+                            let _ = args.SetHandled(true);
+                            let _ = proxy_nw.send_event(UserEvent::ShieldBlockedRequest {
+                                tab_id: tab_id_nw.clone(),
+                                url: raw_url,
+                                resource_type: "document".to_string(),
+                                category: t.kind,
+                                rule_matched: t
+                                    .rule
+                                    .unwrap_or_else(|| "aether:safe-browsing".to_string()),
+                                timestamp: now_millis(),
+                            });
+                            let _ = proxy_nw.send_event(UserEvent::ShieldStatsChanged);
+                            return Ok(());
+                        }
+
+                        // Block non-user-initiated popups when block_popups is enabled
+                        let mut user_initiated = windows::core::BOOL(0);
+                        let _ = args.IsUserInitiated(&mut user_initiated);
+                        if !user_initiated.as_bool() {
+                            let block_popup = shield_nw
+                                .lock()
+                                .map(|mut g| {
+                                    if g.config().enabled && g.config().block_popups {
+                                        g.record_popup_blocked();
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                })
+                                .unwrap_or(false);
+                            if block_popup {
+                                let _ = args.SetHandled(true);
+                                let _ = proxy_nw.send_event(UserEvent::ShieldStatsChanged);
                                 return Ok(());
                             }
+                        }
 
-                            let _ = args.SetHandled(true);
+                        let mut is_popup = false;
+                        if let Ok(features) = args.WindowFeatures() {
+                            let mut has_size = windows::core::BOOL(0);
+                            let mut has_pos = windows::core::BOOL(0);
+                            let _ = features.HasSize(&mut has_size);
+                            let _ = features.HasPosition(&mut has_pos);
+                            is_popup = has_size.as_bool() || has_pos.as_bool();
+                        }
+
+                        if is_popup {
+                            let _ = args.SetHandled(false);
+                            return Ok(());
+                        }
+
+                        let clean_url = shield_nw
+                            .lock()
+                            .map(|mut g| g.sanitize_url(&raw_url))
+                            .unwrap_or(raw_url);
+                        let _ = args.SetHandled(true);
+                        if clean_url != "about:blank" {
                             let _ = proxy_nw.send_event(UserEvent::OpenNewTab {
-                                url,
+                                url: clean_url,
                                 source_tab_id: tab_id_nw.clone(),
                             });
                         }
@@ -1455,20 +2272,21 @@ mod imp {
             // 5. Real Back/Forward history state sync
             let tab_id_hist = tab_id.clone();
             let proxy_hist = proxy.clone();
-            let hist_handler = HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
-                if let Some(sender) = sender {
-                    let mut back = windows::core::BOOL(0);
-                    let mut fwd = windows::core::BOOL(0);
-                    let _ = sender.CanGoBack(&mut back);
-                    let _ = sender.CanGoForward(&mut fwd);
-                    let _ = proxy_hist.send_event(UserEvent::TabHistoryChanged {
-                        tab_id: tab_id_hist.clone(),
-                        can_go_back: back.as_bool(),
-                        can_go_forward: fwd.as_bool(),
-                    });
-                }
-                Ok(())
-            }));
+            let hist_handler =
+                HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
+                    if let Some(sender) = sender {
+                        let mut back = windows::core::BOOL(0);
+                        let mut fwd = windows::core::BOOL(0);
+                        let _ = sender.CanGoBack(&mut back);
+                        let _ = sender.CanGoForward(&mut fwd);
+                        let _ = proxy_hist.send_event(UserEvent::TabHistoryChanged {
+                            tab_id: tab_id_hist.clone(),
+                            can_go_back: back.as_bool(),
+                            can_go_forward: fwd.as_bool(),
+                        });
+                    }
+                    Ok(())
+                }));
             let mut token = 0i64;
             let _ = core.add_HistoryChanged(&hist_handler, &mut token);
 
@@ -1482,8 +2300,8 @@ mod imp {
                                 let mut text_raw = PWSTR::null();
                                 if c12.StatusBarText(&mut text_raw).is_ok() {
                                     let text = take_pwstr(text_raw);
-                                    let _ =
-                                        proxy_status.send_event(UserEvent::StatusBarTextChanged(text));
+                                    let _ = proxy_status
+                                        .send_event(UserEvent::StatusBarTextChanged(text));
                                 }
                             }
                         }
@@ -1493,9 +2311,7 @@ mod imp {
                 let _ = core12.add_StatusBarTextChanged(&status_handler, &mut token);
             }
 
-            // 5c. Native Enriched Right-Click Context Menu — ZERO White Screen!
-            //     Keeps WebView2's native hardware-accelerated menu (live video stays playing behind it)
-            //     and inserts Aether-specific commands directly into `args.MenuItems()`.
+            // 5c. Native Enriched Right-Click Context Menu
             if let Ok(core11) = core.cast::<ICoreWebView2_11>() {
                 let tab_id_ctx = tab_id.clone();
                 let proxy_ctx = proxy.clone();
@@ -1560,15 +2376,16 @@ mod imp {
                             ) {
                                 let tid = tab_id_ctx.clone();
                                 let prx = proxy_ctx.clone();
-                                let handler =
-                                    CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                let handler = CustomItemSelectedEventHandler::create(Box::new(
+                                    move |_, _| {
                                         let _ = prx.send_event(UserEvent::NativeContextAction {
                                             tab_id: tid.clone(),
                                             action: action.to_string(),
                                             payload: payload.clone(),
                                         });
                                         Ok(())
-                                    }));
+                                    },
+                                ));
                                 let mut tok = 0i64;
                                 let _ = item.add_CustomItemSelected(&handler, &mut tok);
                                 if menu_items.InsertValueAtIndex(*idx, &item).is_ok() {
@@ -1591,14 +2408,39 @@ mod imp {
 
                         let mut top_idx = 0u32;
                         if let Some(ref link) = link_uri {
-                            add_cmd(&mut top_idx, "Open link in Split View", "open-link-split", link.clone());
-                            add_cmd(&mut top_idx, "Open link in Private tab", "open-link-private", link.clone());
-                            add_cmd(&mut top_idx, "Save link to Reading List", "save-reading-list", link.clone());
+                            add_cmd(
+                                &mut top_idx,
+                                "Open link in Split View",
+                                "open-link-split",
+                                link.clone(),
+                            );
+                            add_cmd(
+                                &mut top_idx,
+                                "Open link in Private tab",
+                                "open-link-private",
+                                link.clone(),
+                            );
+                            add_cmd(
+                                &mut top_idx,
+                                "Save link to Reading List",
+                                "save-reading-list",
+                                link.clone(),
+                            );
                             add_sep(&mut top_idx);
                         }
                         if let Some(ref sel) = selection_text {
-                            add_cmd(&mut top_idx, "Search in new tab", "search-selection", sel.clone());
-                            add_cmd(&mut top_idx, "Translate selection", "translate-selection", sel.clone());
+                            add_cmd(
+                                &mut top_idx,
+                                "Search in new tab",
+                                "search-selection",
+                                sel.clone(),
+                            );
+                            add_cmd(
+                                &mut top_idx,
+                                "Translate selection",
+                                "translate-selection",
+                                sel.clone(),
+                            );
                             add_sep(&mut top_idx);
                         }
                         if is_video {
@@ -1606,7 +2448,6 @@ mod imp {
                             add_sep(&mut top_idx);
                         }
 
-                        // Append Aether page utilities at the bottom of the native menu
                         let mut end_idx = 0u32;
                         let _ = menu_items.Count(&mut end_idx);
                         add_sep(&mut end_idx);
@@ -1646,7 +2487,7 @@ mod imp {
                 let _ = core15.add_FaviconChanged(&fav_handler, &mut token);
             }
 
-            // 7. Real Downloads (ICoreWebView2_4::add_DownloadStarting)
+            // 7. Hardened Downloads (sanitized filenames, MOTW Zone.Identifier, SHA-256, cleanup)
             if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
                 let proxy_dl = proxy.clone();
                 let dl_handler =
@@ -1658,7 +2499,6 @@ mod imp {
                             return Ok(());
                         };
 
-                        // Suppress default Edge download bar
                         let _ = args.SetHandled(true);
 
                         let mut url_raw = PWSTR::null();
@@ -1680,11 +2520,11 @@ mod imp {
                             String::new()
                         };
 
-                        let filename = Path::new(&default_path)
+                        let raw_filename = Path::new(&default_path)
                             .file_name()
                             .and_then(|n| n.to_str())
-                            .unwrap_or("download.bin")
-                            .to_string();
+                            .unwrap_or("download.bin");
+                        let filename = limiter::sanitize_filename(raw_filename);
 
                         let _ = std::fs::create_dir_all(&download_dir);
                         let target_path = resolve_unique_download_path(&download_dir, &filename);
@@ -1736,7 +2576,8 @@ mod imp {
                                     let speed = last_sample
                                         .lock()
                                         .map(|mut s| {
-                                            let dt = (now.saturating_sub(s.1)).max(100) as f64 / 1000.0;
+                                            let dt =
+                                                (now.saturating_sub(s.1)).max(100) as f64 / 1000.0;
                                             let spd = (rec_u.saturating_sub(s.0) as f64 / dt) as u64;
                                             *s = (rec_u, now);
                                             spd
@@ -1757,7 +2598,7 @@ mod imp {
                         let mut token = 0i64;
                         let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut token);
 
-                        // State changed handler (completed / interrupted / paused)
+                        // State changed handler (completed -> MOTW + SHA-256 + cleanup; interrupted -> cleanup)
                         let item_state = item.clone();
                         let proxy_state = proxy_dl.clone();
                         let id_state = id.clone();
@@ -1775,18 +2616,20 @@ mod imp {
                                             g.state = "completed".into();
                                             g.completed_at = Some(now_millis());
                                             let path_for_hash = PathBuf::from(&g.save_path);
+                                            let url_for_motw = g.url.clone();
                                             let snapshot = g.clone();
                                             let proxy_hash = proxy_state.clone();
                                             DOWNLOAD_OPS.with(|m| {
                                                 m.borrow_mut().remove(&id_state);
                                             });
-                                            // Compute SHA-256 on background thread so UI never blocks
                                             std::thread::spawn(move || {
+                                                limiter::write_motw(&path_for_hash, &url_for_motw);
                                                 let mut done_item = snapshot;
                                                 done_item.sha256 =
                                                     compute_file_sha256(&path_for_hash);
-                                                let _ = proxy_hash
-                                                    .send_event(UserEvent::DownloadUpdated(done_item));
+                                                let _ = proxy_hash.send_event(
+                                                    UserEvent::DownloadUpdated(done_item),
+                                                );
                                             });
                                         } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
                                             g.state = "interrupted".into();
@@ -1816,9 +2659,49 @@ mod imp {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use super::*;
+    pub fn cleanup_tab_hooks(_tab_id: &str) {}
     pub fn attach_accelerator_keys(_webview: &WebView, _proxy: EventLoopProxy<UserEvent>) {}
+    pub fn attach_permission_handler(
+        _webview: &WebView,
+        _permissions_store: PermissionsStore,
+        _is_private: bool,
+    ) {
+    }
+    pub fn update_tracking_prevention(
+        _webview: &WebView,
+        _block_third_party_cookies: bool,
+        _strict: bool,
+    ) {
+    }
+    pub fn refresh_tab_shield_scripts(
+        _webview: &WebView,
+        _tab_id: &str,
+        _shield: &ShieldEngine,
+    ) {
+    }
     pub fn suspend_webview(_webview: &WebView) {}
     pub fn resume_webview(_webview: &WebView) {}
+    pub fn set_memory_usage_target_low(_webview: &WebView, _low: bool) -> bool {
+        false
+    }
+    pub fn get_webview_process_pids(_webview: &WebView) -> Vec<(u32, String)> {
+        Vec::new()
+    }
+    pub fn apply_network_throttle_cdp(
+        _webview: &WebView,
+        _enabled: bool,
+        _download_kbps: u64,
+        _upload_kbps: u64,
+    ) -> bool {
+        false
+    }
+    pub fn capture_fullpage_screenshot_cdp<F>(_webview: &WebView, callback: F)
+    where
+        F: FnOnce(Option<Vec<u8>>) + Send + 'static,
+    {
+        callback(None);
+    }
+    pub fn control_tab_media(_webview: &WebView, _action: &str) {}
     pub fn focus_webview(_webview: &WebView) {}
     pub fn set_webview_muted(_webview: &WebView, _muted: bool) {}
     pub fn set_zoom_factor(_webview: &WebView, _factor: f64) {}
@@ -1827,9 +2710,10 @@ mod imp {
     pub fn go_forward(_webview: &WebView) {}
     pub fn reload(_webview: &WebView, _ignore_cache: bool) {}
     pub fn stop(_webview: &WebView) {}
-    pub fn toggle_pip(_webview: &WebView) {}
     pub fn apply_site_boost_css(_webview: &WebView, _css: &str) {}
-    pub fn write_text_to_clipboard(_text: &str) -> bool { false }
+    pub fn write_text_to_clipboard(_text: &str) -> bool {
+        false
+    }
     pub fn extract_translatable_nodes_async(
         _webview: &WebView,
         _tab_id: String,
@@ -1859,9 +2743,15 @@ mod imp {
             payload: json!({ "ok": false, "path": Value::Null }),
         });
     }
-    pub fn pause_download(_id: &str) -> bool { false }
-    pub fn resume_download(_id: &str) -> bool { false }
-    pub fn cancel_download(_id: &str) -> bool { false }
+    pub fn pause_download(_id: &str) -> bool {
+        false
+    }
+    pub fn resume_download(_id: &str) -> bool {
+        false
+    }
+    pub fn cancel_download(_id: &str) -> bool {
+        false
+    }
     pub fn find_in_page(
         _webview: &WebView,
         _tab_id: String,
@@ -1870,14 +2760,23 @@ mod imp {
         _match_case: bool,
         _find_next: bool,
         _proxy: EventLoopProxy<UserEvent>,
-    ) {}
+    ) {
+    }
     pub fn stop_find(_webview: &WebView) {}
     pub fn capture_overlay_backdrop_async(_webview: &WebView, proxy: EventLoopProxy<UserEvent>) {
         let _ = proxy.send_event(UserEvent::OverlayBackdropReady(None));
     }
     pub fn show_selection_translation(_webview: &WebView, _translated: &str) {}
-    pub fn capture_screenshot_async(_webview: &WebView, ipc_id: String, proxy: EventLoopProxy<UserEvent>) {
-        let _ = proxy.send_event(UserEvent::ResolveIpc { id: ipc_id, ok: true, payload: Value::Null });
+    pub fn capture_screenshot_async(
+        _webview: &WebView,
+        ipc_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        let _ = proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id,
+            ok: true,
+            payload: Value::Null,
+        });
     }
     pub fn extract_reader_content_async(
         _webview: &WebView,
@@ -1886,7 +2785,11 @@ mod imp {
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        let _ = proxy.send_event(UserEvent::ResolveIpc { id: ipc_id, ok: true, payload: Value::Null });
+        let _ = proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id,
+            ok: true,
+            payload: Value::Null,
+        });
     }
     pub fn attach_tab_hooks(
         _webview: &WebView,
@@ -1895,15 +2798,19 @@ mod imp {
         _boost_css_map: Arc<Mutex<HashMap<String, String>>>,
         _download_dir: PathBuf,
         _proxy: EventLoopProxy<UserEvent>,
-    ) {}
+    ) {
+    }
 }
 
 pub use imp::{
-    apply_site_boost_css, apply_translated_nodes, apply_user_agent_preset, attach_accelerator_keys,
-    attach_tab_hooks, cancel_download, capture_overlay_backdrop_async, capture_screenshot_async,
-    clear_webview2_browsing_data, extract_reader_content_async, extract_translatable_nodes_async,
-    find_in_page, focus_webview, go_back, go_forward, open_devtools, pause_download,
-    print_to_pdf_async, reload, restore_translated_nodes, resume_download, resume_webview,
-    set_webview_muted, set_zoom_factor, show_selection_translation, stop, stop_find,
-    suspend_webview, toggle_pip, write_text_to_clipboard,
+    apply_network_throttle_cdp, apply_site_boost_css, apply_translated_nodes,
+    apply_user_agent_preset, attach_accelerator_keys, attach_permission_handler, attach_tab_hooks,
+    cancel_download, capture_fullpage_screenshot_cdp, capture_overlay_backdrop_async,
+    capture_screenshot_async, cleanup_tab_hooks, clear_webview2_browsing_data, control_tab_media,
+    extract_reader_content_async, extract_translatable_nodes_async, find_in_page, focus_webview,
+    get_webview_process_pids, go_back, go_forward, open_devtools, pause_download,
+    print_to_pdf_async, refresh_tab_shield_scripts, reload, restore_translated_nodes,
+    resume_download, resume_webview, set_memory_usage_target_low, set_webview_muted,
+    set_zoom_factor, show_selection_translation, stop, stop_find, suspend_webview,
+    update_tracking_prevention, write_text_to_clipboard,
 };

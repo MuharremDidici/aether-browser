@@ -12,27 +12,29 @@ import {
   Settings,
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { TabItem } from './TabItem';
 
 export const VerticalTabBar: React.FC = () => {
+  const { api } = useSettings();
   const {
-    api,
     workspaceTabs,
     activeTabId,
     tabGroups,
     activeWorkspace,
     activeWorkspaceId,
     splitView,
+    openInternalPage,
+  } = useTabs();
+  const {
     verticalTabsCollapsed,
     setVerticalTabsCollapsed,
     setActivePopover,
     setTabContextMenu,
-    openInternalPage,
-    showToast,
-  } = useBrowser();
+  } = useOverlay();
+  const { showToast } = useTelemetry();
 
   const { t } = useI18n();
   const [filter, setFilter] = useState('');

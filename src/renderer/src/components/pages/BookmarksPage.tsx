@@ -1,8 +1,10 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Bookmark as BookmarkIcon,
+  Copy,
   Download,
   Edit2,
+  ExternalLink,
   Folder,
   Plus,
   Search,
@@ -10,12 +12,15 @@ import {
   Upload,
 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
-import { useBrowser } from '../../store/useBrowserStore';
+import { useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api, activeTabId, bookmarks, refreshBookmarks, showToast } = useBrowser();
+  const { api } = useSettings();
+  const { activeTabId, bookmarks, refreshBookmarks } = useTabs();
+  const { showToast } = useTelemetry();
   const { t } = useI18n();
+
   const [search, setSearch] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [editing, setEditing] = useState<Bookmark | null>(null);
@@ -34,7 +39,9 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return bookmarks.filter((b) => {
-      if (selectedFolder !== 'ALL' && (b.folder || 'Bookmarks Bar') !== selectedFolder) return false;
+      if (selectedFolder !== 'ALL' && (b.folder || 'Bookmarks Bar') !== selectedFolder) {
+        return false;
+      }
       if (!q) return true;
       return b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q);
     });
@@ -48,53 +55,77 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formTitle.trim() || !formUrl.trim()) return;
-    if (editing) {
-      await api.bookmarks.update(editing.id, {
-        title: formTitle.trim(),
-        url: formUrl.trim(),
-        folder: formFolder.trim() || 'Bookmarks Bar',
-      });
-      showToast('Bookmark updated');
-    } else {
-      await api.bookmarks.add({
-        title: formTitle.trim(),
-        url: formUrl.trim(),
-        folder: formFolder.trim() || 'Bookmarks Bar',
-      });
-      showToast('Bookmark added');
+    try {
+      if (editing) {
+        await api.bookmarks.update(editing.id, {
+          title: formTitle.trim(),
+          url: formUrl.trim(),
+          folder: formFolder.trim() || 'Bookmarks Bar',
+        });
+        showToast(t('bookmarks.edit'), 'success');
+      } else {
+        await api.bookmarks.add({
+          title: formTitle.trim(),
+          url: formUrl.trim(),
+          folder: formFolder.trim() || 'Bookmarks Bar',
+        });
+        showToast(t('bookmarks.new'), 'success');
+      }
+      setEditing(null);
+      setAdding(false);
+      setFormTitle('');
+      setFormUrl('');
+      await refreshBookmarks();
+    } catch {
+      // ignore
     }
-    setEditing(null);
-    setAdding(false);
-    setFormTitle('');
-    setFormUrl('');
-    await refreshBookmarks();
   };
 
   const handleExport = async () => {
-    const html = await api.bookmarks.exportHtml();
-    const blob = new Blob([html], { type: 'text/html' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'aether-bookmarks.html';
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('Exported bookmarks HTML');
+    try {
+      const html = await api.bookmarks.exportHtml();
+      const blob = new Blob([html], { type: 'text/html' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'aether-bookmarks.html';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(t('bookmarks.exportHtml'), 'success');
+    } catch {
+      // ignore
+    }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    const count = await api.bookmarks.importHtml(text);
-    await refreshBookmarks();
-    showToast(`Imported ${count} bookmark(s)`);
-    e.target.value = '';
+    try {
+      const text = await file.text();
+      const count = await api.bookmarks.importHtml(text);
+      await refreshBookmarks();
+      showToast(`${t('bookmarks.importHtml')}: ${count}`, 'success');
+    } catch {
+      // ignore
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleCopyUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast(t('bookmarks.copyUrl'), 'success');
+    } catch {
+      // ignore
+    }
   };
 
   return (
     <div className={`h-full flex flex-col bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-8'}`}>
-      <div className={`${compact ? 'w-full' : 'max-w-5xl mx-auto w-full'} flex flex-col h-full gap-4`}>
+      <div
+        className={`${compact ? 'w-full' : 'max-w-5xl mx-auto w-full'} flex flex-col h-full gap-4`}
+      >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-bold flex items-center gap-2">
@@ -113,7 +144,8 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               }}
               className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent text-white text-[12px] font-medium"
             >
-              <Plus className="w-3.5 h-3.5" /> {t('common.add')}
+              <Plus className="w-3.5 h-3.5" />
+              {t('common.add')}
             </button>
             <button
               type="button"
@@ -156,26 +188,27 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
             <button
               type="button"
               onClick={() => setSelectedFolder('ALL')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
                 selectedFolder === 'ALL'
                   ? 'bg-accent text-white'
                   : 'bg-chrome-surface border border-chrome text-chrome-muted hover:text-chrome'
               }`}
             >
-              {t('common.all')} ({bookmarks.length})
+              {t('bookmarks.allBookmarks')} ({bookmarks.length})
             </button>
             {folders.map((f) => (
               <button
                 key={f}
                 type="button"
                 onClick={() => setSelectedFolder(f)}
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
                   selectedFolder === f
                     ? 'bg-accent text-white'
                     : 'bg-chrome-surface border border-chrome text-chrome-muted hover:text-chrome'
                 }`}
               >
-                <Folder className="w-3 h-3" /> {f}
+                <Folder className="w-3 h-3" />
+                {f}
               </button>
             ))}
           </div>
@@ -185,17 +218,17 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
         {(adding || editing) && (
           <form
             onSubmit={handleSave}
-            className="p-3.5 rounded-xl bg-chrome-surface border border-accent space-y-2.5"
+            className="surface-specular p-3.5 rounded-xl bg-chrome-surface border border-accent space-y-2.5"
           >
             <div className="text-[12px] font-semibold">
-              {editing ? 'Edit Bookmark' : 'New Bookmark'}
+              {editing ? t('bookmarks.edit') : t('bookmarks.new')}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <input
                 required
                 value={formTitle}
                 onChange={(e) => setFormTitle(e.target.value)}
-                placeholder="Title"
+                placeholder={t('bookmarks.titlePlaceholder')}
                 className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
               />
               <input
@@ -208,7 +241,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               <input
                 value={formFolder}
                 onChange={(e) => setFormFolder(e.target.value)}
-                placeholder="Folder"
+                placeholder={t('bookmarks.folderPlaceholder')}
                 className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
               />
             </div>
@@ -221,13 +254,13 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 }}
                 className="px-3 py-1 rounded-lg bg-chrome-elevated text-[12px]"
               >
-                Cancel
+                {t('common.cancel')}
               </button>
               <button
                 type="submit"
                 className="px-3 py-1 rounded-lg bg-accent text-white text-[12px] font-medium"
               >
-                Save
+                {t('common.save')}
               </button>
             </div>
           </form>
@@ -237,7 +270,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
         <div className="flex-1 overflow-y-auto space-y-1.5">
           {filtered.length === 0 ? (
             <div className="text-center py-12 text-chrome-muted text-[13px]">
-              No bookmarks found.
+              {t('bookmarks.empty')}
             </div>
           ) : (
             filtered.map((bm) => (
@@ -254,9 +287,32 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 <span className="text-[10px] px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted shrink-0">
                   {bm.folder}
                 </span>
-                <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100">
+                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
                   <button
                     type="button"
+                    title={t('bookmarks.openNewTab')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      api.tabs.create({ url: bm.url, activate: false });
+                    }}
+                    className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title={t('bookmarks.copyUrl')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCopyUrl(bm.url);
+                    }}
+                    className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title={t('common.edit')}
                     onClick={(e) => {
                       e.stopPropagation();
                       setEditing(bm);
@@ -271,10 +327,15 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                   </button>
                   <button
                     type="button"
+                    title={t('bookmarks.deleteBookmark')}
                     onClick={async (e) => {
                       e.stopPropagation();
-                      await api.bookmarks.remove(bm.id);
-                      await refreshBookmarks();
+                      try {
+                        await api.bookmarks.remove(bm.id);
+                        await refreshBookmarks();
+                      } catch {
+                        // ignore
+                      }
                     }}
                     className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400"
                   >

@@ -1,10 +1,11 @@
 import React from 'react';
 import { ArrowLeftRight, Columns2, X } from 'lucide-react';
-import { useBrowser } from '../store/useBrowserStore';
+import { useSettings, useTabs } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const SplitViewBar: React.FC = () => {
-  const { api, splitView, tabs } = useBrowser();
+  const { api } = useSettings();
+  const { splitView, tabs } = useTabs();
   const { t } = useI18n();
 
   if (!splitView.enabled) return null;

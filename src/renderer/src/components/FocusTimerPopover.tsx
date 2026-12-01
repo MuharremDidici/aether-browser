@@ -1,6 +1,6 @@
 import React from 'react';
 import { Pause, Play, RotateCcw, Timer, X } from 'lucide-react';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useTelemetry } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export function formatCountdown(totalSeconds: number): string {
@@ -10,14 +10,8 @@ export function formatCountdown(totalSeconds: number): string {
 }
 
 export const FocusTimerPopover: React.FC = () => {
-  const {
-    activePopover,
-    setActivePopover,
-    focusTimer,
-    toggleFocusTimer,
-    resetFocusTimer,
-    setFocusTimerPreset,
-  } = useBrowser();
+  const { activePopover, setActivePopover } = useOverlay();
+  const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useTelemetry();
   const { t } = useI18n();
 
   if (activePopover !== 'focus-timer') return null;
@@ -31,6 +25,9 @@ export const FocusTimerPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('timer.title')}
         className="surface-popover fixed top-[84px] right-12 w-72 rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
@@ -41,6 +38,7 @@ export const FocusTimerPopover: React.FC = () => {
           </div>
           <button
             type="button"
+            aria-label={t('common.close')}
             onClick={() => setActivePopover('none')}
             className="btn-ghost w-7 h-7"
           >

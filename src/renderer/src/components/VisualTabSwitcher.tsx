@@ -1,19 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Columns2, Globe, Layers, Moon, Volume2, X } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { formatKB, getHostname } from '../utils/format';
 
 export const VisualTabSwitcher: React.FC = () => {
-  const {
-    api,
-    tabs,
-    activeTabId,
-    workspaces,
-    visualSwitcherOpen,
-    setVisualSwitcherOpen,
-  } = useBrowser();
+  const { api } = useSettings();
+  const { tabs, activeTabId, workspaces } = useTabs();
+  const { visualSwitcherOpen, setVisualSwitcherOpen } = useOverlay();
   const { t } = useI18n();
   const [selectedIdx, setSelectedIdx] = useState(0);
 

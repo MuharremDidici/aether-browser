@@ -6,18 +6,101 @@ pub const APP_VERSION: &str = "2.0.0";
 pub const INTERNAL_NEW_TAB_URL: &str = "aether://newtab";
 pub const INTERNAL_PROTOCOL: &str = "aether:";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+fn default_cpu_limit_percent() -> u32 {
+    100
+}
+
+fn default_ram_limit_mb() -> u64 {
+    4096
+}
+
+fn default_doh_provider() -> String {
+    "cloudflare".into()
+}
+
+fn default_new_tab_page() -> String {
+    "aether".into()
+}
+
+fn default_language() -> String {
+    "tr".into()
+}
+
+fn default_user_agent_preset() -> String {
+    "default".into()
+}
+
+fn default_ai_provider() -> String {
+    "ollama".into()
+}
+
+fn default_ai_endpoint() -> String {
+    "http://127.0.0.1:11434".into()
+}
+
+fn default_ai_model() -> String {
+    "llama3.2".into()
+}
+
+fn default_font_scale() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EcoMode {
     Performance,
     Balanced,
+    #[default]
     Eco,
     UltraEco,
 }
 
-impl Default for EcoMode {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceLimiterConfig {
+    #[serde(default)]
+    pub cpu_limit_enabled: bool,
+    #[serde(default = "default_cpu_limit_percent")]
+    pub cpu_limit_percent: u32,
+    #[serde(default)]
+    pub ram_limit_enabled: bool,
+    #[serde(default = "default_ram_limit_mb")]
+    pub ram_limit_mb: u64,
+    #[serde(default)]
+    pub ram_hard_limit: bool,
+    #[serde(default)]
+    pub network_limit_enabled: bool,
+    #[serde(default)]
+    pub network_download_kbps: u64,
+    #[serde(default)]
+    pub network_upload_kbps: u64,
+}
+
+impl Default for ResourceLimiterConfig {
     fn default() -> Self {
-        Self::Eco
+        Self {
+            cpu_limit_enabled: false,
+            cpu_limit_percent: default_cpu_limit_percent(),
+            ram_limit_enabled: false,
+            ram_limit_mb: default_ram_limit_mb(),
+            ram_hard_limit: false,
+            network_limit_enabled: false,
+            network_download_kbps: 0,
+            network_upload_kbps: 0,
+        }
+    }
+}
+
+impl ResourceLimiterConfig {
+    pub fn clamped(mut self) -> Self {
+        self.cpu_limit_percent = self.cpu_limit_percent.clamp(10, 100);
+        self.ram_limit_mb = self.ram_limit_mb.clamp(256, 16_384);
+        self
     }
 }
 
@@ -32,6 +115,12 @@ pub struct EcoPolicy {
     pub hardware_acceleration: bool,
     pub aggressive_gc: bool,
     pub suspend_audioless_background_media: bool,
+    #[serde(default)]
+    pub try_suspend_delay_secs: u64,
+    #[serde(default)]
+    pub memory_trim_enabled: bool,
+    #[serde(default)]
+    pub memory_usage_target_low: bool,
 }
 
 impl EcoPolicy {
@@ -46,6 +135,9 @@ impl EcoPolicy {
                 hardware_acceleration: true,
                 aggressive_gc: false,
                 suspend_audioless_background_media: false,
+                try_suspend_delay_secs: 0,
+                memory_trim_enabled: false,
+                memory_usage_target_low: false,
             },
             EcoMode::Balanced => Self {
                 mode,
@@ -56,6 +148,9 @@ impl EcoPolicy {
                 hardware_acceleration: true,
                 aggressive_gc: false,
                 suspend_audioless_background_media: true,
+                try_suspend_delay_secs: 30,
+                memory_trim_enabled: true,
+                memory_usage_target_low: false,
             },
             EcoMode::Eco => Self {
                 mode,
@@ -66,6 +161,9 @@ impl EcoPolicy {
                 hardware_acceleration: true,
                 aggressive_gc: true,
                 suspend_audioless_background_media: true,
+                try_suspend_delay_secs: 10,
+                memory_trim_enabled: true,
+                memory_usage_target_low: true,
             },
             EcoMode::UltraEco => Self {
                 mode,
@@ -76,6 +174,9 @@ impl EcoPolicy {
                 hardware_acceleration: false,
                 aggressive_gc: true,
                 suspend_audioless_background_media: true,
+                try_suspend_delay_secs: 0,
+                memory_trim_enabled: true,
+                memory_usage_target_low: true,
             },
         }
     }
@@ -112,6 +213,14 @@ pub struct Tab {
     pub scroll_y: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island_id: Option<String>,
+    #[serde(default)]
+    pub is_suspended: bool,
+    #[serde(default)]
+    pub media_paused: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,6 +256,18 @@ pub struct Workspace {
     pub is_private: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceUpdate {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
 pub fn default_workspaces() -> Vec<Workspace> {
     vec![
         Workspace {
@@ -154,7 +275,7 @@ pub fn default_workspaces() -> Vec<Workspace> {
             name: "Personal".into(),
             icon: "globe".into(),
             color: "indigo".into(),
-            partition: "persist:ws-default".into(),
+            partition: "persist:personal".into(),
             is_private: false,
         },
         Workspace {
@@ -162,7 +283,15 @@ pub fn default_workspaces() -> Vec<Workspace> {
             name: "Work".into(),
             icon: "briefcase".into(),
             color: "emerald".into(),
-            partition: "persist:ws-work".into(),
+            partition: "persist:work".into(),
+            is_private: false,
+        },
+        Workspace {
+            id: "ws-research".into(),
+            name: "Research".into(),
+            icon: "book-open".into(),
+            color: "amber".into(),
+            partition: "persist:research".into(),
             is_private: false,
         },
         Workspace {
@@ -170,7 +299,7 @@ pub fn default_workspaces() -> Vec<Workspace> {
             name: "Private".into(),
             icon: "shield".into(),
             color: "violet".into(),
-            partition: "aether-private".into(),
+            partition: "private:ephemeral".into(),
             is_private: true,
         },
     ]
@@ -297,6 +426,41 @@ pub struct DownloadItem {
     pub danger_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteShieldOverride {
+    pub host: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub block_ads: bool,
+    #[serde(default = "default_true")]
+    pub block_trackers: bool,
+    #[serde(default)]
+    pub block_scripts: bool,
+    #[serde(default = "default_true")]
+    pub anti_fingerprint: bool,
+    #[serde(default = "default_true")]
+    pub block_third_party_cookies: bool,
+    #[serde(default = "default_true")]
+    pub https_only: bool,
+}
+
+impl SiteShieldOverride {
+    pub fn for_host(host: impl Into<String>) -> Self {
+        Self {
+            host: host.into(),
+            enabled: true,
+            block_ads: true,
+            block_trackers: true,
+            block_scripts: false,
+            anti_fingerprint: true,
+            block_third_party_cookies: true,
+            https_only: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShieldConfig {
@@ -306,11 +470,28 @@ pub struct ShieldConfig {
     pub block_cryptominers: bool,
     pub block_malware: bool,
     pub https_only: bool,
+    #[serde(default = "default_true")]
     pub anti_fingerprint: bool,
     pub block_third_party_cookies: bool,
     pub strip_tracking_params: bool,
     pub custom_whitelist: Vec<String>,
     pub custom_blocklist: Vec<String>,
+    #[serde(default = "default_true")]
+    pub block_annoyances: bool,
+    #[serde(default = "default_true")]
+    pub block_cookie_banners: bool,
+    #[serde(default = "default_true")]
+    pub safe_browsing: bool,
+    #[serde(default = "default_true")]
+    pub block_popups: bool,
+    #[serde(default = "default_true")]
+    pub doh_enabled: bool,
+    #[serde(default = "default_doh_provider")]
+    pub doh_provider: String,
+    #[serde(default)]
+    pub doh_custom_url: String,
+    #[serde(default)]
+    pub site_overrides: HashMap<String, SiteShieldOverride>,
 }
 
 impl Default for ShieldConfig {
@@ -322,11 +503,19 @@ impl Default for ShieldConfig {
             block_cryptominers: true,
             block_malware: true,
             https_only: true,
-            anti_fingerprint: false,
+            anti_fingerprint: true,
             block_third_party_cookies: true,
             strip_tracking_params: true,
             custom_whitelist: Vec::new(),
             custom_blocklist: Vec::new(),
+            block_annoyances: true,
+            block_cookie_banners: true,
+            safe_browsing: true,
+            block_popups: true,
+            doh_enabled: true,
+            doh_provider: default_doh_provider(),
+            doh_custom_url: String::new(),
+            site_overrides: HashMap::new(),
         }
     }
 }
@@ -340,7 +529,12 @@ pub struct ShieldStats {
     pub cryptominer_block_count: u64,
     pub malware_block_count: u64,
     pub https_upgrades: u64,
+    #[serde(default)]
     pub tracking_params_stripped: u64,
+    #[serde(default)]
+    pub popups_blocked: u64,
+    #[serde(default)]
+    pub cookie_banners_blocked: u64,
     pub estimated_bytes_saved: u64,
     pub estimated_time_saved_ms: u64,
     pub per_tab_blocked: HashMap<String, u64>,
@@ -355,6 +549,78 @@ pub struct SitePermissionRecord {
     pub updated_at: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SitePermissionEntry {
+    pub origin: String,
+    pub permission: String,
+    pub setting: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteBoostConfig {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub force_dark: bool,
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f32,
+    #[serde(default)]
+    pub reader_tint: String,
+    #[serde(default, alias = "css")]
+    pub custom_css: String,
+}
+
+impl Default for SiteBoostConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            enabled: true,
+            force_dark: false,
+            font_scale: 1.0,
+            reader_tint: String::new(),
+            custom_css: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearBrowsingDataOptions {
+    #[serde(default)]
+    pub history: bool,
+    #[serde(default)]
+    pub cookies: bool,
+    #[serde(default)]
+    pub cache: bool,
+    #[serde(default)]
+    pub downloads: bool,
+    #[serde(default)]
+    pub local_storage: bool,
+    #[serde(default)]
+    pub closed_tabs: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_ms: Option<u64>,
+}
+
+impl Default for ClearBrowsingDataOptions {
+    fn default() -> Self {
+        Self {
+            history: true,
+            cookies: true,
+            cache: true,
+            downloads: false,
+            local_storage: false,
+            closed_tabs: false,
+            range_ms: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CertificateSummary {
@@ -365,6 +631,10 @@ pub struct CertificateSummary {
     pub fingerprint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
+    #[serde(default = "default_true")]
+    pub is_verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,16 +656,24 @@ impl SiteSecurityInfo {
     pub fn from_url(raw_url: &str) -> Self {
         let parsed = url::Url::parse(raw_url).ok();
         let scheme = parsed.as_ref().map(|u| u.scheme()).unwrap_or("");
+        let host = parsed
+            .as_ref()
+            .and_then(|u| u.host_str())
+            .map(|h| h.to_ascii_lowercase());
         let origin = parsed
             .as_ref()
             .map(|u| u.origin().ascii_serialization())
             .unwrap_or_else(|| raw_url.to_string());
         let is_https = scheme == "https";
+        let is_local = matches!(
+            host.as_deref(),
+            Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+        );
         let state = if scheme == "aether" {
             "internal"
         } else if is_https {
             "secure"
-        } else if raw_url.contains("localhost") || raw_url.contains("127.0.0.1") {
+        } else if is_local {
             "local"
         } else {
             "insecure"
@@ -428,6 +706,10 @@ pub struct VaultEntry {
     pub updated_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_secret: Option<String>,
+    #[serde(default)]
+    pub password_updated_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -443,6 +725,10 @@ pub struct VaultEntrySummary {
     pub updated_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<u64>,
+    #[serde(default)]
+    pub has_totp: bool,
+    #[serde(default)]
+    pub password_updated_at: u64,
 }
 
 impl From<&VaultEntry> for VaultEntrySummary {
@@ -456,6 +742,12 @@ impl From<&VaultEntry> for VaultEntrySummary {
             created_at: e.created_at,
             updated_at: e.updated_at,
             last_used_at: e.last_used_at,
+            has_totp: e
+                .totp_secret
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false),
+            password_updated_at: e.password_updated_at,
         }
     }
 }
@@ -468,6 +760,33 @@ pub struct VaultStatus {
     pub entry_count: usize,
     pub uses_safe_storage: bool,
     pub auto_lock_minutes: u32,
+    #[serde(default)]
+    pub failed_attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_until: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotpCode {
+    pub code: String,
+    pub remaining_secs: u64,
+    pub period: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultHealthReport {
+    pub score: u8,
+    pub total_entries: usize,
+    pub weak_count: usize,
+    pub short_count: usize,
+    pub reused_count: usize,
+    pub old_count: usize,
+    pub missing_totp_count: usize,
+    pub weak_ids: Vec<String>,
+    pub reused_ids: Vec<String>,
+    pub old_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -520,12 +839,96 @@ pub struct ReadingListItem {
     pub is_read: bool,
 }
 
-fn default_language() -> String {
-    "tr".into()
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarApp {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub icon: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
-fn default_user_agent_preset() -> String {
-    "default".into()
+pub fn default_sidebar_apps() -> Vec<SidebarApp> {
+    vec![
+        SidebarApp {
+            id: "whatsapp".into(),
+            name: "WhatsApp".into(),
+            url: "https://web.whatsapp.com".into(),
+            icon: "message-circle".into(),
+            enabled: false,
+        },
+        SidebarApp {
+            id: "telegram".into(),
+            name: "Telegram".into(),
+            url: "https://web.telegram.org".into(),
+            icon: "send".into(),
+            enabled: false,
+        },
+        SidebarApp {
+            id: "discord".into(),
+            name: "Discord".into(),
+            url: "https://discord.com/app".into(),
+            icon: "headphones".into(),
+            enabled: false,
+        },
+        SidebarApp {
+            id: "chatgpt".into(),
+            name: "ChatGPT".into(),
+            url: "https://chatgpt.com".into(),
+            icon: "sparkles".into(),
+            enabled: false,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NtpWidgetConfig {
+    #[serde(default = "default_true")]
+    pub show_clock: bool,
+    #[serde(default = "default_true")]
+    pub show_eco_stats: bool,
+    #[serde(default = "default_true")]
+    pub show_shield_stats: bool,
+    #[serde(default = "default_true")]
+    pub show_speed_dial: bool,
+    #[serde(default)]
+    pub show_notes: bool,
+    #[serde(default)]
+    pub custom_wallpaper_url: String,
+}
+
+impl Default for NtpWidgetConfig {
+    fn default() -> Self {
+        Self {
+            show_clock: true,
+            show_eco_stats: true,
+            show_shield_stats: true,
+            show_speed_dial: true,
+            show_notes: false,
+            custom_wallpaper_url: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedBrowser {
+    pub id: String,
+    pub name: String,
+    pub profile_path: String,
+    pub has_bookmarks: bool,
+    pub bookmark_count_estimate: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub browser_id: String,
+    pub bookmarks_imported: usize,
+    pub skipped_duplicates: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -535,12 +938,15 @@ pub struct BrowserSettings {
     pub tab_layout: String,
     pub default_search_engine_id: String,
     pub homepage_url: String,
+    #[serde(default = "default_new_tab_page")]
     pub new_tab_page: String,
     pub restore_session_on_startup: bool,
     pub show_bookmarks_bar: bool,
+    #[serde(default)]
     pub compact_mode: bool,
     pub default_zoom_factor: f64,
     pub download_directory: String,
+    #[serde(default)]
     pub ask_where_to_save: bool,
     #[serde(default = "default_language")]
     pub language: String,
@@ -550,6 +956,24 @@ pub struct BrowserSettings {
     pub user_agent_preset: String,
     pub eco: EcoPolicy,
     pub shield: ShieldConfig,
+    #[serde(default)]
+    pub mouse_gestures_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_tab_islands: bool,
+    #[serde(default = "default_ai_provider")]
+    pub ai_provider: String,
+    #[serde(default = "default_ai_endpoint")]
+    pub ai_endpoint: String,
+    #[serde(default = "default_ai_model")]
+    pub ai_model: String,
+    #[serde(default)]
+    pub ai_api_key: String,
+    #[serde(default = "default_sidebar_apps")]
+    pub sidebar_apps: Vec<SidebarApp>,
+    #[serde(default)]
+    pub ntp_widgets: NtpWidgetConfig,
+    #[serde(default)]
+    pub resource_limiter: ResourceLimiterConfig,
 }
 
 impl Default for BrowserSettings {
@@ -559,7 +983,7 @@ impl Default for BrowserSettings {
             tab_layout: "horizontal".into(),
             default_search_engine_id: "duckduckgo".into(),
             homepage_url: INTERNAL_NEW_TAB_URL.into(),
-            new_tab_page: "aether".into(),
+            new_tab_page: default_new_tab_page(),
             restore_session_on_startup: true,
             show_bookmarks_bar: false,
             compact_mode: false,
@@ -571,6 +995,15 @@ impl Default for BrowserSettings {
             user_agent_preset: default_user_agent_preset(),
             eco: EcoPolicy::default(),
             shield: ShieldConfig::default(),
+            mouse_gestures_enabled: false,
+            auto_tab_islands: true,
+            ai_provider: default_ai_provider(),
+            ai_endpoint: default_ai_endpoint(),
+            ai_model: default_ai_model(),
+            ai_api_key: String::new(),
+            sidebar_apps: default_sidebar_apps(),
+            ntp_widgets: NtpWidgetConfig::default(),
+            resource_limiter: ResourceLimiterConfig::default(),
         }
     }
 }
@@ -633,6 +1066,10 @@ pub struct SessionData {
     pub workspaces: Vec<Workspace>,
     pub tab_groups: Vec<TabGroup>,
     pub tabs: Vec<SavedTab>,
+    #[serde(default)]
+    pub closed_tabs: Vec<Tab>,
+    #[serde(default)]
+    pub unclean_shutdown: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -656,4 +1093,63 @@ pub fn now_millis() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_security_info_uses_strict_localhost_host_match() {
+        let ok_local = SiteSecurityInfo::from_url("http://localhost:3000/app");
+        assert_eq!(ok_local.state, "local");
+
+        let ok_loopback = SiteSecurityInfo::from_url("http://127.0.0.1:8080");
+        assert_eq!(ok_loopback.state, "local");
+
+        let spoofed_path = SiteSecurityInfo::from_url("http://evil.com/localhost/login");
+        assert_eq!(spoofed_path.state, "insecure");
+
+        let spoofed_host = SiteSecurityInfo::from_url("http://localhost.evil.com");
+        assert_eq!(spoofed_host.state, "insecure");
+    }
+
+    #[test]
+    fn defaults_and_legacy_json_deserialization() {
+        let cfg = ShieldConfig::default();
+        assert!(cfg.anti_fingerprint);
+        assert!(cfg.block_annoyances);
+        assert!(cfg.block_cookie_banners);
+        assert!(cfg.safe_browsing);
+        assert!(cfg.block_popups);
+        assert!(cfg.doh_enabled);
+        assert_eq!(cfg.doh_provider, "cloudflare");
+
+        let workspaces = default_workspaces();
+        assert_eq!(workspaces.len(), 4);
+        assert_eq!(workspaces[0].partition, "persist:personal");
+        assert_eq!(workspaces[1].partition, "persist:work");
+        assert_eq!(workspaces[2].partition, "persist:research");
+        assert_eq!(workspaces[3].partition, "private:ephemeral");
+
+        // Verify legacy ShieldConfig JSON without new fields still deserializes with defaults
+        let legacy_json = r#"{
+            "enabled": true,
+            "blockAds": true,
+            "blockTrackers": true,
+            "blockCryptominers": true,
+            "blockMalware": true,
+            "httpsOnly": true,
+            "antiFingerprint": false,
+            "blockThirdPartyCookies": true,
+            "stripTrackingParams": true,
+            "customWhitelist": [],
+            "customBlocklist": []
+        }"#;
+        let parsed: ShieldConfig = serde_json::from_str(legacy_json).unwrap();
+        assert!(!parsed.anti_fingerprint);
+        assert!(parsed.block_annoyances);
+        assert!(parsed.doh_enabled);
+        assert_eq!(parsed.doh_provider, "cloudflare");
+    }
 }

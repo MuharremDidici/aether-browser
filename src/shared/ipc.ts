@@ -1,25 +1,42 @@
 import type {
+  AiChatMessage,
+  AiChatResponse,
   Bookmark,
   BrowserSettings,
   BrowserSnapshot,
   ChromeLayoutInsets,
+  ClosedTabEntry,
+  DetectedBrowser,
   DownloadItem,
   EcoMode,
   EcoPolicy,
+  FilterListInfo,
+  FilterListsStatus,
   FindInPageResult,
   HistoryEntry,
+  ImportResult,
+  MediaSessionInfo,
   OmniboxSuggestion,
+  PageContextMenuPayload,
   ReaderModeContent,
+  ReadingListItem,
+  ResourceLimiterConfig,
+  ScreenshotResult,
+  SessionSnapshot,
+  SiteBoostConfig,
   SplitViewState,
   SystemMetrics,
   Tab,
   TabGroup,
   TabGroupColor,
+  TranslateStatePayload,
   WindowState,
   Workspace,
 } from './types';
 import type {
   BlockedRequestEvent,
+  ClearBrowsingDataOptions,
+  PasswordGenOptions,
   PermissionDecision,
   PermissionType,
   SecurityAuditSummary,
@@ -27,18 +44,22 @@ import type {
   ShieldStats,
   SitePermissionRecord,
   SiteSecurityInfo,
+  SiteShieldOverride,
+  TotpCode,
   VaultEntry,
   VaultEntrySummary,
+  VaultHealthReport,
   VaultStatus,
 } from './security-types';
 
 /**
- * Canonical IPC channel names for Aether Browser.
- * Renderer invokes main via `IPC_INVOKE.*`, and main pushes state updates via `IPC_EVENTS.*`.
+ * Canonical IPC channel names for Aether Browser v2 (React Renderer <-> Native Rust WebView2).
+ * Renderer invokes Rust via `IPC_INVOKE.*`, and Rust pushes state updates via `IPC_EVENTS.*`.
  */
 export const IPC_INVOKE = {
   // Bootstrap & Window
   APP_GET_SNAPSHOT: 'app:get-snapshot',
+  WINDOW_START_DRAG: 'window:start-drag',
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_MAXIMIZE_TOGGLE: 'window:maximize-toggle',
   WINDOW_CLOSE: 'window:close',
@@ -51,10 +72,12 @@ export const IPC_INVOKE = {
   TAB_CLOSE: 'tab:close',
   TAB_ACTIVATE: 'tab:activate',
   TAB_REOPEN_CLOSED: 'tab:reopen-closed',
+  TABS_GET_CLOSED: 'tabs:get-closed',
   TAB_DUPLICATE: 'tab:duplicate',
   TAB_PIN_TOGGLE: 'tab:pin-toggle',
   TAB_MUTE_TOGGLE: 'tab:mute-toggle',
   TAB_REORDER: 'tab:reorder',
+  TABS_REORDER: 'tabs:reorder',
   TAB_NAVIGATE: 'tab:navigate',
   TAB_GO_BACK: 'tab:go-back',
   TAB_GO_FORWARD: 'tab:go-forward',
@@ -68,18 +91,29 @@ export const IPC_INVOKE = {
   TAB_STOP_FIND: 'tab:stop-find',
   TAB_TOGGLE_DEVTOOLS: 'tab:toggle-devtools',
   TAB_CAPTURE_SCREENSHOT: 'tab:capture-screenshot',
+  SCREENSHOT_CAPTURE: 'screenshot:capture',
   TAB_PRINT: 'tab:print',
   TAB_PRINT_TO_PDF: 'tab:print-to-pdf',
+  TAB_SAVE_PDF: 'tab:save-pdf',
   TAB_GET_READER_CONTENT: 'tab:get-reader-content',
   TAB_SET_GROUP: 'tab:set-group',
   TAB_MOVE_TO_WORKSPACE: 'tab:move-to-workspace',
+  TAB_PIP: 'tab:pip',
+  TAB_TRANSLATE: 'tab:translate',
+  TAB_TRANSLATE_IN_PLACE: 'tab:translate-in-place',
+  TAB_TRANSLATE_RESTORE: 'tab:translate-restore',
+  TRANSLATE_TEXT: 'translate:text',
+  TAB_CONTEXT_ACTION: 'tab:context-action',
+  TAB_APPLY_BOOST: 'tab:apply-boost',
+  TAB_COPY_CLEAN_URL: 'tab:copy-clean-url',
+  TAB_VIEW_SOURCE: 'tab:view-source',
 
   // Tab Groups
   GROUP_CREATE: 'group:create',
   GROUP_UPDATE: 'group:update',
   GROUP_DELETE: 'group:delete',
 
-  // Workspaces
+  // Workspaces / Multi-Account Containers
   WORKSPACE_CREATE: 'workspace:create',
   WORKSPACE_SWITCH: 'workspace:switch',
   WORKSPACE_UPDATE: 'workspace:update',
@@ -118,16 +152,20 @@ export const IPC_INVOKE = {
   DOWNLOADS_SHOW_IN_FOLDER: 'downloads:show-in-folder',
   DOWNLOADS_CLEAR_COMPLETED: 'downloads:clear-completed',
 
-  // Settings & Performance / Eco
+  // Settings, Performance, Eco & Resource Limiter
   SETTINGS_GET: 'settings:get',
   SETTINGS_UPDATE: 'settings:update',
   PERF_GET_METRICS: 'perf:get-metrics',
   PERF_SET_ECO_MODE: 'perf:set-eco-mode',
   PERF_UPDATE_ECO_POLICY: 'perf:update-eco-policy',
+  PERF_UPDATE_LIMITER: 'perf:update-limiter',
+  PERF_TRIM_MEMORY: 'perf:trim-memory',
+  PERF_KILL_TAB: 'perf:kill-tab',
 
-  // Security, Shield & Permissions
+  // Security, Shield, Filter Lists & Permissions
   SECURITY_GET_SHIELD_CONFIG: 'security:get-shield-config',
   SECURITY_UPDATE_SHIELD_CONFIG: 'security:update-shield-config',
+  SECURITY_SET_SITE_OVERRIDE: 'security:set-site-override',
   SECURITY_TOGGLE_WHITELIST: 'security:toggle-whitelist',
   SECURITY_GET_SHIELD_STATS: 'security:get-shield-stats',
   SECURITY_RESET_SHIELD_STATS: 'security:reset-shield-stats',
@@ -136,9 +174,13 @@ export const IPC_INVOKE = {
   SECURITY_SET_PERMISSION: 'security:set-permission',
   SECURITY_CLEAR_PERMISSIONS: 'security:clear-permissions',
   SECURITY_CLEAR_BROWSING_DATA: 'security:clear-browsing-data',
+  PRIVACY_CLEAR_BROWSING_DATA: 'privacy:clear-browsing-data',
+  SECURITY_PANIC_BURN: 'security:panic-burn',
   SECURITY_GET_AUDIT: 'security:get-audit',
+  SHIELD_GET_FILTER_LISTS: 'shield:get-filter-lists',
+  SHIELD_UPDATE_FILTER_LISTS: 'shield:update-filter-lists',
 
-  // Password Vault
+  // Password Vault Pro
   VAULT_GET_STATUS: 'vault:get-status',
   VAULT_SETUP: 'vault:setup',
   VAULT_UNLOCK: 'vault:unlock',
@@ -148,6 +190,36 @@ export const IPC_INVOKE = {
   VAULT_SAVE: 'vault:save',
   VAULT_DELETE: 'vault:delete',
   VAULT_GENERATE_PASSWORD: 'vault:generate-password',
+  VAULT_TOTP: 'vault:totp',
+  VAULT_HEALTH: 'vault:health',
+
+  // Boosts, Reading List, Notes & Sessions
+  BOOSTS_LIST: 'boosts:list',
+  BOOSTS_SAVE: 'boosts:save',
+  BOOSTS_DELETE: 'boosts:delete',
+  READING_LIST_LIST: 'reading-list:list',
+  READING_LIST_ADD: 'reading-list:add',
+  READING_LIST_TOGGLE_READ: 'reading-list:toggle-read',
+  READING_LIST_DELETE: 'reading-list:delete',
+  NOTES_GET: 'notes:get',
+  NOTES_SAVE: 'notes:save',
+  SESSIONS_LIST: 'sessions:list',
+  SESSIONS_SAVE: 'sessions:save',
+  SESSIONS_RESTORE: 'sessions:restore',
+  SESSIONS_DELETE: 'sessions:delete',
+  SESSION_RESTORE_CRASH: 'session:restore-crash',
+
+  // Browser Data Importer
+  IMPORTER_DETECT: 'importer:detect',
+  IMPORTER_RUN: 'importer:run',
+
+  // Media Hub
+  MEDIA_LIST: 'media:list',
+  MEDIA_CONTROL: 'media:control',
+
+  // Privacy-First AI Assistant
+  AI_CHAT: 'ai:chat',
+  AI_SUMMARIZE_TAB: 'ai:summarize-tab',
 } as const;
 
 export const IPC_EVENTS = {
@@ -163,6 +235,10 @@ export const IPC_EVENTS = {
   SHIELD_BLOCKED_REQUEST: 'event:shield-blocked-request',
   FIND_IN_PAGE_RESULT: 'event:find-in-page-result',
   SHORTCUT_TRIGGERED: 'event:shortcut-triggered',
+  STATUS_BAR_TEXT: 'event:status-bar-text',
+  OVERLAY_BACKDROP: 'event:overlay-backdrop',
+  TRANSLATE_STATE: 'event:translate-state',
+  PAGE_CONTEXT_MENU: 'event:page-context-menu',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -175,6 +251,7 @@ export interface CreateTabOptions {
   activate?: boolean;
   isPinned?: boolean;
   isPrivate?: boolean;
+  parentTabId?: string | null;
 }
 
 export interface AetherAPI {
@@ -182,6 +259,7 @@ export interface AetherAPI {
     getSnapshot(): Promise<BrowserSnapshot>;
   };
   window: {
+    startDrag(): void;
     minimize(): Promise<void>;
     toggleMaximize(): Promise<WindowState>;
     close(): Promise<void>;
@@ -194,10 +272,11 @@ export interface AetherAPI {
     close(tabId: string): Promise<void>;
     activate(tabId: string): Promise<void>;
     reopenClosed(): Promise<Tab | null>;
+    getClosed(): Promise<ClosedTabEntry[]>;
     duplicate(tabId: string): Promise<Tab | null>;
     togglePin(tabId: string): Promise<Tab | null>;
     toggleMute(tabId: string): Promise<Tab | null>;
-    reorder(tabId: string, toIndex: number): Promise<void>;
+    reorder(tabId: string, toIndexOrId: number | string): Promise<void>;
     navigate(tabId: string, input: string): Promise<void>;
     goBack(tabId: string): Promise<void>;
     goForward(tabId: string): Promise<void>;
@@ -207,25 +286,47 @@ export interface AetherAPI {
     hibernate(tabId: string): Promise<boolean>;
     wake(tabId: string): Promise<boolean>;
     hibernateInactive(): Promise<number>;
-    findInPage(tabId: string, text: string, options?: { forward?: boolean; matchCase?: boolean; findNext?: boolean }): Promise<void>;
+    findInPage(
+      tabId: string,
+      text: string,
+      options?: { forward?: boolean; matchCase?: boolean; findNext?: boolean }
+    ): Promise<void>;
     stopFind(tabId: string): Promise<void>;
     toggleDevTools(tabId: string): Promise<void>;
-    captureScreenshot(tabId: string): Promise<{ savedPath: string; dataUrl: string } | null>;
+    captureScreenshot(
+      tabId: string,
+      mode?: 'visible' | 'full' | 'region'
+    ): Promise<ScreenshotResult | null>;
     print(tabId: string): Promise<void>;
-    printToPdf(tabId: string): Promise<string | null>;
+    printToPdf(tabId: string): Promise<{ ok: boolean; path: string | null }>;
     getReaderContent(tabId: string): Promise<ReaderModeContent | null>;
     setGroup(tabId: string, groupId: string | null): Promise<void>;
     moveToWorkspace(tabId: string, workspaceId: string): Promise<void>;
+    togglePip(tabId: string): Promise<{ ok: boolean }>;
+    translateInPlace(tabId: string, targetLang: string): Promise<{ ok: boolean; count?: number }>;
+    translateRestore(tabId: string): Promise<{ ok: boolean }>;
+    copyCleanUrl(tabId: string, fallbackUrl?: string): Promise<string>;
   };
   groups: {
     create(name: string, color: TabGroupColor, workspaceId?: string): Promise<TabGroup>;
-    update(groupId: string, patch: Partial<Pick<TabGroup, 'name' | 'color' | 'collapsed'>>): Promise<TabGroup | null>;
+    update(
+      groupId: string,
+      patch: Partial<Pick<TabGroup, 'name' | 'color' | 'collapsed'>>
+    ): Promise<TabGroup | null>;
     delete(groupId: string): Promise<void>;
   };
   workspaces: {
-    create(name: string, icon: string, color: TabGroupColor, isPrivate?: boolean): Promise<Workspace>;
+    create(
+      name: string,
+      icon: string,
+      color: TabGroupColor,
+      isPrivate?: boolean
+    ): Promise<Workspace>;
     switch(workspaceId: string): Promise<void>;
-    update(workspaceId: string, patch: Partial<Pick<Workspace, 'name' | 'icon' | 'color'>>): Promise<Workspace | null>;
+    update(
+      workspaceId: string,
+      patch: Partial<Pick<Workspace, 'name' | 'icon' | 'color'>>
+    ): Promise<Workspace | null>;
     delete(workspaceId: string): Promise<void>;
   };
   splitView: {
@@ -242,7 +343,10 @@ export interface AetherAPI {
     list(): Promise<Bookmark[]>;
     add(bookmark: Omit<Bookmark, 'id' | 'createdAt'>): Promise<Bookmark>;
     remove(id: string): Promise<boolean>;
-    update(id: string, patch: Partial<Pick<Bookmark, 'title' | 'url' | 'folder'>>): Promise<Bookmark | null>;
+    update(
+      id: string,
+      patch: Partial<Pick<Bookmark, 'title' | 'url' | 'folder'>>
+    ): Promise<Bookmark | null>;
     isBookmarked(url: string): Promise<boolean>;
     exportHtml(): Promise<string>;
     importHtml(html: string): Promise<number>;
@@ -269,19 +373,30 @@ export interface AetherAPI {
     getMetrics(): Promise<SystemMetrics>;
     setEcoMode(mode: EcoMode): Promise<EcoPolicy>;
     updateEcoPolicy(patch: Partial<EcoPolicy>): Promise<EcoPolicy>;
+    updateLimiter(patch: Partial<ResourceLimiterConfig>): Promise<ResourceLimiterConfig>;
+    trimMemory(): Promise<{ ok: boolean; freedMB?: number }>;
+    killTab(tabId: string): Promise<boolean>;
   };
   security: {
     getShieldConfig(): Promise<ShieldConfig>;
     updateShieldConfig(patch: Partial<ShieldConfig>): Promise<ShieldConfig>;
+    setSiteOverride(host: string, override: Partial<SiteShieldOverride> | null): Promise<ShieldConfig>;
     toggleWhitelist(origin: string): Promise<boolean>;
     getShieldStats(): Promise<ShieldStats>;
     resetShieldStats(): Promise<void>;
     getSiteInfo(url: string, tabId?: string): Promise<SiteSecurityInfo>;
     getPermissions(origin?: string): Promise<SitePermissionRecord[]>;
-    setPermission(origin: string, permission: PermissionType, decision: PermissionDecision): Promise<void>;
+    setPermission(
+      origin: string,
+      permission: PermissionType,
+      decision: PermissionDecision
+    ): Promise<void>;
     clearPermissions(origin?: string): Promise<void>;
-    clearBrowsingData(options: { cookies?: boolean; cache?: boolean; storage?: boolean; partition?: string }): Promise<void>;
+    clearBrowsingData(options: ClearBrowsingDataOptions): Promise<void>;
+    panicBurn(): Promise<{ ok: boolean }>;
     getAudit(): Promise<SecurityAuditSummary>;
+    getFilterLists(): Promise<FilterListsStatus>;
+    updateFilterLists(): Promise<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>;
   };
   vault: {
     getStatus(): Promise<VaultStatus>;
@@ -290,14 +405,60 @@ export interface AetherAPI {
     lock(): Promise<void>;
     list(origin?: string): Promise<VaultEntrySummary[]>;
     get(id: string): Promise<VaultEntry | null>;
-    save(entry: Omit<VaultEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<VaultEntrySummary>;
+    save(
+      entry: Omit<VaultEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+    ): Promise<VaultEntrySummary>;
     delete(id: string): Promise<boolean>;
-    generatePassword(length?: number, options?: { symbols?: boolean; numbers?: boolean; uppercase?: boolean }): Promise<string>;
+    generatePassword(length?: number, options?: PasswordGenOptions): Promise<string>;
+    getTotp(id: string): Promise<TotpCode | null>;
+    getHealth(): Promise<VaultHealthReport>;
+  };
+  boosts: {
+    list(): Promise<Record<string, SiteBoostConfig>>;
+    save(origin: string, config: SiteBoostConfig): Promise<void>;
+    delete(origin: string): Promise<void>;
+    apply(tabId: string, css: string): Promise<void>;
+  };
+  readingList: {
+    list(): Promise<ReadingListItem[]>;
+    add(item: { url: string; title: string; favicon?: string }): Promise<ReadingListItem>;
+    toggleRead(id: string): Promise<void>;
+    delete(id: string): Promise<void>;
+  };
+  notes: {
+    get(): Promise<string>;
+    save(text: string): Promise<void>;
+  };
+  sessions: {
+    list(): Promise<SessionSnapshot[]>;
+    save(name: string, fallbackTabs?: Array<{ url: string; title: string }>): Promise<SessionSnapshot | null>;
+    restore(id: string): Promise<void>;
+    delete(id: string): Promise<void>;
+    restoreCrash(): Promise<{ ok: boolean; restoredCount?: number }>;
+  };
+  importer: {
+    detect(): Promise<DetectedBrowser[]>;
+    run(options: {
+      browserId: string;
+      bookmarks?: boolean;
+      history?: boolean;
+      passwords?: boolean;
+    }): Promise<ImportResult>;
+  };
+  media: {
+    list(): Promise<MediaSessionInfo[]>;
+    control(tabId: string, action: 'play' | 'pause' | 'toggle' | 'mute' | 'unmute' | 'pip'): Promise<{ ok: boolean }>;
+  };
+  ai: {
+    chat(messages: AiChatMessage[], options?: { tabId?: string; includePageContext?: boolean }): Promise<AiChatResponse>;
+    summarizeTab(tabId: string, language?: string): Promise<AiChatResponse>;
   };
   on: {
     tabsUpdated(cb: (payload: { tabs: Tab[]; activeTabId: string | null }) => void): () => void;
     groupsUpdated(cb: (groups: TabGroup[]) => void): () => void;
-    workspacesUpdated(cb: (payload: { workspaces: Workspace[]; activeWorkspaceId: string }) => void): () => void;
+    workspacesUpdated(
+      cb: (payload: { workspaces: Workspace[]; activeWorkspaceId: string }) => void
+    ): () => void;
     splitViewUpdated(cb: (state: SplitViewState) => void): () => void;
     windowStateUpdated(cb: (state: WindowState) => void): () => void;
     settingsUpdated(cb: (settings: BrowserSettings) => void): () => void;
@@ -307,5 +468,9 @@ export interface AetherAPI {
     shieldBlockedRequest(cb: (event: BlockedRequestEvent) => void): () => void;
     findInPageResult(cb: (result: FindInPageResult) => void): () => void;
     shortcutTriggered(cb: (shortcutId: string) => void): () => void;
+    statusBarText(cb: (payload: { text: string }) => void): () => void;
+    overlayBackdrop(cb: (payload: { dataUrl: string | null }) => void): () => void;
+    translateState(cb: (payload: TranslateStatePayload) => void): () => void;
+    pageContextMenu(cb: (payload: PageContextMenuPayload) => void): () => void;
   };
 }

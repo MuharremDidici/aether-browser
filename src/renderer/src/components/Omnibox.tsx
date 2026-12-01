@@ -17,9 +17,9 @@ import {
   Star,
   Zap,
 } from 'lucide-react';
-import { BANG_DEFINITIONS, SEARCH_ENGINES } from '@shared/constants';
+import { BANG_DEFINITIONS, SEARCH_ENGINES, TAB_GROUP_COLORS } from '@shared/constants';
 import type { OmniboxSuggestion } from '@shared/types';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
 import { isBoostActive } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { evaluateSafeMath, fuzzyMatch } from '../utils/format';
@@ -37,29 +37,63 @@ function splitUrlForDisplay(url: string): { protocol: string; host: string; rest
   }
 }
 
+const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPage }) => {
+  const { settings } = useSettings();
+  const { shieldStats } = useTelemetry();
+  const { activePopover, setActivePopover } = useOverlay();
+  const { t } = useI18n();
+
+  return (
+    <button
+      type="button"
+      aria-label={t('shield.title')}
+      title={`${t('shield.title')}: ${shieldStats.totalBlocked}`}
+      onClick={() =>
+        setActivePopover(activePopover === 'shield' ? 'none' : 'shield')
+      }
+      className={`relative flex items-center justify-center h-6 px-1.5 gap-1 rounded-full transition-colors ${
+        activePopover === 'shield'
+          ? 'bg-accent-soft text-accent'
+          : 'hover:bg-chrome-hover text-chrome-muted hover:text-chrome'
+      }`}
+    >
+      {settings.shield.enabled ? (
+        <Shield className="w-3.5 h-3.5 text-emerald-400" />
+      ) : (
+        <ShieldOff className="w-3.5 h-3.5 text-rose-400" />
+      )}
+      {blockedOnPage > 0 && (
+        <span className="text-[10px] font-semibold tabular-nums text-emerald-400">
+          {blockedOnPage}
+        </span>
+      )}
+    </button>
+  );
+};
+
 export const Omnibox: React.FC = () => {
+  const { api, settings, boosts } = useSettings();
   const {
-    api,
     tabs,
     activeTab,
     activeTabId,
+    activeWorkspace,
     activeSiteSecurity,
     bookmarks,
-    settings,
-    shieldStats,
+    translateStates,
+    toggleReaderMode,
+    refreshBookmarks,
+  } = useTabs();
+  const {
     activePopover,
     setActivePopover,
     setQrModalOpen,
-    boosts,
-    translateStates,
     readerContent,
-    toggleReaderMode,
-    refreshBookmarks,
     omniboxDropdownOpen,
     setOmniboxDropdownOpen,
     omniboxFocusTrigger,
-    showToast,
-  } = useBrowser();
+  } = useOverlay();
+  const { showToast } = useTelemetry();
 
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -105,7 +139,6 @@ export const Omnibox: React.FC = () => {
     window.setTimeout(() => focusOnce(false), 35);
   }, []);
 
-  // Sync URL from active tab ONLY on tab switch or genuine external navigation (never wipe dirty/focused input!)
   const prevTabIdRef = useRef<string | null>(null);
   useEffect(() => {
     const url = activeTab?.url ?? '';
@@ -130,14 +163,12 @@ export const Omnibox: React.FC = () => {
     }
   }, [activeTab?.id, activeTab?.url, focusInputReliably]);
 
-  // Focus trigger from Ctrl+L / Alt+D / F6 / Ctrl+T / native nav.focus-omnibox
   useEffect(() => {
     if (omniboxFocusTrigger > 0) {
       focusInputReliably(true);
     }
   }, [omniboxFocusTrigger, focusInputReliably]);
 
-  // Fetch IPC omnibox suggestions (debounced)
   useEffect(() => {
     if (!omniboxDropdownOpen) return;
     const q = inputValue.trim();
@@ -155,6 +186,17 @@ export const Omnibox: React.FC = () => {
     }, 80);
     return () => window.clearTimeout(timer);
   }, [api, inputValue, omniboxDropdownOpen]);
+
+  // Active custom search engine pill detection (`@keyword query` or `!keyword query`)
+  const activeCustomEngine = useMemo(() => {
+    const q = inputValue.trim();
+    if (!q.startsWith('@') && !q.startsWith('!')) return null;
+    const token = q.slice(1).split(/\s+/)[0]?.toLowerCase() ?? '';
+    if (!token) return null;
+    return (
+      settings.customSearchEngines.find((e) => e.keyword.toLowerCase() === token) ?? null
+    );
+  }, [inputValue, settings.customSearchEngines]);
 
   const suggestions = useMemo<OmniboxSuggestion[]>(() => {
     const q = inputValue.trim();
@@ -185,6 +227,26 @@ export const Omnibox: React.FC = () => {
           subtitle: `${q.replace(/^=\s*/, '')}`,
           url: calcResult,
           score: 1000,
+        });
+      }
+    }
+
+    // Custom Search Engines (`@keyword` or `!keyword`)
+    if (q.startsWith('@') || q.startsWith('!')) {
+      const [rawPrefix, ...rest] = q.split(/\s+/);
+      const prefix = rawPrefix.slice(1).toLowerCase();
+      const queryText = rest.join(' ');
+      const matchedCustom = settings.customSearchEngines.filter((ce) =>
+        ce.keyword.toLowerCase().startsWith(prefix)
+      );
+      for (const ce of matchedCustom.slice(0, 5)) {
+        const targetUrl = ce.searchUrl.replace('{query}', encodeURIComponent(queryText));
+        list.push({
+          type: 'bang',
+          title: queryText ? `${ce.name}: "${queryText}"` : `@${ce.keyword} — ${ce.name}`,
+          subtitle: `@${ce.keyword}`,
+          url: targetUrl,
+          score: 950,
         });
       }
     }
@@ -248,10 +310,12 @@ export const Omnibox: React.FC = () => {
     }
 
     const defaultEngine =
-      SEARCH_ENGINES.find((e) => e.id === settings.defaultSearchEngineId) ?? SEARCH_ENGINES[0];
+      settings.customSearchEngines.find((e) => e.id === settings.defaultSearchEngineId) ??
+      SEARCH_ENGINES.find((e) => e.id === settings.defaultSearchEngineId) ??
+      SEARCH_ENGINES[0];
     const looksLikeUrl =
       /^(https?:\/\/|aether:\/\/|localhost(:\d+)?|\d{1,3}(\.\d{1,3}){3}|[\w-]+\.[a-z]{2,})/i.test(q);
-    if (!q.startsWith('!')) {
+    if (!q.startsWith('!') && !q.startsWith('@')) {
       list.push({
         type: looksLikeUrl ? 'url' : 'search',
         title: looksLikeUrl ? q : `${defaultEngine.name}: "${q}"`,
@@ -262,7 +326,15 @@ export const Omnibox: React.FC = () => {
     }
 
     return list.sort((a, b) => b.score - a.score).slice(0, 8);
-  }, [inputValue, bookmarks, tabs, activeTabId, remoteSuggestions, settings.defaultSearchEngineId]);
+  }, [
+    inputValue,
+    bookmarks,
+    tabs,
+    activeTabId,
+    remoteSuggestions,
+    settings.defaultSearchEngineId,
+    settings.customSearchEngines,
+  ]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -404,7 +476,7 @@ export const Omnibox: React.FC = () => {
     <div className="relative flex-1 min-w-0 max-w-3xl mx-auto">
       <form
         onSubmit={handleSubmit}
-        className={`flex items-center h-[34px] rounded-full bg-chrome-bg border px-2.5 gap-1.5 transition-colors ${
+        className={`aether-omnibox flex items-center h-[34px] rounded-full bg-chrome-bg border px-2.5 gap-1.5 transition-colors ${
           omniboxDropdownOpen || isEditing
             ? 'border-accent ring-2 ring-[var(--aether-accent-soft)] bg-chrome-surface'
             : 'border-chrome hover:border-[var(--aether-border-strong)]'
@@ -422,6 +494,13 @@ export const Omnibox: React.FC = () => {
         >
           {renderSecurityIcon()}
         </button>
+
+        {/* Custom Search Engine Pill */}
+        {isEditing && activeCustomEngine && (
+          <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-semibold shrink-0">
+            {activeCustomEngine.name}
+          </span>
+        )}
 
         {/* Unified URL Input with Domain-Highlighted Overlay when Unfocused */}
         <div
@@ -482,9 +561,32 @@ export const Omnibox: React.FC = () => {
           />
         </div>
 
-        {/* Inline Right Action Cluster inside Omnibox */}
+        {/* Inline Right Action Cluster */}
         <div className="flex items-center gap-0.5 shrink-0">
-          {/* Zoom Pill if non-100% */}
+          {/* Color-coded Container Workspace Badge */}
+          {activeWorkspace && activeWorkspace.id !== 'ws-personal' && (
+            <button
+              type="button"
+              title={t('containers.title')}
+              onClick={() =>
+                setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
+              }
+              className="hidden sm:inline-flex items-center gap-1 h-5 px-2 mr-0.5 rounded-full text-[10px] font-semibold border shrink-0"
+              style={{
+                borderColor: `${TAB_GROUP_COLORS[activeWorkspace.color]?.hex ?? '#6366f1'}66`,
+                backgroundColor: `${TAB_GROUP_COLORS[activeWorkspace.color]?.hex ?? '#6366f1'}1c`,
+                color: TAB_GROUP_COLORS[activeWorkspace.color]?.hex ?? '#6366f1',
+              }}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{
+                  backgroundColor: TAB_GROUP_COLORS[activeWorkspace.color]?.hex ?? '#6366f1',
+                }}
+              />
+              <span className="max-w-[72px] truncate">{activeWorkspace.name}</span>
+            </button>
+          )}
           {activeTab && Math.abs(activeTab.zoomFactor - 1) > 0.01 && (
             <button
               type="button"
@@ -499,7 +601,6 @@ export const Omnibox: React.FC = () => {
             </button>
           )}
 
-          {/* Inline Site Boosts Icon */}
           {isWebPage && (
             <button
               type="button"
@@ -518,7 +619,6 @@ export const Omnibox: React.FC = () => {
             </button>
           )}
 
-          {/* Inline Share via QR Code Icon */}
           {isWebPage && (
             <button
               type="button"
@@ -531,7 +631,6 @@ export const Omnibox: React.FC = () => {
             </button>
           )}
 
-          {/* Inline Translate Icon */}
           {isWebPage && (
             <button
               type="button"
@@ -550,7 +649,6 @@ export const Omnibox: React.FC = () => {
             </button>
           )}
 
-          {/* Inline Reader Mode Icon */}
           {isWebPage && (
             <button
               type="button"
@@ -567,7 +665,6 @@ export const Omnibox: React.FC = () => {
             </button>
           )}
 
-          {/* Inline Bookmark Star */}
           {isWebPage && (
             <button
               type="button"
@@ -584,35 +681,11 @@ export const Omnibox: React.FC = () => {
             </button>
           )}
 
-          {/* Inline Aether Shield Icon with Micro-Badge ONLY when blocked > 0 */}
-          <button
-            type="button"
-            aria-label={t('shield.title')}
-            title={`${t('shield.title')}: ${shieldStats.totalBlocked}`}
-            onClick={() =>
-              setActivePopover(activePopover === 'shield' ? 'none' : 'shield')
-            }
-            className={`relative flex items-center justify-center h-6 px-1.5 gap-1 rounded-full transition-colors ${
-              activePopover === 'shield'
-                ? 'bg-accent-soft text-accent'
-                : 'hover:bg-chrome-hover text-chrome-muted hover:text-chrome'
-            }`}
-          >
-            {settings.shield.enabled ? (
-              <Shield className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <ShieldOff className="w-3.5 h-3.5 text-rose-400" />
-            )}
-            {blockedOnPage > 0 && (
-              <span className="text-[10px] font-semibold tabular-nums text-emerald-400">
-                {blockedOnPage}
-              </span>
-            )}
-          </button>
+          <ShieldOmniboxButton blockedOnPage={blockedOnPage} />
         </div>
       </form>
 
-      {/* Polished Autocomplete Dropdown */}
+      {/* Autocomplete Dropdown */}
       {omniboxDropdownOpen && suggestions.length > 0 && (
         <div
           role="listbox"

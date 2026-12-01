@@ -1,8 +1,9 @@
-//! Standard open-source uBlock Origin scriptlet resources for `adblock-rust` (`ResourceStorage`).
+//! Standard open-source uBlock Origin / Brave scriptlet library, `$redirect` surrogate
+//! resources, and Next-Gen Deterministic Anti-Fingerprinting for Aether Shield.
 //!
-//! Each scriptlet uses function-style syntax (`function <name>(...)`) so `adblock-rust`
-//! injects the definition once and invokes it with escaped arguments from matching
-//! `##+js(...)` rules in uBlock Origin Filters, Quick Fixes, EasyList, and AdGuard lists.
+//! Covers 35+ uBO/Brave-compatible scriptlets + redirect surrogates registered into
+//! `adblock::Engine::use_resources`, plus deterministic per-session + per-eTLD+1
+//! anti-fingerprinting that protects BOTH top-level documents and all nested iframes.
 
 use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -19,33 +20,267 @@ fn js_scriptlet(name: &str, aliases: &[&str], source: &str) -> Resource {
     }
 }
 
-/// Returns the standard uBlock Origin scriptlet library registered with `adblock::Engine::use_resources`.
+fn redirect_resource(name: &str, aliases: &[&str], mime: MimeType, bytes: &[u8]) -> Resource {
+    Resource {
+        name: name.to_string(),
+        aliases: aliases.iter().map(|s| (*s).to_string()).collect(),
+        kind: ResourceType::Mime(mime),
+        content: B64.encode(bytes),
+        dependencies: Vec::new(),
+        permission: PermissionMask::default(),
+    }
+}
+
+/// 1x1 transparent GIF (43 bytes).
+const TRANSPARENT_1X1_GIF: &[u8] = &[
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+];
+
+/// 1x1 transparent PNG (67 bytes).
+const TRANSPARENT_1X1_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+    0x42, 0x60, 0x82,
+];
+
+/// Returns 35+ standard uBlock Origin / Brave scriptlets AND `$redirect` surrogate resources
+/// registered with `adblock::Engine::use_resources`.
 pub fn standard_ubo_scriptlets() -> Vec<Resource> {
-    vec![
+    let mut resources = vec![
+        // --- 1..10: JSON & Fetch/XHR Response Pruning ---
         js_scriptlet(
             "json-prune.js",
             &["json-prune", "ubo-json-prune.js", "ubo-json-prune"],
             JSON_PRUNE_JS,
         ),
         js_scriptlet(
+            "json-prune-fetch-response.js",
+            &[
+                "json-prune-fetch-response",
+                "ubo-json-prune-fetch-response.js",
+                "ubo-json-prune-fetch-response",
+            ],
+            JSON_PRUNE_FETCH_RESPONSE_JS,
+        ),
+        js_scriptlet(
+            "json-prune-xhr-response.js",
+            &[
+                "json-prune-xhr-response",
+                "ubo-json-prune-xhr-response.js",
+                "ubo-json-prune-xhr-response",
+            ],
+            JSON_PRUNE_XHR_RESPONSE_JS,
+        ),
+        js_scriptlet(
+            "trusted-replace-fetch-response.js",
+            &[
+                "trusted-replace-fetch-response",
+                "replace-fetch-response.js",
+                "replace-fetch-response",
+                "ubo-trusted-replace-fetch-response.js",
+            ],
+            TRUSTED_REPLACE_FETCH_RESPONSE_JS,
+        ),
+        js_scriptlet(
+            "trusted-replace-xhr-response.js",
+            &[
+                "trusted-replace-xhr-response",
+                "replace-xhr-response.js",
+                "replace-xhr-response",
+            ],
+            TRUSTED_REPLACE_XHR_RESPONSE_JS,
+        ),
+        // --- 6..12: Property Traps & Script Aborters ---
+        js_scriptlet(
             "set-constant.js",
-            &["set-constant", "ubo-set-constant.js", "ubo-set-constant", "set.js", "set"],
+            &[
+                "set-constant",
+                "ubo-set-constant.js",
+                "ubo-set-constant",
+                "set.js",
+                "set",
+            ],
             SET_CONSTANT_JS,
         ),
         js_scriptlet(
             "abort-on-property-read.js",
-            &["abort-on-property-read", "aopr.js", "aopr", "ubo-abort-on-property-read.js"],
+            &[
+                "abort-on-property-read",
+                "aopr.js",
+                "aopr",
+                "ubo-abort-on-property-read.js",
+            ],
             ABORT_ON_PROPERTY_READ_JS,
         ),
         js_scriptlet(
+            "abort-on-property-write.js",
+            &[
+                "abort-on-property-write",
+                "aopw.js",
+                "aopw",
+                "ubo-abort-on-property-write.js",
+            ],
+            ABORT_ON_PROPERTY_WRITE_JS,
+        ),
+        js_scriptlet(
             "abort-current-script.js",
-            &["abort-current-script", "acs.js", "acs", "ubo-abort-current-script.js"],
+            &[
+                "abort-current-script",
+                "acs.js",
+                "acs",
+                "ubo-abort-current-script.js",
+                "abort-current-inline-script.js",
+                "abort-current-inline-script",
+                "acis.js",
+                "acis",
+            ],
             ABORT_CURRENT_SCRIPT_JS,
+        ),
+        js_scriptlet(
+            "abort-on-stack-trace.js",
+            &["abort-on-stack-trace", "aost.js", "aost"],
+            ABORT_ON_STACK_TRACE_JS,
         ),
         js_scriptlet(
             "noeval-silent.js",
             &["noeval-silent", "noeval.js", "noeval", "ubo-noeval-silent.js"],
             NOEVAL_SILENT_JS,
+        ),
+        js_scriptlet(
+            "noeval-if.js",
+            &["noeval-if", "ubo-noeval-if.js", "ubo-noeval-if"],
+            NOEVAL_IF_JS,
+        ),
+        // --- 13..20: Timer, Event & Anti-Adblock Defusers ---
+        js_scriptlet(
+            "nobab.js",
+            &["nobab", "bab-defuser.js", "bab-defuser", "ubo-nobab.js"],
+            NOBAB_JS,
+        ),
+        js_scriptlet(
+            "prevent-setTimeout.js",
+            &[
+                "prevent-setTimeout",
+                "no-setTimeout-if.js",
+                "no-setTimeout-if",
+                "nostif.js",
+                "nostif",
+                "setTimeout-defuser.js",
+            ],
+            PREVENT_SET_TIMEOUT_JS,
+        ),
+        js_scriptlet(
+            "prevent-setInterval.js",
+            &[
+                "prevent-setInterval",
+                "no-setInterval-if.js",
+                "no-setInterval-if",
+                "nosiif.js",
+                "nosiif",
+                "setInterval-defuser.js",
+            ],
+            PREVENT_SET_INTERVAL_JS,
+        ),
+        js_scriptlet(
+            "nano-stb.js",
+            &[
+                "nano-stb",
+                "nano-setTimeout-booster.js",
+                "nano-setTimeout-booster",
+                "adjust-setTimeout.js",
+                "adjust-setTimeout",
+            ],
+            NANO_STB_JS,
+        ),
+        js_scriptlet(
+            "nano-sib.js",
+            &[
+                "nano-sib",
+                "nano-setInterval-booster.js",
+                "nano-setInterval-booster",
+                "adjust-setInterval.js",
+                "adjust-setInterval",
+            ],
+            NANO_SIB_JS,
+        ),
+        js_scriptlet(
+            "prevent-addEventListener.js",
+            &[
+                "prevent-addEventListener",
+                "aeld.js",
+                "aeld",
+                "addEventListener-defuser.js",
+                "addEventListener-defuser",
+            ],
+            PREVENT_ADD_EVENT_LISTENER_JS,
+        ),
+        js_scriptlet(
+            "prevent-raf-if.js",
+            &["prevent-raf-if", "no-requestAnimationFrame-if.js", "norafif.js", "norafif"],
+            PREVENT_RAF_IF_JS,
+        ),
+        js_scriptlet(
+            "window.open-defuser.js",
+            &[
+                "window.open-defuser",
+                "nowoif.js",
+                "nowoif",
+                "no-window-open-if.js",
+                "no-window-open-if",
+                "prevent-window-open.js",
+            ],
+            WINDOW_OPEN_DEFUSER_JS,
+        ),
+        // --- 21..26: Network & WebRTC Interceptors ---
+        js_scriptlet(
+            "prevent-fetch.js",
+            &[
+                "prevent-fetch",
+                "no-fetch-if.js",
+                "no-fetch-if",
+                "ubo-no-fetch-if.js",
+            ],
+            PREVENT_FETCH_JS,
+        ),
+        js_scriptlet(
+            "prevent-xhr.js",
+            &[
+                "prevent-xhr",
+                "no-xhr-if.js",
+                "no-xhr-if",
+                "ubo-no-xhr-if.js",
+            ],
+            PREVENT_XHR_JS,
+        ),
+        js_scriptlet(
+            "nowebrtc.js",
+            &["nowebrtc", "ubo-nowebrtc.js", "disable-webrtc.js"],
+            NOWEBRTC_JS,
+        ),
+        js_scriptlet(
+            "webrtc-if.js",
+            &["webrtc-if", "no-webrtc-if.js"],
+            NOWEBRTC_JS,
+        ),
+        js_scriptlet(
+            "disable-newtab-links.js",
+            &["disable-newtab-links"],
+            DISABLE_NEWTAB_LINKS_JS,
+        ),
+        js_scriptlet(
+            "href-sanitizer.js",
+            &["href-sanitizer", "ubo-href-sanitizer.js"],
+            HREF_SANITIZER_JS,
+        ),
+        // --- 27..37: DOM, Cookie, Storage, Overlay & YouTube Cleaners ---
+        js_scriptlet(
+            "set-attr.js",
+            &["set-attr", "ubo-set-attr.js", "ubo-set-attr"],
+            SET_ATTR_JS,
         ),
         js_scriptlet(
             "remove-attr.js",
@@ -57,8 +292,584 @@ pub fn standard_ubo_scriptlets() -> Vec<Resource> {
             &["remove-class", "rc.js", "rc", "ubo-remove-class.js"],
             REMOVE_CLASS_JS,
         ),
+        js_scriptlet(
+            "remove-node-text.js",
+            &["remove-node-text", "rmnt.js", "rmnt"],
+            REMOVE_NODE_TEXT_JS,
+        ),
+        js_scriptlet(
+            "cookie-remover.js",
+            &[
+                "cookie-remover",
+                "remove-cookie.js",
+                "remove-cookie",
+                "rcookie.js",
+                "set-cookie.js",
+                "set-cookie",
+            ],
+            COOKIE_REMOVER_JS,
+        ),
+        js_scriptlet(
+            "set-local-storage-item.js",
+            &["set-local-storage-item", "set-session-storage-item.js"],
+            SET_STORAGE_ITEM_JS,
+        ),
+        js_scriptlet(
+            "overlay-buster.js",
+            &["overlay-buster", "disable-scroll-lock.js", "unlock-scroll.js"],
+            OVERLAY_BUSTER_JS,
+        ),
+        js_scriptlet(
+            "close-window.js",
+            &["close-window", "window-close-if.js", "window-close-if"],
+            CLOSE_WINDOW_JS,
+        ),
+        js_scriptlet(
+            "spoof-css.js",
+            &["spoof-css", "ubo-spoof-css.js"],
+            SPOOF_CSS_JS,
+        ),
+        js_scriptlet(
+            "yt-ad-cleaner.js",
+            &["yt-ad-cleaner", "youtube-ssap-cleaner.js", "youtube-ad-cleaner"],
+            YT_AD_CLEANER_JS,
+        ),
+        js_scriptlet(
+            "no-floc.js",
+            &["no-floc", "no-topics.js", "no-browsing-topics"],
+            NO_TOPICS_JS,
+        ),
+    ];
+
+    // --- `$redirect` / `$redirect-rule` Surrogate Resources (uBO / Brave SmartBlock) ---
+    resources.extend(standard_redirect_surrogates());
+    resources
+}
+
+/// Built-in `$redirect` surrogate payloads so blocked ad/tracker scripts don't break pages
+/// or trigger anti-adblock detectors.
+pub fn standard_redirect_surrogates() -> Vec<Resource> {
+    vec![
+        redirect_resource(
+            "noopjs",
+            &["noop.js", "empty", "blank-js"],
+            MimeType::ApplicationJavascript,
+            b"(function(){})();",
+        ),
+        redirect_resource(
+            "noopcss",
+            &["noop.css", "blank-css"],
+            MimeType::TextCss,
+            b"/* aether-noop */",
+        ),
+        redirect_resource(
+            "nooptext",
+            &["noop.txt", "blank-text"],
+            MimeType::TextPlain,
+            b"",
+        ),
+        redirect_resource(
+            "noophtml",
+            &["noop.html", "noopframe", "blank-html"],
+            MimeType::TextHtml,
+            b"<!DOCTYPE html><html><head></head><body></body></html>",
+        ),
+        redirect_resource(
+            "noopjson",
+            &["noop.json"],
+            MimeType::ApplicationJson,
+            b"{}",
+        ),
+        redirect_resource(
+            "1x1.gif",
+            &["1x1-transparent.gif", "noopgif", "2x2.png"],
+            MimeType::ImageGif,
+            TRANSPARENT_1X1_GIF,
+        ),
+        redirect_resource(
+            "1x1.png",
+            &["32x32.png", "nooppng"],
+            MimeType::ImagePng,
+            TRANSPARENT_1X1_PNG,
+        ),
+        redirect_resource(
+            "googlesyndication_adsbygoogle.js",
+            &[
+                "googlesyndication.com/adsbygoogle.js",
+                "adsbygoogle.js",
+                "adsbygoogle",
+            ],
+            MimeType::ApplicationJavascript,
+            SURROGATE_ADSBYGOOGLE_JS.as_bytes(),
+        ),
+        redirect_resource(
+            "google-analytics_analytics.js",
+            &[
+                "google-analytics.com/analytics.js",
+                "google-analytics_ga.js",
+                "google-analytics",
+                "googletagmanager_gtm.js",
+            ],
+            MimeType::ApplicationJavascript,
+            SURROGATE_GOOGLE_ANALYTICS_JS.as_bytes(),
+        ),
+        redirect_resource(
+            "google-ima.js",
+            &["ima3.js", "google-ima3.js"],
+            MimeType::ApplicationJavascript,
+            SURROGATE_IMA3_JS.as_bytes(),
+        ),
+        redirect_resource(
+            "googletagservices_gpt.js",
+            &["gpt.js", "googletagservices.com/gpt.js"],
+            MimeType::ApplicationJavascript,
+            SURROGATE_GPT_JS.as_bytes(),
+        ),
     ]
 }
+
+/// Resolves a built-in surrogate payload directly by resource type and URL when a blocked request
+/// didn't specify an explicit `$redirect=` option, preventing anti-adblock detection & site breakage.
+pub fn fallback_surrogate_for_request(
+    url: &str,
+    resource_type: &str,
+) -> Option<(String, Vec<u8>)> {
+    let lower = url.to_ascii_lowercase();
+    if resource_type == "script" {
+        if lower.contains("adsbygoogle") {
+            return Some((
+                "application/javascript; charset=utf-8".into(),
+                SURROGATE_ADSBYGOOGLE_JS.as_bytes().to_vec(),
+            ));
+        }
+        if lower.contains("ima3.js") {
+            return Some((
+                "application/javascript; charset=utf-8".into(),
+                SURROGATE_IMA3_JS.as_bytes().to_vec(),
+            ));
+        }
+        if lower.contains("google-analytics.com") || lower.contains("googletagmanager.com") {
+            return Some((
+                "application/javascript; charset=utf-8".into(),
+                SURROGATE_GOOGLE_ANALYTICS_JS.as_bytes().to_vec(),
+            ));
+        }
+        if lower.contains("gpt.js") || lower.contains("googletagservices.com") {
+            return Some((
+                "application/javascript; charset=utf-8".into(),
+                SURROGATE_GPT_JS.as_bytes().to_vec(),
+            ));
+        }
+        return Some((
+            "application/javascript; charset=utf-8".into(),
+            b"(function(){})();".to_vec(),
+        ));
+    }
+    if resource_type == "image" {
+        return Some(("image/gif".into(), TRANSPARENT_1X1_GIF.to_vec()));
+    }
+    if resource_type == "stylesheet" {
+        return Some(("text/css; charset=utf-8".into(), b"/* */".to_vec()));
+    }
+    if resource_type == "subdocument" {
+        return Some((
+            "text/html; charset=utf-8".into(),
+            b"<!DOCTYPE html><html><body></body></html>".to_vec(),
+        ));
+    }
+    None
+}
+
+/// Decodes an `adblock-rust` `data:<mime>;base64,<payload>` redirect string into `(mime, bytes)`.
+pub fn decode_adblock_redirect_data_url(data_url: &str) -> Option<(String, Vec<u8>)> {
+    let rest = data_url.strip_prefix("data:")?;
+    let (meta, payload) = rest.split_once(',')?;
+    if let Some(mime_raw) = meta.strip_suffix(";base64") {
+        let bytes = B64.decode(payload.trim()).ok()?;
+        let mime = if mime_raw.is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            mime_raw.to_string()
+        };
+        Some((mime, bytes))
+    } else {
+        let mime = if meta.is_empty() {
+            "text/plain; charset=utf-8".to_string()
+        } else {
+            meta.to_string()
+        };
+        Some((mime, payload.as_bytes().to_vec()))
+    }
+}
+
+/// Next-Gen Deterministic Per-Session + Per-eTLD+1 Anti-Fingerprinting (Farbling) script.
+///
+/// Key security properties:
+/// - **NO `if (window !== window.top) return;`** — protects BOTH top-level windows AND all iframes!
+/// - Deterministic PRNG keyed by `(session_seed, eTLD+1)` so fingerprints stay consistent
+///   within a site session (zero site breakage) while differing across sites and browser restarts.
+/// - Protects Canvas 2D (`getImageData`, `toDataURL`, `toBlob`, `OffscreenCanvas.convertToBlob`,
+///   `measureText`), WebGL 1/2 (`getParameter`, `readPixels`, `getSupportedExtensions`),
+///   Audio (`getChannelData`, `copyFromChannel`, `AnalyserNode`), Client Hints / `userAgentData`,
+///   `hardwareConcurrency`/`deviceMemory`, Battery, Gamepad, MediaDevices, SpeechSynthesis, and GPC.
+pub fn build_anti_fingerprint_script(session_seed: u64) -> String {
+    let seed_lo = (session_seed & 0xffff_ffff) as u32;
+    let seed_hi = ((session_seed >> 32) & 0xffff_ffff) as u32;
+    format!(
+        r#"(function(){{
+  try {{
+    if (document.contentType && !document.contentType.includes('html') && !document.contentType.includes('xml')) return;
+    if (window.__aetherAntiFpV2) return;
+    Object.defineProperty(window, '__aetherAntiFpV2', {{ value: true, enumerable: false, configurable: false }});
+
+    // Derive deterministic per-session + per-eTLD+1 seed (works in top window AND iframes)
+    var getSiteKey = function() {{
+      try {{
+        var host = '';
+        try {{ host = (window.top && window.top.location && window.top.location.hostname) || ''; }} catch (_) {{}}
+        if (!host) host = (location && location.hostname) || 'opaque';
+        var parts = host.toLowerCase().split('.').filter(Boolean);
+        if (parts.length <= 2) return host.toLowerCase();
+        var sld = parts[parts.length - 2];
+        var tld = parts[parts.length - 1];
+        if (tld.length === 2 && (sld === 'co' || sld === 'com' || sld === 'org' || sld === 'net' || sld === 'gov' || sld === 'edu')) {{
+          return parts.slice(-3).join('.');
+        }}
+        return parts.slice(-2).join('.');
+      }} catch (_) {{ return 'opaque'; }}
+    }};
+
+    var fnv1a = function(str, initLo, initHi) {{
+      var h = (0x811c9dc5 ^ initLo ^ initHi) >>> 0;
+      for (var i = 0; i < str.length; i++) {{
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }}
+      return h >>> 0;
+    }};
+
+    var siteSeed = fnv1a(getSiteKey(), {seed_lo} >>> 0, {seed_hi} >>> 0);
+    var makePrng = function(salt) {{
+      var s = (siteSeed ^ (salt >>> 0)) >>> 0;
+      return function() {{
+        s = (s + 0x6D2B79F5) >>> 0;
+        var t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      }};
+    }};
+
+    // 1. Global Privacy Control + DNT
+    try {{
+      Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', {{
+        get: function() {{ return true; }},
+        configurable: true
+      }});
+    }} catch (_) {{}}
+
+    // 2. Hardware Concurrency & Device Memory buckets (deterministic per site)
+    try {{
+      var hwBuckets = [2, 4, 8];
+      var chosenCores = hwBuckets[siteSeed % hwBuckets.length];
+      var realCores = navigator.hardwareConcurrency || 4;
+      var exposedCores = Math.min(realCores, chosenCores);
+      Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {{
+        get: function() {{ return exposedCores; }},
+        configurable: true
+      }});
+    }} catch (_) {{}}
+    try {{
+      var memBuckets = [4, 8];
+      var chosenMem = memBuckets[(siteSeed >>> 3) % memBuckets.length];
+      Object.defineProperty(Navigator.prototype, 'deviceMemory', {{
+        get: function() {{ return chosenMem; }},
+        configurable: true
+      }});
+    }} catch (_) {{}}
+
+    // 3. Client Hints / navigator.userAgentData hardening (strip high-entropy hardware/OS model)
+    try {{
+      if (navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function') {{
+        var uadProto = Object.getPrototypeOf(navigator.userAgentData);
+        var origHigh = uadProto.getHighEntropyValues;
+        uadProto.getHighEntropyValues = function(hints) {{
+          return origHigh.apply(this, arguments).then(function(res) {{
+            try {{
+              var out = Object.assign({{}}, res);
+              if ('model' in out) out.model = '';
+              if ('platformVersion' in out) out.platformVersion = '10.0.0';
+              if ('architecture' in out) out.architecture = 'x86';
+              if ('bitness' in out) out.bitness = '64';
+              if ('fullVersionList' in out && Array.isArray(out.fullVersionList)) {{
+                out.fullVersionList = out.fullVersionList.map(function(b) {{
+                  return {{ brand: b.brand, version: String(b.version || '').split('.')[0] + '.0.0.0' }};
+                }});
+              }}
+              return out;
+            }} catch (_) {{ return res; }}
+          }});
+        }};
+      }}
+    }} catch (_) {{}}
+
+    // 4. Deterministic Canvas 2D Farbling (getImageData, toDataURL, toBlob, OffscreenCanvas, measureText)
+    var farblePixels = function(data, width, height) {{
+      if (!data || data.length < 4) return;
+      var rng = makePrng(((width | 0) * 31 + (height | 0)) ^ 0x13579BDF);
+      var stride = Math.max(4, (Math.floor(data.length / 64) & ~3));
+      for (var i = 0; i < data.length; i += stride) {{
+        var delta = rng() < 0.5 ? -1 : 1;
+        var v = data[i];
+        data[i] = v === 0 ? 1 : (v === 255 ? 254 : v + delta);
+      }}
+    }};
+
+    var cloneFarbledCanvas = function(src) {{
+      var c = document.createElement('canvas');
+      c.width = src.width;
+      c.height = src.height;
+      var ctx = c.getContext('2d');
+      if (!ctx) return src;
+      ctx.drawImage(src, 0, 0);
+      var img = origGetImageData.call(ctx, 0, 0, c.width, c.height);
+      farblePixels(img.data, c.width, c.height);
+      ctx.putImageData(img, 0, 0);
+      return c;
+    }};
+
+    var origGetImageData = typeof CanvasRenderingContext2D !== 'undefined' && CanvasRenderingContext2D.prototype.getImageData;
+    if (origGetImageData) {{
+      CanvasRenderingContext2D.prototype.getImageData = function() {{
+        var img = origGetImageData.apply(this, arguments);
+        try {{
+          if (img && img.data) farblePixels(img.data, img.width, img.height);
+        }} catch (_) {{}}
+        return img;
+      }};
+    }}
+
+    if (typeof HTMLCanvasElement !== 'undefined') {{
+      var origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+      if (origToDataURL) {{
+        HTMLCanvasElement.prototype.toDataURL = function() {{
+          try {{
+            if (this.width > 0 && this.height > 0 && this.width * this.height <= 4194304) {{
+              return origToDataURL.apply(cloneFarbledCanvas(this), arguments);
+            }}
+          }} catch (_) {{}}
+          return origToDataURL.apply(this, arguments);
+        }};
+      }}
+      var origToBlob = HTMLCanvasElement.prototype.toBlob;
+      if (origToBlob) {{
+        HTMLCanvasElement.prototype.toBlob = function() {{
+          try {{
+            if (this.width > 0 && this.height > 0 && this.width * this.height <= 4194304) {{
+              return origToBlob.apply(cloneFarbledCanvas(this), arguments);
+            }}
+          }} catch (_) {{}}
+          return origToBlob.apply(this, arguments);
+        }};
+      }}
+    }}
+
+    if (typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype.convertToBlob) {{
+      var origConvertToBlob = OffscreenCanvas.prototype.convertToBlob;
+      OffscreenCanvas.prototype.convertToBlob = function() {{
+        try {{
+          var ctx = this.getContext && this.getContext('2d');
+          if (ctx && ctx.getImageData && this.width > 0 && this.height > 0 && this.width * this.height <= 4194304) {{
+            var img = ctx.getImageData(0, 0, this.width, this.height);
+            farblePixels(img.data, this.width, this.height);
+            ctx.putImageData(img, 0, 0);
+          }}
+        }} catch (_) {{}}
+        return origConvertToBlob.apply(this, arguments);
+      }};
+    }}
+
+    if (typeof CanvasRenderingContext2D !== 'undefined' && CanvasRenderingContext2D.prototype.measureText) {{
+      var origMeasureText = CanvasRenderingContext2D.prototype.measureText;
+      var textJitter = (makePrng(0x7F4A7C15)() - 0.5) * 1e-4;
+      CanvasRenderingContext2D.prototype.measureText = function(text) {{
+        var m = origMeasureText.apply(this, arguments);
+        try {{
+          var w = m.width + textJitter;
+          return new Proxy(m, {{
+            get: function(target, prop) {{
+              if (prop === 'width') return w;
+              var val = target[prop];
+              return typeof val === 'function' ? val.bind(target) : val;
+            }}
+          }});
+        }} catch (_) {{ return m; }}
+      }};
+    }}
+
+    // 5. WebGL 1 & 2 Farbling (getParameter, readPixels, getSupportedExtensions)
+    try {{
+      var patchGL = function(proto) {{
+        if (!proto) return;
+        if (proto.getParameter) {{
+          var origGetParam = proto.getParameter;
+          proto.getParameter = function(p) {{
+            if (p === 0x9245) return 'Google Inc. (Generic)';
+            if (p === 0x9246) return 'ANGLE (Generic GPU Direct3D11 vs_5_0 ps_5_0)';
+            return origGetParam.apply(this, arguments);
+          }};
+        }}
+        if (proto.readPixels) {{
+          var origReadPixels = proto.readPixels;
+          proto.readPixels = function(x, y, width, height, format, type, pixels) {{
+            origReadPixels.apply(this, arguments);
+            try {{
+              if (pixels && pixels.length >= 4 && (pixels instanceof Uint8Array || pixels instanceof Uint8ClampedArray)) {{
+                farblePixels(pixels, width, height);
+              }}
+            }} catch (_) {{}}
+          }};
+        }}
+        if (proto.getSupportedExtensions) {{
+          var origExts = proto.getSupportedExtensions;
+          proto.getSupportedExtensions = function() {{
+            var exts = origExts.apply(this, arguments);
+            if (!Array.isArray(exts)) return exts;
+            var rng = makePrng(0x55AA33CC);
+            var out = exts.filter(function(e) {{ return e !== 'WEBGL_debug_renderer_info'; }});
+            for (var i = out.length - 1; i > 0; i--) {{
+              var j = Math.floor(rng() * (i + 1));
+              var tmp = out[i]; out[i] = out[j]; out[j] = tmp;
+            }}
+            return out;
+          }};
+        }}
+      }};
+      if (typeof WebGLRenderingContext !== 'undefined') patchGL(WebGLRenderingContext.prototype);
+      if (typeof WebGL2RenderingContext !== 'undefined') patchGL(WebGL2RenderingContext.prototype);
+    }} catch (_) {{}}
+
+    // 6. Audio Fingerprint Farbling (getChannelData, copyFromChannel, AnalyserNode)
+    try {{
+      var audioDelta = (makePrng(0xA0D10F01)() - 0.5) * 1e-6;
+      if (typeof AudioBuffer !== 'undefined') {{
+        if (AudioBuffer.prototype.getChannelData) {{
+          var origChannel = AudioBuffer.prototype.getChannelData;
+          AudioBuffer.prototype.getChannelData = function() {{
+            var data = origChannel.apply(this, arguments);
+            try {{
+              if (data && data.length > 0 && !data.__aetherFarbled) {{
+                var step = Math.max(1, Math.floor(data.length / 32));
+                for (var i = 0; i < data.length; i += step) {{
+                  data[i] = data[i] + audioDelta;
+                }}
+                Object.defineProperty(data, '__aetherFarbled', {{ value: true, enumerable: false }});
+              }}
+            }} catch (_) {{}}
+            return data;
+          }};
+        }}
+        if (AudioBuffer.prototype.copyFromChannel) {{
+          var origCopy = AudioBuffer.prototype.copyFromChannel;
+          AudioBuffer.prototype.copyFromChannel = function(dest) {{
+            origCopy.apply(this, arguments);
+            try {{
+              if (dest && dest.length > 0) {{
+                var step = Math.max(1, Math.floor(dest.length / 32));
+                for (var i = 0; i < dest.length; i += step) {{
+                  dest[i] = dest[i] + audioDelta;
+                }}
+              }}
+            }} catch (_) {{}}
+          }};
+        }}
+      }}
+      if (typeof AnalyserNode !== 'undefined') {{
+        if (AnalyserNode.prototype.getFloatFrequencyData) {{
+          var origFloatFreq = AnalyserNode.prototype.getFloatFrequencyData;
+          AnalyserNode.prototype.getFloatFrequencyData = function(arr) {{
+            origFloatFreq.apply(this, arguments);
+            try {{
+              if (arr && arr.length > 0) {{
+                var step = Math.max(1, Math.floor(arr.length / 16));
+                for (var i = 0; i < arr.length; i += step) arr[i] = arr[i] + audioDelta * 10;
+              }}
+            }} catch (_) {{}}
+          }};
+        }}
+        if (AnalyserNode.prototype.getByteFrequencyData) {{
+          var origByteFreq = AnalyserNode.prototype.getByteFrequencyData;
+          AnalyserNode.prototype.getByteFrequencyData = function(arr) {{
+            origByteFreq.apply(this, arguments);
+            try {{
+              if (arr && arr.length > 0 && arr[0] > 0 && arr[0] < 255) {{
+                arr[0] = arr[0] + (siteSeed & 1 ? 1 : -1);
+              }}
+            }} catch (_) {{}}
+          }};
+        }}
+      }}
+    }} catch (_) {{}}
+
+    // 7. Battery API, Gamepad API, MediaDevices & SpeechSynthesis Hardening
+    try {{
+      if (Navigator.prototype.getBattery) {{
+        Navigator.prototype.getBattery = function() {{
+          return Promise.resolve({{
+            charging: true,
+            chargingTime: 0,
+            dischargingTime: Infinity,
+            level: 1.0,
+            addEventListener: function() {{}},
+            removeEventListener: function() {{}}
+          }});
+        }};
+      }}
+    }} catch (_) {{}}
+
+    try {{
+      if (Navigator.prototype.getGamepads) {{
+        Navigator.prototype.getGamepads = function() {{ return [null, null, null, null]; }};
+      }}
+    }} catch (_) {{}}
+
+    try {{
+      if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {{
+        var mdProto = Object.getPrototypeOf(navigator.mediaDevices);
+        var origEnum = mdProto.enumerateDevices;
+        mdProto.enumerateDevices = function() {{
+          return origEnum.apply(this, arguments).then(function(list) {{
+            if (!Array.isArray(list)) return list;
+            return list.map(function(d) {{
+              return {{
+                deviceId: '',
+                groupId: '',
+                kind: d.kind,
+                label: '',
+                toJSON: function() {{ return {{ deviceId: '', groupId: '', kind: d.kind, label: '' }}; }}
+              }};
+            }});
+          }});
+        }};
+      }}
+    }} catch (_) {{}}
+
+    try {{
+      if (typeof window.speechSynthesis !== 'undefined' && typeof window.speechSynthesis.getVoices === 'function') {{
+        var origVoices = window.speechSynthesis.getVoices.bind(window.speechSynthesis);
+        window.speechSynthesis.getVoices = function() {{
+          var voices = origVoices();
+          return Array.isArray(voices) ? voices.slice(0, 2) : [];
+        }};
+      }}
+    }} catch (_) {{}}
+  }} catch (_) {{}}
+}})();"#
+    )
+}
+
+// ============================================================================
+// Scriptlet Implementations (35+ uBO / Brave Compatible)
+// ============================================================================
 
 const JSON_PRUNE_JS: &str = r#"
 function aetherJsonPrune(rawPrunePaths, rawNeedlePaths) {
@@ -141,6 +952,154 @@ function aetherJsonPrune(rawPrunePaths, rawNeedlePaths) {
 }
 "#;
 
+const JSON_PRUNE_FETCH_RESPONSE_JS: &str = r#"
+function aetherJsonPruneFetch(rawPrunePaths, rawNeedlePaths, urlNeedle) {
+  try {
+    if (!rawPrunePaths || typeof window.fetch !== 'function') return;
+    var prunePaths = String(rawPrunePaths).trim().split(/\s+/).filter(Boolean);
+    var needlePaths = rawNeedlePaths ? String(rawNeedlePaths).trim().split(/\s+/).filter(Boolean) : [];
+    var urlPattern = urlNeedle ? String(urlNeedle) : '';
+    var origFetch = window.fetch;
+
+    var hasPath = function(root, p) {
+      var parts = p.split('.');
+      var cur = root;
+      for (var i = 0; i < parts.length; i++) {
+        if (!cur || typeof cur !== 'object' || !(parts[i] in cur)) return false;
+        cur = cur[parts[i]];
+      }
+      return true;
+    };
+    var delPath = function(root, parts, idx) {
+      if (!root || typeof root !== 'object') return;
+      var k = parts[idx];
+      if (idx === parts.length - 1) { delete root[k]; return; }
+      if (k in root) delPath(root[k], parts, idx + 1);
+    };
+
+    window.fetch = function(input) {
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var promise = origFetch.apply(this, arguments);
+      if (urlPattern && url.indexOf(urlPattern) === -1) return promise;
+      return promise.then(function(resp) {
+        try {
+          var clone = resp.clone();
+          return clone.text().then(function(txt) {
+            try {
+              var obj = JSON.parse(txt);
+              for (var n = 0; n < needlePaths.length; n++) {
+                if (!hasPath(obj, needlePaths[n])) return resp;
+              }
+              for (var p = 0; p < prunePaths.length; p++) {
+                delPath(obj, prunePaths[p].split('.'), 0);
+              }
+              return new Response(JSON.stringify(obj), {
+                status: resp.status,
+                statusText: resp.statusText,
+                headers: resp.headers
+              });
+            } catch (_) { return resp; }
+          });
+        } catch (_) { return resp; }
+      });
+    };
+  } catch (_) {}
+}
+"#;
+
+const JSON_PRUNE_XHR_RESPONSE_JS: &str = r#"
+function aetherJsonPruneXhr(rawPrunePaths, rawNeedlePaths, urlNeedle) {
+  try {
+    if (!rawPrunePaths || typeof XMLHttpRequest === 'undefined') return;
+    var prunePaths = String(rawPrunePaths).trim().split(/\s+/).filter(Boolean);
+    var urlPattern = urlNeedle ? String(urlNeedle) : '';
+    var origOpen = XMLHttpRequest.prototype.open;
+    var origRespDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
+    if (!origRespDesc || !origRespDesc.get) return;
+
+    XMLHttpRequest.prototype.open = function(method, url) {
+      this.__aetherXhrUrl = String(url || '');
+      return origOpen.apply(this, arguments);
+    };
+
+    var delPath = function(root, parts, idx) {
+      if (!root || typeof root !== 'object') return;
+      if (idx === parts.length - 1) { delete root[parts[idx]]; return; }
+      if (parts[idx] in root) delPath(root[parts[idx]], parts, idx + 1);
+    };
+
+    Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+      get: function() {
+        var raw = origRespDesc.get.call(this);
+        if (urlPattern && (!this.__aetherXhrUrl || this.__aetherXhrUrl.indexOf(urlPattern) === -1)) return raw;
+        try {
+          var obj = JSON.parse(raw);
+          for (var p = 0; p < prunePaths.length; p++) delPath(obj, prunePaths[p].split('.'), 0);
+          return JSON.stringify(obj);
+        } catch (_) { return raw; }
+      },
+      configurable: true
+    });
+  } catch (_) {}
+}
+"#;
+
+const TRUSTED_REPLACE_FETCH_RESPONSE_JS: &str = r#"
+function aetherReplaceFetchResponse(pattern, replacement, urlNeedle) {
+  try {
+    if (!pattern || typeof window.fetch !== 'function') return;
+    var origFetch = window.fetch;
+    var needle = String(pattern);
+    var repl = String(replacement || '');
+    var urlFilter = urlNeedle ? String(urlNeedle) : '';
+    window.fetch = function(input) {
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var p = origFetch.apply(this, arguments);
+      if (urlFilter && url.indexOf(urlFilter) === -1) return p;
+      return p.then(function(resp) {
+        try {
+          return resp.clone().text().then(function(txt) {
+            if (txt.indexOf(needle) === -1) return resp;
+            var patched = txt.split(needle).join(repl);
+            return new Response(patched, {
+              status: resp.status,
+              statusText: resp.statusText,
+              headers: resp.headers
+            });
+          });
+        } catch (_) { return resp; }
+      });
+    };
+  } catch (_) {}
+}
+"#;
+
+const TRUSTED_REPLACE_XHR_RESPONSE_JS: &str = r#"
+function aetherReplaceXhrResponse(pattern, replacement, urlNeedle) {
+  try {
+    if (!pattern || typeof XMLHttpRequest === 'undefined') return;
+    var needle = String(pattern);
+    var repl = String(replacement || '');
+    var urlFilter = urlNeedle ? String(urlNeedle) : '';
+    var origOpen = XMLHttpRequest.prototype.open;
+    var desc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
+    if (!desc || !desc.get) return;
+    XMLHttpRequest.prototype.open = function(m, url) {
+      this.__aetherXhrUrl = String(url || '');
+      return origOpen.apply(this, arguments);
+    };
+    Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+      get: function() {
+        var raw = desc.get.call(this);
+        if (urlFilter && (!this.__aetherXhrUrl || this.__aetherXhrUrl.indexOf(urlFilter) === -1)) return raw;
+        return typeof raw === 'string' ? raw.split(needle).join(repl) : raw;
+      },
+      configurable: true
+    });
+  } catch (_) {}
+}
+"#;
+
 const SET_CONSTANT_JS: &str = r#"
 function aetherSetConstant(propPath, rawValue) {
   try {
@@ -156,7 +1115,7 @@ function aetherSetConstant(propPath, rawValue) {
       case 'falseFunc': val = function() { return false; }; break;
       case 'emptyObj': val = {}; break;
       case 'emptyArr': val = []; break;
-      case '': val = ''; break;
+      case 'emptyStr': case '': val = ''; break;
       default:
         var num = Number(rawValue);
         val = !isNaN(num) && String(rawValue).trim() !== '' ? num : String(rawValue);
@@ -199,6 +1158,28 @@ function aetherAbortOnPropRead(propPath) {
 }
 "#;
 
+const ABORT_ON_PROPERTY_WRITE_JS: &str = r#"
+function aetherAbortOnPropWrite(propPath) {
+  try {
+    if (!propPath) return;
+    var parts = String(propPath).split('.');
+    var owner = window;
+    for (var i = 0; i < parts.length - 1; i++) {
+      var k = parts[i];
+      if (!owner[k] || typeof owner[k] !== 'object') return;
+      owner = owner[k];
+    }
+    var leaf = parts[parts.length - 1];
+    var cur = owner[leaf];
+    Object.defineProperty(owner, leaf, {
+      get: function() { return cur; },
+      set: function() { throw new ReferenceError('Aether Shield aborted property write'); },
+      configurable: true
+    });
+  } catch (_) {}
+}
+"#;
+
 const ABORT_CURRENT_SCRIPT_JS: &str = r#"
 function aetherAbortCurrentScript(propPath, needle) {
   try {
@@ -227,10 +1208,287 @@ function aetherAbortCurrentScript(propPath, needle) {
 }
 "#;
 
+const ABORT_ON_STACK_TRACE_JS: &str = r#"
+function aetherAbortOnStackTrace(propPath, needle) {
+  try {
+    if (!propPath || !needle) return;
+    var parts = String(propPath).split('.');
+    var owner = window;
+    for (var i = 0; i < parts.length - 1; i++) {
+      if (!owner[parts[i]] || typeof owner[parts[i]] !== 'object') return;
+      owner = owner[parts[i]];
+    }
+    var leaf = parts[parts.length - 1];
+    var orig = owner[leaf];
+    Object.defineProperty(owner, leaf, {
+      get: function() {
+        var stack = (new Error()).stack || '';
+        if (stack.indexOf(needle) !== -1) throw new ReferenceError('Aether Shield aborted stack');
+        return orig;
+      },
+      set: function(v) { orig = v; },
+      configurable: true
+    });
+  } catch (_) {}
+}
+"#;
+
 const NOEVAL_SILENT_JS: &str = r#"
 function aetherNoevalSilent() {
   try {
     window.eval = function() {};
+  } catch (_) {}
+}
+"#;
+
+const NOEVAL_IF_JS: &str = r#"
+function aetherNoevalIf(needle) {
+  try {
+    var origEval = window.eval;
+    window.eval = function(code) {
+      if (!needle || String(code || '').indexOf(String(needle)) !== -1) return undefined;
+      return origEval.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const NOBAB_JS: &str = r#"
+function aetherNobab() {
+  try {
+    var origSetTimeout = window.setTimeout;
+    window.setTimeout = function(fn, delay) {
+      var s = typeof fn === 'function' ? fn.toString() : String(fn || '');
+      if (s.indexOf('babasbm') !== -1 || s.indexOf('BlockAdBlock') !== -1 || s.indexOf('fuckAdBlock') !== -1) {
+        return 0;
+      }
+      return origSetTimeout.apply(this, arguments);
+    };
+    Object.defineProperty(window, 'BlockAdBlock', { get: function() { return undefined; }, set: function() {}, configurable: true });
+    Object.defineProperty(window, 'blockAdBlock', { get: function() { return undefined; }, set: function() {}, configurable: true });
+    Object.defineProperty(window, 'fuckAdBlock', { get: function() { return undefined; }, set: function() {}, configurable: true });
+  } catch (_) {}
+}
+"#;
+
+const PREVENT_SET_TIMEOUT_JS: &str = r#"
+function aetherPreventSetTimeout(needle, delayMatch) {
+  try {
+    var orig = window.setTimeout;
+    var n = needle ? String(needle) : '';
+    var d = delayMatch !== undefined && delayMatch !== '' ? Number(delayMatch) : NaN;
+    window.setTimeout = function(fn, delay) {
+      var s = typeof fn === 'function' ? fn.toString() : String(fn || '');
+      var matchText = !n || s.indexOf(n) !== -1;
+      var matchDelay = isNaN(d) || Number(delay) === d;
+      if (matchText && matchDelay) return 0;
+      return orig.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const PREVENT_SET_INTERVAL_JS: &str = r#"
+function aetherPreventSetInterval(needle, delayMatch) {
+  try {
+    var orig = window.setInterval;
+    var n = needle ? String(needle) : '';
+    var d = delayMatch !== undefined && delayMatch !== '' ? Number(delayMatch) : NaN;
+    window.setInterval = function(fn, delay) {
+      var s = typeof fn === 'function' ? fn.toString() : String(fn || '');
+      var matchText = !n || s.indexOf(n) !== -1;
+      var matchDelay = isNaN(d) || Number(delay) === d;
+      if (matchText && matchDelay) return 0;
+      return orig.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const NANO_STB_JS: &str = r#"
+function aetherNanoStb(needle, delayMatch, boost) {
+  try {
+    var orig = window.setTimeout;
+    var n = needle ? String(needle) : '';
+    var d = delayMatch ? Number(delayMatch) : NaN;
+    var factor = boost ? Number(boost) : 0.05;
+    if (isNaN(factor) || factor <= 0) factor = 0.05;
+    window.setTimeout = function(fn, delay) {
+      var s = typeof fn === 'function' ? fn.toString() : String(fn || '');
+      if ((!n || s.indexOf(n) !== -1) && (isNaN(d) || Number(delay) === d)) {
+        var args = Array.prototype.slice.call(arguments);
+        args[1] = Math.max(1, Math.floor((Number(delay) || 0) * factor));
+        return orig.apply(this, args);
+      }
+      return orig.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const NANO_SIB_JS: &str = r#"
+function aetherNanoSib(needle, delayMatch, boost) {
+  try {
+    var orig = window.setInterval;
+    var n = needle ? String(needle) : '';
+    var d = delayMatch ? Number(delayMatch) : NaN;
+    var factor = boost ? Number(boost) : 0.05;
+    if (isNaN(factor) || factor <= 0) factor = 0.05;
+    window.setInterval = function(fn, delay) {
+      var s = typeof fn === 'function' ? fn.toString() : String(fn || '');
+      if ((!n || s.indexOf(n) !== -1) && (isNaN(d) || Number(delay) === d)) {
+        var args = Array.prototype.slice.call(arguments);
+        args[1] = Math.max(1, Math.floor((Number(delay) || 0) * factor));
+        return orig.apply(this, args);
+      }
+      return orig.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const PREVENT_ADD_EVENT_LISTENER_JS: &str = r#"
+function aetherPreventAddEventListener(eventType, fnNeedle) {
+  try {
+    var orig = EventTarget.prototype.addEventListener;
+    var t = eventType ? String(eventType) : '';
+    var n = fnNeedle ? String(fnNeedle) : '';
+    EventTarget.prototype.addEventListener = function(type, listener) {
+      var matchType = !t || String(type) === t;
+      var fnStr = typeof listener === 'function' ? listener.toString() : String(listener || '');
+      var matchFn = !n || fnStr.indexOf(n) !== -1;
+      if (matchType && matchFn) return;
+      return orig.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const PREVENT_RAF_IF_JS: &str = r#"
+function aetherPreventRafIf(needle) {
+  try {
+    var orig = window.requestAnimationFrame;
+    if (!orig) return;
+    var n = needle ? String(needle) : '';
+    window.requestAnimationFrame = function(cb) {
+      var s = typeof cb === 'function' ? cb.toString() : '';
+      if (!n || s.indexOf(n) !== -1) return 0;
+      return orig.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const WINDOW_OPEN_DEFUSER_JS: &str = r#"
+function aetherWindowOpenDefuser(needle) {
+  try {
+    var orig = window.open;
+    var n = needle ? String(needle) : '';
+    window.open = function(url) {
+      var u = String(url || '');
+      if (!n || u.indexOf(n) !== -1) return null;
+      return orig.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const PREVENT_FETCH_JS: &str = r#"
+function aetherPreventFetch(needle) {
+  try {
+    if (typeof window.fetch !== 'function') return;
+    var orig = window.fetch;
+    var n = needle ? String(needle) : '';
+    window.fetch = function(input) {
+      var u = typeof input === 'string' ? input : (input && input.url) || '';
+      if (!n || u.indexOf(n) !== -1) {
+        return Promise.resolve(new Response('', { status: 200, statusText: 'OK' }));
+      }
+      return orig.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const PREVENT_XHR_JS: &str = r#"
+function aetherPreventXhr(needle) {
+  try {
+    if (typeof XMLHttpRequest === 'undefined') return;
+    var n = needle ? String(needle) : '';
+    var origOpen = XMLHttpRequest.prototype.open;
+    var origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function(m, url) {
+      var u = String(url || '');
+      this.__aetherBlockXhr = !n || u.indexOf(n) !== -1;
+      return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function() {
+      if (this.__aetherBlockXhr) return;
+      return origSend.apply(this, arguments);
+    };
+  } catch (_) {}
+}
+"#;
+
+const NOWEBRTC_JS: &str = r#"
+function aetherNoWebRtc() {
+  try {
+    var noop = function() { throw new Error('WebRTC disabled by Aether Shield'); };
+    window.RTCPeerConnection = noop;
+    window.webkitRTCPeerConnection = noop;
+    window.mozRTCPeerConnection = noop;
+  } catch (_) {}
+}
+"#;
+
+const DISABLE_NEWTAB_LINKS_JS: &str = r#"
+function aetherDisableNewtabLinks() {
+  try {
+    document.addEventListener('click', function(e) {
+      var a = e.target && e.target.closest ? e.target.closest('a[target="_blank"]') : null;
+      if (a) a.removeAttribute('target');
+    }, true);
+  } catch (_) {}
+}
+"#;
+
+const HREF_SANITIZER_JS: &str = r#"
+function aetherHrefSanitizer(selector, attr) {
+  try {
+    if (!selector) return;
+    var clean = function() {
+      var nodes = document.querySelectorAll(selector);
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        var val = attr ? el.getAttribute(attr) : el.textContent;
+        if (val && /^https?:\/\//i.test(val.trim())) {
+          el.setAttribute('href', val.trim());
+        }
+      }
+    };
+    clean();
+    if (document.documentElement) {
+      new MutationObserver(clean).observe(document.documentElement, { childList: true, subtree: true });
+    }
+  } catch (_) {}
+}
+"#;
+
+const SET_ATTR_JS: &str = r#"
+function aetherSetAttr(selector, attr, value) {
+  try {
+    if (!selector || !attr) return;
+    var val = value === undefined ? '' : String(value);
+    var apply = function() {
+      try {
+        var nodes = document.querySelectorAll(selector);
+        for (var i = 0; i < nodes.length; i++) nodes[i].setAttribute(attr, val);
+      } catch (_) {}
+    };
+    apply();
+    if (document.documentElement) {
+      new MutationObserver(apply).observe(document.documentElement, { childList: true, subtree: true });
+    }
   } catch (_) {}
 }
 "#;
@@ -245,9 +1503,7 @@ function aetherRemoveAttr(rawAttrs, selector) {
       try {
         var nodes = document.querySelectorAll(sel);
         for (var i = 0; i < nodes.length; i++) {
-          for (var a = 0; a < attrs.length; a++) {
-            nodes[i].removeAttribute(attrs[a]);
-          }
+          for (var a = 0; a < attrs.length; a++) nodes[i].removeAttribute(attrs[a]);
         }
       } catch (_) {}
     };
@@ -269,9 +1525,7 @@ function aetherRemoveClass(rawClasses, selector) {
       try {
         var nodes = document.querySelectorAll(sel);
         for (var i = 0; i < nodes.length; i++) {
-          for (var c = 0; c < classes.length; c++) {
-            nodes[i].classList.remove(classes[c]);
-          }
+          for (var c = 0; c < classes.length; c++) nodes[i].classList.remove(classes[c]);
         }
       } catch (_) {}
     };
@@ -282,3 +1536,223 @@ function aetherRemoveClass(rawClasses, selector) {
   } catch (_) {}
 }
 "#;
+
+const REMOVE_NODE_TEXT_JS: &str = r#"
+function aetherRemoveNodeText(nodeName, needle) {
+  try {
+    if (!nodeName || !needle) return;
+    var tag = String(nodeName).toUpperCase();
+    var n = String(needle);
+    var sweep = function() {
+      var els = document.getElementsByTagName(tag);
+      for (var i = els.length - 1; i >= 0; i--) {
+        if (els[i].textContent && els[i].textContent.indexOf(n) !== -1) {
+          els[i].remove();
+        }
+      }
+    };
+    sweep();
+    if (document.documentElement) {
+      new MutationObserver(sweep).observe(document.documentElement, { childList: true, subtree: true });
+    }
+  } catch (_) {}
+}
+"#;
+
+const COOKIE_REMOVER_JS: &str = r#"
+function aetherCookieRemover(nameNeedle, value) {
+  try {
+    if (!nameNeedle) return;
+    if (value !== undefined && value !== '') {
+      document.cookie = String(nameNeedle) + '=' + String(value) + '; path=/; SameSite=Lax';
+      return;
+    }
+    var n = String(nameNeedle);
+    var parts = document.cookie.split(';');
+    for (var i = 0; i < parts.length; i++) {
+      var eq = parts[i].indexOf('=');
+      var k = (eq > -1 ? parts[i].slice(0, eq) : parts[i]).trim();
+      if (k && k.indexOf(n) !== -1) {
+        document.cookie = k + '=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/';
+      }
+    }
+  } catch (_) {}
+}
+"#;
+
+const SET_STORAGE_ITEM_JS: &str = r#"
+function aetherSetStorageItem(key, val) {
+  try {
+    if (!key) return;
+    if (val === '$remove$') window.localStorage.removeItem(String(key));
+    else window.localStorage.setItem(String(key), String(val || ''));
+  } catch (_) {}
+}
+"#;
+
+const OVERLAY_BUSTER_JS: &str = r#"
+function aetherOverlayBuster() {
+  try {
+    var unlock = function() {
+      if (document.documentElement) {
+        document.documentElement.style.setProperty('overflow', 'auto', 'important');
+      }
+      if (document.body) {
+        document.body.style.setProperty('overflow', 'auto', 'important');
+        document.body.style.setProperty('position', 'static', 'important');
+      }
+    };
+    unlock();
+    if (document.documentElement) {
+      new MutationObserver(unlock).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+    }
+  } catch (_) {}
+}
+"#;
+
+const CLOSE_WINDOW_JS: &str = r#"
+function aetherCloseWindow(needle) {
+  try {
+    if (!needle || location.href.indexOf(String(needle)) !== -1) {
+      window.close();
+    }
+  } catch (_) {}
+}
+"#;
+
+const SPOOF_CSS_JS: &str = r#"
+function aetherSpoofCss(selector, prop, val) {
+  try {
+    if (!selector || !prop) return;
+    var orig = window.getComputedStyle;
+    window.getComputedStyle = function(el) {
+      var style = orig.apply(this, arguments);
+      try {
+        if (el && el.matches && el.matches(selector)) {
+          return new Proxy(style, {
+            get: function(target, k) {
+              if (k === prop) return String(val || '');
+              var v = target[k];
+              return typeof v === 'function' ? v.bind(target) : v;
+            }
+          });
+        }
+      } catch (_) {}
+      return style;
+    };
+  } catch (_) {}
+}
+"#;
+
+const YT_AD_CLEANER_JS: &str = r#"
+function aetherYtAdCleaner() {
+  try {
+    var cleanObj = function(o) {
+      if (!o || typeof o !== 'object') return o;
+      delete o.adPlacements;
+      delete o.playerAds;
+      delete o.adSlots;
+      if (o.playerResponse && typeof o.playerResponse === 'object') {
+        delete o.playerResponse.adPlacements;
+        delete o.playerResponse.playerAds;
+        delete o.playerResponse.adSlots;
+      }
+      return o;
+    };
+    var stored = window.ytInitialPlayerResponse;
+    if (stored) cleanObj(stored);
+    Object.defineProperty(window, 'ytInitialPlayerResponse', {
+      get: function() { return stored; },
+      set: function(v) { stored = cleanObj(v); },
+      configurable: true
+    });
+  } catch (_) {}
+}
+"#;
+
+const NO_TOPICS_JS: &str = r#"
+function aetherNoTopics() {
+  try {
+    if (Document.prototype.browsingTopics) {
+      Document.prototype.browsingTopics = function() { return Promise.resolve([]); };
+    }
+    if (Document.prototype.interestCohort) {
+      Document.prototype.interestCohort = function() { return Promise.resolve({ id: '', version: '' }); };
+    }
+  } catch (_) {}
+}
+"#;
+
+// ============================================================================
+// `$redirect` Surrogate Payloads
+// ============================================================================
+
+const SURROGATE_ADSBYGOOGLE_JS: &str = r#"(function(){
+  var q = window.adsbygoogle || [];
+  var stub = { loaded: true, push: function() { return 0; } };
+  if (Array.isArray(q)) { q.loaded = true; q.push = function() { return 0; }; }
+  else { window.adsbygoogle = stub; }
+})();"#;
+
+const SURROGATE_GOOGLE_ANALYTICS_JS: &str = r#"(function(){
+  var noop = function() {};
+  var ga = function() {
+    var args = arguments;
+    for (var i = 0; i < args.length; i++) {
+      if (args[i] && typeof args[i].hitCallback === 'function') {
+        try { setTimeout(args[i].hitCallback, 1); } catch (_) {}
+      }
+    }
+  };
+  ga.q = []; ga.l = Date.now(); ga.create = noop; ga.getByName = function() { return { get: noop, set: noop, send: noop }; };
+  ga.getAll = function() { return []; }; ga.remove = noop; ga.loaded = true;
+  window.ga = window.ga || ga;
+  window.dataLayer = window.dataLayer || [];
+  if (!window.gtag) window.gtag = function() { window.dataLayer.push(arguments); };
+})();"#;
+
+const SURROGATE_IMA3_JS: &str = r#"(function(){
+  var noop = function() {};
+  var Evt = { Type: { LOADED: 'loaded', ALL_ADS_COMPLETED: 'allAdsCompleted', CONTENT_RESUME_REQUESTED: 'contentResumeRequested', AD_ERROR: 'adError' } };
+  function AdsManager() {}
+  AdsManager.prototype = { addEventListener: noop, init: noop, start: noop, destroy: noop, getCuePoints: function() { return []; }, resize: noop, setVolume: noop };
+  function AdsLoader() { this._l = {}; }
+  AdsLoader.prototype = {
+    addEventListener: function(t, cb) { (this._l[t] = this._l[t] || []).push(cb); },
+    requestAds: function() {
+      var list = this._l['adError'] || [];
+      list.forEach(function(cb) { try { cb({ getError: function() { return new Error('Ad blocked'); } }); } catch (_) {} });
+    },
+    contentComplete: noop,
+    getSettings: function() { return { setVpaidMode: noop, setLocale: noop, setDisableCustomPlaybackForIOS10Plus: noop }; }
+  };
+  window.google = window.google || {};
+  window.google.ima = window.google.ima || {
+    AdDisplayContainer: function() { this.initialize = noop; },
+    AdsLoader: AdsLoader,
+    AdsRequest: function() {},
+    AdsRenderingSettings: function() {},
+    AdEvent: Evt,
+    AdErrorEvent: { Type: { AD_ERROR: 'adError' } },
+    AdsManagerLoadedEvent: { Type: { ADS_MANAGER_LOADED: 'adsManagerLoaded' } },
+    ImaSdkSettings: { VpaidMode: { ENABLED: 1, INSECURE: 2, DISABLED: 0 } },
+    settings: { setLocale: noop, setVpaidMode: noop, setPlayerType: noop, setPlayerVersion: noop }
+  };
+})();"#;
+
+const SURROGATE_GPT_JS: &str = r#"(function(){
+  var noop = function() { return this; };
+  var slot = { addService: noop, setTargeting: noop, setCollapseEmptyDiv: noop, defineSizeMapping: noop, clearTargeting: noop };
+  var ps = { addEventListener: noop, enableSingleRequest: noop, collapseEmptyDivs: noop, setTargeting: noop, refresh: noop, disableInitialLoad: noop };
+  var gt = window.googletag || {};
+  gt.apiReady = true;
+  gt.cmd = gt.cmd || [];
+  gt.cmd.push = function(fn) { if (typeof fn === 'function') { try { fn(); } catch (_) {} } return 0; };
+  gt.pubads = function() { return ps; };
+  gt.defineSlot = function() { return slot; };
+  gt.defineOutOfPageSlot = function() { return slot; };
+  gt.enableServices = noop;
+  gt.display = noop;
+  gt.destroySlots = function() { return true; };
+  window.googletag = gt;
+})();"#;

@@ -1,8 +1,13 @@
-import React, { useCallback, useEffect, useRef } from 'react';
-import { Maximize2 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Maximize2, RotateCcw, X } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
-import { BrowserProvider, useBrowser } from './store/useBrowserStore';
-import { aetherExtras } from './services/aetherClient';
+import {
+  BrowserProvider,
+  useOverlay,
+  useSettings,
+  useTabs,
+  useTelemetry,
+} from './store/useBrowserStore';
 import { I18nProvider, useI18n } from './i18n';
 import { Titlebar } from './components/Titlebar';
 import { Toolbar } from './components/Toolbar';
@@ -28,21 +33,40 @@ import { ShieldPopover } from './components/popovers/ShieldPopover';
 import { EcoPopover } from './components/popovers/EcoPopover';
 import { WorkspacePopover } from './components/popovers/WorkspacePopover';
 import { BrowserMenuPopover } from './components/popovers/BrowserMenuPopover';
+import { MediaHubPopover } from './components/popovers/MediaHubPopover';
+import { ScreenshotPopover } from './components/popovers/ScreenshotPopover';
 import { InternalPageRouter } from './components/pages/InternalPageRouter';
 import { isInternalUrl } from './utils/format';
 
+/** Isolated StatusBar pill so link-hover updates never re-render the browser shell. */
+const StatusBarPill: React.FC = () => {
+  const { statusBarText } = useTelemetry();
+  if (!statusBarText) return null;
+  return (
+    <div className="fixed bottom-1.5 left-1.5 z-40 max-w-[60vw] px-2.5 py-0.5 rounded-md bg-chrome-surface border border-chrome text-[11px] text-chrome-muted truncate pointer-events-none shadow-sm">
+      {statusBarText}
+    </div>
+  );
+};
+
 const BrowserShell: React.FC = () => {
+  const { api, settings } = useSettings();
   const {
-    api,
     workspaceTabs,
     activeTab,
     activeTabId,
     splitView,
-    settings,
     windowState,
+    bookmarks,
+    uncleanShutdown,
+    dismissCrashBanner,
+    toggleReaderMode,
+    openInternalPage,
+    refreshBookmarks,
+  } = useTabs();
+  const {
     sidebarPanel,
     verticalTabsCollapsed,
-    bookmarks,
     activePopover,
     omniboxDropdownOpen,
     commandPaletteOpen,
@@ -53,7 +77,6 @@ const BrowserShell: React.FC = () => {
     visualSwitcherOpen,
     setVisualSwitcherOpen,
     qrModalOpen,
-    statusBarText,
     overlayBackdropUrl,
     readerContent,
     tabContextMenu,
@@ -64,17 +87,22 @@ const BrowserShell: React.FC = () => {
     setFindBarOpen,
     setClearDataModalOpen,
     toggleSidebarPanel,
-    toggleReaderMode,
-    openInternalPage,
-    refreshBookmarks,
     closeAllOverlays,
-    showToast,
-  } = useBrowser();
+  } = useOverlay();
+  const { showToast } = useTelemetry();
   const { t } = useI18n();
 
   const viewportRef = useRef<HTMLDivElement>(null);
+  const [gestureHud, setGestureHud] = useState<string | null>(null);
+  const gestureRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    seq: string;
+    suppressContext: boolean;
+  }>({ active: false, startX: 0, startY: 0, seq: '', suppressContext: false });
 
-  // Sync exact native WebContentsView / WebView2 insets whenever chrome geometry changes
+  // Sync exact native WebView2 insets whenever chrome geometry changes
   const syncInsets = useCallback(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -101,11 +129,13 @@ const BrowserShell: React.FC = () => {
     syncInsets,
     settings.tabLayout,
     settings.showBookmarksBar,
+    settings.compactMode,
     splitView.enabled,
     sidebarPanel,
     verticalTabsCollapsed,
     findBarOpen,
     zenMode,
+    uncleanShutdown,
     windowState.isFullScreen,
   ]);
 
@@ -121,10 +151,9 @@ const BrowserShell: React.FC = () => {
     tabContextMenu !== null ||
     pageContextMenu !== null;
 
-  // Execute named shortcut actions (from either DOM keydown or native Rust / Electron IPC)
+  // Execute named shortcut actions (from either DOM keydown or native Rust IPC)
   const runShortcut = useCallback(
     async (shortcutId: string) => {
-      // Handle tab.select-1..9 and tab.index.1..9
       if (shortcutId.startsWith('tab.select-') || shortcutId.startsWith('tab.index.')) {
         const prefix = shortcutId.startsWith('tab.select-') ? 'tab.select-' : 'tab.index.';
         const n = Number(shortcutId.slice(prefix.length));
@@ -146,19 +175,19 @@ const BrowserShell: React.FC = () => {
           break;
         case 'tab.reopen': {
           const restored = await api.tabs.reopenClosed();
-          if (restored) showToast(`Reopened "${restored.title || restored.url}"`, 'info');
+          if (restored) showToast(`${t('tabs.reopenClosed')}: ${restored.title || restored.url}`, 'info');
           break;
         }
         case 'tab.next': {
           if (workspaceTabs.length < 2 || !activeTabId) break;
-          const idx = workspaceTabs.findIndex((t) => t.id === activeTabId);
+          const idx = workspaceTabs.findIndex((tab) => tab.id === activeTabId);
           const next = workspaceTabs[(idx + 1) % workspaceTabs.length];
           if (next) await api.tabs.activate(next.id);
           break;
         }
         case 'tab.prev': {
           if (workspaceTabs.length < 2 || !activeTabId) break;
-          const idx = workspaceTabs.findIndex((t) => t.id === activeTabId);
+          const idx = workspaceTabs.findIndex((tab) => tab.id === activeTabId);
           const prev = workspaceTabs[(idx - 1 + workspaceTabs.length) % workspaceTabs.length];
           if (prev) await api.tabs.activate(prev.id);
           break;
@@ -166,7 +195,7 @@ const BrowserShell: React.FC = () => {
         case 'tab.hibernateAll': {
           const count = await api.tabs.hibernateInactive();
           showToast(
-            count > 0 ? `Hibernated ${count} inactive tab(s)` : 'No inactive tabs to hibernate',
+            count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
             'success'
           );
           break;
@@ -197,7 +226,7 @@ const BrowserShell: React.FC = () => {
           break;
         case 'nav.escape':
           if (hasAnyOverlay) {
-            closeAllOverlays();
+            closeAllOverlays(activeTabId);
           } else if (activeTab?.isLoading && activeTabId) {
             await api.tabs.stop(activeTabId);
           }
@@ -208,10 +237,10 @@ const BrowserShell: React.FC = () => {
         case 'view.splitView':
           if (splitView.enabled) {
             await api.splitView.disable();
-            showToast('Exited Split View', 'info');
+            showToast(t('split.exit'), 'info');
           } else {
             await api.splitView.enable();
-            showToast('Split View enabled', 'info');
+            showToast(t('toolbar.splitView'), 'info');
           }
           break;
         case 'view.sidebar':
@@ -226,32 +255,34 @@ const BrowserShell: React.FC = () => {
           });
           break;
         case 'view.readerMode':
+        case 'tools.readerMode':
           await toggleReaderMode();
           break;
         case 'view.zoomIn':
           if (activeTab) {
             const z = Math.min(MAX_ZOOM_FACTOR, Number((activeTab.zoomFactor + 0.1).toFixed(2)));
             await api.tabs.setZoom(activeTab.id, z);
-            showToast(`Zoom ${Math.round(z * 100)}%`, 'info');
+            showToast(`${t('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
           }
           break;
         case 'view.zoomOut':
           if (activeTab) {
             const z = Math.max(MIN_ZOOM_FACTOR, Number((activeTab.zoomFactor - 0.1).toFixed(2)));
             await api.tabs.setZoom(activeTab.id, z);
-            showToast(`Zoom ${Math.round(z * 100)}%`, 'info');
+            showToast(`${t('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
           }
           break;
         case 'view.zoomReset':
           if (activeTabId) {
             await api.tabs.setZoom(activeTabId, 1);
-            showToast('Zoom reset to 100%', 'info');
+            showToast(`${t('menu.zoom')} 100%`, 'info');
           }
           break;
         case 'window.fullscreen':
           await api.window.toggleFullScreen();
           break;
         case 'app.settings':
+        case 'view.settings':
           await openInternalPage('settings');
           break;
         case 'tools.findInPage':
@@ -276,7 +307,7 @@ const BrowserShell: React.FC = () => {
           const existing = bookmarks.find((b) => b.url === activeTab.url);
           if (existing) {
             await api.bookmarks.remove(existing.id);
-            showToast('Bookmark removed', 'info');
+            showToast(t('toolbar.removeBookmark'), 'info');
           } else {
             await api.bookmarks.add({
               title: activeTab.title || activeTab.url,
@@ -284,7 +315,7 @@ const BrowserShell: React.FC = () => {
               favicon: activeTab.favicon,
               folder: 'Bookmarks Bar',
             });
-            showToast('Saved to Bookmarks Bar', 'success');
+            showToast(t('toolbar.bookmarkPage'), 'success');
           }
           await refreshBookmarks();
           break;
@@ -292,18 +323,16 @@ const BrowserShell: React.FC = () => {
         case 'tools.print':
           if (activeTabId) await api.tabs.print(activeTabId);
           break;
-        case 'tools.screenshot': {
-          if (!activeTabId) break;
-          const res = await api.tabs.captureScreenshot(activeTabId);
-          showToast(res ? 'Screenshot saved' : 'Screenshot unavailable', res ? 'success' : 'info');
+        case 'tools.screenshot':
+          setActivePopover('screenshot');
           break;
-        }
         case 'privacy.privateTab':
           await api.tabs.create({ isPrivate: true, activate: true });
           focusOmnibox();
           break;
         case 'privacy.shieldPanel':
-          await openInternalPage('settings');
+        case 'security.shieldPopover':
+          setActivePopover('shield');
           break;
         case 'tab.search':
           setActivePopover('tab-search');
@@ -319,7 +348,7 @@ const BrowserShell: React.FC = () => {
           break;
         case 'nav.copy-clean-url':
           if (activeTab && activeTabId) {
-            await aetherExtras.copyCleanUrl(activeTabId, activeTab.url);
+            await api.tabs.copyCleanUrl(activeTabId, activeTab.url);
             showToast(t('qr.copiedClean'), 'success');
           }
           break;
@@ -355,14 +384,14 @@ const BrowserShell: React.FC = () => {
     ]
   );
 
-  // Subscribe to shortcuts forwarded by native Rust WebView2 / Electron main process
+  // Subscribe to shortcuts forwarded by native Rust WebView2
   useEffect(() => {
     return api.on.shortcutTriggered((shortcutId) => {
       runShortcut(shortcutId);
     });
   }, [api, runShortcut]);
 
-  // Global keyboard listener inside renderer chrome
+  // Global keyboard listener inside renderer chrome (collision-free)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const ctrl = e.ctrlKey || e.metaKey;
@@ -391,7 +420,7 @@ const BrowserShell: React.FC = () => {
       if (e.key === 'Escape') {
         if (hasAnyOverlay) {
           e.preventDefault();
-          closeAllOverlays();
+          closeAllOverlays(activeTabId);
         } else if (activeTab?.isLoading) {
           e.preventDefault();
           runShortcut('nav.stop');
@@ -435,7 +464,16 @@ const BrowserShell: React.FC = () => {
         runShortcut('nav.copy-clean-url');
       } else if (key === 'e' && e.shiftKey) {
         e.preventDefault();
+        runShortcut('tab.hibernateAll');
+      } else if (key === 'y' && e.shiftKey) {
+        e.preventDefault();
         runShortcut('tab.visual-switcher');
+      } else if (key === 's' && e.shiftKey) {
+        e.preventDefault();
+        runShortcut('tools.screenshot');
+      } else if (key === 'u' && e.shiftKey) {
+        e.preventDefault();
+        runShortcut('privacy.shieldPanel');
       } else if (key === 't' && !e.shiftKey) {
         e.preventDefault();
         runShortcut('tab.new');
@@ -522,16 +560,109 @@ const BrowserShell: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hasAnyOverlay, activeTab?.isLoading, runShortcut, closeAllOverlays]);
+  }, [hasAnyOverlay, activeTab?.isLoading, activeTabId, runShortcut, closeAllOverlays]);
+
+  // Optional Mouse Gestures (right-click drag when enabled in Settings)
+  useEffect(() => {
+    if (!settings.mouseGesturesEnabled) {
+      setGestureHud(null);
+      return;
+    }
+
+    const THRESHOLD = 48;
+    const labelForSeq = (seq: string): string | null => {
+      if (seq === 'L') return t('gestures.back');
+      if (seq === 'R') return t('gestures.forward');
+      if (seq === 'U') return t('gestures.newTab');
+      if (seq === 'DR') return t('gestures.closeTab');
+      return null;
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 2) return;
+      gestureRef.current = {
+        active: true,
+        startX: e.clientX,
+        startY: e.clientY,
+        seq: '',
+        suppressContext: false,
+      };
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      const g = gestureRef.current;
+      if (!g.active) return;
+      const dx = e.clientX - g.startX;
+      const dy = e.clientY - g.startY;
+      if (Math.hypot(dx, dy) < THRESHOLD) return;
+
+      const dir =
+        Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'R' : 'L') : dy > 0 ? 'D' : 'U';
+      if (!g.seq.endsWith(dir) && g.seq.length < 2) {
+        g.seq += dir;
+        g.suppressContext = true;
+      }
+      g.startX = e.clientX;
+      g.startY = e.clientY;
+      const lbl = labelForSeq(g.seq);
+      setGestureHud(lbl ?? g.seq);
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button !== 2) return;
+      const g = gestureRef.current;
+      if (!g.active) return;
+      g.active = false;
+      const seq = g.seq;
+      setGestureHud(null);
+
+      if (seq === 'L') runShortcut('nav.back');
+      else if (seq === 'R') runShortcut('nav.forward');
+      else if (seq === 'U') runShortcut('tab.new');
+      else if (seq === 'DR') runShortcut('tab.close');
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (gestureRef.current.suppressContext) {
+        e.preventDefault();
+        gestureRef.current.suppressContext = false;
+      }
+    };
+
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('contextmenu', onContextMenu);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('contextmenu', onContextMenu);
+    };
+  }, [settings.mouseGesturesEnabled, runShortcut, t]);
+
+  const handleRestoreCrash = async () => {
+    try {
+      const res = await api.sessions.restoreCrash();
+      showToast(t('crash.restoredToast', { count: res.restoredCount ?? 0 }), 'success');
+    } catch {
+      showToast(t('crash.title'), 'error');
+    } finally {
+      dismissCrashBanner();
+    }
+  };
 
   const showInternalPage = !activeTab || isInternalUrl(activeTab.url);
-
   const isFullScreen = windowState.isFullScreen;
   const hideChrome = isFullScreen;
   const edgeToEdge = isFullScreen || zenMode;
 
   return (
-    <div className="unified-frame flex flex-col w-full h-full text-chrome overflow-hidden">
+    <div
+      className={`unified-frame flex flex-col w-full h-full text-chrome overflow-hidden ${
+        settings.compactMode ? 'compact-mode' : ''
+      }`}
+    >
       {/* True Edge-to-Edge Fullscreen hides ALL chrome; Zen Mode shows 28px strip; Normal shows full chrome */}
       {!hideChrome &&
         (zenMode ? (
@@ -558,7 +689,36 @@ const BrowserShell: React.FC = () => {
           </>
         ))}
 
-      {/* Main Content Area: Vertical Tab Bar + Architectural Inset Viewport + Right Sidebar */}
+      {/* Non-Intrusive Crash Recovery Banner */}
+      {!edgeToEdge && uncleanShutdown && (
+        <div className="flex items-center justify-between gap-3 px-3 py-1.5 bg-amber-500/15 border-b border-amber-500/35 text-[12px] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="font-semibold text-amber-200 truncate">{t('crash.title')}</span>
+            <span className="hidden md:inline text-chrome-muted truncate">{t('crash.desc')}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleRestoreCrash}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-white text-[11px] font-semibold hover:opacity-90"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {t('crash.restoreBtn')}
+            </button>
+            <button
+              type="button"
+              onClick={dismissCrashBanner}
+              aria-label={t('crash.dismissBtn')}
+              className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area: Vertical Tab Bar + Architectural Inset Viewport + Right Sidebar/Apps Rail */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {!edgeToEdge && settings.tabLayout === 'vertical' && <VerticalTabBar />}
 
@@ -586,36 +746,43 @@ const BrowserShell: React.FC = () => {
                 )}
               </div>
             )}
+
+            {/* Dynamic-offset Reader View mounted cleanly inside viewport */}
+            {readerContent && <ReaderOverlay />}
           </main>
         </div>
 
         {!edgeToEdge && <Sidebar />}
       </div>
 
-      {/* Overlays, Popovers & Context Menus */}
-      <SiteInfoPopover />
-      <ShieldPopover />
-      <EcoPopover />
-      <WorkspacePopover />
-      <BrowserMenuPopover />
-      <TabSearchPopover />
-      <TranslatePopover />
-      <BoostPopover />
-      <FocusTimerPopover />
-      <QrCodeModal />
-      <VisualTabSwitcher />
-      <TabContextMenu />
-      <PageContextMenu />
-      <ClearDataModal />
-      <CommandPalette />
-      <ReaderOverlay />
+      {/* Conditionally Mounted Overlays, Popovers & Modals (Zero wasted mounts!) */}
+      {activePopover === 'site-info' && <SiteInfoPopover />}
+      {activePopover === 'shield' && <ShieldPopover />}
+      {activePopover === 'eco' && <EcoPopover />}
+      {activePopover === 'workspace' && <WorkspacePopover />}
+      {activePopover === 'menu' && <BrowserMenuPopover />}
+      {activePopover === 'tab-search' && <TabSearchPopover />}
+      {activePopover === 'translate' && <TranslatePopover />}
+      {activePopover === 'boost' && <BoostPopover />}
+      {activePopover === 'focus-timer' && <FocusTimerPopover />}
+      {activePopover === 'media' && <MediaHubPopover />}
+      {activePopover === 'screenshot' && <ScreenshotPopover />}
+      {qrModalOpen && <QrCodeModal />}
+      {visualSwitcherOpen && <VisualTabSwitcher />}
+      {tabContextMenu && <TabContextMenu />}
+      {pageContextMenu && <PageContextMenu />}
+      {clearDataModalOpen && <ClearDataModal />}
+      {commandPaletteOpen && <CommandPalette />}
 
-      {/* Bottom-Left Link Hover Status Pill (zero GPU blur) */}
-      {statusBarText && (
-        <div className="fixed bottom-1.5 left-1.5 z-40 max-w-[60vw] px-2.5 py-0.5 rounded-md bg-chrome-surface border border-chrome text-[11px] text-chrome-muted truncate pointer-events-none shadow-sm">
-          {statusBarText}
+      {/* Mouse Gesture HUD */}
+      {gestureHud && (
+        <div className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none">
+          {gestureHud}
         </div>
       )}
+
+      {/* Isolated Bottom-Left Link Hover Status Pill */}
+      <StatusBarPill />
 
       {/* Lightweight Bottom-Right Toast Stack */}
       <ToastContainer />

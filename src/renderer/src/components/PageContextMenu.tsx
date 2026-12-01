@@ -26,20 +26,16 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { TRANSLATE_TARGET_LANGUAGES } from '../i18n/translations';
 
 export const PageContextMenu: React.FC = () => {
-  const {
-    api,
-    tabs,
-    pageContextMenu,
-    setPageContextMenu,
-    toggleReaderMode,
-    showToast,
-  } = useBrowser();
+  const { api } = useSettings();
+  const { tabs, toggleReaderMode } = useTabs();
+  const { pageContextMenu, setPageContextMenu } = useOverlay();
+  const { showToast } = useTelemetry();
   const { t, lang } = useI18n();
 
   if (!pageContextMenu) return null;

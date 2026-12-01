@@ -4,11 +4,14 @@ import {
   Bookmark as BookmarkIcon,
   BookMarked,
   BookOpen,
+  Camera,
   Columns2,
   Command,
   Download,
   FileDown,
+  Flame,
   Globe,
+  Headphones,
   History,
   KeyRound,
   Languages,
@@ -31,7 +34,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { HistoryEntry, ThemeMode } from '@shared/types';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { fuzzyMatch, isInternalUrl } from '../utils/format';
@@ -40,21 +43,17 @@ interface PaletteAction {
   id: string;
   label: string;
   subtitle?: string;
-  category: 'Command' | 'Tab' | 'Bookmark' | 'History';
+  category: string;
   shortcut?: string;
   icon: React.ReactNode;
   run: () => unknown;
 }
 
 export const CommandPalette: React.FC = () => {
+  const { api, settings } = useSettings();
+  const { tabs, activeTab, activeTabId, bookmarks, splitView, toggleReaderMode, openInternalPage } =
+    useTabs();
   const {
-    api,
-    tabs,
-    activeTab,
-    activeTabId,
-    bookmarks,
-    settings,
-    splitView,
     commandPaletteOpen,
     setCommandPaletteOpen,
     setActivePopover,
@@ -64,10 +63,8 @@ export const CommandPalette: React.FC = () => {
     setZenMode,
     setVisualSwitcherOpen,
     setQrModalOpen,
-    toggleReaderMode,
-    openInternalPage,
-    showToast,
-  } = useBrowser();
+  } = useOverlay();
+  const { showToast } = useTelemetry();
   const { t, lang } = useI18n();
 
   const [query, setQuery] = useState('');
@@ -89,39 +86,84 @@ export const CommandPalette: React.FC = () => {
   }, [commandPaletteOpen, api]);
 
   const actions = useMemo<PaletteAction[]>(() => {
+    const cmdCat = t('menu.commandPalette');
     const cmds: PaletteAction[] = [
       {
         id: 'cmd-new-tab',
-        label: 'New Tab',
-        category: 'Command',
+        label: t('tabs.newTab'),
+        category: cmdCat,
         shortcut: 'Ctrl+T',
         icon: <Plus className="w-4 h-4" />,
         run: () => api.tabs.create({ activate: true }),
       },
       {
         id: 'cmd-private-tab',
-        label: 'New Private Tab',
-        category: 'Command',
+        label: t('menu.newPrivateTab'),
+        category: cmdCat,
         shortcut: 'Ctrl+Shift+N',
         icon: <Shield className="w-4 h-4 text-violet-400" />,
         run: () => api.tabs.create({ isPrivate: true, activate: true }),
       },
       {
+        id: 'cmd-ai-assistant',
+        label: t('ai.title'),
+        subtitle: t('ai.summarizePage'),
+        category: cmdCat,
+        icon: <Sparkles className="w-4 h-4 text-indigo-400" />,
+        run: () => setSidebarPanel('ai'),
+      },
+      {
+        id: 'cmd-media-hub',
+        label: t('media.title'),
+        category: cmdCat,
+        icon: <Headphones className="w-4 h-4 text-emerald-400" />,
+        run: () => setActivePopover('media'),
+      },
+      {
+        id: 'cmd-screenshot',
+        label: t('screenshot.title'),
+        category: cmdCat,
+        shortcut: 'Ctrl+Shift+S',
+        icon: <Camera className="w-4 h-4 text-cyan-400" />,
+        run: () => setActivePopover('screenshot'),
+      },
+      {
+        id: 'cmd-shield-popover',
+        label: t('shield.title'),
+        category: cmdCat,
+        shortcut: 'Ctrl+Shift+U',
+        icon: <Shield className="w-4 h-4 text-emerald-400" />,
+        run: () => setActivePopover('shield'),
+      },
+      {
+        id: 'cmd-trim-memory',
+        label: t('limiter.trimMemory'),
+        subtitle: t('limiter.subtitle'),
+        category: cmdCat,
+        icon: <Sparkles className="w-4 h-4 text-emerald-400" />,
+        run: async () => {
+          const res = await api.performance.trimMemory();
+          showToast(t('limiter.memoryTrimmed', { mb: Math.round(res?.freedMB ?? 0) }), 'success');
+        },
+      },
+      {
         id: 'cmd-hibernate-all',
-        label: 'Hibernate All Inactive Tabs',
-        subtitle: 'Reclaim RAM from background tabs immediately',
-        category: 'Command',
+        label: t('eco.hibernateNow'),
+        category: cmdCat,
         shortcut: 'Ctrl+Shift+E',
         icon: <Moon className="w-4 h-4 text-amber-400" />,
         run: async () => {
           const count = await api.tabs.hibernateInactive();
-          showToast(count > 0 ? `Hibernated ${count} tab(s)` : 'No inactive tabs to hibernate');
+          showToast(count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'), 'success');
         },
       },
       {
         id: 'cmd-toggle-vertical',
-        label: settings.tabLayout === 'vertical' ? 'Switch to Horizontal Tabs' : 'Switch to Vertical Tabs',
-        category: 'Command',
+        label:
+          settings.tabLayout === 'vertical'
+            ? t('toolbar.horizontalTabs')
+            : t('toolbar.verticalTabs'),
+        category: cmdCat,
         shortcut: 'Ctrl+Shift+V',
         icon: <PanelLeft className="w-4 h-4" />,
         run: () =>
@@ -131,75 +173,75 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: 'cmd-split-view',
-        label: splitView.enabled ? 'Exit Split View' : 'Enable Split View',
-        category: 'Command',
+        label: splitView.enabled ? t('split.exit') : t('toolbar.splitView'),
+        category: cmdCat,
         shortcut: 'Ctrl+\\',
         icon: <Columns2 className="w-4 h-4" />,
         run: () => (splitView.enabled ? api.splitView.disable() : api.splitView.enable()),
       },
       {
         id: 'cmd-reader',
-        label: 'Toggle Reader Mode',
-        category: 'Command',
+        label: t('reader.title'),
+        category: cmdCat,
         shortcut: 'Ctrl+Alt+R',
         icon: <BookOpen className="w-4 h-4" />,
         run: () => toggleReaderMode(),
       },
       {
         id: 'cmd-bookmarks-bar',
-        label: settings.showBookmarksBar ? 'Hide Bookmarks Bar' : 'Show Bookmarks Bar',
-        category: 'Command',
+        label: settings.showBookmarksBar ? t('menu.hideBookmarksBar') : t('menu.showBookmarksBar'),
+        category: cmdCat,
         shortcut: 'Ctrl+Shift+B',
         icon: <BookmarkIcon className="w-4 h-4" />,
         run: () => api.settings.update({ showBookmarksBar: !settings.showBookmarksBar }),
       },
       {
         id: 'cmd-perf',
-        label: 'Open Performance & Task Manager',
+        label: t('perf.title'),
         subtitle: 'aether://performance',
-        category: 'Command',
+        category: cmdCat,
         icon: <Activity className="w-4 h-4 text-emerald-400" />,
         run: () => openInternalPage('performance'),
       },
       {
         id: 'cmd-vault',
-        label: 'Open Encrypted Password Vault',
+        label: t('vault.title'),
         subtitle: 'aether://vault',
-        category: 'Command',
+        category: cmdCat,
         icon: <KeyRound className="w-4 h-4 text-accent" />,
         run: () => openInternalPage('vault'),
       },
       {
         id: 'cmd-bookmarks',
-        label: 'Open Bookmarks Manager',
+        label: t('bookmarks.title'),
         subtitle: 'aether://bookmarks',
-        category: 'Command',
+        category: cmdCat,
         icon: <BookmarkIcon className="w-4 h-4" />,
         run: () => openInternalPage('bookmarks'),
       },
       {
         id: 'cmd-history',
-        label: 'Open Browsing History',
+        label: t('history.title'),
         subtitle: 'aether://history',
-        category: 'Command',
+        category: cmdCat,
         shortcut: 'Ctrl+H',
         icon: <History className="w-4 h-4" />,
         run: () => openInternalPage('history'),
       },
       {
         id: 'cmd-downloads',
-        label: 'Open Downloads Manager',
+        label: t('downloads.title'),
         subtitle: 'aether://downloads',
-        category: 'Command',
+        category: cmdCat,
         shortcut: 'Ctrl+J',
         icon: <Download className="w-4 h-4" />,
         run: () => openInternalPage('downloads'),
       },
       {
         id: 'cmd-settings',
-        label: 'Open Settings',
+        label: t('settings.title'),
         subtitle: 'aether://settings',
-        category: 'Command',
+        category: cmdCat,
         shortcut: 'Ctrl+,',
         icon: <Settings className="w-4 h-4" />,
         run: () => openInternalPage('settings'),
@@ -207,7 +249,7 @@ export const CommandPalette: React.FC = () => {
       {
         id: 'cmd-zen-mode',
         label: zenMode ? t('zen.exit') : t('zen.enter'),
-        category: 'Command',
+        category: cmdCat,
         shortcut: 'Alt+Z',
         icon: <Maximize2 className="w-4 h-4 text-cyan-400" />,
         run: () => setZenMode(!zenMode),
@@ -215,43 +257,43 @@ export const CommandPalette: React.FC = () => {
       {
         id: 'cmd-visual-switcher',
         label: t('switcher.title'),
-        category: 'Command',
-        shortcut: 'Ctrl+Shift+E',
+        category: cmdCat,
+        shortcut: 'Ctrl+Shift+Y',
         icon: <Layers className="w-4 h-4 text-indigo-400" />,
         run: () => setVisualSwitcherOpen(true),
       },
       {
         id: 'cmd-boost',
         label: t('boost.title'),
-        category: 'Command',
+        category: cmdCat,
         icon: <Sparkles className="w-4 h-4 text-accent" />,
         run: () => setActivePopover('boost'),
       },
       {
         id: 'cmd-qr-share',
         label: t('qr.title'),
-        category: 'Command',
+        category: cmdCat,
         icon: <QrCode className="w-4 h-4" />,
         run: () => setQrModalOpen(true),
       },
       {
         id: 'cmd-focus-timer',
         label: t('timer.title'),
-        category: 'Command',
+        category: cmdCat,
         icon: <Timer className="w-4 h-4 text-amber-400" />,
         run: () => setActivePopover('focus-timer'),
       },
       {
         id: 'cmd-saved-sessions',
         label: `${t('sessions.title')} / ${t('workspace.title')}`,
-        category: 'Command',
+        category: cmdCat,
         icon: <Layers className="w-4 h-4 text-emerald-400" />,
         run: () => setActivePopover('workspace'),
       },
       {
         id: 'cmd-tab-search',
         label: t('tabs.searchTabs'),
-        category: 'Command',
+        category: cmdCat,
         shortcut: 'Ctrl+Shift+A',
         icon: <Search className="w-4 h-4 text-accent" />,
         run: () => setActivePopover('tab-search'),
@@ -259,40 +301,40 @@ export const CommandPalette: React.FC = () => {
       {
         id: 'cmd-pip',
         label: t('menu.pip'),
-        category: 'Command',
+        category: cmdCat,
         icon: <PictureInPicture2 className="w-4 h-4" />,
         run: async () => {
           if (!activeTabId) return;
-          await aetherExtras.pip(activeTabId);
-          showToast(t('menu.pip'), 'info');
+          const res = await api.tabs.togglePip(activeTabId);
+          showToast(t('menu.pip'), res.ok ? 'info' : 'error');
         },
       },
       {
         id: 'cmd-save-pdf',
         label: t('menu.savePdf'),
-        category: 'Command',
+        category: cmdCat,
         icon: <FileDown className="w-4 h-4" />,
         run: async () => {
           if (!activeTabId) return;
-          const res = await aetherExtras.savePdf(activeTabId);
-          showToast(res.path ? `PDF: ${res.path}` : t('menu.savePdf'), 'success');
+          const res = await api.tabs.printToPdf(activeTabId);
+          showToast(res.path ? `PDF: ${res.path}` : t('menu.savePdf'), res.ok ? 'success' : 'error');
         },
       },
       {
         id: 'cmd-translate',
         label: `${t('menu.translatePage')} (${lang.toUpperCase()})`,
-        category: 'Command',
+        category: cmdCat,
         icon: <Languages className="w-4 h-4" />,
         run: async () => {
           if (!activeTabId) return;
-          await aetherExtras.translate(activeTabId, lang);
-          showToast(`${t('menu.translatePage')} (${lang.toUpperCase()})`, 'info');
+          const res = await api.tabs.translateInPlace(activeTabId, lang);
+          showToast(`${t('menu.translatePage')} (${lang.toUpperCase()})`, res.ok ? 'success' : 'error');
         },
       },
       {
         id: 'cmd-save-reading',
         label: t('toolbar.saveReadingList'),
-        category: 'Command',
+        category: cmdCat,
         icon: <BookMarked className="w-4 h-4 text-accent" />,
         run: async () => {
           if (!activeTab || isInternalUrl(activeTab.url)) return;
@@ -307,80 +349,98 @@ export const CommandPalette: React.FC = () => {
       {
         id: 'cmd-quick-notes',
         label: t('menu.quickNotes'),
-        category: 'Command',
+        category: cmdCat,
         icon: <StickyNote className="w-4 h-4 text-amber-400" />,
         run: () => setSidebarPanel('notes'),
       },
       {
         id: 'cmd-clear-data',
         label: t('menu.clearData'),
-        category: 'Command',
+        category: cmdCat,
         shortcut: 'Ctrl+Shift+Del',
         icon: <Trash2 className="w-4 h-4 text-rose-400" />,
         run: () => setClearDataModalOpen(true),
       },
       {
+        id: 'cmd-panic-burn',
+        label: t('panic.title'),
+        subtitle: t('panic.confirmDesc'),
+        category: cmdCat,
+        icon: <Flame className="w-4 h-4 text-rose-400" />,
+        run: () => setActivePopover('shield'),
+      },
+      {
         id: 'cmd-devtools',
-        label: 'Toggle Developer Tools',
-        category: 'Command',
+        label: t('menu.devTools'),
+        category: cmdCat,
         shortcut: 'F12',
         icon: <Terminal className="w-4 h-4" />,
         run: () => activeTabId && api.tabs.toggleDevTools(activeTabId),
       },
       {
         id: 'cmd-eco-ultra',
-        label: 'Eco Mode: Switch to Ultra-Eco',
-        category: 'Command',
+        label: `${t('eco.title')}: ${t('eco.ultraEco')}`,
+        category: cmdCat,
         icon: <Leaf className="w-4 h-4 text-amber-400" />,
         run: () => api.performance.setEcoMode('ultra-eco'),
       },
       {
         id: 'cmd-eco-perf',
-        label: 'Eco Mode: Switch to Performance',
-        category: 'Command',
+        label: `${t('eco.title')}: ${t('eco.performance')}`,
+        category: cmdCat,
         icon: <Leaf className="w-4 h-4 text-indigo-400" />,
         run: () => api.performance.setEcoMode('performance'),
       },
-      ...(['dark', 'light', 'midnight'] as ThemeMode[]).map((t) => ({
-        id: `cmd-theme-${t}`,
-        label: `Switch Theme: ${t === 'midnight' ? 'Midnight OLED' : t.charAt(0).toUpperCase() + t.slice(1)}`,
-        category: 'Command' as const,
+      ...(
+        [
+          { mode: 'dark', label: t('settings.themeDark') },
+          { mode: 'light', label: t('settings.themeLight') },
+          { mode: 'midnight', label: t('settings.themeMidnight') },
+        ] as { mode: ThemeMode; label: string }[]
+      ).map(({ mode, label }) => ({
+        id: `cmd-theme-${mode}`,
+        label: `${t('settings.theme')}: ${label}`,
+        category: cmdCat,
         icon: <Palette className="w-4 h-4" />,
-        run: () => api.settings.update({ theme: t }),
+        run: () => api.settings.update({ theme: mode }),
       })),
     ];
 
-    const tabActions: PaletteAction[] = tabs.map((t) => ({
-      id: `tab-${t.id}`,
-      label: t.title || t.url,
-      subtitle: t.isHibernated ? `Hibernated • ${t.url}` : t.url,
-      category: 'Tab',
-      icon: t.isHibernated ? (
+    const tabActions: PaletteAction[] = tabs.map((tab) => ({
+      id: `tab-${tab.id}`,
+      label: tab.title || tab.url,
+      subtitle: tab.isHibernated ? `${t('tabs.hibernated')} • ${tab.url}` : tab.url,
+      category: t('tabs.openTabs'),
+      icon: tab.isHibernated ? (
         <Moon className="w-4 h-4 text-amber-400" />
       ) : (
         <Globe className="w-4 h-4 text-accent" />
       ),
-      run: () => api.tabs.activate(t.id),
+      run: () => api.tabs.activate(tab.id),
     }));
 
     const bmActions: PaletteAction[] = bookmarks.slice(0, 30).map((b) => ({
       id: `bm-${b.id}`,
       label: b.title,
       subtitle: b.url,
-      category: 'Bookmark',
+      category: t('bookmarks.title'),
       icon: <BookmarkIcon className="w-4 h-4 text-amber-400" />,
       run: () =>
-        activeTabId ? api.tabs.navigate(activeTabId, b.url) : api.tabs.create({ url: b.url, activate: true }),
+        activeTabId
+          ? api.tabs.navigate(activeTabId, b.url)
+          : api.tabs.create({ url: b.url, activate: true }),
     }));
 
     const histActions: PaletteAction[] = historyItems.slice(0, 20).map((h) => ({
       id: `hist-${h.id}`,
       label: h.title || h.url,
       subtitle: h.url,
-      category: 'History',
+      category: t('history.title'),
       icon: <History className="w-4 h-4 text-chrome-muted" />,
       run: () =>
-        activeTabId ? api.tabs.navigate(activeTabId, h.url) : api.tabs.create({ url: h.url, activate: true }),
+        activeTabId
+          ? api.tabs.navigate(activeTabId, h.url)
+          : api.tabs.create({ url: h.url, activate: true }),
     }));
 
     const all = [...cmds, ...tabActions, ...bmActions, ...histActions];
@@ -401,14 +461,25 @@ export const CommandPalette: React.FC = () => {
   }, [
     api,
     tabs,
+    activeTab,
     activeTabId,
     bookmarks,
     historyItems,
-    settings,
+    settings.tabLayout,
+    settings.showBookmarksBar,
     splitView.enabled,
+    zenMode,
     query,
+    lang,
+    t,
     toggleReaderMode,
     openInternalPage,
+    setActivePopover,
+    setSidebarPanel,
+    setClearDataModalOpen,
+    setZenMode,
+    setVisualSwitcherOpen,
+    setQrModalOpen,
     showToast,
   ]);
 
@@ -429,6 +500,9 @@ export const CommandPalette: React.FC = () => {
       onClick={() => setCommandPaletteOpen(false)}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('menu.commandPalette')}
         className="surface-popover w-full max-w-xl mx-4 rounded-2xl bg-chrome-surface border border-chrome overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -464,7 +538,7 @@ export const CommandPalette: React.FC = () => {
         <div className="max-h-96 overflow-y-auto py-1.5">
           {actions.length === 0 ? (
             <div className="py-8 text-center text-chrome-muted text-[13px]">
-              No matching commands, tabs, or pages.
+              {t('palette.empty')}
             </div>
           ) : (
             actions.map((action, idx) => (
@@ -474,7 +548,9 @@ export const CommandPalette: React.FC = () => {
                 onClick={() => execute(action)}
                 onMouseEnter={() => setSelectedIdx(idx)}
                 className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors ${
-                  idx === selectedIdx ? 'bg-accent-soft text-chrome' : 'hover:bg-chrome-hover text-chrome'
+                  idx === selectedIdx
+                    ? 'bg-accent-soft text-chrome'
+                    : 'hover:bg-chrome-hover text-chrome'
                 }`}
               >
                 <span className="text-chrome-muted shrink-0">{action.icon}</span>

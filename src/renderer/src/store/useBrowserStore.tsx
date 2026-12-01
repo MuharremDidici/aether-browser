@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { AetherAPI } from '@shared/ipc';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES, TAB_GROUP_COLORS } from '@shared/constants';
 import type {
@@ -6,23 +14,23 @@ import type {
   BrowserSettings,
   DownloadItem,
   FindInPageResult,
+  PageContextMenuPayload,
   ReaderModeContent,
   SidebarPanel,
+  SiteBoostConfig,
   SplitViewState,
   SystemMetrics,
   Tab,
   TabGroup,
+  TranslateStatePayload,
   WindowState,
   Workspace,
 } from '@shared/types';
 import type { BlockedRequestEvent, ShieldStats, SiteSecurityInfo } from '@shared/security-types';
 import {
-  aetherExtras,
   compileBoostCss,
   getAetherAPI,
-  type PageContextMenuPayload,
-  type SiteBoostConfig,
-  type TranslateStatePayload,
+  normalizeBoostConfig,
 } from '../services/aetherClient';
 import { applyThemeToDocument, getSavedAccentId, saveAccentId } from '../utils/theme';
 
@@ -36,15 +44,18 @@ export type ActivePopover =
   | 'tab-search'
   | 'translate'
   | 'boost'
-  | 'focus-timer';
+  | 'focus-timer'
+  | 'media'
+  | 'screenshot';
 
 export interface FocusTimerState {
   running: boolean;
   secondsLeft: number;
   presetMinutes: number;
 }
-export type ExtendedSidebarPanel = SidebarPanel | 'reading-list' | 'notes';
-export type ToastTone = 'info' | 'success' | 'shield';
+
+export type ExtendedSidebarPanel = SidebarPanel | 'reading-list' | 'notes' | 'ai';
+export type ToastTone = 'info' | 'success' | 'shield' | 'error';
 
 export interface ToastItem {
   id: number;
@@ -58,29 +69,75 @@ export interface TabContextMenuState {
   y: number;
 }
 
-export interface BrowserContextValue {
+const DEFAULT_SHIELD_STATS: ShieldStats = {
+  totalBlocked: 0,
+  adBlockCount: 0,
+  trackerBlockCount: 0,
+  cryptominerBlockCount: 0,
+  malwareBlockCount: 0,
+  httpsUpgrades: 0,
+  trackingParamsStripped: 0,
+  popupsBlocked: 0,
+  cookieBannersBlocked: 0,
+  estimatedBytesSaved: 0,
+  estimatedTimeSavedMs: 0,
+  perTabBlocked: {},
+};
+
+// ---------------------------------------------------------------------------
+// 1. Settings Context (low-frequency: theme, settings, accent, site boosts)
+// ---------------------------------------------------------------------------
+
+export interface SettingsContextValue {
   api: AetherAPI;
-  ready: boolean;
-  tabs: Tab[];
-  workspaceTabs: Tab[];
-  activeTabId: string | null;
-  activeTab: Tab | null;
-  tabGroups: TabGroup[];
-  workspaces: Workspace[];
-  activeWorkspaceId: string;
-  activeWorkspace: Workspace | null;
-  splitView: SplitViewState;
   settings: BrowserSettings;
-  windowState: WindowState;
+  accentId: string;
+  setAccentId: (id: string) => void;
+  boosts: Record<string, SiteBoostConfig>;
+  updateSiteBoost: (origin: string, config: SiteBoostConfig, tabId?: string | null) => Promise<void>;
+  resetSiteBoost: (origin: string, tabId?: string | null) => Promise<void>;
+}
+
+interface SettingsInternalDispatch {
+  setSettings: React.Dispatch<React.SetStateAction<BrowserSettings>>;
+  setBoosts: React.Dispatch<React.SetStateAction<Record<string, SiteBoostConfig>>>;
+}
+
+const SettingsContext = createContext<SettingsContextValue | null>(null);
+const SettingsDispatchContext = createContext<SettingsInternalDispatch | null>(null);
+
+// ---------------------------------------------------------------------------
+// 2. Telemetry Context (high-frequency: metrics, shieldStats, statusBar, timer, toasts)
+// ---------------------------------------------------------------------------
+
+export interface TelemetryContextValue {
+  metrics: SystemMetrics | null;
   shieldStats: ShieldStats;
   recentBlocked: BlockedRequestEvent[];
-  activeSiteSecurity: SiteSecurityInfo | null;
-  metrics: SystemMetrics | null;
-  downloads: DownloadItem[];
-  bookmarks: Bookmark[];
-  findResult: FindInPageResult | null;
+  statusBarText: string;
+  focusTimer: FocusTimerState;
+  toggleFocusTimer: () => void;
+  resetFocusTimer: () => void;
+  setFocusTimerPreset: (minutes: number) => void;
+  toasts: ToastItem[];
+  showToast: (msg: string, tone?: ToastTone) => void;
+  dismissToast: (id: number) => void;
+}
 
-  // UI state
+interface TelemetryInternalDispatch {
+  setMetrics: React.Dispatch<React.SetStateAction<SystemMetrics | null>>;
+  setShieldStats: React.Dispatch<React.SetStateAction<ShieldStats>>;
+  showToast: (msg: string, tone?: ToastTone) => void;
+}
+
+const TelemetryContext = createContext<TelemetryContextValue | null>(null);
+const TelemetryDispatchContext = createContext<TelemetryInternalDispatch | null>(null);
+
+// ---------------------------------------------------------------------------
+// 3. Overlay Context (UI popovers, modals, ref-counted WebView2 overlay stack)
+// ---------------------------------------------------------------------------
+
+export interface OverlayContextValue {
   sidebarPanel: ExtendedSidebarPanel;
   setSidebarPanel: (panel: ExtendedSidebarPanel) => void;
   toggleSidebarPanel: (panel: Exclude<ExtendedSidebarPanel, 'none'>) => void;
@@ -104,55 +161,434 @@ export interface BrowserContextValue {
   setVisualSwitcherOpen: (open: boolean) => void;
   qrModalOpen: boolean;
   setQrModalOpen: (open: boolean) => void;
-  boosts: Record<string, SiteBoostConfig>;
-  updateSiteBoost: (origin: string, config: SiteBoostConfig) => Promise<void>;
-  resetSiteBoost: (origin: string) => Promise<void>;
-  focusTimer: FocusTimerState;
-  toggleFocusTimer: () => void;
-  resetFocusTimer: () => void;
-  setFocusTimerPreset: (minutes: number) => void;
-  statusBarText: string;
   overlayBackdropUrl: string | null;
   readerContent: ReaderModeContent | null;
   setReaderContent: (content: ReaderModeContent | null) => void;
-  toggleReaderMode: () => Promise<void>;
   tabContextMenu: TabContextMenuState | null;
   setTabContextMenu: (menu: TabContextMenuState | null) => void;
   pageContextMenu: PageContextMenuPayload | null;
   setPageContextMenu: (menu: PageContextMenuPayload | null) => void;
-  translateStates: Record<string, TranslateStatePayload>;
+  modalOverlayCount: number;
   modalOverlayOpen: boolean;
+  pushModalOverlay: () => void;
+  popModalOverlay: () => void;
   setModalOverlayOpen: (open: boolean) => void;
-  accentId: string;
-  setAccentId: (id: string) => void;
-  toasts: ToastItem[];
-  showToast: (msg: string, tone?: ToastTone) => void;
-  dismissToast: (id: number) => void;
+  hasOverlay: boolean;
+  closeAllOverlays: (activeTabId?: string | null) => void;
+}
 
-  // Helpers
+const OverlayContext = createContext<OverlayContextValue | null>(null);
+
+// ---------------------------------------------------------------------------
+// 4. Tabs Context (tabs, groups, workspaces, splitView, bookmarks, downloads, security)
+// ---------------------------------------------------------------------------
+
+export interface TabsContextValue {
+  ready: boolean;
+  tabs: Tab[];
+  workspaceTabs: Tab[];
+  activeTabId: string | null;
+  activeTab: Tab | null;
+  tabGroups: TabGroup[];
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
+  activeWorkspace: Workspace | null;
+  splitView: SplitViewState;
+  windowState: WindowState;
+  activeSiteSecurity: SiteSecurityInfo | null;
+  downloads: DownloadItem[];
+  bookmarks: Bookmark[];
+  findResult: FindInPageResult | null;
+  translateStates: Record<string, TranslateStatePayload>;
+  uncleanShutdown: boolean;
+  dismissCrashBanner: () => void;
   refreshBookmarks: () => Promise<void>;
   refreshSiteSecurity: () => Promise<void>;
   openInternalPage: (page: string) => Promise<void>;
-  closeAllOverlays: () => void;
+  toggleReaderMode: () => Promise<void>;
 }
 
-const DEFAULT_SHIELD_STATS: ShieldStats = {
-  totalBlocked: 0,
-  adBlockCount: 0,
-  trackerBlockCount: 0,
-  cryptominerBlockCount: 0,
-  malwareBlockCount: 0,
-  httpsUpgrades: 0,
-  trackingParamsStripped: 0,
-  estimatedBytesSaved: 0,
-  estimatedTimeSavedMs: 0,
-  perTabBlocked: {},
+const TabsContext = createContext<TabsContextValue | null>(null);
+
+// ---------------------------------------------------------------------------
+// Providers
+// ---------------------------------------------------------------------------
+
+const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
+  api,
+  children,
+}) => {
+  const [settings, setSettings] = useState<BrowserSettings>(DEFAULT_SETTINGS);
+  const [accentId, setAccentIdState] = useState<string>(() => getSavedAccentId());
+  const [boosts, setBoosts] = useState<Record<string, SiteBoostConfig>>({});
+
+  const setAccentId = useCallback((id: string) => {
+    setAccentIdState(id);
+    saveAccentId(id);
+  }, []);
+
+  useEffect(() => {
+    return api.on.settingsUpdated((next) => setSettings(next));
+  }, [api]);
+
+  useEffect(() => {
+    const ecoReduced = settings.eco.mode === 'ultra-eco';
+    applyThemeToDocument(settings.theme, accentId, ecoReduced);
+  }, [settings.theme, settings.eco.mode, accentId]);
+
+  const updateSiteBoost = useCallback(
+    async (origin: string, config: SiteBoostConfig, tabId?: string | null) => {
+      const normalized = normalizeBoostConfig(origin, config);
+      setBoosts((prev) => ({ ...prev, [origin]: normalized }));
+      await api.boosts.save(origin, normalized);
+      if (tabId) {
+        await api.boosts.apply(tabId, compileBoostCss(normalized));
+      }
+    },
+    [api]
+  );
+
+  const resetSiteBoost = useCallback(
+    async (origin: string, tabId?: string | null) => {
+      setBoosts((prev) => {
+        const next = { ...prev };
+        delete next[origin];
+        return next;
+      });
+      await api.boosts.delete(origin);
+      if (tabId) {
+        await api.boosts.apply(tabId, '');
+      }
+    },
+    [api]
+  );
+
+  const dispatch = useMemo<SettingsInternalDispatch>(
+    () => ({ setSettings, setBoosts }),
+    []
+  );
+
+  const value = useMemo<SettingsContextValue>(
+    () => ({
+      api,
+      settings,
+      accentId,
+      setAccentId,
+      boosts,
+      updateSiteBoost,
+      resetSiteBoost,
+    }),
+    [api, settings, accentId, setAccentId, boosts, updateSiteBoost, resetSiteBoost]
+  );
+
+  return (
+    <SettingsDispatchContext.Provider value={dispatch}>
+      <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>
+    </SettingsDispatchContext.Provider>
+  );
 };
 
-const BrowserContext = createContext<BrowserContextValue | null>(null);
+const TelemetryProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
+  api,
+  children,
+}) => {
+  const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
+  const [shieldStats, setShieldStats] = useState<ShieldStats>(DEFAULT_SHIELD_STATS);
+  const [recentBlocked, setRecentBlocked] = useState<BlockedRequestEvent[]>([]);
+  const [statusBarText, setStatusBarText] = useState('');
+  const [focusTimer, setFocusTimer] = useState<FocusTimerState>({
+    running: false,
+    secondsLeft: 25 * 60,
+    presetMinutes: 25,
+  });
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastSeqRef = useRef(0);
 
-export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const api = useMemo(() => getAetherAPI(), []);
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const showToast = useCallback((msg: string, tone: ToastTone = 'info') => {
+    const id = ++toastSeqRef.current;
+    setToasts((prev) => [...prev.slice(-2), { id, message: msg, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    const unsubs = [
+      api.on.metricsUpdated((m) => setMetrics(m)),
+      api.on.shieldStatsUpdated((s) => setShieldStats(s)),
+      api.on.shieldBlockedRequest((ev) => {
+        setRecentBlocked((prev) => [ev, ...prev].slice(0, 20));
+        setShieldStats((prev) => ({
+          ...prev,
+          totalBlocked: prev.totalBlocked + 1,
+          adBlockCount: prev.adBlockCount + (ev.category === 'ad' ? 1 : 0),
+          trackerBlockCount: prev.trackerBlockCount + (ev.category === 'tracker' ? 1 : 0),
+          cryptominerBlockCount:
+            prev.cryptominerBlockCount + (ev.category === 'cryptominer' ? 1 : 0),
+          malwareBlockCount: prev.malwareBlockCount + (ev.category === 'malware' ? 1 : 0),
+        }));
+      }),
+      api.on.statusBarText((payload) => setStatusBarText(payload?.text ?? '')),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [api]);
+
+  // Focus timer tick (ONLY runs when active — 0% CPU when paused/idle)
+  useEffect(() => {
+    if (!focusTimer.running) return;
+    const id = setInterval(() => {
+      setFocusTimer((prev) => {
+        if (!prev.running) return prev;
+        if (prev.secondsLeft <= 1) {
+          showToast('Focus session complete!', 'success');
+          return { ...prev, running: false, secondsLeft: 0 };
+        }
+        return { ...prev, secondsLeft: prev.secondsLeft - 1 };
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [focusTimer.running, showToast]);
+
+  const toggleFocusTimer = useCallback(() => {
+    setFocusTimer((prev) => ({
+      ...prev,
+      secondsLeft: prev.secondsLeft === 0 ? prev.presetMinutes * 60 : prev.secondsLeft,
+      running: !prev.running,
+    }));
+  }, []);
+
+  const resetFocusTimer = useCallback(() => {
+    setFocusTimer((prev) => ({
+      ...prev,
+      running: false,
+      secondsLeft: prev.presetMinutes * 60,
+    }));
+  }, []);
+
+  const setFocusTimerPreset = useCallback((minutes: number) => {
+    setFocusTimer({ running: false, presetMinutes: minutes, secondsLeft: minutes * 60 });
+  }, []);
+
+  const dispatch = useMemo<TelemetryInternalDispatch>(
+    () => ({ setMetrics, setShieldStats, showToast }),
+    [showToast]
+  );
+
+  const value = useMemo<TelemetryContextValue>(
+    () => ({
+      metrics,
+      shieldStats,
+      recentBlocked,
+      statusBarText,
+      focusTimer,
+      toggleFocusTimer,
+      resetFocusTimer,
+      setFocusTimerPreset,
+      toasts,
+      showToast,
+      dismissToast,
+    }),
+    [
+      metrics,
+      shieldStats,
+      recentBlocked,
+      statusBarText,
+      focusTimer,
+      toggleFocusTimer,
+      resetFocusTimer,
+      setFocusTimerPreset,
+      toasts,
+      showToast,
+      dismissToast,
+    ]
+  );
+
+  return (
+    <TelemetryDispatchContext.Provider value={dispatch}>
+      <TelemetryContext.Provider value={value}>{children}</TelemetryContext.Provider>
+    </TelemetryDispatchContext.Provider>
+  );
+};
+
+const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
+  api,
+  children,
+}) => {
+  const [sidebarPanel, setSidebarPanel] = useState<ExtendedSidebarPanel>('none');
+  const [verticalTabsCollapsed, setVerticalTabsCollapsed] = useState(false);
+  const [activePopover, setActivePopover] = useState<ActivePopover>('none');
+  const [omniboxDropdownOpen, setOmniboxDropdownOpen] = useState(false);
+  const [omniboxFocusTrigger, setOmniboxFocusTrigger] = useState(0);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [findBarOpen, setFindBarOpen] = useState(false);
+  const [clearDataModalOpen, setClearDataModalOpen] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const [visualSwitcherOpen, setVisualSwitcherOpen] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [overlayBackdropUrl, setOverlayBackdropUrl] = useState<string | null>(null);
+  const [readerContent, setReaderContent] = useState<ReaderModeContent | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
+  const [pageContextMenu, setPageContextMenu] = useState<PageContextMenuPayload | null>(null);
+  const [modalOverlayCount, setModalOverlayCount] = useState(0);
+
+  const pushModalOverlay = useCallback(() => {
+    setModalOverlayCount((c) => c + 1);
+  }, []);
+
+  const popModalOverlay = useCallback(() => {
+    setModalOverlayCount((c) => Math.max(0, c - 1));
+  }, []);
+
+  // Ref-counted backwards-compatible setter so overlapping modals never prematurely unhide WebView2
+  const setModalOverlayOpen = useCallback((open: boolean) => {
+    setModalOverlayCount((c) => (open ? c + 1 : Math.max(0, c - 1)));
+  }, []);
+
+  useEffect(() => {
+    const unsubs = [
+      api.on.overlayBackdrop((payload) => setOverlayBackdropUrl(payload?.dataUrl ?? null)),
+      api.on.pageContextMenu((payload) => {
+        if (!payload) return;
+        setActivePopover('none');
+        setTabContextMenu(null);
+        setPageContextMenu(payload);
+      }),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [api]);
+
+  const modalOverlayOpen = modalOverlayCount > 0;
+
+  // Notify native Rust host whenever any overlay needs to render above WebView2
+  // Note: findBarOpen renders inline in the top chrome bar so live WebView2 stays visible.
+  const hasOverlay =
+    activePopover !== 'none' ||
+    omniboxDropdownOpen ||
+    commandPaletteOpen ||
+    readerContent !== null ||
+    tabContextMenu !== null ||
+    pageContextMenu !== null ||
+    modalOverlayOpen ||
+    clearDataModalOpen ||
+    visualSwitcherOpen ||
+    qrModalOpen;
+
+  useEffect(() => {
+    api.window.setOverlayVisible(hasOverlay).catch(() => {});
+  }, [api, hasOverlay]);
+
+  const toggleSidebarPanel = useCallback((panel: Exclude<ExtendedSidebarPanel, 'none'>) => {
+    setSidebarPanel((prev) => (prev === panel ? 'none' : panel));
+  }, []);
+
+  const focusOmnibox = useCallback(() => {
+    setOmniboxFocusTrigger((n) => n + 1);
+  }, []);
+
+  const closeAllOverlays = useCallback(
+    (activeTabId?: string | null) => {
+      setActivePopover('none');
+      setOmniboxDropdownOpen(false);
+      setCommandPaletteOpen(false);
+      setTabContextMenu(null);
+      setPageContextMenu(null);
+      setReaderContent(null);
+      setClearDataModalOpen(false);
+      setVisualSwitcherOpen(false);
+      setQrModalOpen(false);
+      setModalOverlayCount(0);
+      setFindBarOpen((wasOpen) => {
+        if (wasOpen && activeTabId) {
+          api.tabs.stopFind(activeTabId).catch(() => {});
+        }
+        return false;
+      });
+    },
+    [api]
+  );
+
+  const value = useMemo<OverlayContextValue>(
+    () => ({
+      sidebarPanel,
+      setSidebarPanel,
+      toggleSidebarPanel,
+      verticalTabsCollapsed,
+      setVerticalTabsCollapsed,
+      activePopover,
+      setActivePopover,
+      omniboxDropdownOpen,
+      setOmniboxDropdownOpen,
+      omniboxFocusTrigger,
+      focusOmnibox,
+      commandPaletteOpen,
+      setCommandPaletteOpen,
+      findBarOpen,
+      setFindBarOpen,
+      clearDataModalOpen,
+      setClearDataModalOpen,
+      zenMode,
+      setZenMode,
+      visualSwitcherOpen,
+      setVisualSwitcherOpen,
+      qrModalOpen,
+      setQrModalOpen,
+      overlayBackdropUrl,
+      readerContent,
+      setReaderContent,
+      tabContextMenu,
+      setTabContextMenu,
+      pageContextMenu,
+      setPageContextMenu,
+      modalOverlayCount,
+      modalOverlayOpen,
+      pushModalOverlay,
+      popModalOverlay,
+      setModalOverlayOpen,
+      hasOverlay,
+      closeAllOverlays,
+    }),
+    [
+      sidebarPanel,
+      toggleSidebarPanel,
+      verticalTabsCollapsed,
+      activePopover,
+      omniboxDropdownOpen,
+      omniboxFocusTrigger,
+      focusOmnibox,
+      commandPaletteOpen,
+      findBarOpen,
+      clearDataModalOpen,
+      zenMode,
+      visualSwitcherOpen,
+      qrModalOpen,
+      overlayBackdropUrl,
+      readerContent,
+      tabContextMenu,
+      pageContextMenu,
+      modalOverlayCount,
+      modalOverlayOpen,
+      pushModalOverlay,
+      popModalOverlay,
+      setModalOverlayOpen,
+      hasOverlay,
+      closeAllOverlays,
+    ]
+  );
+
+  return <OverlayContext.Provider value={value}>{children}</OverlayContext.Provider>;
+};
+
+const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
+  api,
+  children,
+}) => {
+  const settingsDispatch = useContext(SettingsDispatchContext)!;
+  const telemetryDispatch = useContext(TelemetryDispatchContext)!;
+  const overlay = useContext(OverlayContext)!;
 
   const [ready, setReady] = useState(false);
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -167,7 +603,6 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
     activePane: 'left',
     ratio: 0.5,
   });
-  const [settings, setSettings] = useState<BrowserSettings>(DEFAULT_SETTINGS);
   const [windowState, setWindowState] = useState<WindowState>({
     isMaximized: false,
     isFullScreen: false,
@@ -175,59 +610,14 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
     width: 1280,
     height: 800,
   });
-  const [shieldStats, setShieldStats] = useState<ShieldStats>(DEFAULT_SHIELD_STATS);
-  const [recentBlocked, setRecentBlocked] = useState<BlockedRequestEvent[]>([]);
   const [activeSiteSecurity, setActiveSiteSecurity] = useState<SiteSecurityInfo | null>(null);
-  const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [findResult, setFindResult] = useState<FindInPageResult | null>(null);
-
-  // UI state
-  const [sidebarPanel, setSidebarPanel] = useState<ExtendedSidebarPanel>('none');
-  const [verticalTabsCollapsed, setVerticalTabsCollapsed] = useState(false);
-  const [activePopover, setActivePopover] = useState<ActivePopover>('none');
-  const [omniboxDropdownOpen, setOmniboxDropdownOpen] = useState(false);
-  const [omniboxFocusTrigger, setOmniboxFocusTrigger] = useState(0);
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [findBarOpen, setFindBarOpen] = useState(false);
-  const [clearDataModalOpen, setClearDataModalOpen] = useState(false);
-  const [zenMode, setZenMode] = useState(false);
-  const [visualSwitcherOpen, setVisualSwitcherOpen] = useState(false);
-  const [qrModalOpen, setQrModalOpen] = useState(false);
-  const [boosts, setBoosts] = useState<Record<string, SiteBoostConfig>>({});
-  const [focusTimer, setFocusTimer] = useState<FocusTimerState>({
-    running: false,
-    secondsLeft: 25 * 60,
-    presetMinutes: 25,
-  });
-  const [statusBarText, setStatusBarText] = useState('');
-  const [overlayBackdropUrl, setOverlayBackdropUrl] = useState<string | null>(null);
-  const [readerContent, setReaderContent] = useState<ReaderModeContent | null>(null);
-  const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
-  const [pageContextMenu, setPageContextMenu] = useState<PageContextMenuPayload | null>(null);
   const [translateStates, setTranslateStates] = useState<Record<string, TranslateStatePayload>>({});
-  const [modalOverlayOpen, setModalOverlayOpen] = useState(false);
-  const [accentId, setAccentIdState] = useState<string>(() => getSavedAccentId());
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const toastSeqRef = useRef(0);
+  const [uncleanShutdown, setUncleanShutdown] = useState(false);
 
-  const dismissToast = useCallback((id: number) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
-  const showToast = useCallback((msg: string, tone: ToastTone = 'info') => {
-    const id = ++toastSeqRef.current;
-    setToasts((prev) => [...prev.slice(-2), { id, message: msg, tone }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 2200);
-  }, []);
-
-  const setAccentId = useCallback((id: string) => {
-    setAccentIdState(id);
-    saveAccentId(id);
-  }, []);
+  const dismissCrashBanner = useCallback(() => setUncleanShutdown(false), []);
 
   const refreshBookmarks = useCallback(async () => {
     try {
@@ -266,7 +656,7 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [api, activeTab]);
 
-  // Initial bootstrap & IPC event subscriptions
+  // Initial bootstrap & IPC subscriptions for core browser state
   useEffect(() => {
     let mounted = true;
 
@@ -285,14 +675,18 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
         setWorkspaces(snapshot.workspaces);
         setActiveWorkspaceId(snapshot.activeWorkspaceId);
         setSplitView(snapshot.splitView);
-        setSettings(snapshot.settings);
         setWindowState(snapshot.windowState);
-        setShieldStats(snapshot.shieldStats);
+        setUncleanShutdown(Boolean(snapshot.uncleanShutdown));
         if (snapshot.activeSiteSecurity) setActiveSiteSecurity(snapshot.activeSiteSecurity);
         setBookmarks(bms);
         setDownloads(dls);
-        if (met) setMetrics(met);
-        aetherExtras.listBoosts().then(setBoosts).catch(() => {});
+        settingsDispatch.setSettings(snapshot.settings);
+        telemetryDispatch.setShieldStats(snapshot.shieldStats);
+        if (met) telemetryDispatch.setMetrics(met);
+        api.boosts
+          .list()
+          .then((b) => mounted && settingsDispatch.setBoosts(b))
+          .catch(() => {});
       } finally {
         if (mounted) setReady(true);
       }
@@ -312,33 +706,11 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }),
       api.on.splitViewUpdated((state) => setSplitView(state)),
       api.on.windowStateUpdated((state) => setWindowState(state)),
-      api.on.settingsUpdated((s) => setSettings(s)),
-      api.on.metricsUpdated((m) => setMetrics(m)),
       api.on.downloadsUpdated((d) => setDownloads(d)),
-      api.on.shieldStatsUpdated((s) => setShieldStats(s)),
-      api.on.shieldBlockedRequest((ev) => {
-        setRecentBlocked((prev) => [ev, ...prev].slice(0, 12));
-        setShieldStats((prev) => ({
-          ...prev,
-          totalBlocked: prev.totalBlocked + 1,
-          adBlockCount: prev.adBlockCount + (ev.category === 'ad' ? 1 : 0),
-          trackerBlockCount: prev.trackerBlockCount + (ev.category === 'tracker' ? 1 : 0),
-          cryptominerBlockCount: prev.cryptominerBlockCount + (ev.category === 'cryptominer' ? 1 : 0),
-          malwareBlockCount: prev.malwareBlockCount + (ev.category === 'malware' ? 1 : 0),
-        }));
-      }),
       api.on.findInPageResult((r) => setFindResult(r)),
-      aetherExtras.onStatusBarText((payload) => setStatusBarText(payload?.text ?? '')),
-      aetherExtras.onOverlayBackdrop((payload) => setOverlayBackdropUrl(payload?.dataUrl ?? null)),
-      aetherExtras.onTranslateState((payload) => {
+      api.on.translateState((payload) => {
         if (!payload?.tabId) return;
         setTranslateStates((prev) => ({ ...prev, [payload.tabId]: payload }));
-      }),
-      aetherExtras.onPageContextMenu((payload) => {
-        if (!payload) return;
-        setActivePopover('none');
-        setTabContextMenu(null);
-        setPageContextMenu(payload);
       }),
     ];
 
@@ -346,16 +718,11 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
       mounted = false;
       unsubs.forEach((u) => u());
     };
-  }, [api]);
-
-  // Apply theme & accent whenever theme, accent, or eco mode changes
-  useEffect(() => {
-    const ecoReduced = settings.eco.mode === 'ultra-eco';
-    applyThemeToDocument(settings.theme, accentId, ecoReduced);
-  }, [settings.theme, settings.eco.mode, accentId]);
+  }, [api, settingsDispatch, telemetryDispatch]);
 
   // Apply subtle workspace tint to the Unified Atmospheric Frame
   useEffect(() => {
+    if (typeof document === 'undefined') return;
     const colorKey = activeWorkspace?.color ?? 'indigo';
     const hex = TAB_GROUP_COLORS[colorKey]?.hex ?? '#6366f1';
     const r = parseInt(hex.slice(1, 3), 16);
@@ -367,135 +734,31 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
     );
   }, [activeWorkspace?.color]);
 
-  // Focus timer tick (ONLY runs when active — 0% CPU when paused/idle)
-  useEffect(() => {
-    if (!focusTimer.running) return;
-    const id = window.setInterval(() => {
-      setFocusTimer((prev) => {
-        if (!prev.running) return prev;
-        if (prev.secondsLeft <= 1) {
-          showToast('Focus session complete!', 'success');
-          return { ...prev, running: false, secondsLeft: 0 };
-        }
-        return { ...prev, secondsLeft: prev.secondsLeft - 1 };
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [focusTimer.running, showToast]);
-
-  const toggleFocusTimer = useCallback(() => {
-    setFocusTimer((prev) => ({
-      ...prev,
-      secondsLeft: prev.secondsLeft === 0 ? prev.presetMinutes * 60 : prev.secondsLeft,
-      running: !prev.running,
-    }));
-  }, []);
-
-  const resetFocusTimer = useCallback(() => {
-    setFocusTimer((prev) => ({
-      ...prev,
-      running: false,
-      secondsLeft: prev.presetMinutes * 60,
-    }));
-  }, []);
-
-  const setFocusTimerPreset = useCallback((minutes: number) => {
-    setFocusTimer({ running: false, presetMinutes: minutes, secondsLeft: minutes * 60 });
-  }, []);
-
-  const updateSiteBoost = useCallback(
-    async (origin: string, config: SiteBoostConfig) => {
-      setBoosts((prev) => ({ ...prev, [origin]: config }));
-      await aetherExtras.saveBoost(origin, config);
-      if (activeTabId) {
-        await aetherExtras.applyBoost(activeTabId, compileBoostCss(config));
-      }
-    },
-    [activeTabId]
-  );
-
-  const resetSiteBoost = useCallback(
-    async (origin: string) => {
-      setBoosts((prev) => {
-        const next = { ...prev };
-        delete next[origin];
-        return next;
-      });
-      await aetherExtras.deleteBoost(origin);
-      if (activeTabId) {
-        await aetherExtras.applyBoost(activeTabId, '');
-      }
-    },
-    [activeTabId]
-  );
-
   // Refresh site security info when active tab URL changes
   useEffect(() => {
     refreshSiteSecurity();
   }, [activeTab?.id, activeTab?.url, activeTab?.blockedCount, refreshSiteSecurity]);
 
-  // Notify native host whenever any overlay needs to render above WebContentsView / WebView2
-  // Note: findBarOpen is now rendered inline in the top chrome bar so live WebView2 stays visible!
-  const hasOverlay =
-    activePopover !== 'none' ||
-    omniboxDropdownOpen ||
-    commandPaletteOpen ||
-    readerContent !== null ||
-    tabContextMenu !== null ||
-    pageContextMenu !== null ||
-    modalOverlayOpen ||
-    clearDataModalOpen ||
-    visualSwitcherOpen ||
-    qrModalOpen;
-
-  useEffect(() => {
-    api.window.setOverlayVisible(hasOverlay).catch(() => {});
-  }, [api, hasOverlay]);
-
-  const toggleSidebarPanel = useCallback((panel: Exclude<ExtendedSidebarPanel, 'none'>) => {
-    setSidebarPanel((prev) => (prev === panel ? 'none' : panel));
-  }, []);
-
-  const focusOmnibox = useCallback(() => {
-    setOmniboxFocusTrigger((n) => n + 1);
-  }, []);
-
-  const closeAllOverlays = useCallback(() => {
-    setActivePopover('none');
-    setOmniboxDropdownOpen(false);
-    setCommandPaletteOpen(false);
-    setTabContextMenu(null);
-    setPageContextMenu(null);
-    setReaderContent(null);
-    setClearDataModalOpen(false);
-    setVisualSwitcherOpen(false);
-    setQrModalOpen(false);
-    if (findBarOpen) {
-      setFindBarOpen(false);
-      if (activeTabId) api.tabs.stopFind(activeTabId).catch(() => {});
-    }
-  }, [api, activeTabId, findBarOpen]);
-
   const toggleReaderMode = useCallback(async () => {
-    if (readerContent) {
-      setReaderContent(null);
+    if (overlay.readerContent) {
+      overlay.setReaderContent(null);
       return;
     }
     if (!activeTab || activeTab.url.startsWith('aether://')) {
-      showToast('Reader Mode is available on web articles');
+      telemetryDispatch.showToast('Reader Mode is available on web articles');
       return;
     }
     try {
       const content = await api.tabs.getReaderContent(activeTab.id);
       if (content) {
-        setReaderContent(content);
+        overlay.setReaderContent(content);
       } else {
-        showToast('Could not extract readable article from this page');
+        telemetryDispatch.showToast('Could not extract readable article from this page');
       }
     } catch {
-      showToast('Reader Mode unavailable for this page');
+      telemetryDispatch.showToast('Reader Mode unavailable for this page');
     }
-  }, [api, activeTab, readerContent, showToast]);
+  }, [api, activeTab, overlay, telemetryDispatch]);
 
   const openInternalPage = useCallback(
     async (page: string) => {
@@ -506,15 +769,14 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
       } else {
         await api.tabs.create({ url: targetUrl, activate: true });
       }
-      setActivePopover('none');
-      setCommandPaletteOpen(false);
+      overlay.setActivePopover('none');
+      overlay.setCommandPaletteOpen(false);
     },
-    [api, workspaceTabs]
+    [api, workspaceTabs, overlay]
   );
 
-  const value = useMemo<BrowserContextValue>(
+  const value = useMemo<TabsContextValue>(
     () => ({
-      api,
       ready,
       tabs,
       workspaceTabs,
@@ -525,69 +787,20 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
       activeWorkspaceId,
       activeWorkspace,
       splitView,
-      settings,
       windowState,
-      shieldStats,
-      recentBlocked,
       activeSiteSecurity,
-      metrics,
       downloads,
       bookmarks,
       findResult,
-      sidebarPanel,
-      setSidebarPanel,
-      toggleSidebarPanel,
-      verticalTabsCollapsed,
-      setVerticalTabsCollapsed,
-      activePopover,
-      setActivePopover,
-      omniboxDropdownOpen,
-      setOmniboxDropdownOpen,
-      omniboxFocusTrigger,
-      focusOmnibox,
-      commandPaletteOpen,
-      setCommandPaletteOpen,
-      findBarOpen,
-      setFindBarOpen,
-      clearDataModalOpen,
-      setClearDataModalOpen,
-      zenMode,
-      setZenMode,
-      visualSwitcherOpen,
-      setVisualSwitcherOpen,
-      qrModalOpen,
-      setQrModalOpen,
-      boosts,
-      updateSiteBoost,
-      resetSiteBoost,
-      focusTimer,
-      toggleFocusTimer,
-      resetFocusTimer,
-      setFocusTimerPreset,
-      statusBarText,
-      overlayBackdropUrl,
-      readerContent,
-      setReaderContent,
-      toggleReaderMode,
-      tabContextMenu,
-      setTabContextMenu,
-      pageContextMenu,
-      setPageContextMenu,
       translateStates,
-      modalOverlayOpen,
-      setModalOverlayOpen,
-      accentId,
-      setAccentId,
-      toasts,
-      showToast,
-      dismissToast,
+      uncleanShutdown,
+      dismissCrashBanner,
       refreshBookmarks,
       refreshSiteSecurity,
       openInternalPage,
-      closeAllOverlays,
+      toggleReaderMode,
     }),
     [
-      api,
       ready,
       tabs,
       workspaceTabs,
@@ -598,60 +811,122 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
       activeWorkspaceId,
       activeWorkspace,
       splitView,
-      settings,
       windowState,
-      shieldStats,
-      recentBlocked,
       activeSiteSecurity,
-      metrics,
       downloads,
       bookmarks,
       findResult,
-      sidebarPanel,
-      toggleSidebarPanel,
-      verticalTabsCollapsed,
-      activePopover,
-      omniboxDropdownOpen,
-      omniboxFocusTrigger,
-      focusOmnibox,
-      commandPaletteOpen,
-      findBarOpen,
-      clearDataModalOpen,
-      zenMode,
-      visualSwitcherOpen,
-      qrModalOpen,
-      boosts,
-      updateSiteBoost,
-      resetSiteBoost,
-      focusTimer,
-      toggleFocusTimer,
-      resetFocusTimer,
-      setFocusTimerPreset,
-      statusBarText,
-      overlayBackdropUrl,
-      readerContent,
-      toggleReaderMode,
-      tabContextMenu,
-      pageContextMenu,
       translateStates,
-      modalOverlayOpen,
-      accentId,
-      setAccentId,
-      toasts,
-      showToast,
-      dismissToast,
+      uncleanShutdown,
+      dismissCrashBanner,
       refreshBookmarks,
       refreshSiteSecurity,
       openInternalPage,
-      closeAllOverlays,
+      toggleReaderMode,
     ]
   );
 
-  return <BrowserContext.Provider value={value}>{children}</BrowserContext.Provider>;
+  return <TabsContext.Provider value={value}>{children}</TabsContext.Provider>;
 };
 
-export function useBrowser(): BrowserContextValue {
-  const ctx = useContext(BrowserContext);
-  if (!ctx) throw new Error('useBrowser must be used inside BrowserProvider');
+export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const api = useMemo(() => getAetherAPI(), []);
+
+  return (
+    <SettingsProvider api={api}>
+      <TelemetryProvider api={api}>
+        <OverlayProvider api={api}>
+          <TabsProvider api={api}>{children}</TabsProvider>
+        </OverlayProvider>
+      </TelemetryProvider>
+    </SettingsProvider>
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Granular Hooks (Zero unnecessary re-renders!)
+// ---------------------------------------------------------------------------
+
+export function useSettings(): SettingsContextValue {
+  const ctx = useContext(SettingsContext);
+  if (!ctx) throw new Error('useSettings must be used inside BrowserProvider');
   return ctx;
 }
+
+export function useTelemetry(): TelemetryContextValue {
+  const ctx = useContext(TelemetryContext);
+  if (!ctx) throw new Error('useTelemetry must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useOverlay(): OverlayContextValue {
+  const ctx = useContext(OverlayContext);
+  if (!ctx) throw new Error('useOverlay must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useTabs(): TabsContextValue {
+  const ctx = useContext(TabsContext);
+  if (!ctx) throw new Error('useTabs must be used inside BrowserProvider');
+  return ctx;
+}
+
+// ---------------------------------------------------------------------------
+// Backwards-Compatible Aggregated Hook (`useBrowser` & `useBrowserStore`)
+// ---------------------------------------------------------------------------
+
+export interface BrowserContextValue
+  extends Omit<SettingsContextValue, 'updateSiteBoost' | 'resetSiteBoost'>,
+    TelemetryContextValue,
+    Omit<OverlayContextValue, 'closeAllOverlays'>,
+    TabsContextValue {
+  updateSiteBoost: (origin: string, config: SiteBoostConfig) => Promise<void>;
+  resetSiteBoost: (origin: string) => Promise<void>;
+  closeAllOverlays: () => void;
+}
+
+export function useBrowser(): BrowserContextValue {
+  const settingsCtx = useSettings();
+  const telemetryCtx = useTelemetry();
+  const overlayCtx = useOverlay();
+  const tabsCtx = useTabs();
+
+  const updateSiteBoost = useCallback(
+    (origin: string, config: SiteBoostConfig) =>
+      settingsCtx.updateSiteBoost(origin, config, tabsCtx.activeTabId),
+    [settingsCtx, tabsCtx.activeTabId]
+  );
+
+  const resetSiteBoost = useCallback(
+    (origin: string) => settingsCtx.resetSiteBoost(origin, tabsCtx.activeTabId),
+    [settingsCtx, tabsCtx.activeTabId]
+  );
+
+  const closeAllOverlays = useCallback(
+    () => overlayCtx.closeAllOverlays(tabsCtx.activeTabId),
+    [overlayCtx, tabsCtx.activeTabId]
+  );
+
+  return useMemo<BrowserContextValue>(
+    () => ({
+      ...settingsCtx,
+      ...telemetryCtx,
+      ...overlayCtx,
+      ...tabsCtx,
+      updateSiteBoost,
+      resetSiteBoost,
+      closeAllOverlays,
+    }),
+    [
+      settingsCtx,
+      telemetryCtx,
+      overlayCtx,
+      tabsCtx,
+      updateSiteBoost,
+      resetSiteBoost,
+      closeAllOverlays,
+    ]
+  );
+}
+
+export const useBrowserStore = useBrowser;

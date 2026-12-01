@@ -1,8 +1,6 @@
-import type { Session, WebContents } from 'electron';
-
 /**
- * Security & Privacy types and the ISecurityManager interface
- * shared between core-engine (src/main/) and security-shield (src/main/security/).
+ * Security, Privacy, Shield & Encrypted Password Vault types
+ * shared between the React renderer and the native Rust WebView2 backend.
  */
 
 export type PermissionType =
@@ -30,6 +28,25 @@ export interface SitePermissionRecord {
   updatedAt: number;
 }
 
+/** Canonical Rust Wave 1 permission entry shape (`crates/aether-core/src/models.rs`) */
+export interface SitePermissionEntry {
+  origin: string;
+  permission: PermissionType | string;
+  setting: PermissionDecision | string;
+  updatedAt: number;
+}
+
+export interface SiteShieldOverride {
+  host: string;
+  enabled: boolean;
+  blockAds: boolean;
+  blockTrackers: boolean;
+  blockScripts: boolean;
+  antiFingerprint: boolean;
+  blockThirdPartyCookies: boolean;
+  httpsOnly: boolean;
+}
+
 export interface ShieldConfig {
   enabled: boolean;
   blockAds: boolean;
@@ -40,8 +57,16 @@ export interface ShieldConfig {
   antiFingerprint: boolean;
   blockThirdPartyCookies: boolean;
   stripTrackingParams: boolean;
+  blockAnnoyances: boolean;
+  blockCookieBanners: boolean;
+  safeBrowsing: boolean;
+  blockPopups: boolean;
+  dohEnabled: boolean;
+  dohProvider: string;
+  dohCustomUrl: string;
   customWhitelist: string[];
   customBlocklist: string[];
+  siteOverrides: Record<string, SiteShieldOverride>;
 }
 
 export interface ShieldStats {
@@ -52,6 +77,8 @@ export interface ShieldStats {
   malwareBlockCount: number;
   httpsUpgrades: number;
   trackingParamsStripped: number;
+  popupsBlocked: number;
+  cookieBannersBlocked: number;
   estimatedBytesSaved: number;
   estimatedTimeSavedMs: number;
   perTabBlocked: Record<string, number>;
@@ -66,6 +93,8 @@ export interface CertificateSummary {
   validExpiry: number;
   fingerprint: string;
   protocol?: string;
+  isVerified?: boolean;
+  certError?: string;
 }
 
 export interface SiteSecurityInfo {
@@ -80,6 +109,19 @@ export interface SiteSecurityInfo {
   mixedContent: boolean;
 }
 
+export interface ClearBrowsingDataOptions {
+  history?: boolean;
+  cookies?: boolean;
+  cache?: boolean;
+  downloads?: boolean;
+  localStorage?: boolean;
+  storage?: boolean;
+  closedTabs?: boolean;
+  rangeMs?: number | null;
+  range?: 'hour' | 'day' | 'week' | 'all';
+  partition?: string;
+}
+
 export interface VaultEntry {
   id: string;
   title: string;
@@ -87,12 +129,16 @@ export interface VaultEntry {
   username: string;
   password: string;
   notes?: string;
+  totpSecret?: string;
   createdAt: number;
   updatedAt: number;
+  passwordUpdatedAt?: number;
   lastUsedAt?: number;
 }
 
-export type VaultEntrySummary = Omit<VaultEntry, 'password'>;
+export type VaultEntrySummary = Omit<VaultEntry, 'password' | 'totpSecret'> & {
+  hasTotp?: boolean;
+};
 
 export interface VaultStatus {
   initialized: boolean;
@@ -100,6 +146,47 @@ export interface VaultStatus {
   entryCount: number;
   usesSafeStorage: boolean;
   autoLockMinutes: number;
+  failedAttempts?: number;
+  lockedUntil?: number | null;
+}
+
+export interface TotpCode {
+  code: string;
+  remainingSecs: number;
+  period: number;
+}
+
+export interface VaultHealthIssue {
+  entryId: string;
+  title: string;
+  origin: string;
+  username: string;
+  issue: 'weak' | 'reused' | 'old' | 'breached';
+  detail?: string;
+}
+
+export interface VaultHealthReport {
+  score: number;
+  totalEntries: number;
+  weakCount: number;
+  shortCount: number;
+  reusedCount: number;
+  oldCount: number;
+  missingTotpCount: number;
+  weakIds: string[];
+  reusedIds: string[];
+  oldIds: string[];
+  totpEnabledCount?: number;
+  issues?: VaultHealthIssue[];
+}
+
+export interface PasswordGenOptions {
+  length?: number;
+  symbols?: boolean;
+  numbers?: boolean;
+  uppercase?: boolean;
+  lowercase?: boolean;
+  excludeAmbiguous?: boolean;
 }
 
 export interface BlockedRequestEvent {
@@ -120,58 +207,4 @@ export interface SecurityAuditSummary {
   antiFingerprint: boolean;
   shieldEnabled: boolean;
   vaultStatus: VaultStatus;
-}
-
-/**
- * Contract implemented by `src/main/security/index.ts` (owned by security-shield)
- * and consumed by `src/main/index.ts` and `src/main/ipc-handlers.ts`.
- */
-export interface ISecurityManager {
-  initialize(): Promise<void>;
-  attachToSession(ses: Session, partition?: string): void;
-  attachToWebContents(contents: WebContents, tabId: string): void;
-  detachTab(tabId: string): void;
-
-  // Shield configuration & stats
-  getShieldConfig(): ShieldConfig;
-  updateShieldConfig(partial: Partial<ShieldConfig>): ShieldConfig;
-  toggleSiteWhitelist(origin: string): boolean;
-  getShieldStats(): ShieldStats;
-  resetShieldStats(): void;
-
-  // Site security & permissions
-  getSiteSecurityInfo(url: string, tabId?: string): SiteSecurityInfo;
-  getPermissions(origin?: string): SitePermissionRecord[];
-  setPermission(origin: string, permission: PermissionType, decision: PermissionDecision): void;
-  clearPermissions(origin?: string): void;
-
-  // Encrypted Password Vault
-  getVaultStatus(): VaultStatus;
-  setupVault(masterPassword: string): Promise<boolean>;
-  unlockVault(masterPassword: string): Promise<boolean>;
-  lockVault(): void;
-  listVaultEntries(origin?: string): VaultEntrySummary[];
-  getVaultEntry(id: string): VaultEntry | null;
-  saveVaultEntry(entry: Omit<VaultEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<VaultEntrySummary>;
-  deleteVaultEntry(id: string): Promise<boolean>;
-  generatePassword(length?: number, options?: { symbols?: boolean; numbers?: boolean; uppercase?: boolean }): string;
-
-  // Privacy & Cleanup
-  clearBrowsingData(options: {
-    cookies?: boolean;
-    cache?: boolean;
-    storage?: boolean;
-    partition?: string;
-  }): Promise<void>;
-
-  // URL sanitization & protocol validation
-  isUrlAllowed(url: string): boolean;
-  sanitizeUrl(rawUrl: string): string;
-
-  // Optional callback for blocked events
-  onBlockedRequest?(listener: (event: BlockedRequestEvent) => void): () => void;
-
-  // Audit & shutdown
-  getAuditSummary(): SecurityAuditSummary;
-  dispose(): Promise<void>;
 }

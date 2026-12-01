@@ -1,20 +1,15 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Languages, Loader2, RotateCcw, X } from 'lucide-react';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useTabs, useTelemetry } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { TRANSLATE_TARGET_LANGUAGES } from '../i18n/translations';
 import { isInternalUrl } from '../utils/format';
 
 export const TranslatePopover: React.FC = () => {
-  const {
-    activePopover,
-    setActivePopover,
-    activeTab,
-    activeTabId,
-    translateStates,
-    showToast,
-  } = useBrowser();
+  const { activePopover, setActivePopover } = useOverlay();
+  const { activeTab, activeTabId, translateStates } = useTabs();
+  const { showToast } = useTelemetry();
   const { t, lang } = useI18n();
 
   const [targetLang, setTargetLang] = useState<string>(lang);

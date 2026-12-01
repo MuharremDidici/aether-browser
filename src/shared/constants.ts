@@ -4,14 +4,17 @@ import type {
   EcoMode,
   EcoPolicy,
   KeyboardShortcut,
+  NtpWidgetConfig,
+  ResourceLimiterConfig,
   SearchEngine,
+  SidebarApp,
   TabGroupColor,
   Workspace,
 } from './types';
 import type { ShieldConfig } from './security-types';
 
 export const APP_NAME = 'Aether Browser';
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '2.0.0';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
 export const INTERNAL_PROTOCOL = 'aether:';
 
@@ -25,8 +28,43 @@ export const DEFAULT_SHIELD_CONFIG: ShieldConfig = {
   antiFingerprint: true,
   blockThirdPartyCookies: true,
   stripTrackingParams: true,
+  blockAnnoyances: true,
+  blockCookieBanners: true,
+  safeBrowsing: true,
+  blockPopups: true,
+  dohEnabled: true,
+  dohProvider: 'cloudflare',
+  dohCustomUrl: '',
   customWhitelist: [],
   customBlocklist: [],
+  siteOverrides: {},
+};
+
+export const DEFAULT_RESOURCE_LIMITER: ResourceLimiterConfig = {
+  cpuLimitEnabled: false,
+  cpuLimitPercent: 100,
+  ramLimitEnabled: false,
+  ramLimitMb: 4096,
+  ramHardLimit: false,
+  networkLimitEnabled: false,
+  networkDownloadKbps: 0,
+  networkUploadKbps: 0,
+};
+
+export const DEFAULT_SIDEBAR_APPS: SidebarApp[] = [
+  { id: 'whatsapp', name: 'WhatsApp', url: 'https://web.whatsapp.com', icon: 'message-circle', enabled: false },
+  { id: 'telegram', name: 'Telegram', url: 'https://web.telegram.org', icon: 'send', enabled: false },
+  { id: 'discord', name: 'Discord', url: 'https://discord.com/app', icon: 'headphones', enabled: false },
+  { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com', icon: 'sparkles', enabled: false },
+];
+
+export const DEFAULT_NTP_WIDGETS: NtpWidgetConfig = {
+  showClock: true,
+  showEcoStats: true,
+  showShieldStats: true,
+  showSpeedDial: true,
+  showNotes: false,
+  customWallpaperUrl: '',
 };
 
 export const ECO_MODE_PRESETS: Record<EcoMode, EcoPolicy> = {
@@ -39,6 +77,9 @@ export const ECO_MODE_PRESETS: Record<EcoMode, EcoPolicy> = {
     hardwareAcceleration: true,
     aggressiveGc: false,
     suspendAudiolessBackgroundMedia: false,
+    trySuspendDelaySecs: 0,
+    memoryTrimEnabled: false,
+    memoryUsageTargetLow: false,
   },
   balanced: {
     mode: 'balanced',
@@ -49,6 +90,9 @@ export const ECO_MODE_PRESETS: Record<EcoMode, EcoPolicy> = {
     hardwareAcceleration: true,
     aggressiveGc: false,
     suspendAudiolessBackgroundMedia: true,
+    trySuspendDelaySecs: 30,
+    memoryTrimEnabled: true,
+    memoryUsageTargetLow: false,
   },
   eco: {
     mode: 'eco',
@@ -59,6 +103,9 @@ export const ECO_MODE_PRESETS: Record<EcoMode, EcoPolicy> = {
     hardwareAcceleration: true,
     aggressiveGc: true,
     suspendAudiolessBackgroundMedia: true,
+    trySuspendDelaySecs: 10,
+    memoryTrimEnabled: true,
+    memoryUsageTargetLow: true,
   },
   'ultra-eco': {
     mode: 'ultra-eco',
@@ -69,6 +116,9 @@ export const ECO_MODE_PRESETS: Record<EcoMode, EcoPolicy> = {
     hardwareAcceleration: false,
     aggressiveGc: true,
     suspendAudiolessBackgroundMedia: true,
+    trySuspendDelaySecs: 0,
+    memoryTrimEnabled: true,
+    memoryUsageTargetLow: true,
   },
 };
 
@@ -84,8 +134,20 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   defaultZoomFactor: 1.0,
   downloadDirectory: '',
   askWhereToSave: false,
+  language: 'tr',
+  customSearchEngines: [],
+  userAgentPreset: 'default',
+  mouseGesturesEnabled: false,
+  autoTabIslands: true,
+  aiProvider: 'ollama',
+  aiEndpoint: 'http://127.0.0.1:11434',
+  aiModel: 'llama3.2',
+  aiApiKey: '',
+  sidebarApps: DEFAULT_SIDEBAR_APPS.map((a) => ({ ...a })),
+  ntpWidgets: { ...DEFAULT_NTP_WIDGETS },
+  resourceLimiter: { ...DEFAULT_RESOURCE_LIMITER },
   eco: { ...ECO_MODE_PRESETS.eco },
-  shield: { ...DEFAULT_SHIELD_CONFIG },
+  shield: { ...DEFAULT_SHIELD_CONFIG, customWhitelist: [], customBlocklist: [], siteOverrides: {} },
 };
 
 export const DEFAULT_WORKSPACES: Workspace[] = [
@@ -94,7 +156,7 @@ export const DEFAULT_WORKSPACES: Workspace[] = [
     name: 'Personal',
     icon: 'globe',
     color: 'indigo',
-    partition: 'persist:ws-default',
+    partition: 'persist:personal',
     isPrivate: false,
   },
   {
@@ -102,7 +164,15 @@ export const DEFAULT_WORKSPACES: Workspace[] = [
     name: 'Work',
     icon: 'briefcase',
     color: 'emerald',
-    partition: 'persist:ws-work',
+    partition: 'persist:work',
+    isPrivate: false,
+  },
+  {
+    id: 'ws-research',
+    name: 'Research',
+    icon: 'book-open',
+    color: 'amber',
+    partition: 'persist:research',
     isPrivate: false,
   },
   {
@@ -110,7 +180,7 @@ export const DEFAULT_WORKSPACES: Workspace[] = [
     name: 'Private',
     icon: 'shield',
     color: 'violet',
-    partition: 'aether-private',
+    partition: 'private:ephemeral',
     isPrivate: true,
   },
 ];
@@ -184,7 +254,8 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
   { id: 'tab.reopen', label: 'Reopen Closed Tab', accelerator: 'Ctrl+Shift+T', category: 'tabs' },
   { id: 'tab.next', label: 'Next Tab', accelerator: 'Ctrl+Tab', category: 'tabs' },
   { id: 'tab.prev', label: 'Previous Tab', accelerator: 'Ctrl+Shift+Tab', category: 'tabs' },
-  { id: 'tab.hibernateAll', label: 'Hibernate Inactive Tabs', accelerator: 'Ctrl+Shift+E', category: 'tabs' },
+  { id: 'tab.hibernateAll', label: 'Hibernate Inactive Tabs', accelerator: 'Ctrl+Shift+H', category: 'tabs' },
+  { id: 'tab.visual-switcher', label: 'Visual Tab Switcher', accelerator: 'Ctrl+Shift+E', category: 'tabs' },
   { id: 'nav.focusOmnibox', label: 'Focus Address Bar', accelerator: 'Ctrl+L', category: 'navigation' },
   { id: 'nav.reload', label: 'Reload Page', accelerator: 'Ctrl+R', category: 'navigation' },
   { id: 'nav.hardReload', label: 'Hard Reload (Bypass Cache)', accelerator: 'Ctrl+Shift+R', category: 'navigation' },

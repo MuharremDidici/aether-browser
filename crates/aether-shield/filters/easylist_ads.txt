@@ -197,16 +197,6 @@
 ||adswizz.com^
 ||tritondigital.com^
 
-! --- Cookie Consent & Interstitial Annoyance Scripts ---
-||cdn.cookielaw.org^
-||consent.cookiebot.com^
-||consentcdn.cookiebot.com^
-||cdn.privacy-mgmt.com^
-||cmp.quantcast.com^
-||quantcast.mgr.consensu.org^
-||sdk.privacy-center.org^
-||cdn.iubenda.com/cs/^
-
 ! --- Generic Ad Paths & Header Bidding Scripts ---
 /prebid.js
 /prebid.min.js

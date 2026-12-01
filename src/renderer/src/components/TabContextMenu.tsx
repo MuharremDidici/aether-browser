@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   Columns2,
   Copy,
+  ExternalLink,
   FolderPlus,
+  Layers,
   Moon,
   Pin,
   RotateCcw,
@@ -14,45 +16,48 @@ import {
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroupColor } from '@shared/types';
-import { useBrowser } from '../store/useBrowserStore';
+import {
+  useOverlay,
+  useSettings,
+  useTabs,
+  useTelemetry,
+} from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const TabContextMenu: React.FC = () => {
-  const {
-    api,
-    tabs,
-    workspaceTabs,
-    tabGroups,
-    activeWorkspaceId,
-    tabContextMenu,
-    setTabContextMenu,
-    showToast,
-  } = useBrowser();
+  const { api } = useSettings();
+  const { tabs, workspaceTabs, tabGroups, workspaces, activeWorkspaceId } = useTabs();
+  const { tabContextMenu, setTabContextMenu } = useOverlay();
+  const { showToast } = useTelemetry();
   const { t } = useI18n();
+
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [groupName, setGroupName] = useState('');
   const [groupColor, setGroupColor] = useState<TabGroupColor>('indigo');
+  const [showContainers, setShowContainers] = useState(false);
 
   useEffect(() => {
     if (!tabContextMenu) {
       setCreatingGroup(false);
       setGroupName('');
+      setShowContainers(false);
     }
   }, [tabContextMenu]);
 
   if (!tabContextMenu) return null;
-  const tab = tabs.find((t) => t.id === tabContextMenu.tabId);
+  const tab = tabs.find((x) => x.id === tabContextMenu.tabId);
   if (!tab) return null;
 
   const workspaceGroups = tabGroups.filter((g) => g.workspaceId === activeWorkspaceId);
+  const otherWorkspaces = workspaces.filter((w) => w.id !== tab.workspaceId);
 
   const close = () => setTabContextMenu(null);
 
-  const menuX = Math.min(tabContextMenu.x, window.innerWidth - 230);
-  const menuY = Math.min(tabContextMenu.y, window.innerHeight - 360);
+  const menuX = Math.min(tabContextMenu.x, window.innerWidth - 240);
+  const menuY = Math.min(tabContextMenu.y, window.innerHeight - 400);
 
   const handleCloseOthers = async () => {
-    const others = workspaceTabs.filter((t) => t.id !== tab.id && !t.isPinned);
+    const others = workspaceTabs.filter((x) => x.id !== tab.id && !x.isPinned);
     for (const o of others) {
       await api.tabs.close(o.id);
     }
@@ -61,10 +66,10 @@ export const TabContextMenu: React.FC = () => {
 
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    const name = groupName.trim() || 'Group';
+    const name = groupName.trim() || t('tabs.tabGroup');
     const created = await api.groups.create(name, groupColor, activeWorkspaceId);
     await api.tabs.setGroup(tab.id, created.id);
-    showToast(`Added to group "${created.name}"`);
+    showToast(`${t('tabs.tabGroup')}: ${created.name}`, 'info');
     close();
   };
 
@@ -78,7 +83,8 @@ export const TabContextMenu: React.FC = () => {
       }}
     >
       <div
-        className="fixed w-56 rounded-xl bg-chrome-surface border border-chrome shadow-2xl py-1.5 text-[12px] text-chrome"
+        role="menu"
+        className="surface-popover fixed w-60 max-h-[82vh] overflow-y-auto rounded-xl bg-chrome-surface border border-chrome py-1.5 text-[12px] text-chrome"
         style={{ left: Math.max(8, menuX), top: Math.max(8, menuY) }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -99,7 +105,13 @@ export const TabContextMenu: React.FC = () => {
           }}
         />
         <MenuItem
-          icon={tab.isMuted ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+          icon={
+            tab.isMuted ? (
+              <Volume2 className="w-3.5 h-3.5" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5" />
+            )
+          }
           label={tab.isMuted ? t('tabs.unmute') : t('tabs.mute')}
           onClick={() => {
             api.tabs.toggleMute(tab.id);
@@ -107,7 +119,13 @@ export const TabContextMenu: React.FC = () => {
           }}
         />
         <MenuItem
-          icon={tab.isHibernated ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-amber-400" />}
+          icon={
+            tab.isHibernated ? (
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-amber-400" />
+            )
+          }
           label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
           onClick={() => {
             if (tab.isHibernated) api.tabs.wake(tab.id);
@@ -123,6 +141,69 @@ export const TabContextMenu: React.FC = () => {
             close();
           }}
         />
+
+        {/* Reopen / Move Tab in Container / Workspace */}
+        {otherWorkspaces.length > 0 && (
+          <>
+            <div className="my-1 border-t border-chrome" />
+            <button
+              type="button"
+              onClick={() => setShowContainers((s) => !s)}
+              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+            >
+              <span className="flex items-center gap-2.5">
+                <Layers className="w-3.5 h-3.5 text-accent" />
+                <span>{t('containers.title')}</span>
+              </span>
+              <span className="text-[10px] text-chrome-muted">
+                {showContainers ? '▾' : '▸'}
+              </span>
+            </button>
+            {showContainers && (
+              <div className="px-1.5 pb-1 space-y-0.5">
+                {otherWorkspaces.map((ws) => (
+                  <div
+                    key={ws.id}
+                    className="flex items-center gap-1 rounded-lg hover:bg-chrome-hover px-2 py-1"
+                  >
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.tabs.moveToWorkspace(tab.id, ws.id);
+                        showToast(`${ws.name}`, 'info');
+                        close();
+                      }}
+                      className="flex items-center gap-2 flex-1 min-w-0 text-left"
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: TAB_GROUP_COLORS[ws.color].hex }}
+                      />
+                      <span className="truncate text-[11px] font-medium">{ws.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      title={`${t('common.open')} → ${ws.name}`}
+                      onClick={async () => {
+                        await api.tabs.create({
+                          url: tab.url,
+                          workspaceId: ws.id,
+                          isPrivate: ws.isPrivate,
+                          activate: true,
+                        });
+                        await api.workspaces.switch(ws.id);
+                        close();
+                      }}
+                      className="p-1 rounded text-chrome-muted hover:text-accent shrink-0"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
 
         <div className="my-1 border-t border-chrome" />
 
@@ -145,14 +226,16 @@ export const TabContextMenu: React.FC = () => {
               style={{ backgroundColor: TAB_GROUP_COLORS[g.color].hex }}
             />
             <span className="truncate flex-1">{g.name}</span>
-            {tab.groupId === g.id && <span className="text-[10px] text-accent">Active</span>}
+            {tab.groupId === g.id && (
+              <span className="text-[10px] text-accent">{t('common.active')}</span>
+            )}
           </button>
         ))}
 
         {tab.groupId && (
           <MenuItem
             icon={<XCircle className="w-3.5 h-3.5" />}
-            label="Remove from Group"
+            label={t('tabs.removeFromGroup')}
             onClick={() => {
               api.tabs.setGroup(tab.id, null);
               close();
@@ -163,7 +246,7 @@ export const TabContextMenu: React.FC = () => {
         {!creatingGroup ? (
           <MenuItem
             icon={<FolderPlus className="w-3.5 h-3.5" />}
-            label="New Group..."
+            label={t('tabs.newGroup')}
             onClick={() => setCreatingGroup(true)}
           />
         ) : (
@@ -172,7 +255,7 @@ export const TabContextMenu: React.FC = () => {
               autoFocus
               value={groupName}
               onChange={(e) => setGroupName(e.target.value)}
-              placeholder="Group name"
+              placeholder={t('tabs.groupNamePlaceholder')}
               className="w-full px-2 py-1 rounded bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -181,7 +264,9 @@ export const TabContextMenu: React.FC = () => {
                   key={c}
                   type="button"
                   onClick={() => setGroupColor(c)}
-                  className={`w-4 h-4 rounded-full ${groupColor === c ? 'ring-2 ring-white scale-110' : ''}`}
+                  className={`w-4 h-4 rounded-full ${
+                    groupColor === c ? 'ring-2 ring-white scale-110' : ''
+                  }`}
                   style={{ backgroundColor: TAB_GROUP_COLORS[c].hex }}
                   title={TAB_GROUP_COLORS[c].label}
                 />
@@ -191,7 +276,7 @@ export const TabContextMenu: React.FC = () => {
               type="submit"
               className="w-full py-1 rounded bg-accent text-white text-[11px] font-medium hover:opacity-90"
             >
-              Create & Assign
+              {t('tabs.createAssign')}
             </button>
           </form>
         )}
@@ -200,7 +285,7 @@ export const TabContextMenu: React.FC = () => {
 
         <MenuItem
           icon={<RotateCcw className="w-3.5 h-3.5" />}
-          label="Reopen Closed Tab"
+          label={t('tabs.reopenClosed')}
           onClick={() => {
             api.tabs.reopenClosed();
             close();
@@ -208,13 +293,13 @@ export const TabContextMenu: React.FC = () => {
         />
         <MenuItem
           icon={<X className="w-3.5 h-3.5" />}
-          label="Close Other Tabs"
+          label={t('tabs.closeOthers')}
           onClick={handleCloseOthers}
         />
         {!tab.isPinned && (
           <MenuItem
             icon={<X className="w-3.5 h-3.5 text-rose-400" />}
-            label="Close Tab"
+            label={t('tabs.closeTab')}
             onClick={() => {
               api.tabs.close(tab.id);
               close();
@@ -236,7 +321,7 @@ const MenuItem: React.FC<{
     onClick={onClick}
     className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-chrome-hover text-left transition-colors"
   >
-    <span className="text-chrome-muted">{icon}</span>
-    <span>{label}</span>
+    <span className="text-chrome-muted shrink-0">{icon}</span>
+    <span className="truncate">{label}</span>
   </button>
 );

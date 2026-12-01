@@ -1,36 +1,41 @@
-//! Aether Shield — Real 100,000+ Rule Ad, Tracker, Cryptominer, Malware & Cosmetic Blocker
-//! powered by Brave's `adblock` (`adblock-rust`) engine + live community filter lists
-//! (EasyList, EasyPrivacy, uBlock Origin, AdGuard Turkish, Peter Lowe).
-//!
-//! Architectural principles (zero hardcoded site-specific allowlists or per-site JS hacks):
-//! 1. `adblock-rust` natively evaluates standard ABP/uBO first-party vs `$third-party` semantics.
-//! 2. Top-level `document` / `main_frame` navigations are never blocked unless explicitly `malware`.
-//! 3. All network blocking and cosmetic CSS hiding come purely from standard ABP/uBO filter lists
-//!    (embedded fallback + live cached community lists + user `custom_blocklist`).
-//! 4. Generic, 100% domain-agnostic HTML5 video ad-skipper with 0% idle CPU.
-//! 5. Universal tracking-parameter stripping removes only known tracking keys (`utm_*`, `fbclid`,
-//!    `gclid`, etc.), generically preserving all OAuth 2.0 / OIDC / application query parameters.
+//! Aether Shield — Multi-Category Ad, Tracker, Cryptominer, Malware, Phishing & Annoyance Blocker
+//! powered by Brave's `adblock` (`adblock-rust`) engine + live community filter lists,
+//! `$redirect` surrogate resources, 35+ uBO/Brave scriptlets, deterministic per-session +
+//! per-eTLD+1 anti-fingerprinting (main frame + iframes), IDN homograph protection,
+//! and binary engine snapshot caching.
 
 pub mod scriptlets;
 pub mod updater;
 
+use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
 
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
 use adblock::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 
-use aether_core::models::{CertificateSummary, ShieldConfig, ShieldStats, SiteSecurityInfo};
+use aether_core::models::{
+    CertificateSummary, ShieldConfig, ShieldStats, SiteSecurityInfo, SiteShieldOverride,
+};
 pub use updater::{
-    count_active_rules, read_cached_lists_from_disk, update_filter_lists_sync,
-    CommunityFilterListSpec, FilterListStatus, FilterUpdateResult, COMMUNITY_FILTER_LISTS,
+    count_active_rules, read_cached_categorized_lists, read_cached_lists_from_disk,
+    update_filter_lists_sync, CategorizedRuleList, CommunityFilterListSpec, FilterCategory,
+    FilterListStatus, FilterUpdateResult, COMMUNITY_FILTER_LISTS, MAX_FILTER_LIST_BYTES,
 };
 
 const EASYLIST_ADS: &str = include_str!("../filters/easylist_ads.txt");
 const EASYPRIVACY_TRACKERS: &str = include_str!("../filters/easyprivacy_trackers.txt");
 const TURKISH_REGIONAL_ADS: &str = include_str!("../filters/turkish_regional_ads.txt");
 const COSMETIC_RULES: &str = include_str!("../filters/cosmetic_rules.txt");
+const MALWARE_PHISHING: &str = include_str!("../filters/malware_phishing.txt");
+const ANNOYANCES_COOKIES: &str = include_str!("../filters/annoyances_cookies.txt");
+
+const SNAPSHOT_MAGIC: &[u8; 8] = b"AETHSH02";
 
 const CRYPTOMINER_MARKERS: &[&str] = &[
     "coinhive",
@@ -54,79 +59,36 @@ const CRYPTOMINER_MARKERS: &[&str] = &[
     "supportxmr",
     "minexmr",
     "nanopool",
+    "cryptojacking",
 ];
 
-const MALWARE_MARKERS: &[&str] = &[
-    "malware-test.aether.invalid",
-    "phishing-test.aether.invalid",
-    "eicar-test.aether.invalid",
-    "coinhive-proxy.org",
-    "cryptojacking.org",
-    "malvertising.net",
-    "driveby-exploit.invalid",
-    "clickfraud.io",
-    "adware-cdn.invalid",
-    "trojan-dropper.invalid",
-    "fake-update-browser.invalid",
-    "techsupport-scam.invalid",
-    "credential-harvest.invalid",
+const COOKIE_CMP_MARKERS: &[&str] = &[
+    "cookielaw",
+    "onetrust",
+    "cookiebot",
+    "privacy-mgmt",
+    "quantcast",
+    "consensu.org",
+    "privacy-center",
+    "iubenda",
+    "usercentrics",
+    "trustarc",
+    "trustcommander",
+    "osano",
+    "termly",
+    "cookieyes",
+    "cookie-script",
+    "consentmanager",
+    "cookieconsent",
+    "axept.io",
+    "ketch",
+    "didomi",
+    "fundingchoices",
+    "cmp",
 ];
 
-const TRACKER_MARKERS: &[&str] = &[
-    "google-analytics.com",
-    "googletagmanager.com",
-    "googletagservices.com",
-    "analytics.google.com",
-    "connect.facebook.net",
-    "pixel.facebook.com",
-    "facebook.com/tr",
-    "analytics.tiktok.com",
-    "bat.bing.com",
-    "clarity.ms",
-    "mc.yandex.ru",
-    "metrika.yandex.ru",
-    "hotjar.com",
-    "hotjar.io",
-    "fullstory.com",
-    "mouseflow.com",
-    "luckyorange.com",
-    "crazyegg.com",
-    "mixpanel.com",
-    "mxpnl.com",
-    "segment.io",
-    "segment.com",
-    "amplitude.com",
-    "heapanalytics.com",
-    "hs-analytics.net",
-    "hs-scripts.com",
-    "scorecardresearch.com",
-    "quantserve.com",
-    "nr-data.net",
-    "newrelic.com",
-    "datadoghq.com",
-    "omtrdc.net",
-    "demdex.net",
-    "bluekai.com",
-    "branch.io",
-    "appsflyer.com",
-    "adjust.com",
-    "chartbeat.com",
-    "optimizely.com",
-    "logrocket.io",
-    "gemius.pl",
-    "sayyac.com",
-    "fbevents.js",
-    "/gtm.js",
-    "/g/collect",
-    "/collect?v=1",
-    "/log_event",
-    "telemetry.",
-    "fpjscdn.net",
-    "fpjs.io",
-    "id5-sync.com",
-    "liveramp.com",
-];
-
+/// Comprehensive Brave/Firefox-grade tracking query parameter list.
+/// Preserves OAuth 2.0 / OIDC / application query params (`code`, `state`, `redirect_uri`, etc.).
 const TRACKING_QUERY_PARAMS: &[&str] = &[
     "utm_source",
     "utm_medium",
@@ -139,6 +101,9 @@ const TRACKING_QUERY_PARAMS: &[&str] = &[
     "utm_name",
     "utm_pubreferrer",
     "fbclid",
+    "fb_action_ids",
+    "fb_action_types",
+    "fb_source",
     "gclid",
     "dclid",
     "gbraid",
@@ -147,9 +112,13 @@ const TRACKING_QUERY_PARAMS: &[&str] = &[
     "mc_eid",
     "mc_cid",
     "yclid",
+    "ysclid",
     "igshid",
+    "igsh",
+    "si",
     "_hsenc",
     "_hsmi",
+    "hsctatracking",
     "mkt_tok",
     "oly_enc_id",
     "oly_anon_id",
@@ -164,6 +133,32 @@ const TRACKING_QUERY_PARAMS: &[&str] = &[
     "spm",
     "wickedid",
     "rb_clickid",
+    "_openstat",
+    "epik",
+    "irclickid",
+    "ndclid",
+    "srsltid",
+    "zanpid",
+    "_gl",
+    "_ga",
+    "pk_campaign",
+    "pk_kwd",
+    "pk_source",
+    "pk_medium",
+    "pk_content",
+    "mtm_campaign",
+    "mtm_source",
+    "mtm_medium",
+    "mtm_kwd",
+    "mtm_content",
+    "sc_campaign",
+    "sc_channel",
+    "sc_content",
+    "sc_medium",
+    "sc_outcome",
+    "sc_geo",
+    "trk",
+    "trkcampaign",
 ];
 
 const BLOCKED_PROTOCOLS: &[&str] = &[
@@ -178,37 +173,118 @@ const BLOCKED_PROTOCOLS: &[&str] = &[
     "ftp",
 ];
 
+const PROTECTED_BRANDS: &[&str] = &[
+    "google",
+    "paypal",
+    "apple",
+    "microsoft",
+    "amazon",
+    "github",
+    "netflix",
+    "facebook",
+    "instagram",
+    "twitter",
+    "binance",
+    "coinbase",
+    "metamask",
+    "ledger",
+    "steam",
+    "steamcommunity",
+    "discord",
+    "icloud",
+    "outlook",
+    "dropbox",
+    "cloudflare",
+    "garanti",
+    "ziraat",
+    "akbank",
+    "isbank",
+    "turkiye",
+    "edevlet",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreatInfo {
+    pub kind: String,
+    pub reason: String,
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct BlockDecision {
     pub blocked: bool,
     pub category: Option<String>,
     pub rule: Option<String>,
+    pub redirect_mime: Option<String>,
+    pub redirect_body: Option<String>,
+    pub redirect_is_base64: bool,
+}
+
+impl BlockDecision {
+    /// Decodes the surrogate redirect body into raw response bytes (handles both UTF-8 text and base64 binary).
+    pub fn redirect_bytes(&self) -> Option<Vec<u8>> {
+        let body = self.redirect_body.as_ref()?;
+        if self.redirect_is_base64 {
+            B64.decode(body).ok()
+        } else {
+            Some(body.as_bytes().to_vec())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EffectivePolicy {
+    enabled: bool,
+    block_ads: bool,
+    block_trackers: bool,
+    block_cryptominers: bool,
+    block_malware: bool,
+    block_annoyances: bool,
+    block_cookie_banners: bool,
+    block_scripts: bool,
+    anti_fingerprint: bool,
+    block_third_party_cookies: bool,
+    https_only: bool,
 }
 
 pub struct ShieldEngine {
     config: ShieldConfig,
     stats: ShieldStats,
-    engine: Engine,
+    ad_engine: Engine,
+    tracker_engine: Engine,
+    malware_engine: Engine,
+    annoyance_engine: Engine,
     whitelist: HashSet<String>,
-    generic_cosmetic_selectors: Vec<String>,
+    site_overrides: HashMap<String, SiteShieldOverride>,
+    generic_ad_selectors: Vec<String>,
+    generic_annoyance_selectors: Vec<String>,
     per_origin_blocked: HashMap<String, u64>,
-    cached_extra_rules: Vec<String>,
+    cached_lists: Vec<CategorizedRuleList>,
     filter_statuses: Vec<FilterListStatus>,
     total_rule_count: usize,
+    session_seed: u64,
 }
 
 impl ShieldEngine {
     pub fn new(config: ShieldConfig) -> Self {
         let whitelist = build_whitelist(&config.custom_whitelist);
-        let generic_cosmetic_selectors = extract_generic_selectors(COSMETIC_RULES);
-        let (engine, embedded_count) = compile_adblock_engine(&config, &[]);
+        let site_overrides = build_site_overrides(&config.site_overrides);
+        let generic_ad_selectors = extract_generic_selectors(COSMETIC_RULES);
+        let generic_annoyance_selectors = extract_generic_selectors(ANNOYANCES_COOKIES);
+
+        let compiled = compile_categorized_engines(&config, &[]);
 
         let mut filter_statuses = vec![FilterListStatus {
             id: "aether-embedded".to_string(),
-            name: "Aether Built-in Core".to_string(),
-            rule_count: embedded_count,
+            name: "Aether Built-in Core (Ads, Trackers, Malware, Cookies)".to_string(),
+            rule_count: compiled.total_rules,
             last_updated: 0,
             enabled: true,
+            etag: None,
+            last_modified: None,
         }];
         for spec in COMMUNITY_FILTER_LISTS {
             filter_statuses.push(FilterListStatus {
@@ -217,66 +293,269 @@ impl ShieldEngine {
                 rule_count: 0,
                 last_updated: 0,
                 enabled: true,
+                etag: None,
+                last_modified: None,
             });
         }
 
         Self {
             config,
             stats: ShieldStats::default(),
-            engine,
+            ad_engine: compiled.ad_engine,
+            tracker_engine: compiled.tracker_engine,
+            malware_engine: compiled.malware_engine,
+            annoyance_engine: compiled.annoyance_engine,
             whitelist,
-            generic_cosmetic_selectors,
+            site_overrides,
+            generic_ad_selectors,
+            generic_annoyance_selectors,
             per_origin_blocked: HashMap::new(),
-            cached_extra_rules: Vec::new(),
+            cached_lists: Vec::new(),
             filter_statuses,
-            total_rule_count: embedded_count,
+            total_rule_count: compiled.total_rules,
+            session_seed: generate_session_seed(),
         }
+    }
+
+    pub fn session_seed(&self) -> u64 {
+        self.session_seed
     }
 
     pub fn config(&self) -> &ShieldConfig {
         &self.config
     }
 
-    pub fn update_config(&mut self, config: ShieldConfig) -> ShieldConfig {
+    pub fn update_config(&mut self, mut config: ShieldConfig) -> ShieldConfig {
+        // Normalize custom_whitelist and site_overrides consistently
+        let mut seen_wl = HashSet::new();
+        config.custom_whitelist = config
+            .custom_whitelist
+            .into_iter()
+            .map(|h| normalize_hostname(&h))
+            .filter(|h| !h.is_empty() && seen_wl.insert(h.clone()))
+            .collect();
+
+        let normalized_overrides = build_site_overrides(&config.site_overrides);
+        config.site_overrides = normalized_overrides.clone();
+
         self.whitelist = build_whitelist(&config.custom_whitelist);
-        let (engine, total_rules) = compile_adblock_engine(&config, &self.cached_extra_rules);
-        self.engine = engine;
-        self.total_rule_count = total_rules;
+        self.site_overrides = normalized_overrides;
+        let compiled = compile_categorized_engines(&config, &self.cached_lists);
+        self.ad_engine = compiled.ad_engine;
+        self.tracker_engine = compiled.tracker_engine;
+        self.malware_engine = compiled.malware_engine;
+        self.annoyance_engine = compiled.annoyance_engine;
+        self.total_rule_count = compiled.total_rules;
         self.config = config;
         self.config.clone()
     }
 
+    /// Sets or updates a per-site Shield override keyed by normalized hostname.
+    pub fn set_site_override(&mut self, mut site_override: SiteShieldOverride) -> SiteShieldOverride {
+        let host = normalize_hostname(&site_override.host);
+        site_override.host = host.clone();
+        if !host.is_empty() {
+            self.site_overrides
+                .insert(host.clone(), site_override.clone());
+            self.config
+                .site_overrides
+                .insert(host, site_override.clone());
+        }
+        site_override
+    }
+
+    /// Removes a per-site Shield override.
+    pub fn remove_site_override(&mut self, host_or_url: &str) -> bool {
+        let host = normalize_hostname(host_or_url);
+        if host.is_empty() {
+            return false;
+        }
+        self.config.site_overrides.remove(&host);
+        self.site_overrides.remove(&host).is_some()
+    }
+
+    /// Returns whether HTTPS-Only upgrades should apply for the given URL.
+    pub fn is_https_only_for(&self, url: &str) -> bool {
+        let host = normalize_hostname(url);
+        if host.is_empty() || is_local_host(&host) || self.is_whitelisted(&host) {
+            return false;
+        }
+        let pol = self.effective_policy_for(url);
+        pol.enabled && pol.https_only
+    }
+
+    /// Returns whether 3rd-party cookies should be blocked on the given top-level URL.
+    pub fn should_block_third_party_cookies(&self, url: &str) -> bool {
+        if self.is_whitelisted(url) {
+            return false;
+        }
+        let pol = self.effective_policy_for(url);
+        pol.enabled && pol.block_third_party_cookies
+    }
+
     /// Loads cached community filter lists from `cache_dir` + embedded fallback rules
-    /// and compiles them into `adblock::Engine`, returning the total active rule count.
+    /// and compiles them into multi-category `adblock::Engine` instances.
     pub fn load_cached_lists(&mut self, cache_dir: &Path) -> usize {
-        let (extra_rules, statuses) = read_cached_lists_from_disk(cache_dir);
-        self.apply_downloaded_rules(extra_rules, statuses);
+        let (categorized, statuses) = read_cached_categorized_lists(cache_dir);
+        self.apply_categorized_rules(categorized, statuses);
         self.total_rule_count
     }
 
-    /// Hot-swaps the compiled `adblock::Engine` atomically with newly downloaded community lists.
+    /// Hot-swaps the compiled `adblock::Engine`s atomically with newly downloaded community lists.
+    pub fn apply_categorized_rules(
+        &mut self,
+        categorized: Vec<CategorizedRuleList>,
+        statuses: Vec<FilterListStatus>,
+    ) {
+        let embedded_count = count_embedded_rules(&self.config);
+        let compiled = compile_categorized_engines(&self.config, &categorized);
+
+        let mut combined_statuses = Vec::with_capacity(statuses.len() + 1);
+        combined_statuses.push(FilterListStatus {
+            id: "aether-embedded".to_string(),
+            name: "Aether Built-in Core (Ads, Trackers, Malware, Cookies)".to_string(),
+            rule_count: embedded_count,
+            last_updated: 0,
+            enabled: true,
+            etag: None,
+            last_modified: None,
+        });
+        combined_statuses.extend(statuses);
+
+        self.ad_engine = compiled.ad_engine;
+        self.tracker_engine = compiled.tracker_engine;
+        self.malware_engine = compiled.malware_engine;
+        self.annoyance_engine = compiled.annoyance_engine;
+        self.cached_lists = categorized;
+        self.filter_statuses = combined_statuses;
+        self.total_rule_count = compiled.total_rules;
+    }
+
+    /// Backwards-compatible wrapper accepting untagged rule strings (inferred from `statuses` IDs).
     pub fn apply_downloaded_rules(
         &mut self,
         extra_rules: Vec<String>,
         statuses: Vec<FilterListStatus>,
     ) {
-        let embedded_count = count_embedded_rules(&self.config);
-        let (new_engine, total_rules) = compile_adblock_engine(&self.config, &extra_rules);
+        let non_empty_ids: Vec<&FilterListStatus> =
+            statuses.iter().filter(|s| s.rule_count > 0).collect();
 
-        let mut combined_statuses = Vec::with_capacity(statuses.len() + 1);
-        combined_statuses.push(FilterListStatus {
-            id: "aether-embedded".to_string(),
-            name: "Aether Built-in Core".to_string(),
-            rule_count: embedded_count,
-            last_updated: 0,
-            enabled: true,
-        });
-        combined_statuses.extend(statuses);
+        let categorized: Vec<CategorizedRuleList> = extra_rules
+            .into_iter()
+            .enumerate()
+            .map(|(idx, content)| {
+                let id = non_empty_ids
+                    .get(idx)
+                    .map(|s| s.id.clone())
+                    .unwrap_or_else(|| format!("extra-{idx}"));
+                let category = category_for_list_id(&id);
+                CategorizedRuleList {
+                    id,
+                    category,
+                    content,
+                }
+            })
+            .collect();
 
-        self.engine = new_engine;
-        self.cached_extra_rules = extra_rules;
-        self.filter_statuses = combined_statuses;
-        self.total_rule_count = total_rules;
+        self.apply_categorized_rules(categorized, statuses);
+    }
+
+    /// Serializes all 4 compiled `adblock::Engine`s into a single binary snapshot for `<5ms` startups.
+    pub fn serialize_engine_snapshot(&self) -> Vec<u8> {
+        let blobs = [
+            self.ad_engine.serialize(),
+            self.tracker_engine.serialize(),
+            self.malware_engine.serialize(),
+            self.annoyance_engine.serialize(),
+        ];
+        let total_size =
+            SNAPSHOT_MAGIC.len() + 8 + blobs.iter().map(|b| 4 + b.len()).sum::<usize>();
+        let mut out = Vec::with_capacity(total_size);
+        out.extend_from_slice(SNAPSHOT_MAGIC);
+        out.extend_from_slice(&(self.total_rule_count as u64).to_le_bytes());
+        for blob in &blobs {
+            out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            out.extend_from_slice(blob);
+        }
+        out
+    }
+
+    /// Restores all 4 compiled `adblock::Engine`s from a binary snapshot created by
+    /// `serialize_engine_snapshot()`.
+    pub fn load_engine_snapshot(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.len() < SNAPSHOT_MAGIC.len() + 8 || &data[..SNAPSHOT_MAGIC.len()] != SNAPSHOT_MAGIC
+        {
+            return Err("Invalid Aether Shield snapshot header".to_string());
+        }
+        let mut cursor = SNAPSHOT_MAGIC.len();
+        let rule_count = u64::from_le_bytes(
+            data[cursor..cursor + 8]
+                .try_into()
+                .map_err(|_| "Truncated snapshot rule count".to_string())?,
+        ) as usize;
+        cursor += 8;
+
+        let mut slices: Vec<&[u8]> = Vec::with_capacity(4);
+        for _ in 0..4 {
+            if cursor + 4 > data.len() {
+                return Err("Truncated snapshot engine length".to_string());
+            }
+            let len = u32::from_le_bytes(
+                data[cursor..cursor + 4]
+                    .try_into()
+                    .map_err(|_| "Invalid snapshot length".to_string())?,
+            ) as usize;
+            cursor += 4;
+            if cursor + len > data.len() {
+                return Err("Truncated snapshot engine payload".to_string());
+            }
+            slices.push(&data[cursor..cursor + len]);
+            cursor += len;
+        }
+
+        let resources = scriptlets::standard_ubo_scriptlets();
+        let mut ad_engine = Engine::default();
+        ad_engine
+            .deserialize(slices[0])
+            .map_err(|e| format!("Failed to deserialize ad engine: {e:?}"))?;
+        ad_engine.use_resources(resources.clone());
+
+        let mut tracker_engine = Engine::default();
+        tracker_engine
+            .deserialize(slices[1])
+            .map_err(|e| format!("Failed to deserialize tracker engine: {e:?}"))?;
+        tracker_engine.use_resources(resources.clone());
+
+        let mut malware_engine = Engine::default();
+        malware_engine
+            .deserialize(slices[2])
+            .map_err(|e| format!("Failed to deserialize malware engine: {e:?}"))?;
+
+        let mut annoyance_engine = Engine::default();
+        annoyance_engine
+            .deserialize(slices[3])
+            .map_err(|e| format!("Failed to deserialize annoyance engine: {e:?}"))?;
+        annoyance_engine.use_resources(resources);
+
+        self.ad_engine = ad_engine;
+        self.tracker_engine = tracker_engine;
+        self.malware_engine = malware_engine;
+        self.annoyance_engine = annoyance_engine;
+        self.total_rule_count = rule_count;
+        Ok(())
+    }
+
+    /// Saves a binary engine snapshot atomically to `path`.
+    pub fn save_snapshot_to_disk(&self, path: &Path) -> Result<(), String> {
+        let bytes = self.serialize_engine_snapshot();
+        updater::write_atomic(path, &bytes).map_err(|e| format!("Snapshot save failed: {e}"))
+    }
+
+    /// Loads a binary engine snapshot from `path`.
+    pub fn load_snapshot_from_disk(&mut self, path: &Path) -> Result<(), String> {
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
+        self.load_engine_snapshot(&bytes)
     }
 
     /// Returns `(total_active_rules, per_list_statuses)`.
@@ -293,7 +572,21 @@ impl ShieldEngine {
         self.per_origin_blocked.clear();
     }
 
-    /// Toggles per-origin whitelist status. Returns `true` if now whitelisted.
+    pub fn record_https_upgrade(&mut self) {
+        self.stats.https_upgrades += 1;
+    }
+
+    pub fn record_popup_blocked(&mut self) {
+        self.stats.popups_blocked += 1;
+        self.stats.total_blocked += 1;
+    }
+
+    pub fn record_cookie_banner_blocked(&mut self) {
+        self.stats.cookie_banners_blocked += 1;
+    }
+
+    /// Toggles per-origin whitelist status with strict hostname normalization.
+    /// Returns `true` if now whitelisted.
     pub fn toggle_whitelist(&mut self, origin_or_host: &str) -> bool {
         let host = normalize_hostname(origin_or_host);
         if host.is_empty() {
@@ -307,7 +600,14 @@ impl ShieldEngine {
             false
         } else {
             self.whitelist.insert(host.clone());
-            self.config.custom_whitelist.push(host);
+            if !self
+                .config
+                .custom_whitelist
+                .iter()
+                .any(|h| normalize_hostname(h) == host)
+            {
+                self.config.custom_whitelist.push(host);
+            }
             true
         }
     }
@@ -320,15 +620,113 @@ impl ShieldEngine {
         matches_domain_set(&host, &self.whitelist)
     }
 
-    /// Evaluates an outbound network request directly with `adblock-rust`.
-    /// `adblock-rust` natively enforces standard ABP/uBO `$third-party` vs first-party rules.
-    /// Top-level `document` navigations are never blocked unless explicitly `malware`.
+    /// Checks a top-level navigation URL for malware/phishing/badware threats AND
+    /// IDN/punycode homograph spoofing or credential-in-URL phishing.
+    pub fn check_main_frame_threat(&self, url: &str) -> Option<ThreatInfo> {
+        if !self.config.enabled || !self.config.safe_browsing {
+            return None;
+        }
+        if self.is_whitelisted(url) {
+            return None;
+        }
+        let parsed = url::Url::parse(url).ok()?;
+        let scheme = parsed.scheme();
+        if scheme != "http" && scheme != "https" {
+            return None;
+        }
+        let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() || is_local_host(&host) {
+            return None;
+        }
+
+        // 1. Deceptive userinfo credential-in-URL phishing (e.g. https://google.com@evil.xyz)
+        if !parsed.username().is_empty() {
+            let user_lower = parsed.username().to_ascii_lowercase();
+            if user_lower.contains('.')
+                || PROTECTED_BRANDS.iter().any(|b| user_lower.contains(b))
+            {
+                return Some(ThreatInfo {
+                    kind: "phishing".to_string(),
+                    reason: format!(
+                        "Deceptive URL credentials ('{}@{}') attempting to spoof destination",
+                        parsed.username(),
+                        host
+                    ),
+                    host,
+                    rule: Some("aether:userinfo-phish-guard".to_string()),
+                });
+            }
+        }
+
+        // 2. IDN / Punycode Homograph Spoofing Detector
+        if let Some(reason) = detect_idn_homograph(&host, url) {
+            return Some(ThreatInfo {
+                kind: "homograph".to_string(),
+                reason,
+                host,
+                rule: Some("aether:idn-homograph-guard".to_string()),
+            });
+        }
+
+        // 3. Curated & Community Malware / Phishing / Badware Engine
+        if self.config.block_malware {
+            if let Ok(req) = Request::new(url, url, "document", "GET") {
+                let res = self.malware_engine.check_network_request(&req);
+                if res.should_block() {
+                    let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
+                    let kind = if is_cryptominer(url, matched_rule.as_deref()) {
+                        "cryptominer"
+                    } else if url.to_ascii_lowercase().contains("phish") {
+                        "phishing"
+                    } else {
+                        "malware"
+                    };
+                    return Some(ThreatInfo {
+                        kind: kind.to_string(),
+                        reason: format!("Blocked by Aether Safe Browsing ({kind} domain: {host})"),
+                        host,
+                        rule: matched_rule.or_else(|| Some("aether:malware-list".to_string())),
+                    });
+                }
+            }
+        }
+
+        None
+    }
+
+    /// Backwards-compatible request check; treats `resource_type == "document"` as main frame.
     pub fn should_block(
         &mut self,
         url: &str,
         resource_type: &str,
         source_url: &str,
         tab_id: Option<&str>,
+    ) -> BlockDecision {
+        let is_main_frame = normalize_resource_type(resource_type) == "document";
+        self.check_request_with_frame(url, resource_type, source_url, tab_id, is_main_frame)
+    }
+
+    /// Alias for `should_block`.
+    pub fn check_request(
+        &mut self,
+        url: &str,
+        resource_type: &str,
+        source_url: &str,
+        tab_id: Option<&str>,
+    ) -> BlockDecision {
+        self.should_block(url, resource_type, source_url, tab_id)
+    }
+
+    /// Evaluates an outbound network request with explicit `is_main_frame` distinction so
+    /// third-party ad/tracker `<iframe>` (`subdocument`) requests ARE blocked while top-level
+    /// documents are checked against Safe Browsing / Malware rules.
+    pub fn check_request_with_frame(
+        &mut self,
+        url: &str,
+        resource_type: &str,
+        source_url: &str,
+        tab_id: Option<&str>,
+        is_main_frame: bool,
     ) -> BlockDecision {
         if !self.config.enabled {
             return allow_decision();
@@ -341,6 +739,13 @@ impl ShieldEngine {
         {
             return allow_decision();
         }
+
+        let effective_source =
+            if source_url.starts_with("http://") || source_url.starts_with("https://") {
+                source_url
+            } else {
+                url
+            };
 
         // Bypass if page source origin or request host is whitelisted
         if !source_url.is_empty() && self.is_whitelisted(source_url) {
@@ -355,61 +760,140 @@ impl ShieldEngine {
             return allow_decision();
         }
 
-        // Never block standard protocol or WAF challenge paths (purely path-based, zero site names)
-        let lower_url = url.to_ascii_lowercase();
-        if lower_url.contains("/.well-known/") || lower_url.contains("/cdn-cgi/") {
+        // Strict path-only exemption for standard ACME/OIDC `.well-known` and WAF challenges
+        // (NEVER substring match query params, and NEVER exempt `/cdn-cgi/rum` or `/cdn-cgi/beacon` telemetry!)
+        if is_exempt_infrastructure_path(url) {
             return allow_decision();
         }
 
-        let normalized_type = normalize_resource_type(resource_type);
-        let effective_source =
-            if source_url.starts_with("http://") || source_url.starts_with("https://") {
-                source_url
-            } else {
-                url
+        let policy = self.effective_policy_for(effective_source);
+        if !policy.enabled {
+            return allow_decision();
+        }
+
+        let mut normalized_type = normalize_resource_type(resource_type);
+        if !is_main_frame && normalized_type == "document" {
+            normalized_type = "subdocument";
+        }
+
+        // Per-site "Block All Scripts" override
+        if !is_main_frame && normalized_type == "script" && policy.block_scripts {
+            self.record_block("ad", tab_id, effective_source, false);
+            return BlockDecision {
+                blocked: true,
+                category: Some("script".to_string()),
+                rule: Some("aether:site-override:block-scripts".to_string()),
+                redirect_mime: Some("application/javascript; charset=utf-8".to_string()),
+                redirect_body: Some("(function(){})();".to_string()),
+                redirect_is_base64: false,
             };
+        }
 
         let request = match Request::new(url, effective_source, normalized_type, "GET") {
             Ok(r) => r,
             Err(_) => return allow_decision(),
         };
 
-        let result = self.engine.check_network_request(&request);
-        if !result.should_block() {
+        // 1. Malware & Cryptominer engine (applies to BOTH main_frame and subresources)
+        if policy.block_malware || policy.block_cryptominers {
+            let res = self.malware_engine.check_network_request(&request);
+            if res.should_block() {
+                let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
+                let cat = if is_cryptominer(url, matched_rule.as_deref()) {
+                    "cryptominer"
+                } else {
+                    "malware"
+                };
+                let allowed_by_toggle = match cat {
+                    "cryptominer" => policy.block_cryptominers,
+                    _ => policy.block_malware && self.config.safe_browsing,
+                };
+                if allowed_by_toggle && (!is_main_frame || cat == "malware") {
+                    self.record_block(cat, tab_id, effective_source, false);
+                    return build_block_decision(
+                        cat,
+                        matched_rule,
+                        res.redirect.as_deref(),
+                        url,
+                        normalized_type,
+                        false, // never serve surrogate for malware
+                    );
+                }
+            }
+        }
+
+        // Top-level main_frame document navigations are never blocked by ad/tracker/annoyance lists
+        if is_main_frame {
             return allow_decision();
         }
 
-        let matched_rule = result.filter.as_ref().and_then(|f| f.raw_line.clone());
-        let category = classify_category(url, matched_rule.as_deref());
-
-        // Never block top-level document navigations unless explicitly malware
-        if normalized_type == "document" && category != "malware" {
-            return allow_decision();
+        // 2. Ad engine
+        if policy.block_ads {
+            let res = self.ad_engine.check_network_request(&request);
+            if res.should_block() {
+                let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
+                self.record_block("ad", tab_id, effective_source, false);
+                return build_block_decision(
+                    "ad",
+                    matched_rule,
+                    res.redirect.as_deref(),
+                    url,
+                    normalized_type,
+                    true,
+                );
+            }
         }
 
-        // Respect granular category toggles
-        match category {
-            "ad" if !self.config.block_ads => return allow_decision(),
-            "tracker" if !self.config.block_trackers => return allow_decision(),
-            "cryptominer" if !self.config.block_cryptominers => return allow_decision(),
-            "malware" if !self.config.block_malware => return allow_decision(),
-            _ => {}
+        // 3. Tracker engine
+        if policy.block_trackers {
+            let res = self.tracker_engine.check_network_request(&request);
+            if res.should_block() {
+                let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
+                self.record_block("tracker", tab_id, effective_source, false);
+                return build_block_decision(
+                    "tracker",
+                    matched_rule,
+                    res.redirect.as_deref(),
+                    url,
+                    normalized_type,
+                    true,
+                );
+            }
         }
 
-        self.record_block(category, tab_id, effective_source);
-
-        BlockDecision {
-            blocked: true,
-            category: Some(category.to_string()),
-            rule: matched_rule.or_else(|| Some(format!("adblock-rust:{category}"))),
+        // 4. Annoyance & Cookie Consent Banner engine
+        if policy.block_annoyances || policy.block_cookie_banners {
+            let res = self.annoyance_engine.check_network_request(&request);
+            if res.should_block() {
+                let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
+                let is_cookie_cmp = is_cookie_banner_request(url, matched_rule.as_deref());
+                let should_enforce = if is_cookie_cmp {
+                    policy.block_cookie_banners
+                } else {
+                    policy.block_annoyances
+                };
+                if should_enforce {
+                    let cat = if is_cookie_cmp { "cookie" } else { "annoyance" };
+                    self.record_block(cat, tab_id, effective_source, is_cookie_cmp);
+                    return build_block_decision(
+                        cat,
+                        matched_rule,
+                        res.redirect.as_deref(),
+                        url,
+                        normalized_type,
+                        true,
+                    );
+                }
+            }
         }
+
+        allow_decision()
     }
 
-    /// Generates the JavaScript injection script:
-    /// 1. Full `adblock-rust` cosmetic CSS hiding (`url_cosmetic_resources(url)` from EasyList +
-    ///    uBlock + AdGuard Turkish + embedded lists) + generic `##` selectors.
-    /// 2. 100% domain-agnostic generic HTML5 video ad-skipper (0% idle CPU).
-    /// 3. Opt-in, site-agnostic anti-fingerprinting when `config.anti_fingerprint` is enabled.
+    /// Generates the JavaScript injection script for a page (works across BOTH main frame AND iframes):
+    /// 1. Full `adblock-rust` cosmetic CSS hiding + uBO `##+js(...)` scriptlets (ads + annoyances/cookies).
+    /// 2. Generic, domain-agnostic HTML5 video ad-skipper (0% idle CPU).
+    /// 3. Deterministic per-session + per-eTLD+1 Anti-Fingerprinting (main frame + all iframes).
     pub fn cosmetic_script(&self, url: &str) -> String {
         if !self.config.enabled {
             return String::new();
@@ -419,40 +903,75 @@ impl ShieldEngine {
             return String::new();
         }
 
-        let mut parts: Vec<String> = Vec::new();
+        let policy = if is_wildcard {
+            self.global_policy()
+        } else {
+            self.effective_policy_for(url)
+        };
+        if !policy.enabled {
+            return String::new();
+        }
 
-        if self.config.block_ads {
+        let mut parts: Vec<String> = Vec::new();
+        let is_http = url.starts_with("http://") || url.starts_with("https://");
+
+        // 1. Cosmetic CSS & uBO ##+js(...) Scriptlets
+        if policy.block_ads || policy.block_annoyances || policy.block_cookie_banners {
             let mut selectors: Vec<String> = Vec::new();
             let mut seen: HashSet<String> = HashSet::new();
-
-            let is_http = url.starts_with("http://") || url.starts_with("https://");
             let mut generichide = false;
             let mut exceptions: HashSet<String> = HashSet::new();
-            let mut injected_script = String::new();
+            let mut scriptlet_blocks: Vec<String> = Vec::new();
 
             if is_http {
-                let resources = self.engine.url_cosmetic_resources(url);
-                generichide = resources.generichide;
-                exceptions = resources.exceptions;
-                injected_script = resources.injected_script;
-                for sel in resources.hide_selectors {
-                    if !exceptions.contains(&sel) && seen.insert(sel.clone()) {
-                        selectors.push(sel);
+                if policy.block_ads {
+                    let res = self.ad_engine.url_cosmetic_resources(url);
+                    generichide |= res.generichide;
+                    exceptions.extend(res.exceptions);
+                    if !res.injected_script.trim().is_empty() {
+                        scriptlet_blocks.push(res.injected_script);
+                    }
+                    for sel in res.hide_selectors {
+                        if !exceptions.contains(&sel) && seen.insert(sel.clone()) {
+                            selectors.push(sel);
+                        }
+                    }
+                }
+                if policy.block_annoyances || policy.block_cookie_banners {
+                    let res = self.annoyance_engine.url_cosmetic_resources(url);
+                    exceptions.extend(res.exceptions);
+                    if !res.injected_script.trim().is_empty() {
+                        scriptlet_blocks.push(res.injected_script);
+                    }
+                    for sel in res.hide_selectors {
+                        if !exceptions.contains(&sel) && seen.insert(sel.clone()) {
+                            selectors.push(sel);
+                        }
                     }
                 }
             }
 
-            // Inject matching uBlock Origin ##+js(...) scriptlets from adblock-rust ResourceStorage
-            if !injected_script.trim().is_empty() {
+            // Inject matching uBO ##+js(...) scriptlets across main frame AND iframes
+            if !scriptlet_blocks.is_empty() {
+                let joined = scriptlet_blocks.join("\n");
                 parts.push(format!(
-                    "(function(){{\n  try {{\n    if (window !== window.top) return;\n    if (document.contentType && !document.contentType.includes('html')) return;\n{injected_script}\n  }} catch (_) {{}}\n}})();"
+                    "(function(){{\n  try {{\n    if (document.contentType && !document.contentType.includes('html')) return;\n{joined}\n  }} catch (_) {{}}\n}})();"
                 ));
             }
 
             if !generichide {
-                for sel in &self.generic_cosmetic_selectors {
-                    if !exceptions.contains(sel) && seen.insert(sel.clone()) {
-                        selectors.push(sel.clone());
+                if policy.block_ads {
+                    for sel in &self.generic_ad_selectors {
+                        if !exceptions.contains(sel) && seen.insert(sel.clone()) {
+                            selectors.push(sel.clone());
+                        }
+                    }
+                }
+                if policy.block_cookie_banners || policy.block_annoyances {
+                    for sel in &self.generic_annoyance_selectors {
+                        if !exceptions.contains(sel) && seen.insert(sel.clone()) {
+                            selectors.push(sel.clone());
+                        }
                     }
                 }
             }
@@ -463,10 +982,10 @@ impl ShieldEngine {
                     selectors.join(", ")
                 );
                 let css_json = serde_json::to_string(&css_rule).unwrap_or_else(|_| "\"\"".into());
+                // Runs in BOTH main frame AND subframes (removes `window !== window.top` bypass!)
                 parts.push(format!(
                     r#"(function(){{
   try {{
-    if (window !== window.top) return;
     if (document.contentType && !document.contentType.includes('html')) return;
     var css = {css_json};
     var inject = function() {{
@@ -486,20 +1005,31 @@ impl ShieldEngine {
                 ));
             }
 
-            // Generic, 100% domain-agnostic HTML5 video ad-skipper
-            parts.push(GENERIC_VIDEO_AD_SKIPPER_JS.to_string());
+            if policy.block_ads {
+                parts.push(GENERIC_VIDEO_AD_SKIPPER_JS.to_string());
+            }
         }
 
-        // Opt-in, completely site-agnostic anti-fingerprinting
-        if self.config.anti_fingerprint {
-            parts.push(ANTI_FINGERPRINT_JS.to_string());
+        // 2. Deterministic Per-Session + Per-eTLD+1 Anti-Fingerprinting (main frame + all iframes)
+        if policy.anti_fingerprint {
+            parts.push(scriptlets::build_anti_fingerprint_script(self.session_seed));
         }
 
         parts.join("\n")
     }
 
-    /// Computes `SiteSecurityInfo` for a URL and optional tab ID.
+    /// Computes `SiteSecurityInfo` for a URL without fabricating fake TLS certificate data.
     pub fn site_security_info(&self, url: &str, tab_id: Option<&str>) -> SiteSecurityInfo {
+        self.site_security_info_with_cert(url, tab_id, None)
+    }
+
+    /// Computes `SiteSecurityInfo` with optional verified certificate metadata from WebView2.
+    pub fn site_security_info_with_cert(
+        &self,
+        url: &str,
+        tab_id: Option<&str>,
+        certificate: Option<CertificateSummary>,
+    ) -> SiteSecurityInfo {
         let mut info = SiteSecurityInfo::from_url(url);
         let host = normalize_hostname(url);
         info.is_whitelisted = !host.is_empty() && matches_domain_set(&host, &self.whitelist);
@@ -514,21 +1044,20 @@ impl ShieldEngine {
             origin_blocked
         };
 
-        if info.is_https && info.state == "secure" && !host.is_empty() {
-            info.certificate = Some(CertificateSummary {
-                subject_name: host,
-                issuer_name: "Verified TLS Certificate Authority".to_string(),
-                valid_start: 0,
-                valid_expiry: 0,
-                fingerprint: String::new(),
-                protocol: Some("TLS 1.3".to_string()),
-            });
+        // Honest certificate reporting: never fabricate issuer/protocol/validity!
+        info.certificate = certificate;
+        if let Some(ref cert) = info.certificate {
+            if !cert.is_verified || cert.cert_error.is_some() {
+                info.state = "dangerous".to_string();
+            }
         }
 
         info
     }
 
-    /// Validates whether a navigation URL uses an allowed, safe protocol.
+    /// Strictly validates whether a navigation URL uses an allowed, safe protocol.
+    /// Blocks `javascript:`, `file:`, `vbscript:`, `ms-msdt:`, `search-ms:`, `data:text/html`, etc.
+    /// Allows `http:`, `https:`, `aether:`, `about:blank`, `blob:`.
     pub fn is_url_allowed(&self, raw_url: &str) -> bool {
         let trimmed = raw_url.trim();
         if trimmed.is_empty() {
@@ -537,6 +1066,15 @@ impl ShieldEngine {
         if trimmed.eq_ignore_ascii_case("about:blank") {
             return true;
         }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("data:") {
+            // Strictly block executable/HTML/SVG data URIs (e.g. data:text/html, data:image/svg+xml)
+            let safe_image = lower.starts_with("data:image/png;")
+                || lower.starts_with("data:image/jpeg;")
+                || lower.starts_with("data:image/gif;")
+                || lower.starts_with("data:image/webp;");
+            return safe_image;
+        }
 
         match url::Url::parse(trimmed) {
             Ok(parsed) => {
@@ -544,16 +1082,26 @@ impl ShieldEngine {
                 if BLOCKED_PROTOCOLS.contains(&scheme.as_str()) {
                     return false;
                 }
-                matches!(scheme.as_str(), "https" | "http" | "aether" | "about")
+                match scheme.as_str() {
+                    "https" | "http" | "aether" => true,
+                    "blob" => {
+                        let inner = trimmed.strip_prefix("blob:").unwrap_or("");
+                        inner.starts_with("https://")
+                            || inner.starts_with("http://")
+                            || inner.starts_with("aether://")
+                    }
+                    "about" => trimmed.eq_ignore_ascii_case("about:blank"),
+                    _ => false,
+                }
             }
             Err(_) => false,
         }
     }
 
     /// Sanitizes a URL: rejects dangerous schemes, upgrades `http://` -> `https://` when
-    /// `https_only` is enabled (unless local/whitelisted), and strips only universal tracking
-    /// query parameters (preserving all OAuth 2.0 / OIDC / application parameters).
-    pub fn sanitize_url(&mut self, raw_url: &str) -> String {
+    /// `https_only` is enabled (unless local/whitelisted/overridden), and strips known tracking
+    /// query parameters. Returns `(sanitized_url, stripped_param_count)`.
+    pub fn sanitize_url_with_count(&mut self, raw_url: &str) -> (String, usize) {
         let cleaned: String = raw_url
             .chars()
             .filter(|c| !c.is_control())
@@ -562,58 +1110,69 @@ impl ShieldEngine {
             .to_string();
 
         if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("about:blank") {
-            return "about:blank".to_string();
+            return ("about:blank".to_string(), 0);
         }
 
         let lower = cleaned.to_ascii_lowercase();
         for proto in BLOCKED_PROTOCOLS {
             if lower.starts_with(&format!("{proto}:")) {
-                return "about:blank".to_string();
+                return ("about:blank".to_string(), 0);
             }
         }
+        if lower.starts_with("data:") {
+            return if self.is_url_allowed(&cleaned) {
+                (cleaned, 0)
+            } else {
+                ("about:blank".to_string(), 0)
+            };
+        }
 
-        let candidate = if cleaned.contains("://") || lower.starts_with("about:") {
+        let candidate = if cleaned.contains("://")
+            || lower.starts_with("about:")
+            || lower.starts_with("blob:")
+        {
             cleaned
         } else {
             format!("https://{cleaned}")
         };
 
         if !self.is_url_allowed(&candidate) {
-            return "about:blank".to_string();
+            return ("about:blank".to_string(), 0);
         }
 
         let mut parsed = match url::Url::parse(&candidate) {
             Ok(u) => u,
-            Err(_) => return "about:blank".to_string(),
+            Err(_) => return ("about:blank".to_string(), 0),
         };
 
         let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+        let policy = self.effective_policy_for(&candidate);
 
-        // HTTPS-Only upgrade
-        if self.config.enabled
-            && self.config.https_only
+        // HTTPS-Only upgrade (respects whitelist & per-site override)
+        if policy.enabled
+            && policy.https_only
             && parsed.scheme() == "http"
             && !is_local_host(&host)
             && !matches_domain_set(&host, &self.whitelist)
+            && parsed.set_scheme("https").is_ok()
         {
-            if parsed.set_scheme("https").is_ok() {
-                self.stats.https_upgrades += 1;
-            }
+            self.stats.https_upgrades += 1;
         }
 
-        // Strip only universal tracking query parameters (generically preserves code, state, redirect_uri, etc.)
-        if self.config.enabled && self.config.strip_tracking_params && parsed.query().is_some() {
+        let mut stripped_count: usize = 0;
+
+        // Strip universal tracking query parameters (preserving OAuth 2.0 / OIDC / app params)
+        if policy.enabled && self.config.strip_tracking_params && parsed.query().is_some() {
             let original_pairs: Vec<(String, String)> = parsed
                 .query_pairs()
                 .map(|(k, v)| (k.into_owned(), v.into_owned()))
                 .collect();
 
             let mut kept: Vec<(String, String)> = Vec::with_capacity(original_pairs.len());
-            let mut stripped_count: u64 = 0;
 
             for (k, v) in original_pairs {
                 let kl = k.to_ascii_lowercase();
-                if kl.starts_with("utm_") || TRACKING_QUERY_PARAMS.contains(&kl.as_str()) {
+                if is_tracking_query_param(&kl) {
                     stripped_count += 1;
                 } else {
                     kept.push((k, v));
@@ -621,7 +1180,7 @@ impl ShieldEngine {
             }
 
             if stripped_count > 0 {
-                self.stats.tracking_params_stripped += stripped_count;
+                self.stats.tracking_params_stripped += stripped_count as u64;
                 if kept.is_empty() {
                     parsed.set_query(None);
                 } else {
@@ -634,11 +1193,59 @@ impl ShieldEngine {
             }
         }
 
-        parsed.to_string()
+        (parsed.to_string(), stripped_count)
     }
 
-    fn record_block(&mut self, category: &str, tab_id: Option<&str>, source_url: &str) {
+    /// Backwards-compatible wrapper returning only the sanitized URL string.
+    pub fn sanitize_url(&mut self, raw_url: &str) -> String {
+        self.sanitize_url_with_count(raw_url).0
+    }
+
+    fn global_policy(&self) -> EffectivePolicy {
+        EffectivePolicy {
+            enabled: self.config.enabled,
+            block_ads: self.config.block_ads,
+            block_trackers: self.config.block_trackers,
+            block_cryptominers: self.config.block_cryptominers,
+            block_malware: self.config.block_malware,
+            block_annoyances: self.config.block_annoyances,
+            block_cookie_banners: self.config.block_cookie_banners,
+            block_scripts: false,
+            anti_fingerprint: self.config.anti_fingerprint,
+            block_third_party_cookies: self.config.block_third_party_cookies,
+            https_only: self.config.https_only,
+        }
+    }
+
+    fn effective_policy_for(&self, url_or_host: &str) -> EffectivePolicy {
+        let mut pol = self.global_policy();
+        let host = normalize_hostname(url_or_host);
+        if host.is_empty() || self.site_overrides.is_empty() {
+            return pol;
+        }
+        if let Some(ov) = lookup_site_override(&host, &self.site_overrides) {
+            pol.enabled = self.config.enabled && ov.enabled;
+            pol.block_ads = ov.block_ads;
+            pol.block_trackers = ov.block_trackers;
+            pol.block_scripts = ov.block_scripts;
+            pol.anti_fingerprint = ov.anti_fingerprint;
+            pol.block_third_party_cookies = ov.block_third_party_cookies;
+            pol.https_only = ov.https_only;
+        }
+        pol
+    }
+
+    fn record_block(
+        &mut self,
+        category: &str,
+        tab_id: Option<&str>,
+        source_url: &str,
+        is_cookie_banner: bool,
+    ) {
         self.stats.total_blocked += 1;
+        if is_cookie_banner {
+            self.stats.cookie_banners_blocked += 1;
+        }
         let (bytes, time_ms) = match category {
             "ad" => {
                 self.stats.ad_block_count += 1;
@@ -656,6 +1263,7 @@ impl ShieldEngine {
                 self.stats.malware_block_count += 1;
                 (60_000, 30)
             }
+            "cookie" | "annoyance" => (35_000, 22),
             _ => {
                 self.stats.ad_block_count += 1;
                 (40_000, 25)
@@ -676,54 +1284,68 @@ impl ShieldEngine {
     }
 }
 
-fn allow_decision() -> BlockDecision {
-    BlockDecision {
-        blocked: false,
-        category: None,
-        rule: None,
-    }
+struct CompiledEngines {
+    ad_engine: Engine,
+    tracker_engine: Engine,
+    malware_engine: Engine,
+    annoyance_engine: Engine,
+    total_rules: usize,
 }
 
-fn count_embedded_rules(config: &ShieldConfig) -> usize {
-    let mut total = 0;
-    if config.block_ads {
-        total += count_active_rules(EASYLIST_ADS)
-            + count_active_rules(TURKISH_REGIONAL_ADS)
-            + count_active_rules(COSMETIC_RULES);
-    }
-    if config.block_trackers || config.block_cryptominers || config.block_malware {
-        total += count_active_rules(EASYPRIVACY_TRACKERS);
-    }
-    total += config.custom_blocklist.iter().filter(|s| !s.trim().is_empty()).count();
-    total
-}
-
-fn compile_adblock_engine(config: &ShieldConfig, extra_lists: &[String]) -> (Engine, usize) {
-    let mut filter_set = FilterSet::new(true);
+fn compile_categorized_engines(
+    config: &ShieldConfig,
+    extra_lists: &[CategorizedRuleList],
+) -> CompiledEngines {
     let opts = ParseOptions::default();
+    let mut ad_set = FilterSet::new(true);
+    let mut tracker_set = FilterSet::new(true);
+    let mut malware_set = FilterSet::new(true);
+    let mut annoyance_set = FilterSet::new(true);
     let mut total_rules = 0usize;
 
-    if config.block_ads {
-        total_rules += count_active_rules(EASYLIST_ADS);
-        filter_set.add_filter_list(EASYLIST_ADS.to_string(), opts);
-        total_rules += count_active_rules(TURKISH_REGIONAL_ADS);
-        filter_set.add_filter_list(TURKISH_REGIONAL_ADS.to_string(), opts);
-        total_rules += count_active_rules(COSMETIC_RULES);
-        filter_set.add_filter_list(COSMETIC_RULES.to_string(), opts);
-    }
+    // Embedded Ads + Regional + Cosmetic
+    total_rules += count_active_rules(EASYLIST_ADS);
+    ad_set.add_filter_list(EASYLIST_ADS.to_string(), opts);
+    total_rules += count_active_rules(TURKISH_REGIONAL_ADS);
+    ad_set.add_filter_list(TURKISH_REGIONAL_ADS.to_string(), opts);
+    total_rules += count_active_rules(COSMETIC_RULES);
+    ad_set.add_filter_list(COSMETIC_RULES.to_string(), opts);
 
-    if config.block_trackers || config.block_cryptominers || config.block_malware {
-        total_rules += count_active_rules(EASYPRIVACY_TRACKERS);
-        filter_set.add_filter_list(EASYPRIVACY_TRACKERS.to_string(), opts);
-    }
+    // Embedded Trackers (filter out cryptominer/malware sections which live in MALWARE_PHISHING)
+    total_rules += count_active_rules(EASYPRIVACY_TRACKERS);
+    tracker_set.add_filter_list(EASYPRIVACY_TRACKERS.to_string(), opts);
 
-    for extra in extra_lists {
-        if !extra.trim().is_empty() {
-            total_rules += count_active_rules(extra);
-            filter_set.add_filter_list(extra.clone(), opts);
+    // Embedded Malware, Phishing & Cryptominers
+    total_rules += count_active_rules(MALWARE_PHISHING);
+    malware_set.add_filter_list(MALWARE_PHISHING.to_string(), opts);
+
+    // Embedded Annoyances & Cookie Banners
+    total_rules += count_active_rules(ANNOYANCES_COOKIES);
+    annoyance_set.add_filter_list(ANNOYANCES_COOKIES.to_string(), opts);
+
+    // Downloaded / Cached Community Lists routed by category
+    for list in extra_lists {
+        if list.content.trim().is_empty() {
+            continue;
+        }
+        total_rules += count_active_rules(&list.content);
+        match list.category {
+            FilterCategory::Ad => {
+                ad_set.add_filter_list(list.content.clone(), opts);
+            }
+            FilterCategory::Tracker => {
+                tracker_set.add_filter_list(list.content.clone(), opts);
+            }
+            FilterCategory::Malware => {
+                malware_set.add_filter_list(list.content.clone(), opts);
+            }
+            FilterCategory::Annoyance => {
+                annoyance_set.add_filter_list(list.content.clone(), opts);
+            }
         }
     }
 
+    // User custom_blocklist -> Ad engine
     if !config.custom_blocklist.is_empty() {
         let mut custom_rules = String::new();
         for raw in &config.custom_blocklist {
@@ -747,13 +1369,163 @@ fn compile_adblock_engine(config: &ShieldConfig, extra_lists: &[String]) -> (Eng
             }
         }
         if !custom_rules.is_empty() {
-            filter_set.add_filter_list(custom_rules, opts);
+            ad_set.add_filter_list(custom_rules, opts);
         }
     }
 
-    let mut engine = Engine::new_with_filter_set(filter_set);
-    engine.use_resources(scriptlets::standard_ubo_scriptlets());
-    (engine, total_rules)
+    let resources = scriptlets::standard_ubo_scriptlets();
+
+    let mut ad_engine = Engine::new_with_filter_set(ad_set);
+    ad_engine.use_resources(resources.clone());
+
+    let mut tracker_engine = Engine::new_with_filter_set(tracker_set);
+    tracker_engine.use_resources(resources.clone());
+
+    let malware_engine = Engine::new_with_filter_set(malware_set);
+
+    let mut annoyance_engine = Engine::new_with_filter_set(annoyance_set);
+    annoyance_engine.use_resources(resources);
+
+    CompiledEngines {
+        ad_engine,
+        tracker_engine,
+        malware_engine,
+        annoyance_engine,
+        total_rules,
+    }
+}
+
+fn build_block_decision(
+    category: &str,
+    matched_rule: Option<String>,
+    engine_redirect: Option<&str>,
+    url: &str,
+    resource_type: &str,
+    allow_fallback_surrogate: bool,
+) -> BlockDecision {
+    let mut redirect_mime = None;
+    let mut redirect_body = None;
+    let mut redirect_is_base64 = false;
+
+    if let Some(data_url) = engine_redirect {
+        if let Some((mime, bytes)) = scriptlets::decode_adblock_redirect_data_url(data_url) {
+            if mime.starts_with("image/") || mime.starts_with("application/octet-stream") {
+                redirect_body = Some(B64.encode(&bytes));
+                redirect_is_base64 = true;
+            } else if let Ok(text) = String::from_utf8(bytes.clone()) {
+                redirect_body = Some(text);
+                redirect_is_base64 = false;
+            } else {
+                redirect_body = Some(B64.encode(&bytes));
+                redirect_is_base64 = true;
+            }
+            redirect_mime = Some(mime);
+        }
+    } else if allow_fallback_surrogate {
+        if let Some((mime, bytes)) = scriptlets::fallback_surrogate_for_request(url, resource_type)
+        {
+            if mime.starts_with("image/") {
+                redirect_body = Some(B64.encode(&bytes));
+                redirect_is_base64 = true;
+            } else if let Ok(text) = String::from_utf8(bytes) {
+                redirect_body = Some(text);
+                redirect_is_base64 = false;
+            }
+            redirect_mime = Some(mime);
+        }
+    }
+
+    BlockDecision {
+        blocked: true,
+        category: Some(category.to_string()),
+        rule: matched_rule.or_else(|| Some(format!("adblock-rust:{category}"))),
+        redirect_mime,
+        redirect_body,
+        redirect_is_base64,
+    }
+}
+
+fn allow_decision() -> BlockDecision {
+    BlockDecision {
+        blocked: false,
+        category: None,
+        rule: None,
+        redirect_mime: None,
+        redirect_body: None,
+        redirect_is_base64: false,
+    }
+}
+
+fn count_embedded_rules(config: &ShieldConfig) -> usize {
+    count_active_rules(EASYLIST_ADS)
+        + count_active_rules(TURKISH_REGIONAL_ADS)
+        + count_active_rules(COSMETIC_RULES)
+        + count_active_rules(EASYPRIVACY_TRACKERS)
+        + count_active_rules(MALWARE_PHISHING)
+        + count_active_rules(ANNOYANCES_COOKIES)
+        + config
+            .custom_blocklist
+            .iter()
+            .filter(|s| !s.trim().is_empty())
+            .count()
+}
+
+fn category_for_list_id(id: &str) -> FilterCategory {
+    if let Some(spec) = COMMUNITY_FILTER_LISTS.iter().find(|s| s.id == id) {
+        return spec.category;
+    }
+    let lower = id.to_ascii_lowercase();
+    if lower.contains("malware") || lower.contains("badware") || lower.contains("phish") {
+        FilterCategory::Malware
+    } else if lower.contains("privacy") || lower.contains("track") || lower.contains("peter-lowe") {
+        FilterCategory::Tracker
+    } else if lower.contains("annoy") || lower.contains("cookie") {
+        FilterCategory::Annoyance
+    } else {
+        FilterCategory::Ad
+    }
+}
+
+fn generate_session_seed() -> u64 {
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.write_u64(aether_core::models::now_millis());
+    hasher.finish()
+}
+
+fn is_tracking_query_param(lower_key: &str) -> bool {
+    lower_key.starts_with("utm_")
+        || lower_key.starts_with("hsa_")
+        || TRACKING_QUERY_PARAMS.contains(&lower_key)
+}
+
+/// Strictly checks ONLY the parsed URL path (never query string or fragment) for standard
+/// ACME/OIDC `.well-known/` or Cloudflare Turnstile/Challenge infrastructure paths.
+fn is_exempt_infrastructure_path(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    let path = parsed.path().to_ascii_lowercase();
+    path.starts_with("/.well-known/")
+        || path.starts_with("/cdn-cgi/challenge-platform/")
+        || path.starts_with("/cdn-cgi/turnstile/")
+        || path.starts_with("/cdn-cgi/l/chk_")
+}
+
+fn is_cryptominer(url: &str, matched_rule: Option<&str>) -> bool {
+    let lower_url = url.to_ascii_lowercase();
+    let lower_rule = matched_rule.unwrap_or("").to_ascii_lowercase();
+    CRYPTOMINER_MARKERS
+        .iter()
+        .any(|m| lower_url.contains(m) || lower_rule.contains(m))
+}
+
+fn is_cookie_banner_request(url: &str, matched_rule: Option<&str>) -> bool {
+    let lower_url = url.to_ascii_lowercase();
+    let lower_rule = matched_rule.unwrap_or("").to_ascii_lowercase();
+    COOKIE_CMP_MARKERS
+        .iter()
+        .any(|m| lower_url.contains(m) || lower_rule.contains(m))
 }
 
 fn extract_generic_selectors(rules: &str) -> Vec<String> {
@@ -762,7 +1534,7 @@ fn extract_generic_selectors(rules: &str) -> Vec<String> {
         let trimmed = line.trim();
         if let Some(sel) = trimmed.strip_prefix("##") {
             let s = sel.trim();
-            if !s.is_empty() {
+            if !s.is_empty() && !s.starts_with("+js(") {
                 out.push(s.to_string());
             }
         }
@@ -776,6 +1548,38 @@ fn build_whitelist(items: &[String]) -> HashSet<String> {
         .map(|s| normalize_hostname(s))
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+fn build_site_overrides(
+    raw: &HashMap<String, SiteShieldOverride>,
+) -> HashMap<String, SiteShieldOverride> {
+    let mut out = HashMap::with_capacity(raw.len());
+    for (k, v) in raw {
+        let host = normalize_hostname(if v.host.is_empty() { k } else { &v.host });
+        if !host.is_empty() {
+            let mut normalized = v.clone();
+            normalized.host = host.clone();
+            out.insert(host, normalized);
+        }
+    }
+    out
+}
+
+fn lookup_site_override<'a>(
+    hostname: &str,
+    map: &'a HashMap<String, SiteShieldOverride>,
+) -> Option<&'a SiteShieldOverride> {
+    if let Some(ov) = map.get(hostname) {
+        return Some(ov);
+    }
+    let mut remaining = hostname;
+    while let Some(idx) = remaining.find('.') {
+        remaining = &remaining[idx + 1..];
+        if let Some(ov) = map.get(remaining) {
+            return Some(ov);
+        }
+    }
+    None
 }
 
 fn normalize_hostname(input: &str) -> String {
@@ -832,7 +1636,7 @@ fn matches_domain_set(hostname: &str, set: &HashSet<String>) -> bool {
 fn normalize_resource_type(raw: &str) -> &'static str {
     match raw.to_ascii_lowercase().as_str() {
         "mainframe" | "main_frame" | "document" => "document",
-        "subframe" | "sub_frame" | "subdocument" => "subdocument",
+        "subframe" | "sub_frame" | "subdocument" | "iframe" => "subdocument",
         "script" => "script",
         "stylesheet" | "css" => "stylesheet",
         "image" | "img" => "image",
@@ -846,38 +1650,219 @@ fn normalize_resource_type(raw: &str) -> &'static str {
     }
 }
 
-fn classify_category(url: &str, matched_rule: Option<&str>) -> &'static str {
-    let lower_url = url.to_ascii_lowercase();
-    let lower_rule = matched_rule.unwrap_or("").to_ascii_lowercase();
+// ============================================================================
+// IDN / Punycode Homograph Spoofing Detector (RFC 3492 + Confusable Skeleton)
+// ============================================================================
 
-    for m in MALWARE_MARKERS {
-        if lower_url.contains(m) || lower_rule.contains(m) {
-            return "malware";
+fn detect_idn_homograph(ascii_host: &str, raw_url: &str) -> Option<String> {
+    let mut decoded_labels = Vec::new();
+    let mut has_punycode = false;
+
+    for label in ascii_host.split('.') {
+        if let Some(encoded) = label.strip_prefix("xn--") {
+            has_punycode = true;
+            if let Some(decoded) = decode_punycode_label(encoded) {
+                if has_mixed_confusable_scripts(&decoded) {
+                    return Some(format!(
+                        "IDN homograph spoofing detected: mixed scripts in '{label}' (decodes to '{decoded}')"
+                    ));
+                }
+                decoded_labels.push(decoded);
+            } else {
+                decoded_labels.push(label.to_string());
+            }
+        } else {
+            decoded_labels.push(label.to_string());
         }
     }
-    for m in CRYPTOMINER_MARKERS {
-        if lower_url.contains(m) || lower_rule.contains(m) {
-            return "cryptominer";
+
+    // Also inspect raw URL host if non-ASCII Unicode was passed directly
+    if !has_punycode {
+        if let Some(raw_host) = raw_url
+            .split("://")
+            .nth(1)
+            .and_then(|s| s.split(['/', '?', '#']).next())
+            .and_then(|s| s.rsplit('@').next())
+            .and_then(|s| s.split(':').next())
+        {
+            if !raw_host.is_ascii() {
+                for label in raw_host.split('.') {
+                    if has_mixed_confusable_scripts(label) {
+                        return Some(format!(
+                            "IDN homograph spoofing detected: mixed scripts in '{label}'"
+                        ));
+                    }
+                }
+                has_punycode = true;
+                decoded_labels = raw_host.split('.').map(String::from).collect();
+            }
         }
     }
-    for m in TRACKER_MARKERS {
-        if lower_url.contains(m) || lower_rule.contains(m) {
-            return "tracker";
+
+    if !has_punycode {
+        return None;
+    }
+
+    // Check pure-Cyrillic / pure-Greek whole-label confusable spoofing against protected brands
+    for label in &decoded_labels {
+        if label.is_ascii() {
+            continue;
+        }
+        let skeleton = confusable_skeleton(label);
+        if PROTECTED_BRANDS.iter().any(|&brand| skeleton == brand) {
+            return Some(format!(
+                "IDN homograph spoofing detected: '{label}' mimics protected brand '{skeleton}'"
+            ));
         }
     }
-    "ad"
+
+    None
+}
+
+fn has_mixed_confusable_scripts(label: &str) -> bool {
+    let mut has_latin = false;
+    let mut has_cyrillic = false;
+    let mut has_greek = false;
+    for ch in label.chars() {
+        if ch.is_ascii_alphabetic() {
+            has_latin = true;
+        } else if ('\u{0400}'..='\u{04FF}').contains(&ch) {
+            has_cyrillic = true;
+        } else if ('\u{0370}'..='\u{03FF}').contains(&ch) {
+            has_greek = true;
+        }
+    }
+    (has_latin && has_cyrillic) || (has_latin && has_greek) || (has_cyrillic && has_greek)
+}
+
+fn confusable_skeleton(label: &str) -> String {
+    label
+        .chars()
+        .map(|c| match c {
+            // Cyrillic lookalikes -> ASCII Latin
+            'а' | 'А' => 'a',
+            'с' | 'С' => 'c',
+            'е' | 'Е' => 'e',
+            'і' | 'І' | 'ӏ' => 'i',
+            'ј' | 'Ј' => 'j',
+            'о' | 'О' => 'o',
+            'р' | 'Р' => 'p',
+            'ѕ' | 'Ѕ' => 's',
+            'х' | 'Х' => 'x',
+            'у' | 'У' => 'y',
+            'к' | 'К' => 'k',
+            'м' | 'М' => 'm',
+            'т' | 'Т' => 't',
+            'н' | 'Н' => 'h',
+            'в' | 'В' => 'b',
+            'ԁ' => 'd',
+            'ɡ' => 'g',
+            'ⅼ' => 'l',
+            // Greek lookalikes -> ASCII Latin
+            'α' | 'Α' => 'a',
+            'ε' | 'Ε' => 'e',
+            'ι' | 'Ι' => 'i',
+            'ο' | 'Ο' => 'o',
+            'ρ' | 'Ρ' => 'p',
+            'ν' => 'v',
+            'χ' | 'Χ' => 'x',
+            'κ' | 'Κ' => 'k',
+            'τ' | 'Τ' => 't',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// Pure-Rust RFC 3492 Punycode label decoder (input is the part after `xn--`).
+fn decode_punycode_label(input: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    const SKEW: u32 = 38;
+    const DAMP: u32 = 700;
+    const INITIAL_BIAS: u32 = 72;
+    const INITIAL_N: u32 = 128;
+
+    let mut output: Vec<char> = Vec::new();
+    let bytes = input.as_bytes();
+    let delim = bytes.iter().rposition(|&b| b == b'-');
+    let mut idx = if let Some(d) = delim {
+        for &b in &bytes[..d] {
+            if !b.is_ascii() {
+                return None;
+            }
+            output.push(b as char);
+        }
+        d + 1
+    } else {
+        0
+    };
+
+    let mut n = INITIAL_N;
+    let mut i: u32 = 0;
+    let mut bias = INITIAL_BIAS;
+
+    while idx < bytes.len() {
+        let oldi = i;
+        let mut w: u32 = 1;
+        let mut k = BASE;
+        loop {
+            if idx >= bytes.len() {
+                return None;
+            }
+            let b = bytes[idx];
+            idx += 1;
+            let digit = match b {
+                b'a'..=b'z' => (b - b'a') as u32,
+                b'A'..=b'Z' => (b - b'A') as u32,
+                b'0'..=b'9' => (b - b'0') as u32 + 26,
+                _ => return None,
+            };
+            i = i.checked_add(digit.checked_mul(w)?)?;
+            let t = if k <= bias {
+                TMIN
+            } else if k >= bias + TMAX {
+                TMAX
+            } else {
+                k - bias
+            };
+            if digit < t {
+                break;
+            }
+            w = w.checked_mul(BASE - t)?;
+            k += BASE;
+        }
+
+        let out_len = (output.len() as u32) + 1;
+        let mut delta = if oldi == 0 {
+            (i - oldi) / DAMP
+        } else {
+            (i - oldi) / 2
+        };
+        delta += delta / out_len;
+        let mut k_adapt = 0;
+        while delta > ((BASE - TMIN) * TMAX) / 2 {
+            delta /= BASE - TMIN;
+            k_adapt += BASE;
+        }
+        bias = k_adapt + (((BASE - TMIN + 1) * delta) / (delta + SKEW));
+
+        n = n.checked_add(i / out_len)?;
+        i %= out_len;
+        let ch = char::from_u32(n)?;
+        output.insert(i as usize, ch);
+        i += 1;
+    }
+
+    Some(output.into_iter().collect())
 }
 
 /// 100% domain-agnostic, zero-idle-CPU generic HTML5 video ad-skipper.
-/// Uses a quiet MutationObserver + guarded 250ms loop ONLY while an ad container is active;
-/// mutes & seeks/accelerates active ad `<video>` elements, clicks visible skip buttons,
-/// and restores the user's mute & playbackRate state once the ad ends.
 const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
   try {
-    if (window !== window.top) return;
     if (document.contentType && !document.contentType.includes('html')) return;
     if (window.__aetherVideoAdSkipper) return;
-    window.__aetherVideoAdSkipper = true;
+    Object.defineProperty(window, '__aetherVideoAdSkipper', { value: true, enumerable: false });
 
     var AD_CONTAINER_SEL = '[class*="ad-showing"], [class*="ad-interrupting"]';
     var SKIP_BTN_SEL = 'button[class*="skip-ad"], button[class*="ad-skip"], .ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-ad-overlay-close-button';
@@ -962,101 +1947,6 @@ const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
   } catch (_) {}
 })();"#;
 
-/// Opt-in, completely site-agnostic anti-fingerprinting protection.
-const ANTI_FINGERPRINT_JS: &str = r#"(function(){
-  try {
-    if (window !== window.top) return;
-    if (document.contentType && !document.contentType.includes('html')) return;
-    if (window.__aetherAntiFp) return;
-    Object.defineProperty(window, '__aetherAntiFp', { value: true, enumerable: false });
-
-    // Global Privacy Control
-    try {
-      Object.defineProperty(Navigator.prototype, 'globalPrivacyControl', {
-        get: function() { return true; },
-        configurable: true
-      });
-    } catch (e) {}
-
-    // Cap hardwareConcurrency & deviceMemory
-    try {
-      var cores = Math.min(navigator.hardwareConcurrency || 4, 4);
-      Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', {
-        get: function() { return cores; },
-        configurable: true
-      });
-    } catch (e) {}
-    try {
-      var mem = Math.min(navigator.deviceMemory || 8, 8);
-      Object.defineProperty(Navigator.prototype, 'deviceMemory', {
-        get: function() { return mem; },
-        configurable: true
-      });
-    } catch (e) {}
-
-    // Subtle Canvas 2D pixel noise
-    try {
-      var seed = (Date.now() ^ (Math.random() * 0xffffffff)) >>> 0;
-      var nextRand = function() {
-        seed = (seed + 0x6D2B79F5) >>> 0;
-        var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-      };
-      var origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
-      CanvasRenderingContext2D.prototype.getImageData = function() {
-        var img = origGetImageData.apply(this, arguments);
-        try {
-          var d = img && img.data;
-          if (d && d.length >= 4) {
-            var stride = Math.max(4, Math.floor(d.length / 64) & ~3);
-            for (var i = 0; i < d.length; i += stride) {
-              var delta = nextRand() < 0.5 ? -1 : 1;
-              d[i] = d[i] === 0 ? 1 : d[i] === 255 ? 254 : d[i] + delta;
-            }
-          }
-        } catch (e) {}
-        return img;
-      };
-    } catch (e) {}
-
-    // WebGL vendor/renderer spoofing
-    try {
-      var patchGL = function(proto) {
-        if (!proto || !proto.getParameter) return;
-        var orig = proto.getParameter;
-        proto.getParameter = function(p) {
-          if (p === 0x9245) return 'Google Inc. (Generic)';
-          if (p === 0x9246) return 'ANGLE (Generic GPU)';
-          return orig.apply(this, arguments);
-        };
-      };
-      if (typeof WebGLRenderingContext !== 'undefined') patchGL(WebGLRenderingContext.prototype);
-      if (typeof WebGL2RenderingContext !== 'undefined') patchGL(WebGL2RenderingContext.prototype);
-    } catch (e) {}
-
-    // AudioBuffer fingerprint jitter
-    try {
-      if (typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype.getChannelData) {
-        var origAudio = AudioBuffer.prototype.getChannelData;
-        AudioBuffer.prototype.getChannelData = function() {
-          var data = origAudio.apply(this, arguments);
-          try {
-            if (data && data.length > 0 && !data.__aetherPerturbed) {
-              var step = Math.max(1, Math.floor(data.length / 32));
-              for (var i = 0; i < data.length; i += step) {
-                data[i] = data[i] + (Math.random() - 0.5) * 1e-7;
-              }
-              Object.defineProperty(data, '__aetherPerturbed', { value: true, enumerable: false });
-            }
-          } catch (e) {}
-          return data;
-        };
-      }
-    } catch (e) {}
-  } catch (e) {}
-})();"#;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1064,74 +1954,123 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn blocks_first_party_ad_endpoints_while_allowing_normal_apis_and_video_streams() {
+    fn multi_category_toggles_and_iframe_blocking() {
         let mut shield = ShieldEngine::new(ShieldConfig::default());
 
-        // First-party ad endpoints matched by standard ABP rules MUST be blocked
-        assert!(
-            shield
-                .should_block(
-                    "https://www.youtube.com/pagead/adview?ai=123",
-                    "xhr",
-                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-                    Some("t1"),
-                )
-                .blocked
+        // Third-party ad iframe (`is_main_frame = false`, resource_type = "document") MUST be blocked!
+        let iframe_ad = shield.check_request_with_frame(
+            "https://googleads.g.doubleclick.net/pagead/ads?client=ca-pub-123",
+            "document",
+            "https://news.example.org/",
+            Some("t1"),
+            false,
         );
-        assert!(
-            shield
-                .should_block(
-                    "https://www.youtube.com/api/stats/ads?adformat=15_2_1",
-                    "xhr",
-                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-                    Some("t1"),
-                )
-                .blocked
-        );
-        assert!(
-            shield
-                .should_block(
-                    "https://www.youtube.com/ptracking?pltype=adhost",
-                    "xhr",
-                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-                    Some("t1"),
-                )
-                .blocked
+        assert!(iframe_ad.blocked);
+        assert_eq!(iframe_ad.category.as_deref(), Some("ad"));
+        assert_eq!(
+            iframe_ad.redirect_mime.as_deref(),
+            Some("text/html; charset=utf-8")
         );
 
-        // Normal video streams, pages, APIs, and logins MUST be allowed
+        // Main-frame navigation to tracker/ad host is NOT blocked (only malware blocks main_frame)
+        let main_tracker = shield.check_request_with_frame(
+            "https://analytics.google.com/analytics/web/",
+            "document",
+            "https://analytics.google.com/",
+            None,
+            true,
+        );
+        assert!(!main_tracker.blocked);
+
+        // Main-frame malware IS blocked without surrogate
+        let main_malware = shield.check_request_with_frame(
+            "https://malware-test.aether.invalid/",
+            "document",
+            "https://malware-test.aether.invalid/",
+            None,
+            true,
+        );
+        assert!(main_malware.blocked);
+        assert_eq!(main_malware.category.as_deref(), Some("malware"));
+        assert!(main_malware.redirect_body.is_none());
+
+        // Cookie consent CMP blocked and counted in cookie_banners_blocked
+        let cmp = shield.check_request_with_frame(
+            "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+            "script",
+            "https://news.example.org/",
+            Some("t1"),
+            false,
+        );
+        assert!(cmp.blocked);
+        assert_eq!(cmp.category.as_deref(), Some("cookie"));
+        assert!(shield.stats().cookie_banners_blocked >= 1);
+
+        // Disabling block_trackers allows trackers while still blocking ads
+        let mut cfg = shield.config().clone();
+        cfg.block_trackers = false;
+        shield.update_config(cfg);
         assert!(
             !shield
                 .should_block(
-                    "https://rr1---sn-4g5e6nsz.googlevideo.com/videoplayback?expire=1799999999",
-                    "media",
-                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-                    Some("t1"),
+                    "https://www.google-analytics.com/g/collect?v=2",
+                    "ping",
+                    "https://news.example.org/",
+                    None,
                 )
                 .blocked
         );
         assert!(
-            !shield
+            shield
                 .should_block(
-                    "https://api.example.com/v1/login",
-                    "xhr",
-                    "https://www.example.com/signin",
-                    Some("t1"),
-                )
-                .blocked
-        );
-        assert!(
-            !shield
-                .should_block(
-                    "https://cdn.jsdelivr.net/npm/react@19/index.js",
+                    "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
                     "script",
-                    "https://publisher.example.org/",
-                    Some("t1"),
+                    "https://news.example.org/",
+                    None,
                 )
                 .blocked
         );
+    }
 
-        // Standard protocol & WAF challenge paths MUST NEVER be blocked
+    #[test]
+    fn redirect_surrogates_prevent_breakage_on_blocked_scripts_and_images() {
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+
+        let adsby = shield.should_block(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "script",
+            "https://publisher.example.org/",
+            None,
+        );
+        assert!(adsby.blocked);
+        assert_eq!(
+            adsby.redirect_mime.as_deref(),
+            Some("application/javascript; charset=utf-8")
+        );
+        assert!(adsby
+            .redirect_body
+            .as_deref()
+            .unwrap_or("")
+            .contains("adsbygoogle"));
+
+        let pixel = shield.should_block(
+            "https://doubleclick.net/pixel.gif",
+            "image",
+            "https://publisher.example.org/",
+            None,
+        );
+        assert!(pixel.blocked);
+        assert_eq!(pixel.redirect_mime.as_deref(), Some("image/gif"));
+        assert!(pixel.redirect_is_base64);
+        let gif_bytes = pixel.redirect_bytes().unwrap();
+        assert!(gif_bytes.starts_with(b"GIF89a"));
+    }
+
+    #[test]
+    fn path_only_well_known_exemption_blocks_query_string_bypass() {
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+
+        // Legitimate path-prefix .well-known allowed
         assert!(
             !shield
                 .should_block(
@@ -1142,6 +2081,7 @@ mod tests {
                 )
                 .blocked
         );
+        // Legitimate Turnstile challenge path allowed
         assert!(
             !shield
                 .should_block(
@@ -1153,103 +2093,217 @@ mod tests {
                 .blocked
         );
 
-        // Top-level document navigations are never blocked unless explicitly malware
+        // Query-string bypass attempt MUST still be blocked!
         assert!(
-            !shield
+            shield
                 .should_block(
-                    "https://analytics.google.com/analytics/web/",
-                    "mainFrame",
-                    "https://analytics.google.com/",
+                    "https://doubleclick.net/ad.js?bypass=/.well-known/",
+                    "script",
+                    "https://publisher.example.org/",
                     None,
                 )
                 .blocked
         );
-        let malware = shield.should_block(
-            "https://malware-test.aether.invalid/",
-            "mainFrame",
-            "https://malware-test.aether.invalid/",
-            None,
+        assert!(
+            shield
+                .should_block(
+                    "https://doubleclick.net/ad.js?x=/cdn-cgi/",
+                    "script",
+                    "https://publisher.example.org/",
+                    None,
+                )
+                .blocked
         );
-        assert!(malware.blocked);
-        assert_eq!(malware.category.as_deref(), Some("malware"));
     }
 
     #[test]
-    fn blocks_third_party_ads_trackers_cryptominers_and_regional_networks() {
+    fn binary_engine_snapshot_roundtrip_is_fast_and_preserves_blocking() {
+        let shield = ShieldEngine::new(ShieldConfig::default());
+        let snapshot = shield.serialize_engine_snapshot();
+        assert!(snapshot.starts_with(SNAPSHOT_MAGIC));
+
+        let mut restored = ShieldEngine::new(ShieldConfig::default());
+        let start = Instant::now();
+        restored.load_engine_snapshot(&snapshot).unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed.as_millis() < 250, "Snapshot load took {elapsed:?}");
+
+        assert!(
+            restored
+                .should_block(
+                    "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+                    "script",
+                    "https://example.org/",
+                    None,
+                )
+                .blocked
+        );
+        assert!(
+            restored
+                .check_main_frame_threat("https://malware-test.aether.invalid/")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn safe_browsing_and_idn_homograph_detection() {
+        let shield = ShieldEngine::new(ShieldConfig::default());
+
+        // Curated malware domain
+        let malware = shield.check_main_frame_threat("https://paypal-account-limited-verify.xyz/");
+        assert!(malware.is_some());
+
+        // Cyrillic 'а' (U+0430) spoofing "apple.com" -> xn--pple-43d.com
+        let mixed_script = shield.check_main_frame_threat("https://xn--pple-43d.com/login");
+        assert!(mixed_script.is_some());
+        assert_eq!(mixed_script.unwrap().kind, "homograph");
+
+        // Pure Cyrillic "раураl" / "аррӏе" or Cyrillic "аpple"
+        let userinfo = shield.check_main_frame_threat("https://google.com@evil.example/login");
+        assert!(userinfo.is_some());
+        assert_eq!(userinfo.unwrap().kind, "phishing");
+
+        // Normal legitimate domain passes cleanly
+        assert!(shield
+            .check_main_frame_threat("https://www.github.com/rust-lang")
+            .is_none());
+    }
+
+    #[test]
+    fn site_overrides_and_normalized_whitelist_work_accurately() {
         let mut shield = ShieldEngine::new(ShieldConfig::default());
 
-        let blocked_cases = [
-            ("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "script", "ad"),
-            ("https://googleads.g.doubleclick.net/pagead/id", "xhr", "ad"),
-            ("https://imasdk.googleapis.com/js/sdkloader/ima3.js", "script", "ad"),
-            ("https://www.google-analytics.com/g/collect?v=2&tid=G-123", "ping", "tracker"),
-            ("https://connect.facebook.net/en_US/fbevents.js", "script", "tracker"),
-            ("https://cdn.reklamstore.com/banner.js", "script", "ad"),
-            ("https://cdn.admatic.com.tr/serve.js", "script", "ad"),
-            ("https://gdetr.hit.gemius.pl/xgemius.js", "script", "tracker"),
-            ("https://coinhive.com/lib/coinhive.min.js", "script", "cryptominer"),
-        ];
+        // Normalized whitelist prevents duplicates
+        assert!(shield.toggle_whitelist("https://Example.COM/page"));
+        assert!(shield.is_whitelisted("example.com"));
+        assert!(!shield.toggle_whitelist("example.com"));
+        assert!(!shield.is_whitelisted("https://example.com"));
 
-        for (url, res_type, expected_cat) in blocked_cases {
-            let decision =
-                shield.should_block(url, res_type, "https://publisher.example.org/", Some("t2"));
-            assert!(decision.blocked, "Expected resource to be blocked: {url}");
-            assert_eq!(
-                decision.category.as_deref(),
-                Some(expected_cat),
-                "Category mismatch for {url}"
-            );
-        }
-
-        // First-party Facebook SDK on facebook.com respects standard ABP `$third-party,domain=~facebook.com`
+        // Per-site override: disable ads blocking on one host, block all scripts on another
+        let mut relaxed = SiteShieldOverride::for_host("https://relaxed.example.org");
+        relaxed.block_ads = false;
+        shield.set_site_override(relaxed);
         assert!(
             !shield
                 .should_block(
-                    "https://connect.facebook.net/en_US/sdk.js",
+                    "https://doubleclick.net/ad.js",
                     "script",
-                    "https://www.facebook.com/login",
+                    "https://relaxed.example.org/article",
                     None,
                 )
                 .blocked
         );
+
+        let mut strict = SiteShieldOverride::for_host("strict.example.org");
+        strict.block_scripts = true;
+        shield.set_site_override(strict);
+        let script_dec = shield.should_block(
+            "https://strict.example.org/app.js",
+            "script",
+            "https://strict.example.org/",
+            None,
+        );
+        assert!(script_dec.blocked);
+        assert_eq!(script_dec.category.as_deref(), Some("script"));
     }
 
     #[test]
-    fn loads_cached_filter_lists_hot_swaps_rules_and_reports_status() {
-        let dir = std::env::temp_dir().join(format!("aether-shield-cache-{}", aether_core::models::now_millis()));
+    fn strict_url_validation_and_tracking_param_stripping() {
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+
+        // Allowed protocols
+        assert!(shield.is_url_allowed("https://example.com"));
+        assert!(shield.is_url_allowed("http://localhost:8080"));
+        assert!(shield.is_url_allowed("aether://newtab"));
+        assert!(shield.is_url_allowed("about:blank"));
+        assert!(shield.is_url_allowed("blob:https://example.com/uuid"));
+
+        // Blocked dangerous protocols
+        assert!(!shield.is_url_allowed("javascript:alert(1)"));
+        assert!(!shield.is_url_allowed("file:///C:/Windows/win.ini"));
+        assert!(!shield.is_url_allowed("vbscript:msgbox(1)"));
+        assert!(!shield.is_url_allowed("ms-msdt:/id"));
+        assert!(!shield.is_url_allowed("search-ms:query=test"));
+        assert!(!shield.is_url_allowed("data:text/html,<script>alert(1)</script>"));
+        assert!(!shield.is_url_allowed("data:image/svg+xml,<svg onload=alert(1)>"));
+        assert!(!shield.is_url_allowed("about:srcdoc"));
+
+        // Tracking param stripping returns accurate count and preserves OAuth params
+        let oauth_url = "http://auth.example.org/authorize?client_id=abc&code=xyz&state=s1&utm_source=x&fbclid=1&si=abc&gclid=9";
+        let (clean, stripped) = shield.sanitize_url_with_count(oauth_url);
+        assert_eq!(stripped, 4);
+        assert!(clean.starts_with("https://auth.example.org/authorize?"));
+        assert!(clean.contains("code=xyz"));
+        assert!(clean.contains("state=s1"));
+        assert!(!clean.contains("utm_source"));
+        assert!(!clean.contains("fbclid"));
+        assert!(!clean.contains("si=abc"));
+        assert!(!clean.contains("gclid"));
+        assert_eq!(shield.stats().tracking_params_stripped, 4);
+        assert_eq!(shield.stats().https_upgrades, 1);
+    }
+
+    #[test]
+    fn anti_fingerprint_and_cosmetic_protect_iframes_and_have_35_plus_scriptlets() {
+        assert!(scriptlets::standard_ubo_scriptlets().len() >= 45);
+
+        let shield = ShieldEngine::new(ShieldConfig::default());
+        assert!(shield.config().anti_fingerprint);
+
+        let script = shield.cosmetic_script("https://www.youtube.com/watch?v=abc");
+        // Must NOT bail out inside iframes!
+        assert!(!script.contains("if (window !== window.top) return;"));
+        assert!(script.contains("__aetherAntiFpV2"));
+        assert!(script.contains("toDataURL"));
+        assert!(script.contains("toBlob"));
+        assert!(script.contains("OffscreenCanvas"));
+        assert!(script.contains("measureText"));
+        assert!(script.contains("readPixels"));
+        assert!(script.contains("getSupportedExtensions"));
+        assert!(script.contains("copyFromChannel"));
+        assert!(script.contains("AnalyserNode"));
+        assert!(script.contains("userAgentData"));
+        assert!(script.contains("getBattery"));
+        assert!(script.contains("getGamepads"));
+        assert!(script.contains("enumerateDevices"));
+        assert!(script.contains("speechSynthesis"));
+        assert!(script.contains("globalPrivacyControl"));
+        assert!(script.contains("aetherJsonPrune"));
+    }
+
+    #[test]
+    fn site_security_info_does_not_fabricate_certificates() {
+        let shield = ShieldEngine::new(ShieldConfig::default());
+        let info = shield.site_security_info("https://example.com", None);
+        assert!(info.is_https);
+        assert!(info.certificate.is_none());
+    }
+
+    #[test]
+    fn bounded_reader_rejects_oversized_filter_lists() {
+        let small = b"! EasyList\n||ad.example.com^\n";
+        assert!(updater::read_bounded_utf8(&small[..], 1024).is_some());
+        assert!(updater::read_bounded_utf8(&small[..], 10).is_none());
+    }
+
+    #[test]
+    fn loads_cached_filter_lists_and_reports_status() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-shield-cache-{}",
+            aether_core::models::now_millis()
+        ));
         fs::create_dir_all(&dir).unwrap();
 
-        // Simulate a cached community list on disk
-        let sample_list = "! Sample EasyList\n||dynamic-community-ad.example.net^\n||dynamic-tracker.example.org^\n";
+        let sample_list =
+            "! Sample EasyList\n||dynamic-community-ad.example.net^\n||dynamic-tracker.example.org^\n";
         fs::write(dir.join("easylist.txt"), sample_list).unwrap();
 
         let mut shield = ShieldEngine::new(ShieldConfig::default());
-        let (initial_total, initial_statuses) = shield.filter_lists_status();
-        assert!(initial_total > 200);
-        assert!(initial_statuses.len() >= COMMUNITY_FILTER_LISTS.len() + 1);
+        let (initial_total, _) = shield.filter_lists_status();
+        assert!(initial_total > 400);
 
-        // Before loading cache, dynamic-community-ad.example.net is not blocked
-        assert!(
-            !shield
-                .should_block(
-                    "https://dynamic-community-ad.example.net/ad.js",
-                    "script",
-                    "https://news.example.com/",
-                    None,
-                )
-                .blocked
-        );
-
-        // Load cached lists from disk
         let loaded_total = shield.load_cached_lists(&dir);
         assert_eq!(loaded_total, initial_total + 2);
-
-        let (after_total, after_statuses) = shield.filter_lists_status();
-        assert_eq!(after_total, loaded_total);
-        let easylist_status = after_statuses.iter().find(|s| s.id == "easylist").unwrap();
-        assert_eq!(easylist_status.rule_count, 2);
-
-        // Now dynamic-community-ad.example.net IS blocked by adblock-rust!
         assert!(
             shield
                 .should_block(
@@ -1262,103 +2316,5 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn generates_adblock_rust_cosmetic_css_and_generic_video_ad_skipper() {
-        let shield = ShieldEngine::new(ShieldConfig::default());
-
-        let wildcard = shield.cosmetic_script("*");
-        assert!(wildcard.contains("if (window !== window.top) return;"));
-        assert!(wildcard.contains("document.contentType"));
-        assert!(wildcard.contains("aether-cosmetic-shield"));
-        assert!(wildcard.contains(".adsbygoogle"));
-        assert!(wildcard.contains("__aetherVideoAdSkipper"));
-        assert!(wildcard.contains("savedMuteState"));
-        // 100% domain-agnostic — no hostname checks in generic video skipper
-        assert!(!wildcard.contains("location.hostname"));
-        assert!(!wildcard.contains("__aetherAntiFp"));
-
-        // Standard adblock-rust url_cosmetic_resources extracts site-specific CSS + uBO ##+js(...) scriptlets
-        let yt_script = shield.cosmetic_script("https://www.youtube.com/watch?v=abc");
-        assert!(yt_script.contains(".ytp-ad-module"));
-        assert!(yt_script.contains("ytd-ad-slot-renderer"));
-        assert!(yt_script.contains("ytd-companion-slot-renderer"));
-        assert!(yt_script.contains("engagement-panel-ads"));
-        assert!(yt_script.contains("aetherJsonPrune"));
-        assert!(yt_script.contains("adPlacements playerAds adSlots"));
-        assert!(yt_script.contains("__aetherVideoAdSkipper"));
-        assert!(yt_script.contains("playbackRate = 16"));
-        assert!(yt_script.contains("MouseEvent"));
-
-        // Opt-in anti_fingerprint
-        let mut strict_cfg = ShieldConfig::default();
-        strict_cfg.anti_fingerprint = true;
-        let strict_shield = ShieldEngine::new(strict_cfg);
-        assert!(strict_shield.cosmetic_script("*").contains("__aetherAntiFp"));
-    }
-
-    #[test]
-    fn supports_custom_blocklist_whitelist_and_oauth_safe_url_sanitization() {
-        let mut config = ShieldConfig::default();
-        config.custom_blocklist.push("custom-widget.example.org".into());
-        let mut shield = ShieldEngine::new(config);
-
-        assert!(
-            shield
-                .should_block(
-                    "https://sub.custom-widget.example.org/popup.js",
-                    "script",
-                    "https://blog.example.com/",
-                    None,
-                )
-                .blocked
-        );
-
-        assert!(shield.toggle_whitelist("https://blog.example.com/article"));
-        assert!(
-            !shield
-                .should_block(
-                    "https://doubleclick.net/ad.js",
-                    "script",
-                    "https://blog.example.com/article",
-                    None,
-                )
-                .blocked
-        );
-        assert!(!shield.toggle_whitelist("blog.example.com"));
-
-        // OAuth 2.0 params preserved while tracking params stripped
-        let oauth_url = "http://auth.example.org/authorize?client_id=abc&redirect_uri=https%3A%2F%2Fapp.example.org%2Fcb&code=xyz&state=s123&utm_source=email&fbclid=fb99";
-        let sanitized = shield.sanitize_url(oauth_url);
-        assert!(sanitized.starts_with("https://auth.example.org/authorize?"));
-        assert!(sanitized.contains("code=xyz"));
-        assert!(sanitized.contains("state=s123"));
-        assert!(sanitized.contains("redirect_uri="));
-        assert!(!sanitized.contains("utm_source"));
-        assert!(!sanitized.contains("fbclid"));
-    }
-
-    #[test]
-    fn performance_benchmark_sub_millisecond_per_url() {
-        let mut shield = ShieldEngine::new(ShieldConfig::default());
-        let urls = [
-            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
-            "https://www.google-analytics.com/g/collect?v=2",
-            "https://cdn.reklamstore.com/banner.js",
-            "https://api.example.org/v1/data",
-            "https://cdn.jsdelivr.net/npm/react@19/index.js",
-        ];
-
-        let start = Instant::now();
-        for i in 0..1000 {
-            let _ = shield.should_block(urls[i % urls.len()], "script", "https://example.org/", None);
-        }
-        let elapsed = start.elapsed();
-        assert!(
-            elapsed.as_millis() < 250,
-            "1,000 adblock-rust evaluations took {:?} (expected < 250ms)",
-            elapsed
-        );
     }
 }

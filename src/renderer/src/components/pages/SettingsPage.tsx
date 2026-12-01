@@ -1,42 +1,89 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
+  Bot,
   Check,
   Cpu,
+  Download,
+  Eye,
+  EyeOff,
+  Flame,
   Globe,
+  HardDriveDownload,
   Keyboard,
+  Layers,
+  MousePointerClick,
   Palette,
+  PanelLeft,
   Plus,
   Power,
   RefreshCw,
+  Save,
   Search,
   Settings,
   Shield,
   Trash2,
 } from 'lucide-react';
-import { SEARCH_ENGINES } from '@shared/constants';
-import type { BrowserSettings, EcoMode, ThemeMode } from '@shared/types';
-import { useBrowser } from '../../store/useBrowserStore';
 import {
-  aetherExtras,
-  type CustomSearchEngine,
-  type ExtendedBrowserSettings,
-  type FilterListsStatus,
-  type UserAgentPreset,
-} from '../../services/aetherClient';
+  DEFAULT_NTP_WIDGETS,
+  DEFAULT_SIDEBAR_APPS,
+  SEARCH_ENGINES,
+} from '@shared/constants';
+import type {
+  BrowserSettings,
+  CustomSearchEngine,
+  DetectedBrowser,
+  EcoMode,
+  FilterListsStatus,
+  ImportResult,
+  NtpWidgetConfig,
+  SessionSnapshot,
+  SidebarApp,
+  ThemeMode,
+  UserAgentPreset,
+} from '@shared/types';
+import {
+  useOverlay,
+  useSettings,
+  useTabs,
+  useTelemetry,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { ACCENT_PRESETS } from '../../utils/theme';
-import { ToggleSwitch } from '../popovers/ShieldPopover';
 
-type SettingsSection = 'appearance' | 'performance' | 'privacy' | 'search' | 'startup' | 'shortcuts';
+export type SettingsSection =
+  | 'appearance'
+  | 'performance'
+  | 'privacy'
+  | 'search'
+  | 'ai'
+  | 'import'
+  | 'startup'
+  | 'shortcuts';
 
-export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api, settings, accentId, setAccentId, setClearDataModalOpen, showToast } = useBrowser();
+const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> = {
+  ollama: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.2' },
+  openai: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-3-5-sonnet-latest' },
+  custom: { endpoint: '', model: '' },
+};
+
+export const SettingsPage: React.FC<{
+  compact?: boolean;
+  initialSection?: SettingsSection;
+}> = ({ compact = false, initialSection }) => {
+  const { api, settings, accentId, setAccentId } = useSettings();
+  const { showToast } = useTelemetry();
+  const { setClearDataModalOpen } = useOverlay();
+  const { openInternalPage, refreshBookmarks, tabs } = useTabs();
   const { t, lang, setLang, languages } = useI18n();
-  const extSettings = settings as ExtendedBrowserSettings;
-  const customEngines: CustomSearchEngine[] = extSettings.customSearchEngines ?? [];
-  const userAgentPreset: UserAgentPreset = extSettings.userAgentPreset ?? 'default';
 
-  const [section, setSection] = useState<SettingsSection>('appearance');
+  const customEngines: CustomSearchEngine[] = settings.customSearchEngines ?? [];
+  const userAgentPreset: UserAgentPreset = settings.userAgentPreset ?? 'default';
+  const sidebarApps: SidebarApp[] = settings.sidebarApps ?? DEFAULT_SIDEBAR_APPS;
+  const ntpWidgets: NtpWidgetConfig = settings.ntpWidgets ?? DEFAULT_NTP_WIDGETS;
+
+  const [section, setSection] = useState<SettingsSection>(initialSection ?? 'appearance');
   const [customRule, setCustomRule] = useState('');
   const [engName, setEngName] = useState('');
   const [engKeyword, setEngKeyword] = useState('');
@@ -44,23 +91,214 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
   const [filterStatus, setFilterStatus] = useState<FilterListsStatus | null>(null);
   const [updatingLists, setUpdatingLists] = useState(false);
 
+  // DoH custom URL local buffer
+  const [dohCustomUrl, setDohCustomUrl] = useState(settings.shield.dohCustomUrl ?? '');
+  useEffect(() => {
+    setDohCustomUrl(settings.shield.dohCustomUrl ?? '');
+  }, [settings.shield.dohCustomUrl]);
+
+  // Panic Burn confirmation state
+  const [panicConfirm, setPanicConfirm] = useState(false);
+  const [burning, setBurning] = useState(false);
+
+  // AI Assistant config local state
+  const [aiProvider, setAiProvider] = useState(settings.aiProvider || 'ollama');
+  const [aiEndpoint, setAiEndpoint] = useState(settings.aiEndpoint || 'http://127.0.0.1:11434');
+  const [aiModel, setAiModel] = useState(settings.aiModel || 'llama3.2');
+  const [aiApiKey, setAiApiKey] = useState(settings.aiApiKey || '');
+  const [showApiKey, setShowApiKey] = useState(false);
+
+  useEffect(() => {
+    setAiProvider(settings.aiProvider || 'ollama');
+    setAiEndpoint(settings.aiEndpoint || '');
+    setAiModel(settings.aiModel || '');
+    setAiApiKey(settings.aiApiKey || '');
+  }, [settings.aiProvider, settings.aiEndpoint, settings.aiModel, settings.aiApiKey]);
+
+  // Custom Sidebar App form
+  const [appName, setAppName] = useState('');
+  const [appUrl, setAppUrl] = useState('');
+
+  // Browser Data Importer state
+  const [detectedBrowsers, setDetectedBrowsers] = useState<DetectedBrowser[]>([]);
+  const [detectingBrowsers, setDetectingBrowsers] = useState(false);
+  const [importingBrowserId, setImportingBrowserId] = useState<string | null>(null);
+  const [importBookmarks, setImportBookmarks] = useState(true);
+  const [importHistory, setImportHistory] = useState(true);
+  const [importPasswords, setImportPasswords] = useState(false);
+  const [lastImportResult, setLastImportResult] = useState<ImportResult | null>(null);
+
+  // Saved Sessions state
+  const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
+  const [sessionName, setSessionName] = useState('');
+
+  useEffect(() => {
+    if (initialSection) {
+      setSection(initialSection);
+    }
+  }, [initialSection]);
+
+  const detectBrowsers = useCallback(async () => {
+    setDetectingBrowsers(true);
+    try {
+      const found = await api.importer.detect();
+      setDetectedBrowsers(found);
+    } catch {
+      setDetectedBrowsers([]);
+    } finally {
+      setDetectingBrowsers(false);
+    }
+  }, [api]);
+
+  const loadSessions = useCallback(async () => {
+    try {
+      const list = await api.sessions.list();
+      setSessions(list);
+    } catch {
+      setSessions([]);
+    }
+  }, [api]);
+
   useEffect(() => {
     if (section === 'privacy') {
-      aetherExtras.getFilterLists().then(setFilterStatus).catch(() => {});
+      api.security.getFilterLists().then(setFilterStatus).catch(() => {});
+    } else if (section === 'import') {
+      detectBrowsers();
+    } else if (section === 'startup') {
+      loadSessions();
     }
-  }, [section]);
+  }, [section, api, detectBrowsers, loadSessions]);
 
   const handleUpdateFilterLists = async () => {
     setUpdatingLists(true);
     try {
-      const res = await aetherExtras.updateFilterLists();
-      const fresh = await aetherExtras.getFilterLists();
+      const res = await api.security.updateFilterLists();
+      const fresh = await api.security.getFilterLists();
       setFilterStatus(fresh);
       const total = res.totalRules ?? fresh.totalRules;
       showToast(t('filters.updated', { count: total.toLocaleString() }), 'shield');
+    } catch {
+      showToast(t('filters.title'), 'info');
     } finally {
       setUpdatingLists(false);
     }
+  };
+
+  const handlePanicBurn = async () => {
+    setBurning(true);
+    try {
+      await api.security.panicBurn();
+      setPanicConfirm(false);
+      showToast(t('panic.doneToast'), 'shield');
+    } catch {
+      showToast(t('panic.title'), 'info');
+    } finally {
+      setBurning(false);
+    }
+  };
+
+  const handleRunImport = async (browser: DetectedBrowser) => {
+    setImportingBrowserId(browser.id);
+    try {
+      const res = await api.importer.run({
+        browserId: browser.id,
+        bookmarks: importBookmarks,
+        history: importHistory && Boolean(browser.hasHistory),
+        passwords: importPasswords && Boolean(browser.hasPasswords),
+      });
+      setLastImportResult(res);
+      await refreshBookmarks();
+      showToast(
+        t('importer.successToast', {
+          count: res.bookmarksImported,
+          skipped: res.skippedDuplicates,
+        }),
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('importer.title'), 'info');
+    } finally {
+      setImportingBrowserId(null);
+    }
+  };
+
+  const handleProviderChange = (nextProvider: string) => {
+    setAiProvider(nextProvider);
+    const preset = AI_PROVIDER_DEFAULTS[nextProvider];
+    if (preset) {
+      const isKnownDefaultEndpoint =
+        !aiEndpoint.trim() ||
+        Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.endpoint && d.endpoint === aiEndpoint);
+      if (isKnownDefaultEndpoint && preset.endpoint) {
+        setAiEndpoint(preset.endpoint);
+      }
+      const isKnownDefaultModel =
+        !aiModel.trim() ||
+        Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.model && d.model === aiModel);
+      if (isKnownDefaultModel && preset.model) {
+        setAiModel(preset.model);
+      }
+    }
+  };
+
+  const handleSaveAiConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.settings.update({
+        aiProvider,
+        aiEndpoint: aiEndpoint.trim(),
+        aiModel: aiModel.trim(),
+        aiApiKey: aiApiKey.trim(),
+      });
+      showToast(`${t('ai.title')} — ${t('common.save')}`, 'success');
+    } catch {
+      showToast(t('ai.title'), 'info');
+    }
+  };
+
+  const handleToggleSidebarApp = async (id: string, enabled: boolean) => {
+    const next = sidebarApps.map((a) => (a.id === id ? { ...a, enabled } : a));
+    await api.settings.update({ sidebarApps: next });
+  };
+
+  const handleAddSidebarApp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = appName.trim();
+    let url = appUrl.trim();
+    if (!name || !url) return;
+    if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    const next: SidebarApp[] = [
+      ...sidebarApps,
+      { id: `app-${Date.now()}`, name, url, icon: 'globe', enabled: true },
+    ];
+    await api.settings.update({ sidebarApps: next });
+    setAppName('');
+    setAppUrl('');
+    showToast(`${t('sidebarApps.title')}: ${name}`, 'success');
+  };
+
+  const handleDeleteSidebarApp = async (id: string) => {
+    const next = sidebarApps.filter((a) => a.id !== id);
+    await api.settings.update({ sidebarApps: next });
+  };
+
+  const handleUpdateNtpWidgets = async (patch: Partial<NtpWidgetConfig>) => {
+    await api.settings.update({
+      ntpWidgets: { ...ntpWidgets, ...patch },
+    });
+  };
+
+  const handleSaveSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = sessionName.trim();
+    if (!name) return;
+    const openList = tabs
+      .filter((tb) => !tb.isPrivate)
+      .map((tb) => ({ url: tb.url, title: tb.title }));
+    await api.sessions.save(name, openList);
+    setSessionName('');
+    await loadSessions();
+    showToast(t('sessions.savedToast'), 'success');
   };
 
   const navItems: { id: SettingsSection; label: string; icon: React.ReactNode }[] = [
@@ -68,6 +306,8 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
     { id: 'performance', label: t('settings.performance'), icon: <Cpu className="w-4 h-4" /> },
     { id: 'privacy', label: t('settings.privacy'), icon: <Shield className="w-4 h-4" /> },
     { id: 'search', label: t('settings.search'), icon: <Search className="w-4 h-4" /> },
+    { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" /> },
+    { id: 'import', label: t('importer.title'), icon: <HardDriveDownload className="w-4 h-4" /> },
     { id: 'startup', label: t('settings.startup'), icon: <Power className="w-4 h-4" /> },
     { id: 'shortcuts', label: t('settings.shortcuts'), icon: <Keyboard className="w-4 h-4" /> },
   ];
@@ -100,9 +340,11 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
 
   const handleDeleteCustomEngine = async (id: string) => {
     const next = customEngines.filter((c) => c.id !== id);
-    await api.settings.update({
-      customSearchEngines: next,
-    } as Partial<BrowserSettings>);
+    const patch: Partial<BrowserSettings> = { customSearchEngines: next };
+    if (settings.defaultSearchEngineId === id) {
+      patch.defaultSearchEngineId = SEARCH_ENGINES[0].id;
+    }
+    await api.settings.update(patch);
   };
 
   const handleAddBlockRule = async (e: React.FormEvent) => {
@@ -117,14 +359,18 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
     showToast(`${t('settings.addRule')}: ${rule}`, 'shield');
   };
 
+  const defaultSidebarIds = new Set(DEFAULT_SIDEBAR_APPS.map((a) => a.id));
+
   return (
-    <div className={`h-full flex bg-chrome-bg text-chrome overflow-hidden ${compact ? 'flex-col' : ''}`}>
+    <div
+      className={`h-full flex bg-chrome-bg text-chrome overflow-hidden ${compact ? 'flex-col' : ''}`}
+    >
       {/* Left Settings Nav */}
       <nav
         className={`${
           compact
             ? 'flex items-center gap-1 p-2 border-b border-chrome overflow-x-auto no-scrollbar shrink-0'
-            : 'w-60 p-4 border-r border-chrome space-y-1 shrink-0'
+            : 'w-64 p-4 border-r border-chrome space-y-1 shrink-0 overflow-y-auto'
         }`}
       >
         {!compact && (
@@ -147,7 +393,7 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
             }`}
           >
             {item.icon}
-            <span>{item.label}</span>
+            <span className="truncate">{item.label}</span>
           </button>
         ))}
       </nav>
@@ -228,7 +474,6 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                             : 'border-chrome bg-chrome-bg hover:border-[var(--aether-border-strong)]'
                         }`}
                       >
-                        {/* Mini Browser Window Mockup */}
                         <div
                           className="w-full h-14 rounded-xl border border-black/15 overflow-hidden flex flex-col"
                           style={{ background: th.bg }}
@@ -257,7 +502,9 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                           </div>
                         </div>
                         <div className="flex items-center justify-between px-1">
-                          <span className={`text-[12px] font-medium ${active ? 'text-accent' : 'text-chrome'}`}>
+                          <span
+                            className={`text-[12px] font-medium ${active ? 'text-accent' : 'text-chrome'}`}
+                          >
                             {th.label}
                           </span>
                           {active && <Check className="w-3.5 h-3.5 text-accent" />}
@@ -290,7 +537,9 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                         >
                           {active && <Check className="w-4 h-4 text-white stroke-[3]" />}
                         </span>
-                        <span className={`text-[10px] ${active ? 'text-chrome font-semibold' : 'text-chrome-muted'}`}>
+                        <span
+                          className={`text-[10px] ${active ? 'text-chrome font-semibold' : 'text-chrome-muted'}`}
+                        >
                           {p.label}
                         </span>
                       </button>
@@ -313,15 +562,48 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                   </select>
                 </SettingRow>
                 <SettingRow label={t('settings.showBookmarksBar')}>
-                  <ToggleSwitch
+                  <LocalToggleSwitch
                     checked={settings.showBookmarksBar}
                     onChange={(v) => api.settings.update({ showBookmarksBar: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('settings.compactMode')}>
-                  <ToggleSwitch
+                  <LocalToggleSwitch
                     checked={settings.compactMode}
                     onChange={(v) => api.settings.update({ compactMode: v })}
+                  />
+                </SettingRow>
+              </SettingCard>
+
+              <SettingCard title={t('tabs.newTab')}>
+                <SettingRow label={t('newtab.quickDials')}>
+                  <LocalToggleSwitch
+                    checked={ntpWidgets.showSpeedDial}
+                    onChange={(v) => handleUpdateNtpWidgets({ showSpeedDial: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('timer.title')}>
+                  <LocalToggleSwitch
+                    checked={ntpWidgets.showClock}
+                    onChange={(v) => handleUpdateNtpWidgets({ showClock: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('newtab.activeEco')}>
+                  <LocalToggleSwitch
+                    checked={ntpWidgets.showEcoStats}
+                    onChange={(v) => handleUpdateNtpWidgets({ showEcoStats: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('newtab.adsBlocked')}>
+                  <LocalToggleSwitch
+                    checked={ntpWidgets.showShieldStats}
+                    onChange={(v) => handleUpdateNtpWidgets({ showShieldStats: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('notes.title')}>
+                  <LocalToggleSwitch
+                    checked={ntpWidgets.showNotes}
+                    onChange={(v) => handleUpdateNtpWidgets({ showNotes: v })}
                   />
                 </SettingRow>
               </SettingCard>
@@ -331,6 +613,21 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
           {section === 'performance' && (
             <>
               <SectionTitle title={t('settings.performance')} desc={t('settings.perfDesc')} />
+
+              <SettingCard title={t('limiter.title')}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-[12px] text-chrome-muted">{t('limiter.subtitle')}</div>
+                  <button
+                    type="button"
+                    onClick={() => openInternalPage('performance')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90"
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    {t('eco.openTaskManager')}
+                  </button>
+                </div>
+              </SettingCard>
+
               <SettingCard title={t('settings.activeEcoProfile')}>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {(['performance', 'balanced', 'eco', 'ultra-eco'] as EcoMode[]).map((m) => (
@@ -370,19 +667,31 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                   </select>
                 </SettingRow>
                 <SettingRow label={t('perf.throttleBg')}>
-                  <ToggleSwitch
+                  <LocalToggleSwitch
                     checked={settings.eco.throttleBackgroundTabs}
                     onChange={(v) => api.performance.updateEcoPolicy({ throttleBackgroundTabs: v })}
                   />
                 </SettingRow>
+                <SettingRow label={t('perf.blockHeavyMedia')}>
+                  <LocalToggleSwitch
+                    checked={settings.eco.blockHeavyMedia}
+                    onChange={(v) => api.performance.updateEcoPolicy({ blockHeavyMedia: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('perf.aggressiveGc')}>
+                  <LocalToggleSwitch
+                    checked={settings.eco.aggressiveGc}
+                    onChange={(v) => api.performance.updateEcoPolicy({ aggressiveGc: v })}
+                  />
+                </SettingRow>
                 <SettingRow label={t('settings.hwAccel')}>
-                  <ToggleSwitch
+                  <LocalToggleSwitch
                     checked={settings.eco.hardwareAcceleration}
                     onChange={(v) => api.performance.updateEcoPolicy({ hardwareAcceleration: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('settings.suspendMedia')}>
-                  <ToggleSwitch
+                  <LocalToggleSwitch
                     checked={settings.eco.suspendAudiolessBackgroundMedia}
                     onChange={(v) =>
                       api.performance.updateEcoPolicy({ suspendAudiolessBackgroundMedia: v })
@@ -397,11 +706,141 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
             <>
               <SectionTitle title={t('settings.privacy')} desc={t('settings.privacyDesc')} />
 
+              {/* DNS-over-HTTPS (DoH) */}
+              <SettingCard title={t('doh.title')}>
+                <p className="text-[12px] text-chrome-muted -mt-1">{t('doh.desc')}</p>
+                <SettingRow label={t('doh.title')}>
+                  <LocalToggleSwitch
+                    checked={Boolean(settings.shield.dohEnabled)}
+                    onChange={(v) => api.security.updateShieldConfig({ dohEnabled: v })}
+                  />
+                </SettingRow>
+                {settings.shield.dohEnabled && (
+                  <div className="space-y-2.5 pt-1">
+                    <SettingRow label={t('doh.provider')}>
+                      <select
+                        value={settings.shield.dohProvider || 'cloudflare'}
+                        onChange={(e) =>
+                          api.security.updateShieldConfig({ dohProvider: e.target.value })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+                      >
+                        <option value="cloudflare">{t('doh.cloudflare')}</option>
+                        <option value="quad9">{t('doh.quad9')}</option>
+                        <option value="mullvad">Mullvad DNS</option>
+                        <option value="nextdns">{t('doh.nextdns')}</option>
+                        <option value="adguard">{t('doh.adguard')}</option>
+                        <option value="custom">{t('doh.custom')}</option>
+                      </select>
+                    </SettingRow>
+                    {settings.shield.dohProvider === 'custom' && (
+                      <div className="flex gap-2">
+                        <input
+                          value={dohCustomUrl}
+                          onChange={(e) => setDohCustomUrl(e.target.value)}
+                          placeholder={t('doh.customUrlPlaceholder')}
+                          className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await api.security.updateShieldConfig({
+                              dohCustomUrl: dohCustomUrl.trim(),
+                            });
+                            showToast(t('doh.title'), 'shield');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-accent text-white text-[12px] font-medium"
+                        >
+                          {t('common.save')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </SettingCard>
+
+              {/* Shield Pro Protections */}
+              <SettingCard title={t('settings.shieldProtections')}>
+                <SettingRow label={t('settings.enableShield')}>
+                  <LocalToggleSwitch
+                    checked={settings.shield.enabled}
+                    onChange={(v) => api.security.updateShieldConfig({ enabled: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('settings.blockAds')}>
+                  <LocalToggleSwitch
+                    checked={settings.shield.blockAds}
+                    onChange={(v) => api.security.updateShieldConfig({ blockAds: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('settings.blockTrackers')}>
+                  <LocalToggleSwitch
+                    checked={settings.shield.blockTrackers}
+                    onChange={(v) => api.security.updateShieldConfig({ blockTrackers: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('shield.blockAnnoyances')}>
+                  <LocalToggleSwitch
+                    checked={Boolean(settings.shield.blockAnnoyances)}
+                    onChange={(v) => api.security.updateShieldConfig({ blockAnnoyances: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('shield.blockCookieBanners')}>
+                  <LocalToggleSwitch
+                    checked={Boolean(settings.shield.blockCookieBanners)}
+                    onChange={(v) => api.security.updateShieldConfig({ blockCookieBanners: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('shield.safeBrowsing')}>
+                  <LocalToggleSwitch
+                    checked={Boolean(settings.shield.safeBrowsing)}
+                    onChange={(v) => api.security.updateShieldConfig({ safeBrowsing: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('shield.blockPopups')}>
+                  <LocalToggleSwitch
+                    checked={Boolean(settings.shield.blockPopups)}
+                    onChange={(v) => api.security.updateShieldConfig({ blockPopups: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('shield.blockMiners')}>
+                  <LocalToggleSwitch
+                    checked={settings.shield.blockCryptominers}
+                    onChange={(v) => api.security.updateShieldConfig({ blockCryptominers: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('shield.httpsOnly')}>
+                  <LocalToggleSwitch
+                    checked={settings.shield.httpsOnly}
+                    onChange={(v) => api.security.updateShieldConfig({ httpsOnly: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('shield.antiFingerprint')}>
+                  <LocalToggleSwitch
+                    checked={settings.shield.antiFingerprint}
+                    onChange={(v) => api.security.updateShieldConfig({ antiFingerprint: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('shield.block3pCookies')}>
+                  <LocalToggleSwitch
+                    checked={settings.shield.blockThirdPartyCookies}
+                    onChange={(v) => api.security.updateShieldConfig({ blockThirdPartyCookies: v })}
+                  />
+                </SettingRow>
+                <SettingRow label={t('settings.stripTracking')}>
+                  <LocalToggleSwitch
+                    checked={settings.shield.stripTrackingParams}
+                    onChange={(v) => api.security.updateShieldConfig({ stripTrackingParams: v })}
+                  />
+                </SettingRow>
+              </SettingCard>
+
+              {/* User-Agent Preset (with clean reset to "default") */}
               <SettingCard title={t('settings.userAgent')}>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {(
                     [
-                      { id: 'default', label: 'Default' },
+                      { id: 'default', label: t('common.reset') },
                       { id: 'chrome-win', label: 'Chrome Win' },
                       { id: 'chrome-mac', label: 'Chrome macOS' },
                       { id: 'mobile-ios', label: 'Mobile iOS' },
@@ -410,11 +849,11 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                     <button
                       key={ua.id}
                       type="button"
-                      onClick={() => {
-                        api.settings.update({
+                      onClick={async () => {
+                        await api.settings.update({
                           userAgentPreset: ua.id,
-                        } as Partial<BrowserSettings>);
-                        showToast(`User-Agent: ${ua.label}`, 'shield');
+                        });
+                        showToast(`${t('settings.userAgent')}: ${ua.label}`, 'shield');
                       }}
                       className={`py-2 px-3 rounded-xl border text-[12px] font-medium ${
                         userAgentPreset === ua.id
@@ -428,6 +867,7 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                 </div>
               </SettingCard>
 
+              {/* Clear Data & Panic Burn */}
               <SettingCard title={t('settings.clearDataTitle')}>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-[12px] text-chrome-muted">Ctrl+Shift+Delete</span>
@@ -440,59 +880,47 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                     {t('settings.clearDataBtn')}
                   </button>
                 </div>
+
+                <div className="pt-3 border-t border-chrome flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-semibold text-rose-400 flex items-center gap-1.5">
+                      <Flame className="w-3.5 h-3.5" />
+                      {t('panic.title')}
+                    </div>
+                    <p className="text-[11px] text-chrome-muted mt-0.5">{t('panic.confirmDesc')}</p>
+                  </div>
+                  {panicConfirm ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPanicConfirm(false)}
+                        className="px-2.5 py-1.5 rounded-lg bg-chrome-elevated text-[12px]"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={burning}
+                        onClick={handlePanicBurn}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-[12px] font-semibold disabled:opacity-50"
+                      >
+                        {burning ? t('panic.burning') : t('panic.button')}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPanicConfirm(true)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600/20 border border-rose-500/40 text-rose-300 hover:bg-rose-600/30 text-[12px] font-semibold"
+                    >
+                      <Flame className="w-3.5 h-3.5" />
+                      {t('panic.button')}
+                    </button>
+                  )}
+                </div>
               </SettingCard>
 
-              <SettingCard title={t('settings.shieldProtections')}>
-                <SettingRow label={t('settings.enableShield')}>
-                  <ToggleSwitch
-                    checked={settings.shield.enabled}
-                    onChange={(v) => api.security.updateShieldConfig({ enabled: v })}
-                  />
-                </SettingRow>
-                <SettingRow label={t('settings.blockAds')}>
-                  <ToggleSwitch
-                    checked={settings.shield.blockAds}
-                    onChange={(v) => api.security.updateShieldConfig({ blockAds: v })}
-                  />
-                </SettingRow>
-                <SettingRow label={t('settings.blockTrackers')}>
-                  <ToggleSwitch
-                    checked={settings.shield.blockTrackers}
-                    onChange={(v) => api.security.updateShieldConfig({ blockTrackers: v })}
-                  />
-                </SettingRow>
-                <SettingRow label={t('shield.blockMiners')}>
-                  <ToggleSwitch
-                    checked={settings.shield.blockCryptominers}
-                    onChange={(v) => api.security.updateShieldConfig({ blockCryptominers: v })}
-                  />
-                </SettingRow>
-                <SettingRow label={t('shield.httpsOnly')}>
-                  <ToggleSwitch
-                    checked={settings.shield.httpsOnly}
-                    onChange={(v) => api.security.updateShieldConfig({ httpsOnly: v })}
-                  />
-                </SettingRow>
-                <SettingRow label={t('shield.antiFingerprint')}>
-                  <ToggleSwitch
-                    checked={settings.shield.antiFingerprint}
-                    onChange={(v) => api.security.updateShieldConfig({ antiFingerprint: v })}
-                  />
-                </SettingRow>
-                <SettingRow label={t('shield.block3pCookies')}>
-                  <ToggleSwitch
-                    checked={settings.shield.blockThirdPartyCookies}
-                    onChange={(v) => api.security.updateShieldConfig({ blockThirdPartyCookies: v })}
-                  />
-                </SettingRow>
-                <SettingRow label={t('settings.stripTracking')}>
-                  <ToggleSwitch
-                    checked={settings.shield.stripTrackingParams}
-                    onChange={(v) => api.security.updateShieldConfig({ stripTrackingParams: v })}
-                  />
-                </SettingRow>
-              </SettingCard>
-
+              {/* Community Filter Lists */}
               <SettingCard title={t('filters.title')}>
                 <div className="flex items-center justify-between gap-2 pb-1">
                   <span className="text-[12px] font-medium text-emerald-400 tabular-nums">
@@ -519,7 +947,7 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                       >
                         <span className="font-medium truncate">{fl.name}</span>
                         <span className="text-[11px] font-mono text-chrome-muted tabular-nums shrink-0">
-                          {fl.ruleCount > 0 ? `${fl.ruleCount.toLocaleString()} rules` : 'Active'}
+                          {fl.ruleCount > 0 ? fl.ruleCount.toLocaleString() : t('common.active')}
                           {fl.updatedAt
                             ? ` · ${new Date(fl.updatedAt).toLocaleDateString()}`
                             : ''}
@@ -530,6 +958,7 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                 )}
               </SettingCard>
 
+              {/* Custom Blocklist */}
               <SettingCard title={t('settings.customBlocklist')}>
                 <form onSubmit={handleAddBlockRule} className="flex gap-2">
                   <input
@@ -557,7 +986,9 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                           type="button"
                           onClick={() =>
                             api.security.updateShieldConfig({
-                              customBlocklist: settings.shield.customBlocklist.filter((x) => x !== r),
+                              customBlocklist: settings.shield.customBlocklist.filter(
+                                (x) => x !== r
+                              ),
                             })
                           }
                           className="text-chrome-muted hover:text-rose-400"
@@ -591,7 +1022,9 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                       >
                         <div className="min-w-0 flex-1">
                           <div className="text-[13px] font-semibold truncate">{engine.name}</div>
-                          <div className="text-[11px] text-chrome-muted truncate">{engine.searchUrl}</div>
+                          <div className="text-[11px] text-chrome-muted truncate">
+                            {engine.searchUrl}
+                          </div>
                         </div>
                         <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-chrome-surface border border-chrome shrink-0">
                           !{engine.keyword}
@@ -651,22 +1084,369 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
             </>
           )}
 
+          {section === 'ai' && (
+            <>
+              <SectionTitle title={t('ai.title')} desc={t('sidebarApps.desc')} />
+
+              <SettingCard title={t('ai.provider')}>
+                <form onSubmit={handleSaveAiConfig} className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {[
+                      { id: 'ollama', label: t('ai.providerOllama') },
+                      { id: 'openai', label: t('ai.providerOpenAi') },
+                      { id: 'anthropic', label: t('ai.providerAnthropic') },
+                      { id: 'custom', label: t('doh.custom') },
+                    ].map((prov) => (
+                      <button
+                        key={prov.id}
+                        type="button"
+                        onClick={() => handleProviderChange(prov.id)}
+                        className={`px-3 py-2 rounded-xl border text-[12px] font-medium text-left transition-colors ${
+                          aiProvider === prov.id
+                            ? 'border-accent bg-accent-soft text-accent'
+                            : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
+                        }`}
+                      >
+                        {prov.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2.5 pt-1">
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-chrome-muted">{t('ai.endpoint')}</span>
+                      <input
+                        value={aiEndpoint}
+                        onChange={(e) => setAiEndpoint(e.target.value)}
+                        placeholder="http://127.0.0.1:11434"
+                        className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-chrome-muted">{t('ai.model')}</span>
+                      <input
+                        value={aiModel}
+                        onChange={(e) => setAiModel(e.target.value)}
+                        placeholder="llama3.2"
+                        className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-chrome-muted">{t('ai.apiKey')}</span>
+                      <div className="flex gap-1.5">
+                        <input
+                          type={showApiKey ? 'text' : 'password'}
+                          value={aiApiKey}
+                          onChange={(e) => setAiApiKey(e.target.value)}
+                          placeholder={aiProvider === 'ollama' ? '—' : 'sk-...'}
+                          className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowApiKey((v) => !v)}
+                          className="p-2 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome"
+                        >
+                          {showApiKey ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      {t('common.save')}
+                    </button>
+                  </div>
+                </form>
+              </SettingCard>
+
+              {/* Sidebar Apps Manager */}
+              <SettingCard title={t('sidebarApps.title')}>
+                <p className="text-[12px] text-chrome-muted -mt-1">{t('sidebarApps.desc')}</p>
+                <div className="space-y-2">
+                  {sidebarApps.map((app) => (
+                    <div
+                      key={app.id}
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12px] font-semibold truncate flex items-center gap-1.5">
+                          <PanelLeft className="w-3.5 h-3.5 text-accent shrink-0" />
+                          {app.name}
+                        </div>
+                        <div className="text-[11px] text-chrome-muted truncate">{app.url}</div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!defaultSidebarIds.has(app.id) && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSidebarApp(app.id)}
+                            className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <LocalToggleSwitch
+                          checked={app.enabled}
+                          onChange={(v) => handleToggleSidebarApp(app.id, v)}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <form onSubmit={handleAddSidebarApp} className="pt-2 border-t border-chrome space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      required
+                      value={appName}
+                      onChange={(e) => setAppName(e.target.value)}
+                      placeholder={t('newtab.siteNamePlaceholder')}
+                      className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+                    />
+                    <input
+                      required
+                      value={appUrl}
+                      onChange={(e) => setAppUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-white text-[12px] font-medium"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {t('sidebarApps.addCustom')}
+                  </button>
+                </form>
+              </SettingCard>
+            </>
+          )}
+
+          {section === 'import' && (
+            <>
+              <SectionTitle title={t('importer.title')} desc={t('importer.desc')} />
+
+              <SettingCard title={t('importer.title')}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-4 text-[12px]">
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={importBookmarks}
+                        onChange={(e) => setImportBookmarks(e.target.checked)}
+                      />
+                      {t('bookmarks.title')}
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={importHistory}
+                        onChange={(e) => setImportHistory(e.target.checked)}
+                      />
+                      {t('history.title')}
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={importPasswords}
+                        onChange={(e) => setImportPasswords(e.target.checked)}
+                      />
+                      {t('vault.password')}
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={detectingBrowsers}
+                    onClick={detectBrowsers}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${detectingBrowsers ? 'animate-spin' : ''}`}
+                    />
+                    {t('importer.detectBtn')}
+                  </button>
+                </div>
+
+                {lastImportResult && (
+                  <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[12px]">
+                    {t('importer.successToast', {
+                      count: lastImportResult.bookmarksImported,
+                      skipped: lastImportResult.skippedDuplicates,
+                    })}
+                  </div>
+                )}
+
+                {detectedBrowsers.length === 0 ? (
+                  <div className="py-8 text-center text-[12px] text-chrome-muted">
+                    {t('importer.noneFound')}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {detectedBrowsers.map((b) => {
+                      const busy = importingBrowserId === b.id;
+                      return (
+                        <div
+                          key={`${b.id}-${b.profilePath}`}
+                          className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-chrome-bg border border-chrome"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-semibold flex items-center gap-2">
+                              <Globe className="w-4 h-4 text-accent shrink-0" />
+                              <span className="truncate">{b.name}</span>
+                            </div>
+                            <div className="text-[11px] text-chrome-muted truncate">
+                              {t('importer.bookmarksCount', { count: b.bookmarkCountEstimate })} ·{' '}
+                              {b.profilePath}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy || importingBrowserId !== null}
+                            onClick={() => handleRunImport(b)}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
+                          >
+                            <Download className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                            {busy ? t('importer.importing') : t('importer.importBtn')}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </SettingCard>
+            </>
+          )}
+
           {section === 'startup' && (
             <>
               <SectionTitle title={t('settings.startup')} desc={t('settings.startupDesc')} />
               <SettingCard title={t('settings.sessionBehavior')}>
                 <SettingRow label={t('settings.restoreSession')}>
-                  <ToggleSwitch
+                  <LocalToggleSwitch
                     checked={settings.restoreSessionOnStartup}
                     onChange={(v) => api.settings.update({ restoreSessionOnStartup: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('settings.askDownload')}>
-                  <ToggleSwitch
+                  <LocalToggleSwitch
                     checked={settings.askWhereToSave}
                     onChange={(v) => api.settings.update({ askWhereToSave: v })}
                   />
                 </SettingRow>
+              </SettingCard>
+
+              {/* Tab Islands & Mouse Gestures */}
+              <SettingCard title={t('islands.title')}>
+                <SettingRow label={t('islands.autoGroup')}>
+                  <LocalToggleSwitch
+                    checked={Boolean(settings.autoTabIslands)}
+                    onChange={(v) => api.settings.update({ autoTabIslands: v })}
+                  />
+                </SettingRow>
+                <p className="text-[11px] text-chrome-muted flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-accent shrink-0" />
+                  {t('islands.autoGroupDesc')}
+                </p>
+              </SettingCard>
+
+              <SettingCard title={t('gestures.title')}>
+                <SettingRow label={t('gestures.enable')}>
+                  <LocalToggleSwitch
+                    checked={Boolean(settings.mouseGesturesEnabled)}
+                    onChange={(v) => api.settings.update({ mouseGesturesEnabled: v })}
+                  />
+                </SettingRow>
+                <p className="text-[11px] text-chrome-muted flex items-center gap-1.5">
+                  <MousePointerClick className="w-3.5 h-3.5 text-accent shrink-0" />
+                  {t('gestures.hint')}
+                </p>
+                {settings.mouseGesturesEnabled && (
+                  <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px] text-chrome-muted">
+                    <div className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome">
+                      {t('gestures.back')}
+                    </div>
+                    <div className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome">
+                      {t('gestures.forward')}
+                    </div>
+                    <div className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome">
+                      {t('gestures.closeTab')}
+                    </div>
+                    <div className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome">
+                      {t('gestures.newTab')}
+                    </div>
+                  </div>
+                )}
+              </SettingCard>
+
+              {/* Saved Sessions */}
+              <SettingCard title={t('sessions.title')}>
+                <form onSubmit={handleSaveSession} className="flex gap-2">
+                  <input
+                    required
+                    value={sessionName}
+                    onChange={(e) => setSessionName(e.target.value)}
+                    placeholder={t('sessions.namePlaceholder')}
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-lg bg-accent text-white text-[12px] font-medium shrink-0"
+                  >
+                    {t('sessions.saveCurrent')}
+                  </button>
+                </form>
+                {sessions.length === 0 ? (
+                  <div className="text-[12px] text-chrome-muted py-2">{t('sessions.empty')}</div>
+                ) : (
+                  <div className="space-y-1.5 pt-1">
+                    {sessions.map((s) => (
+                      <div
+                        key={s.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12px] font-semibold truncate">{s.name}</div>
+                          <div className="text-[10px] text-chrome-muted">
+                            {t('workspace.tabsCount', { count: s.tabs.length })} ·{' '}
+                            {new Date(s.createdAt).toLocaleDateString()}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.sessions.restore(s.id);
+                              showToast(t('sessions.restoredToast'), 'success');
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-accent-soft text-accent text-[11px] font-medium"
+                          >
+                            {t('sessions.restore')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api.sessions.delete(s.id);
+                              await loadSessions();
+                            }}
+                            className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </SettingCard>
             </>
           )}
@@ -703,7 +1483,10 @@ export const SettingsPage: React.FC<{ compact?: boolean }> = ({ compact = false 
                   {
                     category: t('settings.scCatView'),
                     items: [
-                      { label: t('settings.scCommandPalette'), accelerator: 'Ctrl+K / Ctrl+Shift+P' },
+                      {
+                        label: t('settings.scCommandPalette'),
+                        accelerator: 'Ctrl+K / Ctrl+Shift+P',
+                      },
                       { label: t('settings.scSplitView'), accelerator: 'Ctrl+\\' },
                       { label: t('settings.scSidebar'), accelerator: 'Ctrl+B' },
                       { label: t('settings.scBookmarksBar'), accelerator: 'Ctrl+Shift+B' },
@@ -767,9 +1550,14 @@ const SectionTitle: React.FC<{ title: string; desc: string }> = ({ title, desc }
   </div>
 );
 
-const SettingCard: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
+const SettingCard: React.FC<{ title: string; children: React.ReactNode }> = ({
+  title,
+  children,
+}) => (
   <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
-    <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">{title}</div>
+    <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+      {title}
+    </div>
     {children}
   </div>
 );
@@ -779,4 +1567,25 @@ const SettingRow: React.FC<{ label: string; children: React.ReactNode }> = ({ la
     <span>{label}</span>
     {children}
   </div>
+);
+
+const LocalToggleSwitch: React.FC<{
+  checked: boolean;
+  onChange: (val: boolean) => void;
+}> = ({ checked, onChange }) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    onClick={() => onChange(!checked)}
+    className={`relative inline-flex items-center w-10 h-6 rounded-full transition-colors shrink-0 active:scale-95 ${
+      checked ? 'bg-accent' : 'bg-chrome-elevated border border-chrome'
+    }`}
+  >
+    <span
+      className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+        checked ? 'translate-x-[20px]' : 'translate-x-[3px]'
+      }`}
+    />
+  </button>
 );

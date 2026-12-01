@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Cpu,
@@ -7,31 +7,138 @@ import {
   Leaf,
   MemoryStick,
   Moon,
+  Network,
+  Sliders,
+  Sparkles,
+  Square,
   Sun,
   XCircle,
   Zap,
 } from 'lucide-react';
-import type { EcoMode } from '@shared/types';
-import { useBrowser } from '../../store/useBrowserStore';
+import { DEFAULT_RESOURCE_LIMITER } from '@shared/constants';
+import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
+import { useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatKB, formatMB } from '../../utils/format';
-import { ToggleSwitch } from '../popovers/ShieldPopover';
 
 export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api, tabs, settings, metrics, showToast } = useBrowser();
+  const { api, settings } = useSettings();
+  const { metrics, showToast } = useTelemetry();
+  const { tabs } = useTabs();
   const { t } = useI18n();
 
+  const remoteLimiter: ResourceLimiterConfig = settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER;
+  const [limiter, setLimiter] = useState<ResourceLimiterConfig>(remoteLimiter);
+  const [trimming, setTrimming] = useState(false);
+  const limiterTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setLimiter(settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER);
+  }, [settings.resourceLimiter]);
+
+  useEffect(() => {
+    return () => {
+      if (limiterTimerRef.current !== null) {
+        window.clearTimeout(limiterTimerRef.current);
+      }
+    };
+  }, []);
+
+  const commitLimiter = async (patch: Partial<ResourceLimiterConfig>) => {
+    const next = { ...limiter, ...patch };
+    setLimiter(next);
+    try {
+      await api.performance.updateLimiter(patch);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('limiter.title'), 'info');
+    }
+  };
+
+  const scheduleLimiterUpdate = (patch: Partial<ResourceLimiterConfig>) => {
+    const next = { ...limiter, ...patch };
+    setLimiter(next);
+    if (limiterTimerRef.current !== null) {
+      window.clearTimeout(limiterTimerRef.current);
+    }
+    limiterTimerRef.current = window.setTimeout(() => {
+      api.performance.updateLimiter(patch).catch(() => {});
+    }, 150);
+  };
+
   const ecoModes: { mode: EcoMode; label: string; desc: string; icon: React.ReactNode }[] = [
-    { mode: 'performance', label: t('eco.performance'), desc: t('eco.performanceDesc'), icon: <Flame className="w-4 h-4 text-indigo-400" /> },
-    { mode: 'balanced', label: t('eco.balanced'), desc: t('eco.balancedDesc'), icon: <Gauge className="w-4 h-4 text-cyan-400" /> },
-    { mode: 'eco', label: t('eco.eco'), desc: t('eco.ecoDesc'), icon: <Leaf className="w-4 h-4 text-emerald-400" /> },
-    { mode: 'ultra-eco', label: t('eco.ultraEco'), desc: t('eco.ultraEcoDesc'), icon: <Zap className="w-4 h-4 text-amber-400" /> },
+    {
+      mode: 'performance',
+      label: t('eco.performance'),
+      desc: t('eco.performanceDesc'),
+      icon: <Flame className="w-4 h-4 text-indigo-400" />,
+    },
+    {
+      mode: 'balanced',
+      label: t('eco.balanced'),
+      desc: t('eco.balancedDesc'),
+      icon: <Gauge className="w-4 h-4 text-cyan-400" />,
+    },
+    {
+      mode: 'eco',
+      label: t('eco.eco'),
+      desc: t('eco.ecoDesc'),
+      icon: <Leaf className="w-4 h-4 text-emerald-400" />,
+    },
+    {
+      mode: 'ultra-eco',
+      label: t('eco.ultraEco'),
+      desc: t('eco.ultraEcoDesc'),
+      icon: <Zap className="w-4 h-4 text-amber-400" />,
+    },
   ];
 
-  const handleHibernateAll = async () => {
-    const count = await api.tabs.hibernateInactive();
-    showToast(count > 0 ? `Hibernated ${count} inactive tab(s)` : 'No eligible tabs to hibernate');
+  const ecoModeLabelMap: Record<EcoMode, string> = {
+    performance: t('eco.performance'),
+    balanced: t('eco.balanced'),
+    eco: t('eco.eco'),
+    'ultra-eco': t('eco.ultraEco'),
   };
+
+  const handleHibernateAll = async () => {
+    try {
+      const count = await api.tabs.hibernateInactive();
+      showToast(`${t('tabs.hibernated')}: ${count}`, 'success');
+    } catch {
+      showToast(t('eco.hibernateNow'), 'info');
+    }
+  };
+
+  const handleTrimMemory = async () => {
+    if (trimming) return;
+    setTrimming(true);
+    try {
+      const res = await api.performance.trimMemory();
+      const freed = Math.max(0, Math.round(res.freedMB ?? 0));
+      showToast(t('limiter.memoryTrimmed', { mb: freed }), 'success');
+    } catch {
+      showToast(t('limiter.trimMemory'), 'info');
+    } finally {
+      setTrimming(false);
+    }
+  };
+
+  const handleKillTabProcess = async (tabId: string, title: string) => {
+    try {
+      const ok = await api.performance.killTab(tabId);
+      if (ok) {
+        showToast(`${t('limiter.killTab')}: ${title}`, 'info');
+      }
+    } catch {
+      showToast(t('limiter.killTab'), 'info');
+    }
+  };
+
+  const processByTabId = new Map(
+    (metrics?.processes ?? []).filter((p) => p.tabId).map((p) => [p.tabId!, p])
+  );
+
+  const anyLimiterActive =
+    limiter.cpuLimitEnabled || limiter.ramLimitEnabled || limiter.networkLimitEnabled;
 
   return (
     <div className={`h-full overflow-y-auto bg-chrome-bg text-chrome ${compact ? 'p-4' : 'p-8'}`}>
@@ -45,14 +152,25 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
             </h1>
             <p className="text-[12px] text-chrome-muted">{t('perf.subtitle')}</p>
           </div>
-          <button
-            type="button"
-            onClick={handleHibernateAll}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90"
-          >
-            <Moon className="w-3.5 h-3.5" />
-            {t('eco.hibernateNow')}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={trimming}
+              onClick={handleTrimMemory}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px] font-semibold disabled:opacity-50"
+            >
+              <Sparkles className={`w-3.5 h-3.5 text-cyan-400 ${trimming ? 'animate-spin' : ''}`} />
+              {t('limiter.trimMemory')}
+            </button>
+            <button
+              type="button"
+              onClick={handleHibernateAll}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90"
+            >
+              <Moon className="w-3.5 h-3.5" />
+              {t('eco.hibernateNow')}
+            </button>
+          </div>
         </div>
 
         {/* Metric Cards */}
@@ -61,13 +179,27 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
             icon={<Cpu className="w-4 h-4 text-accent" />}
             label={t('perf.totalCpu')}
             value={metrics ? `${metrics.totalCpuPercent.toFixed(1)}%` : '0.0%'}
-            sub={metrics ? `GPU: ${metrics.gpuCpuPercent.toFixed(1)}%` : 'Idle'}
+            sub={
+              limiter.cpuLimitEnabled
+                ? t('limiter.cpuCap', { percent: limiter.cpuLimitPercent })
+                : metrics
+                  ? `GPU: ${metrics.gpuCpuPercent.toFixed(1)}%`
+                  : '—'
+            }
+            badge={limiter.cpuLimitEnabled ? t('limiter.activeBadge') : undefined}
           />
           <MetricCard
             icon={<MemoryStick className="w-4 h-4 text-cyan-400" />}
             label={t('perf.totalRam')}
             value={metrics ? formatMB(metrics.totalMemoryMB) : '—'}
-            sub={metrics ? `GPU: ${formatMB(metrics.gpuMemoryMB)}` : '—'}
+            sub={
+              limiter.ramLimitEnabled
+                ? t('limiter.ramCap', { mb: limiter.ramLimitMb })
+                : metrics
+                  ? `GPU: ${formatMB(metrics.gpuMemoryMB)}`
+                  : '—'
+            }
+            badge={limiter.ramLimitEnabled ? t('limiter.activeBadge') : undefined}
           />
           <MetricCard
             icon={<Moon className="w-4 h-4 text-amber-400" />}
@@ -78,15 +210,207 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
           <MetricCard
             icon={<Leaf className="w-4 h-4 text-emerald-400" />}
             label={t('perf.ecoProfile')}
-            value={settings.eco.mode.toUpperCase()}
-            sub={`BG Cap: ${settings.eco.backgroundFrameRate} FPS`}
+            value={ecoModeLabelMap[settings.eco.mode]}
+            sub={`${settings.eco.backgroundFrameRate} FPS`}
           />
         </div>
 
+        {/* GX+ Resource Limiter */}
+        <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[13px] font-semibold flex items-center gap-2">
+                <Sliders className="w-4 h-4 text-accent" />
+                {t('limiter.title')}
+                {anyLimiterActive && (
+                  <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-semibold">
+                    {t('limiter.activeBadge')}
+                  </span>
+                )}
+              </h2>
+              <p className="text-[11px] text-chrome-muted">{t('limiter.subtitle')}</p>
+            </div>
+          </div>
+
+          <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-3'}`}>
+            {/* CPU Limiter */}
+            <div
+              className={`rounded-xl border p-3.5 space-y-3 ${
+                limiter.cpuLimitEnabled
+                  ? 'border-accent bg-accent-soft/40'
+                  : 'border-chrome bg-chrome-bg'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold flex items-center gap-1.5">
+                  <Cpu className="w-3.5 h-3.5 text-accent" />
+                  {t('limiter.cpuLimit')}
+                </span>
+                <LocalToggleSwitch
+                  checked={limiter.cpuLimitEnabled}
+                  onChange={(v) => commitLimiter({ cpuLimitEnabled: v })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-chrome-muted">
+                  <span>{t('limiter.cpuCap', { percent: limiter.cpuLimitPercent })}</span>
+                  <span className="font-mono tabular-nums text-chrome">
+                    {limiter.cpuLimitPercent}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={100}
+                  step={5}
+                  disabled={!limiter.cpuLimitEnabled}
+                  value={limiter.cpuLimitPercent}
+                  onChange={(e) =>
+                    scheduleLimiterUpdate({ cpuLimitPercent: Number(e.target.value) })
+                  }
+                  className="w-full accent-[var(--aether-accent)] disabled:opacity-40"
+                />
+                <div className="flex justify-between text-[10px] text-chrome-muted tabular-nums">
+                  <span>10%</span>
+                  <span>50%</span>
+                  <span>100%</span>
+                </div>
+              </div>
+            </div>
+
+            {/* RAM Limiter */}
+            <div
+              className={`rounded-xl border p-3.5 space-y-3 ${
+                limiter.ramLimitEnabled
+                  ? 'border-cyan-500/70 bg-cyan-500/10'
+                  : 'border-chrome bg-chrome-bg'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold flex items-center gap-1.5">
+                  <MemoryStick className="w-3.5 h-3.5 text-cyan-400" />
+                  {t('limiter.ramLimit')}
+                </span>
+                <LocalToggleSwitch
+                  checked={limiter.ramLimitEnabled}
+                  onChange={(v) => commitLimiter({ ramLimitEnabled: v })}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-chrome-muted">
+                  <span>{t('limiter.ramCap', { mb: limiter.ramLimitMb })}</span>
+                  <span className="font-mono tabular-nums text-chrome">
+                    {(limiter.ramLimitMb / 1024).toFixed(1)} GB
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={256}
+                  max={16384}
+                  step={256}
+                  disabled={!limiter.ramLimitEnabled}
+                  value={limiter.ramLimitMb}
+                  onChange={(e) => scheduleLimiterUpdate({ ramLimitMb: Number(e.target.value) })}
+                  className="w-full accent-cyan-400 disabled:opacity-40"
+                />
+                <label className="flex items-center justify-between gap-2 pt-1 text-[11px] text-chrome-muted">
+                  <span className="leading-snug">{t('limiter.ramHardLimit')}</span>
+                  <LocalToggleSwitch
+                    checked={limiter.ramHardLimit}
+                    disabled={!limiter.ramLimitEnabled}
+                    onChange={(v) => commitLimiter({ ramHardLimit: v })}
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Network Limiter */}
+            <div
+              className={`rounded-xl border p-3.5 space-y-3 ${
+                limiter.networkLimitEnabled
+                  ? 'border-emerald-500/70 bg-emerald-500/10'
+                  : 'border-chrome bg-chrome-bg'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold flex items-center gap-1.5">
+                  <Network className="w-3.5 h-3.5 text-emerald-400" />
+                  {t('limiter.networkLimit')}
+                </span>
+                <LocalToggleSwitch
+                  checked={limiter.networkLimitEnabled}
+                  onChange={(v) => commitLimiter({ networkLimitEnabled: v })}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <label className="space-y-1">
+                  <span className="text-chrome-muted block truncate">
+                    {t('limiter.downloadCap')}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={64}
+                    disabled={!limiter.networkLimitEnabled}
+                    value={limiter.networkDownloadKbps}
+                    placeholder={t('limiter.unlimited')}
+                    onChange={(e) =>
+                      scheduleLimiterUpdate({
+                        networkDownloadKbps: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="w-full px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-chrome-muted block truncate">{t('limiter.uploadCap')}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={64}
+                    disabled={!limiter.networkLimitEnabled}
+                    value={limiter.networkUploadKbps}
+                    placeholder={t('limiter.unlimited')}
+                    onChange={(e) =>
+                      scheduleLimiterUpdate({
+                        networkUploadKbps: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="w-full px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {[
+                  { label: '512 KB/s', down: 512, up: 256 },
+                  { label: '2 MB/s', down: 2048, up: 1024 },
+                  { label: '10 MB/s', down: 10240, up: 5120 },
+                  { label: t('limiter.unlimited'), down: 0, up: 0 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    disabled={!limiter.networkLimitEnabled}
+                    onClick={() =>
+                      commitLimiter({
+                        networkDownloadKbps: preset.down,
+                        networkUploadKbps: preset.up,
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-chrome-surface border border-chrome hover:border-accent text-[10px] text-chrome-muted hover:text-chrome disabled:opacity-40"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+
         {/* Eco Profile Switcher */}
-        <div className="rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
-          <h2 className="text-[13px] font-semibold">Eco Mode Policy</h2>
-          <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-4'}`}>
+        <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
+          <h2 className="text-[13px] font-semibold">{t('perf.policyTitle')}</h2>
+          <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
             {ecoModes.map((m) => (
               <button
                 key={m.mode}
@@ -108,8 +432,8 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-chrome text-[12px]">
-            <div className="flex items-center justify-between">
-              <span>Auto-Hibernate Idle Timeout (min)</span>
+            <div className="flex items-center justify-between gap-2">
+              <span>{t('perf.autoHibernate')}</span>
               <select
                 value={settings.eco.hibernateAfterMinutes}
                 onChange={(e) =>
@@ -117,67 +441,79 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                     hibernateAfterMinutes: Number(e.target.value),
                   })
                 }
-                className="px-2 py-1 rounded bg-chrome-bg border border-chrome text-[12px]"
+                className="px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
               >
-                <option value={0}>Disabled</option>
-                <option value={2}>2 min</option>
-                <option value={5}>5 min</option>
-                <option value={15}>15 min</option>
-                <option value={30}>30 min</option>
-                <option value={60}>60 min</option>
+                <option value={0}>{t('common.disabled')}</option>
+                <option value={2}>2 {t('common.min')}</option>
+                <option value={5}>5 {t('common.min')}</option>
+                <option value={15}>15 {t('common.min')}</option>
+                <option value={30}>30 {t('common.min')}</option>
+                <option value={60}>60 {t('common.min')}</option>
               </select>
             </div>
-            <div className="flex items-center justify-between">
-              <span>Throttle Background Tabs</span>
-              <ToggleSwitch
+            <div className="flex items-center justify-between gap-2">
+              <span>{t('perf.throttleBg')}</span>
+              <LocalToggleSwitch
                 checked={settings.eco.throttleBackgroundTabs}
                 onChange={(v) => api.performance.updateEcoPolicy({ throttleBackgroundTabs: v })}
               />
             </div>
-            <div className="flex items-center justify-between">
-              <span>Block Heavy Autoplay Media</span>
-              <ToggleSwitch
+            <div className="flex items-center justify-between gap-2">
+              <span>{t('perf.blockHeavyMedia')}</span>
+              <LocalToggleSwitch
                 checked={settings.eco.blockHeavyMedia}
                 onChange={(v) => api.performance.updateEcoPolicy({ blockHeavyMedia: v })}
               />
             </div>
-            <div className="flex items-center justify-between">
-              <span>Aggressive Memory GC</span>
-              <ToggleSwitch
+            <div className="flex items-center justify-between gap-2">
+              <span>{t('perf.aggressiveGc')}</span>
+              <LocalToggleSwitch
                 checked={settings.eco.aggressiveGc}
                 onChange={(v) => api.performance.updateEcoPolicy({ aggressiveGc: v })}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>{t('settings.suspendMedia')}</span>
+              <LocalToggleSwitch
+                checked={settings.eco.suspendAudiolessBackgroundMedia}
+                onChange={(v) =>
+                  api.performance.updateEcoPolicy({ suspendAudiolessBackgroundMedia: v })
+                }
               />
             </div>
           </div>
         </div>
 
         {/* Live Task Manager Table */}
-        <div className="rounded-2xl bg-chrome-surface border border-chrome overflow-hidden">
-          <div className="px-4 py-3 border-b border-chrome flex items-center justify-between">
-            <h2 className="text-[13px] font-semibold">Tabs & Browser Processes</h2>
-            <span className="text-[11px] text-chrome-muted">
-              {(metrics?.processes.length ?? 0)} processes • {tabs.length} tabs
+        <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome overflow-hidden">
+          <div className="px-4 py-3 border-b border-chrome flex items-center justify-between gap-2">
+            <h2 className="text-[13px] font-semibold">{t('perf.tasksTitle')}</h2>
+            <span className="text-[11px] text-chrome-muted tabular-nums">
+              {metrics?.processes.length ?? 0} • {t('workspace.tabsCount', { count: tabs.length })}
             </span>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[12px]">
               <thead className="bg-chrome-elevated text-chrome-muted text-[11px] uppercase">
                 <tr>
-                  <th className="px-4 py-2">Task / Process</th>
-                  <th className="px-3 py-2">Type</th>
-                  <th className="px-3 py-2 text-right">CPU</th>
-                  <th className="px-3 py-2 text-right">Memory</th>
-                  <th className="px-4 py-2 text-right">Actions</th>
+                  <th className="px-4 py-2">{t('perf.colTask')}</th>
+                  <th className="px-3 py-2">{t('perf.colType')}</th>
+                  <th className="px-3 py-2 text-right">{t('perf.colCpu')}</th>
+                  <th className="px-3 py-2 text-right">{t('perf.colMemory')}</th>
+                  <th className="px-4 py-2 text-right">{t('perf.colActions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--aether-border)]">
-                {/* System / GPU / Main processes */}
+                {/* Core / GPU / Main processes */}
                 {(metrics?.processes ?? [])
                   .filter((p) => !p.tabId)
                   .map((proc) => (
                     <tr key={`proc-${proc.pid}`} className="hover:bg-chrome-hover/50">
                       <td className="px-4 py-2.5 font-medium truncate max-w-[260px]">
-                        {proc.name} <span className="text-[10px] text-chrome-muted">PID {proc.pid}</span>
+                        {proc.name}{' '}
+                        <span className="text-[10px] text-chrome-muted font-mono">
+                          PID {proc.pid}
+                        </span>
                       </td>
                       <td className="px-3 py-2.5">
                         <span className="px-2 py-0.5 rounded bg-chrome-elevated text-[10px]">
@@ -191,67 +527,102 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                         {formatKB(proc.memoryKB)}
                       </td>
                       <td className="px-4 py-2.5 text-right text-chrome-muted text-[11px]">
-                        Core
+                        {t('perf.core')}
                       </td>
                     </tr>
                   ))}
 
                 {/* All Tabs */}
-                {tabs.map((tab) => (
-                  <tr key={tab.id} className="hover:bg-chrome-hover/50">
-                    <td className="px-4 py-2.5 max-w-[260px]">
-                      <div className="font-medium truncate flex items-center gap-1.5">
-                        {tab.isHibernated && <Moon className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
-                        <span className="truncate">{tab.title || tab.url}</span>
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      {tab.isHibernated ? (
-                        <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px] font-medium">
-                          Hibernated
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-medium">
-                          Active Tab
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">
-                      {tab.isHibernated ? '0.0%' : `${tab.cpuPercent.toFixed(1)}%`}
-                    </td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">
-                      {tab.isHibernated ? '< 1 MB' : formatKB(tab.memoryKB)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          title={tab.isHibernated ? 'Wake tab' : 'Hibernate tab'}
-                          onClick={() =>
-                            tab.isHibernated ? api.tabs.wake(tab.id) : api.tabs.hibernate(tab.id)
-                          }
-                          className="p-1 rounded hover:bg-chrome-elevated text-amber-400"
-                        >
-                          {tab.isHibernated ? (
-                            <Sun className="w-3.5 h-3.5" />
-                          ) : (
-                            <Moon className="w-3.5 h-3.5" />
+                {tabs.map((tab) => {
+                  const proc = processByTabId.get(tab.id);
+                  const cpuVal = tab.isHibernated
+                    ? 0
+                    : proc?.cpuPercent ?? tab.cpuPercent ?? 0;
+                  const memKB = tab.isHibernated ? 0 : proc?.memoryKB ?? tab.memoryKB ?? 0;
+                  const tabLabel = tab.title || tab.url;
+
+                  return (
+                    <tr key={tab.id} className="hover:bg-chrome-hover/50">
+                      <td
+                        className="px-4 py-2.5 max-w-[260px] cursor-pointer"
+                        onClick={() => api.tabs.activate(tab.id)}
+                      >
+                        <div className="font-medium truncate flex items-center gap-1.5">
+                          {tab.isHibernated && (
+                            <Moon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                           )}
-                        </button>
-                        {!tab.isPinned && (
+                          <span className="truncate">{tabLabel}</span>
+                        </div>
+                        {proc && (
+                          <div className="text-[10px] text-chrome-muted font-mono">
+                            PID {proc.pid}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {tab.isHibernated ? (
+                          <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 text-[10px] font-medium">
+                            {t('tabs.hibernated')}
+                          </span>
+                        ) : tab.isSuspended ? (
+                          <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-400 text-[10px] font-medium">
+                            {t('eco.sleeping')}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-medium">
+                            {t('perf.activeTab')}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">
+                        {cpuVal.toFixed(1)}%
+                      </td>
+                      <td className="px-3 py-2.5 text-right tabular-nums">
+                        {tab.isHibernated ? '< 1 MB' : formatKB(memKB)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            title="Kill / Close tab"
-                            onClick={() => api.tabs.close(tab.id)}
-                            className="p-1 rounded hover:bg-rose-500/20 text-rose-400"
+                            title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
+                            onClick={() =>
+                              tab.isHibernated
+                                ? api.tabs.wake(tab.id)
+                                : api.tabs.hibernate(tab.id)
+                            }
+                            className="p-1 rounded hover:bg-chrome-elevated text-amber-400"
                           >
-                            <XCircle className="w-3.5 h-3.5" />
+                            {tab.isHibernated ? (
+                              <Sun className="w-3.5 h-3.5" />
+                            ) : (
+                              <Moon className="w-3.5 h-3.5" />
+                            )}
                           </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {!tab.isHibernated && (
+                            <button
+                              type="button"
+                              title={t('limiter.killTab')}
+                              onClick={() => handleKillTabProcess(tab.id, tabLabel)}
+                              className="p-1 rounded hover:bg-amber-500/20 text-chrome-muted hover:text-amber-400"
+                            >
+                              <Square className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {!tab.isPinned && (
+                            <button
+                              type="button"
+                              title={t('tabs.closeTab')}
+                              onClick={() => api.tabs.close(tab.id)}
+                              className="p-1 rounded hover:bg-rose-500/20 text-rose-400"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -266,13 +637,44 @@ const MetricCard: React.FC<{
   label: string;
   value: string;
   sub: string;
-}> = ({ icon, label, value, sub }) => (
-  <div className="p-4 rounded-2xl bg-chrome-surface border border-chrome space-y-1">
+  badge?: string;
+}> = ({ icon, label, value, sub, badge }) => (
+  <div className="surface-specular p-4 rounded-2xl bg-chrome-surface border border-chrome space-y-1">
     <div className="flex items-center justify-between text-[11px] text-chrome-muted">
-      <span>{label}</span>
+      <span className="truncate">{label}</span>
       {icon}
     </div>
-    <div className="text-xl font-bold tabular-nums">{value}</div>
-    <div className="text-[11px] text-chrome-muted">{sub}</div>
+    <div className="flex items-baseline gap-2">
+      <div className="text-xl font-bold tabular-nums truncate">{value}</div>
+      {badge && (
+        <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent text-[9px] font-semibold shrink-0">
+          {badge}
+        </span>
+      )}
+    </div>
+    <div className="text-[11px] text-chrome-muted truncate">{sub}</div>
   </div>
+);
+
+const LocalToggleSwitch: React.FC<{
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (val: boolean) => void;
+}> = ({ checked, disabled = false, onChange }) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    disabled={disabled}
+    onClick={() => onChange(!checked)}
+    className={`relative inline-flex items-center w-10 h-6 rounded-full transition-colors shrink-0 active:scale-95 disabled:opacity-40 ${
+      checked ? 'bg-accent' : 'bg-chrome-elevated border border-chrome'
+    }`}
+  >
+    <span
+      className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
+        checked ? 'translate-x-[20px]' : 'translate-x-[3px]'
+      }`}
+    />
+  </button>
 );

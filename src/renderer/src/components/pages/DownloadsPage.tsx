@@ -8,30 +8,47 @@ import {
   FolderOpen,
   Pause,
   Play,
+  RotateCw,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
-import { useBrowser } from '../../store/useBrowserStore';
+import { useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatBytes, formatSpeed } from '../../utils/format';
 
 export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api, downloads, showToast } = useBrowser();
+  const { api } = useSettings();
+  const { downloads } = useTabs();
+  const { showToast } = useTelemetry();
   const { t } = useI18n();
 
   const copySha = async (sha: string) => {
     try {
       await navigator.clipboard.writeText(sha);
-      showToast('SHA-256 checksum copied');
+      showToast(`SHA-256 · ${t('common.copy')}`, 'success');
     } catch {
-      showToast('Could not copy checksum');
+      showToast(t('common.copy'), 'info');
+    }
+  };
+
+  const handleRetry = async (id: string, url: string) => {
+    try {
+      const resumed = await api.downloads.resume(id).catch(() => false);
+      if (!resumed && url) {
+        await api.tabs.create({ url, activate: false });
+      }
+    } catch {
+      // ignore
     }
   };
 
   return (
     <div className={`h-full flex flex-col bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-8'}`}>
-      <div className={`${compact ? 'w-full' : 'max-w-4xl mx-auto w-full'} flex flex-col h-full gap-4`}>
+      <div
+        className={`${compact ? 'w-full' : 'max-w-4xl mx-auto w-full'} flex flex-col h-full gap-4`}
+      >
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-lg font-bold flex items-center gap-2">
             <Download className="w-5 h-5 text-accent" />
@@ -40,7 +57,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
           {downloads.length > 0 && (
             <button
               type="button"
-              onClick={() => api.downloads.clearCompleted()}
+              onClick={() => api.downloads.clearCompleted().catch(() => {})}
               className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px]"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -64,32 +81,48 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                   : dl.state === 'completed'
                     ? 100
                     : 0;
+              const isFailed = dl.state === 'cancelled' || dl.state === 'interrupted';
 
               return (
                 <div
                   key={dl.id}
-                  className={`p-3.5 rounded-2xl bg-chrome-surface border space-y-2 ${
-                    dl.isDangerous ? 'border-amber-500/60' : 'border-chrome'
+                  className={`surface-specular p-3.5 rounded-2xl bg-chrome-surface border space-y-2 ${
+                    dl.isDangerous
+                      ? 'border-amber-500/60'
+                      : isFailed
+                        ? 'border-rose-500/40'
+                        : 'border-chrome'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-[13px] font-semibold truncate">{dl.filename}</span>
                         {dl.isDangerous && (
                           <span
-                            title={dl.dangerReason || 'Potentially dangerous executable or script'}
+                            title={dl.dangerReason || t('downloads.execRisk')}
                             className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 text-[10px] font-semibold shrink-0"
                           >
                             <AlertTriangle className="w-3 h-3" />
-                            Executable Risk
+                            {t('downloads.execRisk')}
                           </span>
                         )}
                         {dl.state === 'completed' && !dl.isDangerous && (
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         )}
+                        {isFailed && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 text-[10px] font-semibold shrink-0">
+                            <ShieldAlert className="w-3 h-3" />
+                            {t('common.cancel')}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] text-chrome-muted truncate">{dl.url}</div>
+                      {dl.isDangerous && dl.dangerReason && (
+                        <div className="mt-1 text-[11px] text-amber-300/90">
+                          {dl.dangerReason}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
@@ -97,16 +130,16 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                         <>
                           <button
                             type="button"
-                            title="Pause"
-                            onClick={() => api.downloads.pause(dl.id)}
+                            title={t('downloads.pause')}
+                            onClick={() => api.downloads.pause(dl.id).catch(() => {})}
                             className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
                           >
                             <Pause className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            title="Cancel"
-                            onClick={() => api.downloads.cancel(dl.id)}
+                            title={t('common.cancel')}
+                            onClick={() => api.downloads.cancel(dl.id).catch(() => {})}
                             className="p-1.5 rounded-lg hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400"
                           >
                             <X className="w-3.5 h-3.5" />
@@ -117,36 +150,48 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                         <>
                           <button
                             type="button"
-                            title="Resume"
-                            onClick={() => api.downloads.resume(dl.id)}
+                            title={t('downloads.resume')}
+                            onClick={() => api.downloads.resume(dl.id).catch(() => {})}
                             className="p-1.5 rounded-lg hover:bg-chrome-hover text-emerald-400"
                           >
                             <Play className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
-                            title="Cancel"
-                            onClick={() => api.downloads.cancel(dl.id)}
+                            title={t('common.cancel')}
+                            onClick={() => api.downloads.cancel(dl.id).catch(() => {})}
                             className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>
                         </>
                       )}
+                      {isFailed && (
+                        <button
+                          type="button"
+                          title={t('toolbar.reload')}
+                          onClick={() => handleRetry(dl.id, dl.url)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-accent-soft text-accent hover:opacity-90 text-[11px] font-medium"
+                        >
+                          <RotateCw className="w-3 h-3" />
+                          {t('downloads.resume')}
+                        </button>
+                      )}
                       {dl.state === 'completed' && (
                         <>
                           <button
                             type="button"
-                            title="Open file"
-                            onClick={() => api.downloads.open(dl.id)}
-                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                            title={t('downloads.openFile')}
+                            onClick={() => api.downloads.open(dl.id).catch(() => {})}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome text-[11px]"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
+                            {!compact && <span>{t('common.open')}</span>}
                           </button>
                           <button
                             type="button"
-                            title="Show in folder"
-                            onClick={() => api.downloads.showInFolder(dl.id)}
+                            title={t('downloads.showInFolder')}
+                            onClick={() => api.downloads.showInFolder(dl.id).catch(() => {})}
                             className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
                           >
                             <FolderOpen className="w-3.5 h-3.5" />
@@ -170,27 +215,36 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                           {formatBytes(dl.receivedBytes)} / {formatBytes(dl.totalBytes)} ({pct}%)
                         </span>
                         <span>
-                          {dl.state === 'paused' ? 'Paused' : formatSpeed(dl.speedBytesPerSec)}
+                          {dl.state === 'paused'
+                            ? t('downloads.paused')
+                            : formatSpeed(dl.speedBytesPerSec)}
                         </span>
                       </div>
                     </div>
                   )}
 
-                  {/* Completed metadata + SHA-256 */}
+                  {/* Completed metadata + SHA-256 verification status */}
                   {dl.state === 'completed' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-chrome-muted pt-1 border-t border-chrome">
-                      <span>{formatBytes(dl.totalBytes || dl.receivedBytes)}</span>
-                      {dl.sha256 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-chrome-muted pt-1.5 border-t border-chrome">
+                      <span className="tabular-nums">
+                        {formatBytes(dl.totalBytes || dl.receivedBytes)}
+                      </span>
+                      {dl.sha256 ? (
                         <button
                           type="button"
                           onClick={() => copySha(dl.sha256!)}
-                          title={`Copy SHA-256: ${dl.sha256}`}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-chrome-bg border border-chrome hover:border-accent font-mono text-[10px]"
+                          title={`${t('common.copy')} SHA-256: ${dl.sha256}`}
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 hover:border-accent font-mono text-[10px] text-emerald-300"
                         >
                           <ShieldCheck className="w-3 h-3 text-emerald-400" />
-                          SHA-256: {dl.sha256.slice(0, 14)}…
-                          <Copy className="w-2.5 h-2.5" />
+                          <span>SHA-256: {dl.sha256.slice(0, 14)}…</span>
+                          <Copy className="w-2.5 h-2.5 opacity-80" />
                         </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[10px] text-chrome-muted">
+                          <ShieldCheck className="w-3 h-3 opacity-60" />
+                          SHA-256 —
+                        </span>
                       )}
                     </div>
                   )}

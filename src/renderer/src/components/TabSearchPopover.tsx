@@ -1,13 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Moon, RotateCcw, Search, Volume2, X } from 'lucide-react';
 import type { ClosedTabEntry } from '@shared/types';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { formatRelativeTime, fuzzyMatch } from '../utils/format';
 
 export const TabSearchPopover: React.FC = () => {
-  const { api, tabs, activeTabId, workspaces, activePopover, setActivePopover } = useBrowser();
+  const { api } = useSettings();
+  const { tabs, activeTabId, workspaces } = useTabs();
+  const { activePopover, setActivePopover } = useOverlay();
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);

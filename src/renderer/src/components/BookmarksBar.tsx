@@ -1,26 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import { Bookmark as BookmarkIcon, Copy, ExternalLink, FolderOpen, Trash2 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const BookmarksBar: React.FC = () => {
-  const {
-    api,
-    activeTabId,
-    bookmarks,
-    openInternalPage,
-    refreshBookmarks,
-    setModalOverlayOpen,
-    showToast,
-  } = useBrowser();
+  const { api } = useSettings();
+  const { activeTabId, bookmarks, openInternalPage, refreshBookmarks } = useTabs();
+  const { pushModalOverlay, popModalOverlay } = useOverlay();
+  const { showToast } = useTelemetry();
   const { t } = useI18n();
   const [ctxMenu, setCtxMenu] = useState<{ bm: Bookmark; x: number; y: number } | null>(null);
 
   useEffect(() => {
-    setModalOverlayOpen(ctxMenu !== null);
-    return () => setModalOverlayOpen(false);
-  }, [ctxMenu, setModalOverlayOpen]);
+    if (!ctxMenu) return;
+    pushModalOverlay();
+    return () => popModalOverlay();
+  }, [ctxMenu, pushModalOverlay, popModalOverlay]);
 
   const barBookmarks = bookmarks
     .filter((b) => b.folder === 'Bookmarks Bar' || !b.folder)
@@ -85,7 +81,8 @@ export const BookmarksBar: React.FC = () => {
           }}
         >
           <div
-            className="fixed w-48 rounded-xl bg-chrome-surface border border-chrome shadow-2xl py-1.5 text-[12px] text-chrome"
+            role="menu"
+            className="surface-popover fixed w-48 rounded-xl bg-chrome-surface border border-chrome py-1.5 text-[12px] text-chrome"
             style={{
               left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 200)),
               top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 140)),

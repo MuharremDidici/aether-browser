@@ -1,0 +1,73 @@
+name: Release Aether Browser
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build & Release (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck frontend
+        run: pnpm typecheck
+
+      - name: Run frontend unit tests
+        run: pnpm test
+
+      - name: Build renderer bundle
+        run: pnpm build:renderer
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Run Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build native release binary
+        run: cargo build --release
+
+      - name: Package release assets
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $exeName = "aether-browser-$env:TAG_NAME-windows-x64.exe"
+          Copy-Item "target/release/aether-browser.exe" "release-assets/$exeName"
+          $hash = (Get-FileHash "release-assets/$exeName" -Algorithm SHA256).Hash
+          "$hash  $exeName" | Out-File -FilePath "release-assets/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Aether Browser ${{ github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*

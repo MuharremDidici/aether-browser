@@ -7,28 +7,46 @@ import {
   INTERNAL_NEW_TAB_URL,
 } from '@shared/constants';
 import type {
+  AiChatMessage,
+  AiChatResponse,
   Bookmark,
   BrowserSettings,
   BrowserSnapshot,
   ChromeLayoutInsets,
   ClosedTabEntry,
+  CustomSearchEngine,
+  DetectedBrowser,
   DownloadItem,
   EcoMode,
   EcoPolicy,
+  FilterListInfo,
+  FilterListsStatus,
   FindInPageResult,
   HistoryEntry,
+  ImportResult,
+  MediaSessionInfo,
   OmniboxSuggestion,
+  PageContextMenuPayload,
   ReaderModeContent,
+  ReadingListItem,
+  ResourceLimiterConfig,
+  ScreenshotResult,
+  SessionSnapshot,
+  SiteBoostConfig,
   SplitViewState,
   SystemMetrics,
   Tab,
   TabGroup,
   TabGroupColor,
+  TranslateStatePayload,
+  UserAgentPreset,
   WindowState,
   Workspace,
 } from '@shared/types';
 import type {
   BlockedRequestEvent,
+  ClearBrowsingDataOptions,
+  PasswordGenOptions,
   PermissionDecision,
   PermissionType,
   SecurityAuditSummary,
@@ -36,13 +54,29 @@ import type {
   ShieldStats,
   SitePermissionRecord,
   SiteSecurityInfo,
+  SiteShieldOverride,
+  TotpCode,
   VaultEntry,
   VaultEntrySummary,
+  VaultHealthReport,
   VaultStatus,
 } from '@shared/security-types';
 
+export type {
+  CustomSearchEngine,
+  FilterListInfo,
+  FilterListsStatus,
+  PageContextMenuPayload,
+  ReadingListItem,
+  SessionSnapshot,
+  SiteBoostConfig,
+  TranslateStatePayload,
+  UserAgentPreset,
+};
+
+export type ExtendedBrowserSettings = BrowserSettings;
+
 interface NativeIpcWindow {
-  aether?: AetherAPI;
   ipc?: {
     postMessage: (message: string) => void;
   };
@@ -51,6 +85,174 @@ interface NativeIpcWindow {
 }
 
 const RPC_TIMEOUT_MS = 30_000;
+
+export const DEFAULT_BOOST_CONFIG: SiteBoostConfig = {
+  enabled: true,
+  forceDark: false,
+  fontScale: 100,
+  sepiaTint: false,
+  grayscale: false,
+  hideImages: false,
+  readerTint: 'none',
+  customCss: '',
+};
+
+export function compileBoostCss(cfg: SiteBoostConfig): string {
+  if (cfg.enabled === false) return '';
+  const rules: string[] = [];
+  const filters: string[] = [];
+  if (cfg.forceDark) filters.push('invert(0.92) hue-rotate(180deg)');
+  if (cfg.sepiaTint || cfg.readerTint === 'sepia') filters.push('sepia(0.28) contrast(0.96)');
+  if (cfg.grayscale || cfg.readerTint === 'grayscale') filters.push('grayscale(1)');
+  if (filters.length > 0) {
+    rules.push(`html { filter: ${filters.join(' ')} !important; }`);
+  }
+  if (cfg.forceDark) {
+    rules.push(
+      `img, video, picture, canvas, svg, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }`
+    );
+  }
+  if (cfg.fontScale && cfg.fontScale !== 100 && cfg.fontScale !== 1) {
+    const pct = cfg.fontScale <= 4 ? Math.round(cfg.fontScale * 100) : cfg.fontScale;
+    if (pct !== 100) {
+      rules.push(`html { font-size: ${pct}% !important; }`);
+    }
+  }
+  if (cfg.hideImages) {
+    rules.push(`img, picture, svg, video { opacity: 0.04 !important; }`);
+  }
+  if (cfg.customCss && cfg.customCss.trim()) {
+    rules.push(cfg.customCss.trim());
+  }
+  return rules.join('\n');
+}
+
+export function isBoostActive(cfg?: SiteBoostConfig | null): boolean {
+  if (!cfg || cfg.enabled === false) return false;
+  return (
+    cfg.forceDark ||
+    cfg.fontScale !== 100 ||
+    cfg.sepiaTint ||
+    cfg.grayscale ||
+    cfg.hideImages ||
+    Boolean(cfg.customCss && cfg.customCss.trim().length > 0)
+  );
+}
+
+export function normalizeBoostConfig(
+  origin: string,
+  raw?: Partial<SiteBoostConfig> | null
+): SiteBoostConfig {
+  const merged: SiteBoostConfig = {
+    ...DEFAULT_BOOST_CONFIG,
+    ...(raw ?? {}),
+    host: raw?.host || origin,
+    enabled: raw?.enabled ?? true,
+    readerTint:
+      raw?.readerTint ??
+      (raw?.sepiaTint ? 'sepia' : raw?.grayscale ? 'grayscale' : 'none'),
+  };
+  merged.css = compileBoostCss(merged);
+  return merged;
+}
+
+export function rangeToMs(range?: 'hour' | 'day' | 'week' | 'all'): number | null {
+  switch (range) {
+    case 'hour':
+      return 3_600_000;
+    case 'day':
+      return 86_400_000;
+    case 'week':
+      return 7 * 86_400_000;
+    default:
+      return null;
+  }
+}
+
+export function normalizeOkResult(raw: unknown): { ok: boolean } {
+  if (typeof raw === 'boolean') return { ok: raw };
+  if (raw && typeof raw === 'object' && 'ok' in raw) {
+    return { ok: Boolean((raw as { ok?: unknown }).ok) };
+  }
+  return { ok: Boolean(raw) };
+}
+
+export function normalizePdfResult(raw: unknown): { ok: boolean; path: string | null } {
+  if (typeof raw === 'string') {
+    return { ok: raw.length > 0, path: raw || null };
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { ok?: unknown; path?: unknown };
+    const path = typeof obj.path === 'string' ? obj.path : null;
+    return { ok: Boolean(obj.ok ?? path), path };
+  }
+  return { ok: false, path: null };
+}
+
+export function normalizeContextActionResult(
+  raw: unknown
+): { ok: boolean; path?: string } {
+  if (typeof raw === 'boolean') return { ok: raw };
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { ok?: unknown; path?: unknown };
+    return {
+      ok: Boolean(obj.ok),
+      path: typeof obj.path === 'string' ? obj.path : undefined,
+    };
+  }
+  return { ok: false };
+}
+
+export function stripTrackingParamsLocal(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    const stripKeys = [
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_term',
+      'utm_content',
+      'fbclid',
+      'gclid',
+      'dclid',
+      'msclkid',
+      'mc_cid',
+      'mc_eid',
+      'igshid',
+      'si',
+      'ref_src',
+      'ref_url',
+    ];
+    for (const k of stripKeys) u.searchParams.delete(k);
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+const BOOSTS_STORAGE_KEY = 'aether.siteBoosts';
+const SESSIONS_STORAGE_KEY = 'aether.savedSessions';
+const READING_LIST_KEY = 'aether.readingList';
+const NOTES_KEY = 'aether.quickNotes';
+
+function readStorageJson<T>(key: string, fallback: T): T {
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorageJson(key: string, value: unknown): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 let nativeInvokeRef: (<T>(channel: string, ...args: unknown[]) => Promise<T>) | null = null;
 let nativeSubscribeRef: (<T>(channel: string, cb: (payload: T) => void) => () => void) | null = null;
@@ -61,25 +263,26 @@ let nativeSubscribeRef: (<T>(channel: string, cb: (payload: T) => void) => () =>
  * - Incoming responses: `window.__aetherResolve(id, ok, payload)`
  * - Incoming push events: `window.__aetherEmit(channel, payload)`
  */
-function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): AetherAPI {
+export function createNativeRustAPI(
+  ipc: { postMessage: (message: string) => void },
+  targetWindow: NativeIpcWindow = window as unknown as NativeIpcWindow
+): AetherAPI {
   let reqSeq = 0;
   const pending = new Map<
     string,
     {
       resolve: (value: unknown) => void;
       reject: (reason: Error) => void;
-      timer: number;
+      timer: ReturnType<typeof setTimeout>;
     }
   >();
   const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
 
-  const win = window as unknown as NativeIpcWindow;
-
-  win.__aetherResolve = (id: string, ok: boolean, payload: unknown) => {
+  targetWindow.__aetherResolve = (id: string, ok: boolean, payload: unknown) => {
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
-    window.clearTimeout(entry.timer);
+    clearTimeout(entry.timer);
     if (ok) {
       entry.resolve(payload);
     } else {
@@ -93,7 +296,7 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
     }
   };
 
-  win.__aetherEmit = (channel: string, payload: unknown) => {
+  targetWindow.__aetherEmit = (channel: string, payload: unknown) => {
     const set = eventListeners.get(channel);
     if (!set || set.size === 0) return;
     for (const cb of set) {
@@ -108,7 +311,7 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
   function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
     const id = `rpc_${++reqSeq}`;
     return new Promise<T>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
+      const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`IPC timeout on ${channel}`));
       }, RPC_TIMEOUT_MS);
@@ -123,7 +326,7 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
         ipc.postMessage(JSON.stringify({ id, channel, args }));
       } catch (err) {
         pending.delete(id);
-        window.clearTimeout(timer);
+        clearTimeout(timer);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
@@ -150,6 +353,15 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
       getSnapshot: () => invoke<BrowserSnapshot>(IPC_INVOKE.APP_GET_SNAPSHOT),
     },
     window: {
+      startDrag: () => {
+        try {
+          ipc.postMessage(
+            JSON.stringify({ id: `drag_${Date.now()}`, channel: IPC_INVOKE.WINDOW_START_DRAG, args: [] })
+          );
+        } catch {
+          // ignore
+        }
+      },
       minimize: () => invoke<void>(IPC_INVOKE.WINDOW_MINIMIZE),
       toggleMaximize: () => invoke<WindowState>(IPC_INVOKE.WINDOW_MAXIMIZE_TOGGLE),
       close: () => invoke<void>(IPC_INVOKE.WINDOW_CLOSE),
@@ -163,11 +375,18 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
       close: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_CLOSE, tabId),
       activate: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_ACTIVATE, tabId),
       reopenClosed: () => invoke<Tab | null>(IPC_INVOKE.TAB_REOPEN_CLOSED),
+      getClosed: async () => {
+        try {
+          return await invoke<ClosedTabEntry[]>(IPC_INVOKE.TABS_GET_CLOSED);
+        } catch {
+          return [];
+        }
+      },
       duplicate: (tabId: string) => invoke<Tab | null>(IPC_INVOKE.TAB_DUPLICATE, tabId),
       togglePin: (tabId: string) => invoke<Tab | null>(IPC_INVOKE.TAB_PIN_TOGGLE, tabId),
       toggleMute: (tabId: string) => invoke<Tab | null>(IPC_INVOKE.TAB_MUTE_TOGGLE, tabId),
-      reorder: (tabId: string, toIndex: number) =>
-        invoke<void>(IPC_INVOKE.TAB_REORDER, tabId, toIndex),
+      reorder: (tabId: string, toIndexOrId: number | string) =>
+        invoke<void>(IPC_INVOKE.TAB_REORDER, tabId, toIndexOrId),
       navigate: (tabId: string, input: string) =>
         invoke<void>(IPC_INVOKE.TAB_NAVIGATE, tabId, input),
       goBack: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_GO_BACK, tabId),
@@ -187,19 +406,72 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
       ) => invoke<void>(IPC_INVOKE.TAB_FIND_IN_PAGE, tabId, text, options),
       stopFind: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_STOP_FIND, tabId),
       toggleDevTools: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_TOGGLE_DEVTOOLS, tabId),
-      captureScreenshot: (tabId: string) =>
-        invoke<{ savedPath: string; dataUrl: string } | null>(
-          IPC_INVOKE.TAB_CAPTURE_SCREENSHOT,
-          tabId
-        ),
+      captureScreenshot: async (tabId: string, mode?: 'visible' | 'full' | 'region') => {
+        const channel = mode ? IPC_INVOKE.SCREENSHOT_CAPTURE : IPC_INVOKE.TAB_CAPTURE_SCREENSHOT;
+        const raw = await invoke<Partial<ScreenshotResult> | null>(
+          channel,
+          mode ? { tabId, mode } : tabId
+        );
+        if (!raw || !raw.savedPath) return null;
+        return {
+          ok: raw.ok ?? true,
+          savedPath: raw.savedPath,
+          dataUrl: raw.dataUrl ?? '',
+          mode: raw.mode ?? mode ?? 'visible',
+          width: raw.width,
+          height: raw.height,
+        };
+      },
       print: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_PRINT, tabId),
-      printToPdf: (tabId: string) => invoke<string | null>(IPC_INVOKE.TAB_PRINT_TO_PDF, tabId),
+      printToPdf: async (tabId: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_SAVE_PDF, tabId);
+        return normalizePdfResult(raw);
+      },
       getReaderContent: (tabId: string) =>
         invoke<ReaderModeContent | null>(IPC_INVOKE.TAB_GET_READER_CONTENT, tabId),
       setGroup: (tabId: string, groupId: string | null) =>
         invoke<void>(IPC_INVOKE.TAB_SET_GROUP, tabId, groupId),
       moveToWorkspace: (tabId: string, workspaceId: string) =>
         invoke<void>(IPC_INVOKE.TAB_MOVE_TO_WORKSPACE, tabId, workspaceId),
+      togglePip: async (tabId: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_PIP, tabId);
+        return normalizeOkResult(raw);
+      },
+      translateInPlace: async (tabId: string, targetLang: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_IN_PLACE, {
+          tabId,
+          targetLang,
+        });
+        if (raw && typeof raw === 'object') {
+          const obj = raw as { ok?: unknown; count?: unknown };
+          return {
+            ok: Boolean(obj.ok ?? true),
+            count: typeof obj.count === 'number' ? obj.count : undefined,
+          };
+        }
+        return normalizeOkResult(raw);
+      },
+      translateRestore: async (tabId: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_RESTORE, { tabId });
+        return normalizeOkResult(raw);
+      },
+      copyCleanUrl: async (tabId: string, fallbackUrl = '') => {
+        try {
+          const res = await invoke<string | { ok?: boolean; url?: string }>(
+            IPC_INVOKE.TAB_COPY_CLEAN_URL,
+            { tabId }
+          );
+          if (typeof res === 'string' && res) return res;
+          if (res && typeof res === 'object' && res.url) return res.url;
+        } catch {
+          // fallback below
+        }
+        const clean = stripTrackingParamsLocal(fallbackUrl);
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(clean).catch(() => {});
+        }
+        return clean;
+      },
     },
     groups: {
       create: (name: string, color: TabGroupColor, workspaceId?: string) =>
@@ -267,11 +539,27 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
       setEcoMode: (mode: EcoMode) => invoke<EcoPolicy>(IPC_INVOKE.PERF_SET_ECO_MODE, mode),
       updateEcoPolicy: (patch: Partial<EcoPolicy>) =>
         invoke<EcoPolicy>(IPC_INVOKE.PERF_UPDATE_ECO_POLICY, patch),
+      updateLimiter: (patch: Partial<ResourceLimiterConfig>) =>
+        invoke<ResourceLimiterConfig>(IPC_INVOKE.PERF_UPDATE_LIMITER, patch),
+      trimMemory: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.PERF_TRIM_MEMORY);
+        if (raw && typeof raw === 'object') {
+          const obj = raw as { ok?: unknown; freedMB?: unknown };
+          return {
+            ok: Boolean(obj.ok ?? true),
+            freedMB: typeof obj.freedMB === 'number' ? obj.freedMB : undefined,
+          };
+        }
+        return normalizeOkResult(raw);
+      },
+      killTab: (tabId: string) => invoke<boolean>(IPC_INVOKE.PERF_KILL_TAB, tabId),
     },
     security: {
       getShieldConfig: () => invoke<ShieldConfig>(IPC_INVOKE.SECURITY_GET_SHIELD_CONFIG),
       updateShieldConfig: (patch: Partial<ShieldConfig>) =>
         invoke<ShieldConfig>(IPC_INVOKE.SECURITY_UPDATE_SHIELD_CONFIG, patch),
+      setSiteOverride: (host: string, override: Partial<SiteShieldOverride> | null) =>
+        invoke<ShieldConfig>(IPC_INVOKE.SECURITY_SET_SITE_OVERRIDE, host, override),
       toggleWhitelist: (origin: string) =>
         invoke<boolean>(IPC_INVOKE.SECURITY_TOGGLE_WHITELIST, origin),
       getShieldStats: () => invoke<ShieldStats>(IPC_INVOKE.SECURITY_GET_SHIELD_STATS),
@@ -287,13 +575,32 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
       ) => invoke<void>(IPC_INVOKE.SECURITY_SET_PERMISSION, origin, permission, decision),
       clearPermissions: (origin?: string) =>
         invoke<void>(IPC_INVOKE.SECURITY_CLEAR_PERMISSIONS, origin),
-      clearBrowsingData: (options: {
-        cookies?: boolean;
-        cache?: boolean;
-        storage?: boolean;
-        partition?: string;
-      }) => invoke<void>(IPC_INVOKE.SECURITY_CLEAR_BROWSING_DATA, options),
+      clearBrowsingData: async (options: ClearBrowsingDataOptions) => {
+        const normalized: ClearBrowsingDataOptions = {
+          ...options,
+          localStorage: options.localStorage ?? options.storage ?? false,
+          rangeMs: options.rangeMs !== undefined ? options.rangeMs : rangeToMs(options.range),
+        };
+        await invoke<unknown>(IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA, normalized);
+      },
+      panicBurn: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.SECURITY_PANIC_BURN);
+        return normalizeOkResult(raw);
+      },
       getAudit: () => invoke<SecurityAuditSummary>(IPC_INVOKE.SECURITY_GET_AUDIT),
+      getFilterLists: async () => {
+        try {
+          const res = await invoke<FilterListsStatus>(IPC_INVOKE.SHIELD_GET_FILTER_LISTS);
+          if (res && Array.isArray(res.lists)) return res;
+        } catch {
+          // fallback
+        }
+        return { totalRules: 0, lists: [] };
+      },
+      updateFilterLists: () =>
+        invoke<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>(
+          IPC_INVOKE.SHIELD_UPDATE_FILTER_LISTS
+        ),
     },
     vault: {
       getStatus: () => invoke<VaultStatus>(IPC_INVOKE.VAULT_GET_STATUS),
@@ -305,10 +612,117 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
       save: (entry: Omit<VaultEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) =>
         invoke<VaultEntrySummary>(IPC_INVOKE.VAULT_SAVE, entry),
       delete: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE, id),
-      generatePassword: (
-        length?: number,
-        options?: { symbols?: boolean; numbers?: boolean; uppercase?: boolean }
-      ) => invoke<string>(IPC_INVOKE.VAULT_GENERATE_PASSWORD, length, options),
+      generatePassword: (length?: number, options?: PasswordGenOptions) =>
+        invoke<string>(IPC_INVOKE.VAULT_GENERATE_PASSWORD, length, options),
+      getTotp: (id: string) => invoke<TotpCode | null>(IPC_INVOKE.VAULT_TOTP, id),
+      getHealth: () => invoke<VaultHealthReport>(IPC_INVOKE.VAULT_HEALTH),
+    },
+    boosts: {
+      list: async () => {
+        try {
+          const raw = await invoke<Record<string, Partial<SiteBoostConfig>>>(
+            IPC_INVOKE.BOOSTS_LIST
+          );
+          if (raw && typeof raw === 'object') {
+            const out: Record<string, SiteBoostConfig> = {};
+            for (const [origin, cfg] of Object.entries(raw)) {
+              out[origin] = normalizeBoostConfig(origin, cfg);
+            }
+            return out;
+          }
+        } catch {
+          // fallback
+        }
+        return readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
+      },
+      save: async (origin: string, config: SiteBoostConfig) => {
+        const normalized = normalizeBoostConfig(origin, config);
+        const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
+        local[origin] = normalized;
+        writeStorageJson(BOOSTS_STORAGE_KEY, local);
+        await invoke<void>(IPC_INVOKE.BOOSTS_SAVE, { origin, config: normalized }).catch(() => {});
+      },
+      delete: async (origin: string) => {
+        const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
+        delete local[origin];
+        writeStorageJson(BOOSTS_STORAGE_KEY, local);
+        await invoke<void>(IPC_INVOKE.BOOSTS_DELETE, origin).catch(() => {});
+      },
+      apply: async (tabId: string, css: string) => {
+        await invoke<void>(IPC_INVOKE.TAB_APPLY_BOOST, { tabId, css }).catch(() => {});
+      },
+    },
+    readingList: {
+      list: async () => {
+        try {
+          return await invoke<ReadingListItem[]>(IPC_INVOKE.READING_LIST_LIST);
+        } catch {
+          return readStorageJson<ReadingListItem[]>(READING_LIST_KEY, []);
+        }
+      },
+      add: async (item) => invoke<ReadingListItem>(IPC_INVOKE.READING_LIST_ADD, item),
+      toggleRead: async (id) => {
+        await invoke<void>(IPC_INVOKE.READING_LIST_TOGGLE_READ, id);
+      },
+      delete: async (id) => {
+        await invoke<void>(IPC_INVOKE.READING_LIST_DELETE, id);
+      },
+    },
+    notes: {
+      get: async () => {
+        const res = await invoke<string | { text?: string }>(IPC_INVOKE.NOTES_GET);
+        return typeof res === 'string' ? res : res?.text ?? '';
+      },
+      save: async (text) => {
+        await invoke<void>(IPC_INVOKE.NOTES_SAVE, text);
+      },
+    },
+    sessions: {
+      list: async () => {
+        try {
+          const res = await invoke<SessionSnapshot[]>(IPC_INVOKE.SESSIONS_LIST);
+          if (Array.isArray(res)) return res;
+        } catch {
+          // fallback
+        }
+        return readStorageJson<SessionSnapshot[]>(SESSIONS_STORAGE_KEY, []);
+      },
+      save: async (name) => invoke<SessionSnapshot | null>(IPC_INVOKE.SESSIONS_SAVE, name),
+      restore: async (id) => {
+        await invoke<void>(IPC_INVOKE.SESSIONS_RESTORE, id);
+      },
+      delete: async (id) => {
+        await invoke<void>(IPC_INVOKE.SESSIONS_DELETE, id);
+      },
+      restoreCrash: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.SESSION_RESTORE_CRASH);
+        if (raw && typeof raw === 'object') {
+          const obj = raw as { ok?: unknown; restoredCount?: unknown };
+          return {
+            ok: Boolean(obj.ok),
+            restoredCount:
+              typeof obj.restoredCount === 'number' ? obj.restoredCount : undefined,
+          };
+        }
+        return normalizeOkResult(raw);
+      },
+    },
+    importer: {
+      detect: () => invoke<DetectedBrowser[]>(IPC_INVOKE.IMPORTER_DETECT),
+      run: (options) => invoke<ImportResult>(IPC_INVOKE.IMPORTER_RUN, options),
+    },
+    media: {
+      list: () => invoke<MediaSessionInfo[]>(IPC_INVOKE.MEDIA_LIST),
+      control: async (tabId, action) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.MEDIA_CONTROL, { tabId, action });
+        return normalizeOkResult(raw);
+      },
+    },
+    ai: {
+      chat: (messages: AiChatMessage[], options?: { tabId?: string; includePageContext?: boolean }) =>
+        invoke<AiChatResponse>(IPC_INVOKE.AI_CHAT, { messages, ...(options ?? {}) }),
+      summarizeTab: (tabId: string, language?: string) =>
+        invoke<AiChatResponse>(IPC_INVOKE.AI_SUMMARIZE_TAB, { tabId, language }),
     },
     on: {
       tabsUpdated: (cb) =>
@@ -329,15 +743,25 @@ function createNativeRustAPI(ipc: { postMessage: (message: string) => void }): A
         subscribe<BlockedRequestEvent>(IPC_EVENTS.SHIELD_BLOCKED_REQUEST, cb),
       findInPageResult: (cb) => subscribe<FindInPageResult>(IPC_EVENTS.FIND_IN_PAGE_RESULT, cb),
       shortcutTriggered: (cb) => subscribe<string>(IPC_EVENTS.SHORTCUT_TRIGGERED, cb),
+      statusBarText: (cb) => subscribe<{ text: string }>(IPC_EVENTS.STATUS_BAR_TEXT, cb),
+      overlayBackdrop: (cb) =>
+        subscribe<{ dataUrl: string | null }>(IPC_EVENTS.OVERLAY_BACKDROP, cb),
+      translateState: (cb) => subscribe<TranslateStatePayload>(IPC_EVENTS.TRANSLATE_STATE, cb),
+      pageContextMenu: (cb) => subscribe<PageContextMenuPayload>(IPC_EVENTS.PAGE_CONTEXT_MENU, cb),
     },
   };
 }
 
-function createPreviewFallbackAPI(): AetherAPI {
+/**
+ * In-memory dev/test preview fallback used only when running outside the native Rust WebView2 host
+ * (e.g. `pnpm dev` in a standard browser or Vitest unit tests).
+ */
+export function createPreviewFallbackAPI(): AetherAPI {
   let settings: BrowserSettings = structuredClone(DEFAULT_SETTINGS);
   let workspaces: Workspace[] = structuredClone(DEFAULT_WORKSPACES);
   let activeWorkspaceId = workspaces[0].id;
   let tabGroups: TabGroup[] = [];
+  let closedTabs: ClosedTabEntry[] = [];
   let tabs: Tab[] = [
     {
       id: 'tab-preview-1',
@@ -377,13 +801,29 @@ function createPreviewFallbackAPI(): AetherAPI {
     height: 800,
   };
   let bookmarks: Bookmark[] = [
-    { id: 'bm-1', title: 'GitHub', url: 'https://github.com', folder: 'Bookmarks Bar', createdAt: Date.now() - 86400000 },
-    { id: 'bm-2', title: 'MDN Web Docs', url: 'https://developer.mozilla.org', folder: 'Bookmarks Bar', createdAt: Date.now() - 43200000 },
-    { id: 'bm-3', title: 'Wikipedia', url: 'https://en.wikipedia.org', folder: 'Bookmarks Bar', createdAt: Date.now() - 21600000 },
+    {
+      id: 'bm-1',
+      title: 'GitHub',
+      url: 'https://github.com',
+      folder: 'Bookmarks Bar',
+      createdAt: Date.now() - 86400000,
+    },
+    {
+      id: 'bm-2',
+      title: 'MDN Web Docs',
+      url: 'https://developer.mozilla.org',
+      folder: 'Bookmarks Bar',
+      createdAt: Date.now() - 43200000,
+    },
   ];
   let history: HistoryEntry[] = [
-    { id: 'h-1', url: 'https://github.com', title: 'GitHub', visitCount: 5, lastVisitedAt: Date.now() - 300_000 },
-    { id: 'h-2', url: 'https://developer.mozilla.org', title: 'MDN Web Docs', visitCount: 3, lastVisitedAt: Date.now() - 3_600_000 },
+    {
+      id: 'h-1',
+      url: 'https://github.com',
+      title: 'GitHub',
+      visitCount: 5,
+      lastVisitedAt: Date.now() - 300_000,
+    },
   ];
   let downloads: DownloadItem[] = [];
   let shieldConfig: ShieldConfig = structuredClone(DEFAULT_SHIELD_CONFIG);
@@ -395,6 +835,8 @@ function createPreviewFallbackAPI(): AetherAPI {
     malwareBlockCount: 2,
     httpsUpgrades: 19,
     trackingParamsStripped: 27,
+    popupsBlocked: 4,
+    cookieBannersBlocked: 12,
     estimatedBytesSaved: 18_400_000,
     estimatedTimeSavedMs: 9200,
     perTabBlocked: {},
@@ -403,6 +845,16 @@ function createPreviewFallbackAPI(): AetherAPI {
   let vaultInitialized = false;
   let vaultUnlocked = false;
   let vaultEntries: VaultEntry[] = [];
+  let boostsMap: Record<string, SiteBoostConfig> = readStorageJson(BOOSTS_STORAGE_KEY, {});
+  let readingList: ReadingListItem[] = readStorageJson(READING_LIST_KEY, []);
+  let notesText = (() => {
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem(NOTES_KEY) ?? '' : '';
+    } catch {
+      return '';
+    }
+  })();
+  let sessions: SessionSnapshot[] = readStorageJson(SESSIONS_STORAGE_KEY, []);
 
   const listeners = {
     tabs: new Set<(p: { tabs: Tab[]; activeTabId: string | null }) => void>(),
@@ -418,7 +870,8 @@ function createPreviewFallbackAPI(): AetherAPI {
 
   const emitTabs = () => listeners.tabs.forEach((cb) => cb({ tabs: [...tabs], activeTabId }));
   const emitGroups = () => listeners.groups.forEach((cb) => cb([...tabGroups]));
-  const emitWorkspaces = () => listeners.workspaces.forEach((cb) => cb({ workspaces: [...workspaces], activeWorkspaceId }));
+  const emitWorkspaces = () =>
+    listeners.workspaces.forEach((cb) => cb({ workspaces: [...workspaces], activeWorkspaceId }));
   const emitSplit = () => listeners.split.forEach((cb) => cb({ ...splitView }));
   const emitSettings = () => listeners.settings.forEach((cb) => cb({ ...settings }));
 
@@ -469,6 +922,7 @@ function createPreviewFallbackAPI(): AetherAPI {
       },
     },
     window: {
+      startDrag() {},
       async minimize() {},
       async toggleMaximize() {
         windowState = { ...windowState, isMaximized: !windowState.isMaximized };
@@ -508,6 +962,7 @@ function createPreviewFallbackAPI(): AetherAPI {
           isPrivate: options?.isPrivate ?? ws?.isPrivate ?? false,
           zoomFactor: 1,
           blockedCount: 0,
+          parentTabId: options?.parentTabId ?? null,
         };
         tabs = [...tabs, tab];
         if (options?.activate !== false) activeTabId = tab.id;
@@ -515,17 +970,63 @@ function createPreviewFallbackAPI(): AetherAPI {
         return tab;
       },
       async close(tabId: string) {
+        const target = tabs.find((t) => t.id === tabId);
+        if (target && !target.isPrivate) {
+          closedTabs = [
+            {
+              url: target.url,
+              title: target.title,
+              favicon: target.favicon,
+              workspaceId: target.workspaceId,
+              groupId: target.groupId,
+              isPinned: target.isPinned,
+              closedAt: Date.now(),
+            },
+            ...closedTabs,
+          ].slice(0, 30);
+        }
         tabs = tabs.filter((t) => t.id !== tabId);
         if (activeTabId === tabId) activeTabId = tabs[tabs.length - 1]?.id ?? null;
         emitTabs();
       },
       async activate(tabId: string) {
-        tabs = tabs.map((t) => (t.id === tabId ? { ...t, isHibernated: false, lastActiveAt: Date.now() } : t));
+        tabs = tabs.map((t) =>
+          t.id === tabId ? { ...t, isHibernated: false, lastActiveAt: Date.now() } : t
+        );
         activeTabId = tabId;
         emitTabs();
       },
       async reopenClosed() {
-        return null;
+        const entry = closedTabs.shift();
+        if (!entry) return null;
+        const tab: Tab = {
+          id: `tab-${Date.now()}`,
+          url: entry.url,
+          title: entry.title,
+          favicon: entry.favicon,
+          isLoading: false,
+          canGoBack: false,
+          canGoForward: false,
+          isPinned: entry.isPinned,
+          isMuted: false,
+          isAudible: false,
+          isHibernated: false,
+          groupId: entry.groupId,
+          workspaceId: entry.workspaceId,
+          memoryKB: 24000,
+          cpuPercent: 0.1,
+          lastActiveAt: Date.now(),
+          isPrivate: false,
+          zoomFactor: 1,
+          blockedCount: 0,
+        };
+        tabs = [...tabs, tab];
+        activeTabId = tab.id;
+        emitTabs();
+        return tab;
+      },
+      async getClosed() {
+        return [...closedTabs];
       },
       async duplicate(tabId: string) {
         const src = tabs.find((t) => t.id === tabId);
@@ -546,7 +1047,20 @@ function createPreviewFallbackAPI(): AetherAPI {
         emitTabs();
         return tabs.find((t) => t.id === tabId) ?? null;
       },
-      async reorder() {},
+      async reorder(tabId: string, toIndexOrId: number | string) {
+        const fromIdx = tabs.findIndex((t) => t.id === tabId);
+        if (fromIdx === -1) return;
+        const toIdx =
+          typeof toIndexOrId === 'string'
+            ? tabs.findIndex((t) => t.id === toIndexOrId)
+            : toIndexOrId;
+        if (toIdx < 0 || toIdx >= tabs.length) return;
+        const next = [...tabs];
+        const [item] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, item);
+        tabs = next;
+        emitTabs();
+      },
       async navigate(tabId: string, input: string) {
         const url = input.includes('://') ? input : `https://${input}`;
         tabs = tabs.map((t) => (t.id === tabId ? { ...t, url, title: url } : t));
@@ -562,12 +1076,16 @@ function createPreviewFallbackAPI(): AetherAPI {
         return factor;
       },
       async hibernate(tabId: string) {
-        tabs = tabs.map((t) => (t.id === tabId ? { ...t, isHibernated: true, memoryKB: 2, cpuPercent: 0 } : t));
+        tabs = tabs.map((t) =>
+          t.id === tabId ? { ...t, isHibernated: true, memoryKB: 2, cpuPercent: 0 } : t
+        );
         emitTabs();
         return true;
       },
       async wake(tabId: string) {
-        tabs = tabs.map((t) => (t.id === tabId ? { ...t, isHibernated: false, memoryKB: 24000 } : t));
+        tabs = tabs.map((t) =>
+          t.id === tabId ? { ...t, isHibernated: false, memoryKB: 24000 } : t
+        );
         emitTabs();
         return true;
       },
@@ -591,7 +1109,7 @@ function createPreviewFallbackAPI(): AetherAPI {
       },
       async print() {},
       async printToPdf() {
-        return null;
+        return { ok: false, path: null };
       },
       async getReaderContent(tabId: string) {
         const t = tabs.find((x) => x.id === tabId);
@@ -601,8 +1119,10 @@ function createPreviewFallbackAPI(): AetherAPI {
           title: t?.title ?? 'Reader Mode Preview',
           byline: 'Aether Reader Engine',
           siteName: 'Aether Browser',
-          contentHtml: '<p>Reader Mode extracts clean, distraction-free typography from web articles.</p>',
-          textContent: 'Reader Mode extracts clean, distraction-free typography from web articles.',
+          contentHtml:
+            '<p>Reader Mode extracts clean, distraction-free typography from web articles.</p>',
+          textContent:
+            'Reader Mode extracts clean, distraction-free typography from web articles.',
           wordCount: 11,
           readingTimeMinutes: 1,
         };
@@ -614,6 +1134,18 @@ function createPreviewFallbackAPI(): AetherAPI {
       async moveToWorkspace(tabId: string, workspaceId: string) {
         tabs = tabs.map((t) => (t.id === tabId ? { ...t, workspaceId } : t));
         emitTabs();
+      },
+      async togglePip() {
+        return { ok: false };
+      },
+      async translateInPlace() {
+        return { ok: false, count: 0 };
+      },
+      async translateRestore() {
+        return { ok: true };
+      },
+      async copyCleanUrl(_tabId: string, fallbackUrl = '') {
+        return stripTrackingParamsLocal(fallbackUrl);
       },
     },
     groups: {
@@ -643,12 +1175,13 @@ function createPreviewFallbackAPI(): AetherAPI {
     },
     workspaces: {
       async create(name: string, icon: string, color: TabGroupColor, isPrivate = false) {
+        const id = `ws-${Date.now()}`;
         const ws: Workspace = {
-          id: `ws-${Date.now()}`,
+          id,
           name,
           icon,
           color,
-          partition: isPrivate ? `aether-private-${Date.now()}` : `persist:ws-${Date.now()}`,
+          partition: isPrivate ? `private:${id}` : `persist:${id}`,
           isPrivate,
         };
         workspaces = [...workspaces, ws];
@@ -667,8 +1200,10 @@ function createPreviewFallbackAPI(): AetherAPI {
       async delete(workspaceId: string) {
         if (workspaces.length <= 1) return;
         workspaces = workspaces.filter((w) => w.id !== workspaceId);
+        tabs = tabs.filter((t) => t.workspaceId !== workspaceId);
         if (activeWorkspaceId === workspaceId) activeWorkspaceId = workspaces[0].id;
         emitWorkspaces();
+        emitTabs();
       },
     },
     splitView: {
@@ -684,7 +1219,13 @@ function createPreviewFallbackAPI(): AetherAPI {
         return splitView;
       },
       async disable() {
-        splitView = { enabled: false, leftTabId: null, rightTabId: null, activePane: 'left', ratio: 0.5 };
+        splitView = {
+          enabled: false,
+          leftTabId: null,
+          rightTabId: null,
+          activePane: 'left',
+          ratio: 0.5,
+        };
         emitSplit();
         return splitView;
       },
@@ -694,7 +1235,11 @@ function createPreviewFallbackAPI(): AetherAPI {
         return splitView;
       },
       async swap() {
-        splitView = { ...splitView, leftTabId: splitView.rightTabId, rightTabId: splitView.leftTabId };
+        splitView = {
+          ...splitView,
+          leftTabId: splitView.rightTabId,
+          rightTabId: splitView.leftTabId,
+        };
         emitSplit();
         return splitView;
       },
@@ -742,7 +1287,9 @@ function createPreviewFallbackAPI(): AetherAPI {
       async query(search?: string) {
         if (!search) return [...history];
         const q = search.toLowerCase();
-        return history.filter((h) => h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q));
+        return history.filter(
+          (h) => h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q)
+        );
       },
       async delete(id: string) {
         history = history.filter((h) => h.id !== id);
@@ -800,6 +1347,22 @@ function createPreviewFallbackAPI(): AetherAPI {
         emitSettings();
         return settings.eco;
       },
+      async updateLimiter(patch: Partial<ResourceLimiterConfig>) {
+        settings = {
+          ...settings,
+          resourceLimiter: { ...settings.resourceLimiter, ...patch },
+        };
+        emitSettings();
+        return settings.resourceLimiter;
+      },
+      async trimMemory() {
+        return { ok: true, freedMB: 42 };
+      },
+      async killTab(tabId: string) {
+        tabs = tabs.filter((t) => t.id !== tabId);
+        emitTabs();
+        return true;
+      },
     },
     security: {
       async getShieldConfig() {
@@ -807,6 +1370,28 @@ function createPreviewFallbackAPI(): AetherAPI {
       },
       async updateShieldConfig(patch: Partial<ShieldConfig>) {
         shieldConfig = { ...shieldConfig, ...patch };
+        settings = { ...settings, shield: shieldConfig };
+        emitSettings();
+        return { ...shieldConfig };
+      },
+      async setSiteOverride(host: string, override: Partial<SiteShieldOverride> | null) {
+        const nextOverrides = { ...shieldConfig.siteOverrides };
+        if (!override) {
+          delete nextOverrides[host];
+        } else {
+          nextOverrides[host] = {
+            host,
+            enabled: override.enabled ?? true,
+            blockAds: override.blockAds ?? shieldConfig.blockAds,
+            blockTrackers: override.blockTrackers ?? shieldConfig.blockTrackers,
+            blockScripts: override.blockScripts ?? false,
+            antiFingerprint: override.antiFingerprint ?? shieldConfig.antiFingerprint,
+            blockThirdPartyCookies:
+              override.blockThirdPartyCookies ?? shieldConfig.blockThirdPartyCookies,
+            httpsOnly: override.httpsOnly ?? shieldConfig.httpsOnly,
+          };
+        }
+        shieldConfig = { ...shieldConfig, siteOverrides: nextOverrides };
         settings = { ...settings, shield: shieldConfig };
         emitSettings();
         return { ...shieldConfig };
@@ -819,6 +1404,8 @@ function createPreviewFallbackAPI(): AetherAPI {
             ? shieldConfig.customWhitelist.filter((o) => o !== origin)
             : [...shieldConfig.customWhitelist, origin],
         };
+        settings = { ...settings, shield: shieldConfig };
+        emitSettings();
         return !exists;
       },
       async getShieldStats() {
@@ -832,6 +1419,8 @@ function createPreviewFallbackAPI(): AetherAPI {
           trackerBlockCount: 0,
           cryptominerBlockCount: 0,
           malwareBlockCount: 0,
+          popupsBlocked: 0,
+          cookieBannersBlocked: 0,
         };
       },
       async getSiteInfo(url: string): Promise<SiteSecurityInfo> {
@@ -857,7 +1446,11 @@ function createPreviewFallbackAPI(): AetherAPI {
       async getPermissions(origin?: string) {
         return origin ? permissions.filter((p) => p.origin === origin) : [...permissions];
       },
-      async setPermission(origin: string, permission: PermissionType, decision: PermissionDecision) {
+      async setPermission(
+        origin: string,
+        permission: PermissionType,
+        decision: PermissionDecision
+      ) {
         permissions = [
           ...permissions.filter((p) => !(p.origin === origin && p.permission === permission)),
           { origin, permission, decision, updatedAt: Date.now() },
@@ -866,7 +1459,17 @@ function createPreviewFallbackAPI(): AetherAPI {
       async clearPermissions(origin?: string) {
         permissions = origin ? permissions.filter((p) => p.origin !== origin) : [];
       },
-      async clearBrowsingData() {},
+      async clearBrowsingData(options: ClearBrowsingDataOptions) {
+        if (options.history) history = [];
+        if (options.closedTabs) closedTabs = [];
+      },
+      async panicBurn() {
+        history = [];
+        closedTabs = [];
+        tabs = tabs.filter((t) => !t.isPrivate);
+        emitTabs();
+        return { ok: true };
+      },
       async getAudit() {
         return {
           cspEnforced: true,
@@ -882,8 +1485,26 @@ function createPreviewFallbackAPI(): AetherAPI {
             entryCount: vaultEntries.length,
             usesSafeStorage: false,
             autoLockMinutes: 15,
+            failedAttempts: 0,
+            lockedUntil: null,
           },
         };
+      },
+      async getFilterLists(): Promise<FilterListsStatus> {
+        return {
+          totalRules: 6,
+          lists: [
+            { id: 'easylist', name: 'EasyList', ruleCount: 0 },
+            { id: 'easyprivacy', name: 'EasyPrivacy', ruleCount: 0 },
+            { id: 'ublock-filters', name: 'uBlock Filters', ruleCount: 0 },
+            { id: 'ublock-quick-fixes', name: 'uBlock Quick Fixes', ruleCount: 0 },
+            { id: 'adguard-turkish', name: 'AdGuard Turkish', ruleCount: 0 },
+            { id: 'peter-lowe', name: "Peter Lowe's List", ruleCount: 0 },
+          ],
+        };
+      },
+      async updateFilterLists() {
+        return { ok: true, totalRules: 0, lists: [] };
       },
     },
     vault: {
@@ -909,7 +1530,10 @@ function createPreviewFallbackAPI(): AetherAPI {
         vaultUnlocked = false;
       },
       async list(): Promise<VaultEntrySummary[]> {
-        return vaultEntries.map(({ password: _p, ...rest }) => rest);
+        return vaultEntries.map(({ password: _p, totpSecret, ...rest }) => ({
+          ...rest,
+          hasTotp: Boolean(totpSecret),
+        }));
       },
       async get(id: string) {
         return vaultEntries.find((e) => e.id === id) ?? null;
@@ -917,26 +1541,34 @@ function createPreviewFallbackAPI(): AetherAPI {
       async save(entry) {
         const now = Date.now();
         if (entry.id) {
-          vaultEntries = vaultEntries.map((e) => (e.id === entry.id ? { ...e, ...entry, updatedAt: now } : e));
+          vaultEntries = vaultEntries.map((e) =>
+            e.id === entry.id ? { ...e, ...entry, updatedAt: now } : e
+          );
           const updated = vaultEntries.find((e) => e.id === entry.id)!;
-          const { password: _p, ...summary } = updated;
-          return summary;
+          const { password: _p, totpSecret, ...summary } = updated;
+          return { ...summary, hasTotp: Boolean(totpSecret) };
         }
-        const created: VaultEntry = { ...entry, id: `v-${now}`, createdAt: now, updatedAt: now };
+        const created: VaultEntry = {
+          ...entry,
+          id: `v-${now}`,
+          createdAt: now,
+          updatedAt: now,
+          passwordUpdatedAt: now,
+        };
         vaultEntries = [created, ...vaultEntries];
-        const { password: _p, ...summary } = created;
-        return summary;
+        const { password: _p, totpSecret, ...summary } = created;
+        return { ...summary, hasTotp: Boolean(totpSecret) };
       },
       async delete(id: string) {
         vaultEntries = vaultEntries.filter((e) => e.id !== id);
         return true;
       },
       async generatePassword(length = 20, options) {
-        const lower = 'abcdefghijkmnopqrstuvwxyz';
+        const lower = options?.lowercase === false ? '' : 'abcdefghijkmnopqrstuvwxyz';
         const upper = options?.uppercase === false ? '' : 'ABCDEFGHJKLMNPQRSTUVWXYZ';
         const nums = options?.numbers === false ? '' : '23456789';
         const syms = options?.symbols === false ? '' : '!@#$%^&*()-_=+[]{}';
-        const pool = lower + upper + nums + syms;
+        const pool = lower + upper + nums + syms || 'abcdefghijkmnopqrstuvwxyz';
         let out = '';
         const arr = new Uint32Array(length);
         crypto.getRandomValues(arr);
@@ -944,6 +1576,202 @@ function createPreviewFallbackAPI(): AetherAPI {
           out += pool[arr[i] % pool.length];
         }
         return out;
+      },
+      async getTotp(id: string): Promise<TotpCode | null> {
+        const found = vaultEntries.find((e) => e.id === id);
+        if (!found?.totpSecret) return null;
+        const period = 30;
+        const remainingSecs = period - (Math.floor(Date.now() / 1000) % period);
+        return { code: '000000', remainingSecs, period };
+      },
+      async getHealth(): Promise<VaultHealthReport> {
+        const totpCount = vaultEntries.filter((e) => Boolean(e.totpSecret)).length;
+        return {
+          score: 100,
+          totalEntries: vaultEntries.length,
+          weakCount: 0,
+          shortCount: 0,
+          reusedCount: 0,
+          oldCount: 0,
+          missingTotpCount: Math.max(0, vaultEntries.length - totpCount),
+          weakIds: [],
+          reusedIds: [],
+          oldIds: [],
+          totpEnabledCount: totpCount,
+          issues: [],
+        };
+      },
+    },
+    boosts: {
+      async list() {
+        return { ...boostsMap };
+      },
+      async save(origin, config) {
+        boostsMap = { ...boostsMap, [origin]: normalizeBoostConfig(origin, config) };
+        writeStorageJson(BOOSTS_STORAGE_KEY, boostsMap);
+      },
+      async delete(origin) {
+        const next = { ...boostsMap };
+        delete next[origin];
+        boostsMap = next;
+        writeStorageJson(BOOSTS_STORAGE_KEY, boostsMap);
+      },
+      async apply() {},
+    },
+    readingList: {
+      async list() {
+        return [...readingList];
+      },
+      async add(item) {
+        const created: ReadingListItem = {
+          id: `rl-${Date.now()}`,
+          url: item.url,
+          title: item.title || item.url,
+          favicon: item.favicon,
+          addedAt: Date.now(),
+          isRead: false,
+        };
+        readingList = [created, ...readingList.filter((x) => x.url !== item.url)];
+        writeStorageJson(READING_LIST_KEY, readingList);
+        return created;
+      },
+      async toggleRead(id) {
+        readingList = readingList.map((x) => (x.id === id ? { ...x, isRead: !x.isRead } : x));
+        writeStorageJson(READING_LIST_KEY, readingList);
+      },
+      async delete(id) {
+        readingList = readingList.filter((x) => x.id !== id);
+        writeStorageJson(READING_LIST_KEY, readingList);
+      },
+    },
+    notes: {
+      async get() {
+        return notesText;
+      },
+      async save(text) {
+        notesText = text;
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem(NOTES_KEY, text);
+        } catch {
+          // ignore
+        }
+      },
+    },
+    sessions: {
+      async list() {
+        return [...sessions];
+      },
+      async save(name, fallbackTabs) {
+        const created: SessionSnapshot = {
+          id: `sess-${Date.now()}`,
+          name,
+          createdAt: Date.now(),
+          tabs:
+            fallbackTabs ??
+            tabs
+              .filter((t) => !t.isPrivate)
+              .map((t) => ({ url: t.url, title: t.title })),
+        };
+        sessions = [created, ...sessions];
+        writeStorageJson(SESSIONS_STORAGE_KEY, sessions);
+        return created;
+      },
+      async restore(id) {
+        const found = sessions.find((s) => s.id === id);
+        if (!found) return;
+        for (const t of found.tabs) {
+          tabs = [
+            ...tabs,
+            {
+              id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              url: t.url,
+              title: t.title,
+              favicon: '',
+              isLoading: false,
+              canGoBack: false,
+              canGoForward: false,
+              isPinned: false,
+              isMuted: false,
+              isAudible: false,
+              isHibernated: false,
+              groupId: null,
+              workspaceId: activeWorkspaceId,
+              memoryKB: 24000,
+              cpuPercent: 0.1,
+              lastActiveAt: Date.now(),
+              isPrivate: false,
+              zoomFactor: 1,
+              blockedCount: 0,
+            },
+          ];
+        }
+        emitTabs();
+      },
+      async delete(id) {
+        sessions = sessions.filter((s) => s.id !== id);
+        writeStorageJson(SESSIONS_STORAGE_KEY, sessions);
+      },
+      async restoreCrash() {
+        return { ok: true, restoredCount: 0 };
+      },
+    },
+    importer: {
+      async detect() {
+        return [];
+      },
+      async run(options) {
+        return {
+          browserId: options.browserId,
+          bookmarksImported: 0,
+          skippedDuplicates: 0,
+          historyImported: 0,
+          passwordsImported: 0,
+        };
+      },
+    },
+    media: {
+      async list() {
+        return tabs
+          .filter((t) => t.isAudible || t.isMuted)
+          .map((t) => ({
+            tabId: t.id,
+            title: t.title,
+            url: t.url,
+            favicon: t.favicon,
+            isAudible: t.isAudible,
+            isMuted: t.isMuted,
+            isPaused: Boolean(t.mediaPaused),
+            workspaceId: t.workspaceId,
+          }));
+      },
+      async control(tabId, action) {
+        if (action === 'mute' || action === 'unmute') {
+          tabs = tabs.map((t) =>
+            t.id === tabId ? { ...t, isMuted: action === 'mute' } : t
+          );
+          emitTabs();
+        }
+        return { ok: true };
+      },
+    },
+    ai: {
+      async chat(messages) {
+        const last = messages[messages.length - 1]?.content ?? '';
+        return {
+          ok: true,
+          message: `Preview AI response for: ${last.slice(0, 80)}`,
+          provider: settings.aiProvider,
+          model: settings.aiModel,
+        };
+      },
+      async summarizeTab(tabId) {
+        const t = tabs.find((x) => x.id === tabId);
+        return {
+          ok: true,
+          message: `Summary unavailable in standalone preview for "${t?.title ?? tabId}".`,
+          provider: settings.aiProvider,
+          model: settings.aiModel,
+        };
       },
     },
     on: {
@@ -986,6 +1814,10 @@ function createPreviewFallbackAPI(): AetherAPI {
       shieldBlockedRequest: noopUnsub,
       findInPageResult: noopUnsub,
       shortcutTriggered: noopUnsub,
+      statusBarText: noopUnsub,
+      overlayBackdrop: noopUnsub,
+      translateState: noopUnsub,
+      pageContextMenu: noopUnsub,
     },
   };
 }
@@ -994,20 +1826,15 @@ let cachedClient: AetherAPI | null = null;
 
 /**
  * Returns the active AetherAPI transport:
- * 1. Electron preload (`window.aether`)
- * 2. Native Rust WebView2 (`window.ipc.postMessage` + `window.__aetherResolve` / `window.__aetherEmit`)
- * 3. Standalone browser preview fallback
+ * 1. Native Rust WebView2 (`window.ipc.postMessage` + `window.__aetherResolve` / `window.__aetherEmit`)
+ * 2. Standalone browser / unit-test preview fallback
  */
 export function getAetherAPI(): AetherAPI {
   if (cachedClient) return cachedClient;
   if (typeof window !== 'undefined') {
     const win = window as unknown as NativeIpcWindow;
-    if (win.aether) {
-      cachedClient = win.aether;
-      return cachedClient;
-    }
     if (typeof win.ipc?.postMessage === 'function') {
-      cachedClient = createNativeRustAPI(win.ipc);
+      cachedClient = createNativeRustAPI(win.ipc, win);
       return cachedClient;
     }
   }
@@ -1015,418 +1842,81 @@ export function getAetherAPI(): AetherAPI {
   return cachedClient;
 }
 
+/** Resets cached singleton (used in Vitest unit tests). */
+export function resetAetherAPICache(): void {
+  cachedClient = null;
+  nativeInvokeRef = null;
+  nativeSubscribeRef = null;
+}
+
 export function isNativeRustBridgeAvailable(): boolean {
   if (typeof window === 'undefined') return false;
   const win = window as unknown as NativeIpcWindow;
-  return !win.aether && typeof win.ipc?.postMessage === 'function';
-}
-
-export function isElectronBridgeAvailable(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    Boolean((window as unknown as NativeIpcWindow).aether)
-  );
+  return typeof win.ipc?.postMessage === 'function';
 }
 
 /**
  * Initiates native OS window drag on the frameless titlebar (wry / Windows).
- * Safe no-op in Electron (which uses CSS `-webkit-app-region: drag`) or standalone preview.
  */
 export function startWindowDrag(): void {
-  if (typeof window === 'undefined') return;
-  const win = window as unknown as NativeIpcWindow;
-  if (!win.aether && typeof win.ipc?.postMessage === 'function') {
-    try {
-      win.ipc.postMessage(
-        JSON.stringify({ id: `drag_${Date.now()}`, channel: 'window:start-drag', args: [] })
-      );
-    } catch {
-      // ignore drag errors
-    }
-  }
-}
-
-export interface ReadingListItem {
-  id: string;
-  url: string;
-  title: string;
-  favicon?: string;
-  addedAt: number;
-  isRead: boolean;
-}
-
-export interface CustomSearchEngine {
-  id: string;
-  name: string;
-  keyword: string;
-  searchUrl: string;
-}
-
-export type UserAgentPreset = 'default' | 'chrome-win' | 'chrome-mac' | 'mobile-ios';
-
-export interface PageContextMenuPayload {
-  x: number;
-  y: number;
-  kind: 'page' | 'image' | 'selectedText' | 'audio' | 'video' | 'other';
-  linkUri?: string | null;
-  srcUri?: string | null;
-  selectionText?: string | null;
-  isEditable: boolean;
-  pageUrl: string;
-  canGoBack: boolean;
-  canGoForward: boolean;
-  tabId: string;
-}
-
-export interface TranslateStatePayload {
-  tabId: string;
-  translated: boolean;
-  targetLang: string;
-  count?: number;
-}
-
-export interface SiteBoostConfig {
-  forceDark: boolean;
-  fontScale: number; // 85..140
-  sepiaTint: boolean;
-  grayscale: boolean;
-  hideImages: boolean;
-  customCss: string;
-}
-
-export const DEFAULT_BOOST_CONFIG: SiteBoostConfig = {
-  forceDark: false,
-  fontScale: 100,
-  sepiaTint: false,
-  grayscale: false,
-  hideImages: false,
-  customCss: '',
-};
-
-export function compileBoostCss(cfg: SiteBoostConfig): string {
-  const rules: string[] = [];
-  const filters: string[] = [];
-  if (cfg.forceDark) filters.push('invert(0.92) hue-rotate(180deg)');
-  if (cfg.sepiaTint) filters.push('sepia(0.28) contrast(0.96)');
-  if (cfg.grayscale) filters.push('grayscale(1)');
-  if (filters.length > 0) {
-    rules.push(`html { filter: ${filters.join(' ')} !important; }`);
-  }
-  if (cfg.forceDark) {
-    rules.push(
-      `img, video, picture, canvas, svg, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }`
-    );
-  }
-  if (cfg.fontScale && cfg.fontScale !== 100) {
-    rules.push(`html { font-size: ${cfg.fontScale}% !important; }`);
-  }
-  if (cfg.hideImages) {
-    rules.push(`img, picture, svg, video { opacity: 0.04 !important; }`);
-  }
-  if (cfg.customCss.trim()) {
-    rules.push(cfg.customCss.trim());
-  }
-  return rules.join('\n');
-}
-
-export function isBoostActive(cfg?: SiteBoostConfig | null): boolean {
-  if (!cfg) return false;
-  return (
-    cfg.forceDark ||
-    cfg.fontScale !== 100 ||
-    cfg.sepiaTint ||
-    cfg.grayscale ||
-    cfg.hideImages ||
-    cfg.customCss.trim().length > 0
-  );
-}
-
-const BOOSTS_STORAGE_KEY = 'aether.siteBoosts';
-
-function readLocalBoosts(): Record<string, SiteBoostConfig> {
-  try {
-    const raw = localStorage.getItem(BOOSTS_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as Record<string, SiteBoostConfig>) : {};
-  } catch {
-    return {};
-  }
-}
-
-function writeLocalBoosts(map: Record<string, SiteBoostConfig>): void {
-  try {
-    localStorage.setItem(BOOSTS_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore
-  }
-}
-
-export interface FilterListInfo {
-  id: string;
-  name: string;
-  ruleCount: number;
-  updatedAt?: number;
-}
-
-export interface FilterListsStatus {
-  totalRules: number;
-  lists: FilterListInfo[];
-}
-
-export interface SessionSnapshot {
-  id: string;
-  name: string;
-  createdAt: number;
-  tabs: Array<{ url: string; title: string }>;
-}
-
-const SESSIONS_STORAGE_KEY = 'aether.savedSessions';
-
-function readLocalSessions(): SessionSnapshot[] {
-  try {
-    const raw = localStorage.getItem(SESSIONS_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as SessionSnapshot[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeLocalSessions(items: SessionSnapshot[]): void {
-  try {
-    localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(items));
-  } catch {
-    // ignore
-  }
-}
-
-export type ExtendedBrowserSettings = BrowserSettings & {
-  language?: string;
-  customSearchEngines?: CustomSearchEngine[];
-  userAgentPreset?: UserAgentPreset;
-};
-
-const READING_LIST_KEY = 'aether.readingList';
-const NOTES_KEY = 'aether.quickNotes';
-
-function readLocalReadingList(): ReadingListItem[] {
-  try {
-    const raw = localStorage.getItem(READING_LIST_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeLocalReadingList(items: ReadingListItem[]): void {
-  try {
-    localStorage.setItem(READING_LIST_KEY, JSON.stringify(items));
-  } catch {
-    // ignore
-  }
+  getAetherAPI().window.startDrag();
 }
 
 /**
- * Extended v3 Native Rust parity IPC helpers (DnD reorder, closed tabs, PiP, PDF, Translate,
- * Reading List, Quick Notes, Clear Data, Link Hover Status Bar).
- * Gracefully falls back in Electron / standalone preview mode.
+ * Backwards-compatible facade delegating to the unified `AetherAPI`
+ * so existing Wave 1 components continue to compile and benefit from normalized IPC results.
  */
 export const aetherExtras = {
   async reorderTabs(fromId: string, toId: string): Promise<void> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      await nativeInvokeRef<void>('tabs:reorder', fromId, toId);
-    }
+    await getAetherAPI().tabs.reorder(fromId, toId);
   },
   async getClosedTabs(): Promise<ClosedTabEntry[]> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      try {
-        return await nativeInvokeRef<ClosedTabEntry[]>('tabs:get-closed');
-      } catch {
-        return [];
-      }
-    }
-    return [];
+    return getAetherAPI().tabs.getClosed();
   },
-  async pip(tabId: string): Promise<{ ok?: boolean }> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      return await nativeInvokeRef<{ ok?: boolean }>('tab:pip', tabId);
-    }
-    return { ok: false };
+  async pip(tabId: string): Promise<{ ok: boolean }> {
+    return getAetherAPI().tabs.togglePip(tabId);
   },
-  async savePdf(tabId: string): Promise<{ ok?: boolean; path?: string }> {
-    const api = getAetherAPI();
-    if (nativeInvokeRef) {
-      return await nativeInvokeRef<{ ok?: boolean; path?: string }>('tab:save-pdf', tabId);
-    }
-    const path = await api.tabs.printToPdf(tabId);
-    return { ok: Boolean(path), path: path ?? undefined };
+  async savePdf(tabId: string): Promise<{ ok: boolean; path?: string }> {
+    const res = await getAetherAPI().tabs.printToPdf(tabId);
+    return { ok: res.ok, path: res.path ?? undefined };
   },
   async translate(tabId: string, targetLang: string): Promise<void> {
     getAetherAPI();
     if (nativeInvokeRef) {
-      await nativeInvokeRef<void>('tab:translate', tabId, targetLang);
+      await nativeInvokeRef<void>(IPC_INVOKE.TAB_TRANSLATE, tabId, targetLang);
     }
   },
-  async clearBrowsingData(options?: {
-    range?: 'hour' | 'day' | 'week' | 'all';
-    history?: boolean;
-    cookies?: boolean;
-    cache?: boolean;
-  }): Promise<void> {
-    const api = getAetherAPI();
-    if (nativeInvokeRef) {
-      await nativeInvokeRef<void>('privacy:clear-browsing-data', options ?? {});
-      return;
-    }
-    if (options?.history !== false) {
-      await api.history.clear(options?.range ?? 'all');
-    }
-    if (options?.cookies || options?.cache) {
-      await api.security.clearBrowsingData({
-        cookies: options.cookies,
-        cache: options.cache,
-      });
-    }
+  async clearBrowsingData(options?: ClearBrowsingDataOptions): Promise<void> {
+    await getAetherAPI().security.clearBrowsingData(options ?? {});
   },
   readingList: {
-    async list(): Promise<ReadingListItem[]> {
-      getAetherAPI();
-      if (nativeInvokeRef) {
-        try {
-          return await nativeInvokeRef<ReadingListItem[]>('reading-list:list');
-        } catch {
-          return readLocalReadingList();
-        }
-      }
-      return readLocalReadingList();
-    },
-    async add(item: { url: string; title: string; favicon?: string }): Promise<ReadingListItem> {
-      getAetherAPI();
-      if (nativeInvokeRef) {
-        try {
-          return await nativeInvokeRef<ReadingListItem>('reading-list:add', item);
-        } catch {
-          // fallback below
-        }
-      }
-      const created: ReadingListItem = {
-        id: `rl-${Date.now()}`,
-        url: item.url,
-        title: item.title || item.url,
-        favicon: item.favicon,
-        addedAt: Date.now(),
-        isRead: false,
-      };
-      const list = [created, ...readLocalReadingList().filter((x) => x.url !== item.url)];
-      writeLocalReadingList(list);
-      return created;
-    },
-    async toggleRead(id: string): Promise<void> {
-      getAetherAPI();
-      if (nativeInvokeRef) {
-        try {
-          await nativeInvokeRef<void>('reading-list:toggle-read', id);
-          return;
-        } catch {
-          // fallback below
-        }
-      }
-      const list = readLocalReadingList().map((x) =>
-        x.id === id ? { ...x, isRead: !x.isRead } : x
-      );
-      writeLocalReadingList(list);
-    },
-    async delete(id: string): Promise<void> {
-      getAetherAPI();
-      if (nativeInvokeRef) {
-        try {
-          await nativeInvokeRef<void>('reading-list:delete', id);
-          return;
-        } catch {
-          // fallback below
-        }
-      }
-      writeLocalReadingList(readLocalReadingList().filter((x) => x.id !== id));
-    },
+    list: () => getAetherAPI().readingList.list(),
+    add: (item: { url: string; title: string; favicon?: string }) =>
+      getAetherAPI().readingList.add(item),
+    toggleRead: (id: string) => getAetherAPI().readingList.toggleRead(id),
+    delete: (id: string) => getAetherAPI().readingList.delete(id),
   },
   notes: {
-    async get(): Promise<string> {
-      getAetherAPI();
-      if (nativeInvokeRef) {
-        try {
-          const res = await nativeInvokeRef<string | { text?: string }>('notes:get');
-          return typeof res === 'string' ? res : res?.text ?? '';
-        } catch {
-          // fallback
-        }
-      }
-      try {
-        return localStorage.getItem(NOTES_KEY) ?? '';
-      } catch {
-        return '';
-      }
-    },
-    async save(text: string): Promise<void> {
-      getAetherAPI();
-      if (nativeInvokeRef) {
-        try {
-          await nativeInvokeRef<void>('notes:save', text);
-          return;
-        } catch {
-          // fallback
-        }
-      }
-      try {
-        localStorage.setItem(NOTES_KEY, text);
-      } catch {
-        // ignore
-      }
-    },
+    get: () => getAetherAPI().notes.get(),
+    save: (text: string) => getAetherAPI().notes.save(text),
   },
-  onStatusBarText(cb: (payload: { text: string }) => void): () => void {
-    getAetherAPI();
-    if (nativeSubscribeRef) {
-      return nativeSubscribeRef<{ text: string }>('event:status-bar-text', cb);
-    }
-    return () => {};
-  },
-  onOverlayBackdrop(cb: (payload: { dataUrl: string | null }) => void): () => void {
-    getAetherAPI();
-    if (nativeSubscribeRef) {
-      return nativeSubscribeRef<{ dataUrl: string | null }>('event:overlay-backdrop', cb);
-    }
-    return () => {};
-  },
-  async translateInPlace(tabId: string, targetLang: string): Promise<{ ok?: boolean; count?: number }> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      return await nativeInvokeRef<{ ok?: boolean; count?: number }>('tab:translate-in-place', {
-        tabId,
-        targetLang,
-      });
-    }
-    return { ok: false };
-  },
-  async translateRestore(tabId: string): Promise<{ ok?: boolean }> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      return await nativeInvokeRef<{ ok?: boolean }>('tab:translate-restore', { tabId });
-    }
-    return { ok: false };
-  },
+  onStatusBarText: (cb: (payload: { text: string }) => void) =>
+    getAetherAPI().on.statusBarText(cb),
+  onOverlayBackdrop: (cb: (payload: { dataUrl: string | null }) => void) =>
+    getAetherAPI().on.overlayBackdrop(cb),
+  translateInPlace: (tabId: string, targetLang: string) =>
+    getAetherAPI().tabs.translateInPlace(tabId, targetLang),
+  translateRestore: (tabId: string) => getAetherAPI().tabs.translateRestore(tabId),
   async translateText(
     text: string,
     targetLang: string
   ): Promise<{ ok?: boolean; translatedText?: string }> {
     getAetherAPI();
     if (nativeInvokeRef) {
-      return await nativeInvokeRef<{ ok?: boolean; translatedText?: string }>('translate:text', {
-        text,
-        targetLang,
-      });
+      return await nativeInvokeRef<{ ok?: boolean; translatedText?: string }>(
+        IPC_INVOKE.TRANSLATE_TEXT,
+        { text, targetLang }
+      );
     }
     return { ok: true, translatedText: text };
   },
@@ -1434,191 +1924,38 @@ export const aetherExtras = {
     tabId: string,
     action: string,
     payload?: string
-  ): Promise<{ ok?: boolean; path?: string }> {
+  ): Promise<{ ok: boolean; path?: string }> {
     getAetherAPI();
     if (nativeInvokeRef) {
-      return await nativeInvokeRef<{ ok?: boolean; path?: string }>('tab:context-action', {
+      const raw = await nativeInvokeRef<unknown>(IPC_INVOKE.TAB_CONTEXT_ACTION, {
         tabId,
         action,
         payload,
       });
+      return normalizeContextActionResult(raw);
     }
-    if (action === 'copy-text' && payload) {
-      await navigator.clipboard.writeText(payload).catch(() => {});
+    if (action === 'copy-text' && payload && typeof navigator !== 'undefined') {
+      await navigator.clipboard?.writeText(payload).catch(() => {});
       return { ok: true };
     }
     return { ok: false };
   },
-  onTranslateState(cb: (payload: TranslateStatePayload) => void): () => void {
-    getAetherAPI();
-    if (nativeSubscribeRef) {
-      return nativeSubscribeRef<TranslateStatePayload>('event:translate-state', cb);
-    }
-    return () => {};
-  },
-  onPageContextMenu(cb: (payload: PageContextMenuPayload) => void): () => void {
-    getAetherAPI();
-    if (nativeSubscribeRef) {
-      return nativeSubscribeRef<PageContextMenuPayload>('event:page-context-menu', cb);
-    }
-    return () => {};
-  },
-  async applyBoost(tabId: string, css: string): Promise<void> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      await nativeInvokeRef<void>('tab:apply-boost', { tabId, css }).catch(() => {});
-    }
-  },
-  async listBoosts(): Promise<Record<string, SiteBoostConfig>> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      try {
-        const res = await nativeInvokeRef<Record<string, SiteBoostConfig>>('boosts:list');
-        if (res && typeof res === 'object') return res;
-      } catch {
-        // fallback
-      }
-    }
-    return readLocalBoosts();
-  },
-  async saveBoost(origin: string, config: SiteBoostConfig): Promise<void> {
-    const local = readLocalBoosts();
-    local[origin] = config;
-    writeLocalBoosts(local);
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      await nativeInvokeRef<void>('boosts:save', { origin, config }).catch(() => {});
-    }
-  },
-  async deleteBoost(origin: string): Promise<void> {
-    const local = readLocalBoosts();
-    delete local[origin];
-    writeLocalBoosts(local);
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      await nativeInvokeRef<void>('boosts:delete', origin).catch(() => {});
-    }
-  },
-  async copyCleanUrl(tabId: string, fallbackUrl: string): Promise<string> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      try {
-        const res = await nativeInvokeRef<string | { url?: string }>('tab:copy-clean-url', {
-          tabId,
-        });
-        if (typeof res === 'string' && res) return res;
-        if (res && typeof res === 'object' && res.url) return res.url;
-      } catch {
-        // fallback
-      }
-    }
-    let clean = fallbackUrl;
-    try {
-      const u = new URL(fallbackUrl);
-      const stripKeys = [
-        'utm_source',
-        'utm_medium',
-        'utm_campaign',
-        'utm_term',
-        'utm_content',
-        'fbclid',
-        'gclid',
-        'mc_cid',
-        'mc_eid',
-        'igshid',
-        'si',
-      ];
-      stripKeys.forEach((k) => u.searchParams.delete(k));
-      clean = u.toString();
-    } catch {
-      // keep raw
-    }
-    await navigator.clipboard.writeText(clean).catch(() => {});
-    return clean;
-  },
-  async getFilterLists(): Promise<FilterListsStatus> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      try {
-        const res = await nativeInvokeRef<FilterListsStatus>('shield:get-filter-lists');
-        if (res && Array.isArray(res.lists)) return res;
-      } catch {
-        // fallback
-      }
-    }
-    return {
-      totalRules: 6,
-      lists: [
-        { id: 'easylist', name: 'EasyList', ruleCount: 0 },
-        { id: 'easyprivacy', name: 'EasyPrivacy', ruleCount: 0 },
-        { id: 'ublock-filters', name: 'uBlock Filters', ruleCount: 0 },
-        { id: 'ublock-quick-fixes', name: 'uBlock Quick Fixes', ruleCount: 0 },
-        { id: 'adguard-turkish', name: 'AdGuard Turkish', ruleCount: 0 },
-        { id: 'peter-lowe', name: "Peter Lowe's List", ruleCount: 0 },
-      ],
-    };
-  },
-  async updateFilterLists(): Promise<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      return await nativeInvokeRef<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>(
-        'shield:update-filter-lists'
-      );
-    }
-    return { ok: true, totalRules: 0, lists: [] };
-  },
-  async listSessions(): Promise<SessionSnapshot[]> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      try {
-        const res = await nativeInvokeRef<SessionSnapshot[]>('sessions:list');
-        if (Array.isArray(res)) return res;
-      } catch {
-        // fallback
-      }
-    }
-    return readLocalSessions();
-  },
-  async saveSession(
-    name: string,
-    fallbackTabs?: Array<{ url: string; title: string }>
-  ): Promise<SessionSnapshot | null> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      try {
-        return await nativeInvokeRef<SessionSnapshot>('sessions:save', name);
-      } catch {
-        // fallback
-      }
-    }
-    const created: SessionSnapshot = {
-      id: `sess-${Date.now()}`,
-      name,
-      createdAt: Date.now(),
-      tabs: fallbackTabs ?? [],
-    };
-    writeLocalSessions([created, ...readLocalSessions()]);
-    return created;
-  },
-  async restoreSession(id: string): Promise<void> {
-    const api = getAetherAPI();
-    if (nativeInvokeRef) {
-      await nativeInvokeRef<void>('sessions:restore', id);
-      return;
-    }
-    const found = readLocalSessions().find((s) => s.id === id);
-    if (found) {
-      for (const tab of found.tabs) {
-        await api.tabs.create({ url: tab.url, activate: false });
-      }
-    }
-  },
-  async deleteSession(id: string): Promise<void> {
-    getAetherAPI();
-    if (nativeInvokeRef) {
-      await nativeInvokeRef<void>('sessions:delete', id);
-      return;
-    }
-    writeLocalSessions(readLocalSessions().filter((s) => s.id !== id));
-  },
+  onTranslateState: (cb: (payload: TranslateStatePayload) => void) =>
+    getAetherAPI().on.translateState(cb),
+  onPageContextMenu: (cb: (payload: PageContextMenuPayload) => void) =>
+    getAetherAPI().on.pageContextMenu(cb),
+  applyBoost: (tabId: string, css: string) => getAetherAPI().boosts.apply(tabId, css),
+  listBoosts: () => getAetherAPI().boosts.list(),
+  saveBoost: (origin: string, config: SiteBoostConfig) =>
+    getAetherAPI().boosts.save(origin, config),
+  deleteBoost: (origin: string) => getAetherAPI().boosts.delete(origin),
+  copyCleanUrl: (tabId: string, fallbackUrl: string) =>
+    getAetherAPI().tabs.copyCleanUrl(tabId, fallbackUrl),
+  getFilterLists: () => getAetherAPI().security.getFilterLists(),
+  updateFilterLists: () => getAetherAPI().security.updateFilterLists(),
+  listSessions: () => getAetherAPI().sessions.list(),
+  saveSession: (name: string, fallbackTabs?: Array<{ url: string; title: string }>) =>
+    getAetherAPI().sessions.save(name, fallbackTabs),
+  restoreSession: (id: string) => getAetherAPI().sessions.restore(id),
+  deleteSession: (id: string) => getAetherAPI().sessions.delete(id),
 };

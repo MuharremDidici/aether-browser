@@ -3,11 +3,16 @@
 mod assets;
 mod browser;
 mod events;
+mod limiter;
 mod translator;
 mod webview2_hooks;
 
+use aether_core::models::BrowserSettings;
+use aether_core::storage::StorageManager;
 use browser::{BrowserEngine, IpcReply};
 use events::UserEvent;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use tao::dpi::LogicalSize;
@@ -21,7 +26,29 @@ fn load_window_icon() -> Option<Icon> {
     Icon::from_rgba(ICON_RGBA.to_vec(), 64, 64).ok()
 }
 
-fn resolve_ipc_in_chrome(chrome_webview: &wry::WebView, id: &str, ok: bool, payload: &serde_json::Value) {
+fn show_fatal_error(title: &str, message: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let title_h = HSTRING::from(title);
+        let msg_h = HSTRING::from(message);
+        unsafe {
+            let _ = MessageBoxW(None, &msg_h, &title_h, MB_OK | MB_ICONERROR);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        eprintln!("{title}: {message}");
+    }
+}
+
+fn resolve_ipc_in_chrome(
+    chrome_webview: &wry::WebView,
+    id: &str,
+    ok: bool,
+    payload: &serde_json::Value,
+) {
     if id.is_empty() {
         return;
     }
@@ -34,30 +61,91 @@ fn resolve_ipc_in_chrome(chrome_webview: &wry::WebView, id: &str, ok: bool, payl
     let _ = chrome_webview.evaluate_script(&js);
 }
 
+fn configure_webview2_browser_args() {
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some() {
+        return;
+    }
+    let settings_path = StorageManager::default_data_dir().join("settings.json");
+    let settings: BrowserSettings = std::fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    let args = webview2_hooks::build_chromium_hardening_args(
+        &settings.shield,
+        settings.eco.hardware_acceleration,
+    );
+    if !args.is_empty() {
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args);
+    }
+}
+
+fn is_allowed_chrome_uri(uri: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(uri) else {
+        return false;
+    };
+    parsed.scheme() == "aether"
+        && parsed
+            .host_str()
+            .map(|h| h.eq_ignore_ascii_case("localhost"))
+            .unwrap_or(false)
+}
+
 fn main() {
+    // Sweep any stale ephemeral private profile dirs left behind by a prior crash
+    let _ = limiter::sweep_orphan_private_profiles();
+
+    // Configure Chromium hardening / DoH / WebRTC / GPU flags before any WebView2 environment spawns
+    configure_webview2_browser_args();
+
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    let window = WindowBuilder::new()
+    let window = match WindowBuilder::new()
         .with_title("Aether Browser")
         .with_window_icon(load_window_icon())
         .with_decorations(false)
         .with_inner_size(LogicalSize::new(1400.0, 900.0))
         .with_min_inner_size(LogicalSize::new(920.0, 600.0))
         .build(&event_loop)
-        .expect("Failed to create Aether native window");
+    {
+        Ok(w) => w,
+        Err(e) => {
+            show_fatal_error(
+                "Aether Browser Startup Error",
+                &format!("Failed to create native window: {e}"),
+            );
+            return;
+        }
+    };
 
     let ipc_proxy = proxy.clone();
-    let chrome_webview = WebViewBuilder::new()
+    let chrome_webview = match WebViewBuilder::new()
         .with_custom_protocol("aether".into(), |_webview_id, request| {
             assets::handle_aether_protocol(&request.uri().to_string())
         })
         .with_url("aether://localhost/index.html")
+        .with_navigation_handler(|uri| is_allowed_chrome_uri(&uri))
         .with_ipc_handler(move |request| {
-            let _ = ipc_proxy.send_event(UserEvent::IpcRequest(request.body().to_string()));
+            let origin_uri = request.uri().to_string();
+            if is_allowed_chrome_uri(&origin_uri) {
+                let _ = ipc_proxy.send_event(UserEvent::IpcRequest(request.body().to_string()));
+            }
         })
         .build(&window)
-        .expect("Failed to create Aether Chrome UI WebView");
+    {
+        Ok(wv) => wv,
+        Err(e) => {
+            show_fatal_error(
+                "Aether Browser Startup Error",
+                &format!(
+                    "Failed to initialize Microsoft Edge WebView2 runtime.\n\
+                     Please ensure WebView2 Runtime is installed.\n\nDetails: {e}"
+                ),
+            );
+            return;
+        }
+    };
 
     // Hook global browser keyboard shortcuts on the Chrome UI WebView as well
     webview2_hooks::attach_accelerator_keys(&chrome_webview, proxy.clone());
@@ -65,23 +153,40 @@ fn main() {
     let mut engine = BrowserEngine::new(proxy.clone());
     engine.restore_or_create_initial_tab(&window);
 
-    // Lightweight background ticker:
-    // - 250ms coalesced event flush (only emits if dirty)
-    // - 3s targeted sysinfo telemetry (skips when minimized)
-    // - 30s automatic hibernation sweep
+    // Idle/minimized-aware background ticker:
+    // - Active: 250ms coalesced event flush, 3s targeted telemetry, 15s suspend/hibernation sweep
+    // - Minimized: deep 1s sleep, skips UI flush & telemetry, keeps 30s hibernation sweep
+    let is_minimized = Arc::new(AtomicBool::new(window.is_minimized()));
+    let ticker_minimized = is_minimized.clone();
     let tick_proxy = proxy.clone();
     thread::spawn(move || {
-        let mut ticks = 0u64;
+        let mut active_ticks = 0u64;
+        let mut idle_secs = 0u64;
         loop {
+            if ticker_minimized.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_secs(1));
+                idle_secs += 1;
+                if idle_secs.is_multiple_of(30)
+                    && tick_proxy.send_event(UserEvent::TickHibernation).is_err()
+                {
+                    break;
+                }
+                continue;
+            }
+            idle_secs = 0;
             thread::sleep(Duration::from_millis(250));
-            ticks += 1;
+            active_ticks += 1;
             if tick_proxy.send_event(UserEvent::FlushCoalesced).is_err() {
                 break;
             }
-            if ticks % 12 == 0 && tick_proxy.send_event(UserEvent::TickTelemetry).is_err() {
+            if active_ticks.is_multiple_of(12)
+                && tick_proxy.send_event(UserEvent::TickTelemetry).is_err()
+            {
                 break;
             }
-            if ticks % 120 == 0 && tick_proxy.send_event(UserEvent::TickHibernation).is_err() {
+            if active_ticks.is_multiple_of(60)
+                && tick_proxy.send_event(UserEvent::TickHibernation).is_err()
+            {
                 break;
             }
         }
@@ -93,6 +198,7 @@ fn main() {
         match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::Resized(_) => {
+                    is_minimized.store(window.is_minimized(), Ordering::Relaxed);
                     engine.layout_webviews(&window);
                     let st = engine.window_state(&window);
                     let js = format!(
@@ -102,6 +208,7 @@ fn main() {
                     let _ = chrome_webview.evaluate_script(&js);
                 }
                 WindowEvent::Focused(focused) => {
+                    is_minimized.store(window.is_minimized(), Ordering::Relaxed);
                     if focused {
                         engine.on_window_focused();
                     }
@@ -113,13 +220,16 @@ fn main() {
                     let _ = chrome_webview.evaluate_script(&js);
                 }
                 WindowEvent::CloseRequested => {
-                    engine.persist_session();
-                    engine.cleanup_private_profile();
+                    engine.shutdown_cleanly();
                     *control_flow = ControlFlow::Exit;
                 }
                 _ => {}
             },
             Event::UserEvent(user_event) => match user_event {
+                UserEvent::RequestExit => {
+                    engine.shutdown_cleanly();
+                    *control_flow = ControlFlow::Exit;
+                }
                 UserEvent::IpcRequest(raw) => {
                     if let Some(IpcReply::Immediate(id, ok, payload)) =
                         engine.handle_ipc_raw(&raw, &window)
@@ -257,10 +367,38 @@ fn main() {
                     engine.flush_coalesced();
                 }
                 UserEvent::TickTelemetry => {
-                    engine.collect_and_emit_metrics(&window);
+                    engine.request_background_metrics(&window);
                 }
                 UserEvent::TickHibernation => {
                     engine.sweep_idle_tabs(&window);
+                }
+                UserEvent::MetricsReady(metrics) => {
+                    engine.on_metrics_ready(metrics, &window);
+                }
+                UserEvent::SaveImageFinished {
+                    ipc_id,
+                    tab_id,
+                    url,
+                    result,
+                } => {
+                    engine.on_save_image_finished(ipc_id, tab_id, url, result);
+                }
+                UserEvent::AiPageContextReady {
+                    ipc_id,
+                    messages,
+                    page_title,
+                    page_url,
+                    page_text,
+                    summarize_lang,
+                } => {
+                    engine.on_ai_page_context_ready(
+                        ipc_id,
+                        messages,
+                        page_title,
+                        page_url,
+                        page_text,
+                        summarize_lang,
+                    );
                 }
             },
             _ => {}

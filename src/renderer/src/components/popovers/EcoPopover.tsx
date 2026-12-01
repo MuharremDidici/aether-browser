@@ -1,60 +1,87 @@
-import React from 'react';
-import { Activity, Cpu, Flame, Gauge, Leaf, Moon, Zap } from 'lucide-react';
-import type { EcoMode } from '@shared/types';
-import { useBrowser } from '../../store/useBrowserStore';
+import React, { useState } from 'react';
+import {
+  Activity,
+  Cpu,
+  Flame,
+  Gauge,
+  Leaf,
+  MemoryStick,
+  Moon,
+  Sparkles,
+  Wifi,
+  Zap,
+} from 'lucide-react';
+import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
+import { useOverlay, useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatMB } from '../../utils/format';
 
 const ECO_PROFILES: {
   mode: EcoMode;
-  label: string;
-  desc: string;
   icon: React.ReactNode;
   accent: string;
 }[] = [
   {
     mode: 'performance',
-    label: 'Performance',
-    desc: '60 FPS background • No auto-sleep',
     icon: <Flame className="w-4 h-4 text-indigo-400" />,
     accent: 'border-indigo-500/50 bg-indigo-500/10',
   },
   {
     mode: 'balanced',
-    label: 'Balanced',
-    desc: '15 FPS background • Sleep after 15m',
     icon: <Gauge className="w-4 h-4 text-cyan-400" />,
     accent: 'border-cyan-500/50 bg-cyan-500/10',
   },
   {
     mode: 'eco',
-    label: 'Eco',
-    desc: '5 FPS background • Sleep after 5m',
     icon: <Leaf className="w-4 h-4 text-emerald-400" />,
     accent: 'border-emerald-500/50 bg-emerald-500/10',
   },
   {
     mode: 'ultra-eco',
-    label: 'Ultra-Eco',
-    desc: '1 FPS • Sleep 2m • Block heavy media',
     icon: <Zap className="w-4 h-4 text-amber-400" />,
     accent: 'border-amber-500/50 bg-amber-500/10',
   },
 ];
 
+const NET_PRESETS: { label: string; downKbps: number; upKbps: number }[] = [
+  { label: '∞', downKbps: 0, upKbps: 0 },
+  { label: '10 Mbps', downKbps: 1250, upKbps: 625 },
+  { label: '2 Mbps', downKbps: 250, upKbps: 125 },
+  { label: '512 Kbps', downKbps: 64, upKbps: 32 },
+];
+
 export const EcoPopover: React.FC = () => {
-  const {
-    api,
-    activePopover,
-    setActivePopover,
-    settings,
-    metrics,
-    openInternalPage,
-    showToast,
-  } = useBrowser();
+  const { api, settings } = useSettings();
+  const { metrics, showToast } = useTelemetry();
+  const { activePopover, setActivePopover } = useOverlay();
+  const { openInternalPage } = useTabs();
   const { t } = useI18n();
+  const [trimming, setTrimming] = useState(false);
 
   if (activePopover !== 'eco') return null;
+
+  const limiter = settings.resourceLimiter;
+
+  const updateLimiter = async (patch: Partial<ResourceLimiterConfig>) => {
+    try {
+      await api.performance.updateLimiter(patch);
+    } catch {
+      showToast(t('limiter.title'), 'error');
+    }
+  };
+
+  const handleTrimMemory = async () => {
+    setTrimming(true);
+    try {
+      const res = await api.performance.trimMemory();
+      const mb = Math.max(0, Math.round(res?.freedMB ?? 0));
+      showToast(t('limiter.memoryTrimmed', { mb }), 'success');
+    } catch {
+      showToast(t('limiter.trimMemory'), 'error');
+    } finally {
+      setTrimming(false);
+    }
+  };
 
   const ecoLabels: Record<EcoMode, { label: string; desc: string }> = {
     performance: { label: t('eco.performance'), desc: t('eco.performanceDesc') },
@@ -66,7 +93,9 @@ export const EcoPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
-        className="surface-popover fixed top-[84px] right-16 w-80 rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
+        role="dialog"
+        aria-label={t('eco.title')}
+        className="surface-popover fixed top-[84px] right-16 w-[340px] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -74,7 +103,7 @@ export const EcoPopover: React.FC = () => {
             <Cpu className="w-4 h-4 text-emerald-400" />
             <span className="text-[14px] font-semibold">{t('eco.title')}</span>
           </div>
-          <span className="text-[11px] font-mono text-emerald-400">
+          <span className="text-[11px] font-mono text-emerald-400 tabular-nums">
             {metrics ? `${metrics.totalCpuPercent.toFixed(1)}% CPU` : '—'}
           </span>
         </div>
@@ -102,7 +131,7 @@ export const EcoPopover: React.FC = () => {
         </div>
 
         {/* 4 Eco Mode profile cards */}
-        <div className="space-y-1.5">
+        <div className="grid grid-cols-2 gap-1.5">
           {ECO_PROFILES.map((p) => {
             const active = settings.eco.mode === p.mode;
             return (
@@ -110,43 +139,160 @@ export const EcoPopover: React.FC = () => {
                 key={p.mode}
                 type="button"
                 onClick={() => api.performance.setEcoMode(p.mode)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border text-left transition-colors ${
+                className={`flex items-start gap-2 px-2.5 py-2 rounded-xl border text-left transition-colors ${
                   active
                     ? p.accent
                     : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
                 }`}
               >
-                {p.icon}
-                <div className="flex-1 min-w-0">
-                  <div className="text-[12px] font-semibold">{ecoLabels[p.mode].label}</div>
-                  <div className="text-[10px] text-chrome-muted">{ecoLabels[p.mode].desc}</div>
+                <span className="mt-0.5 shrink-0">{p.icon}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11px] font-semibold truncate">{ecoLabels[p.mode].label}</div>
+                  <div className="text-[9px] text-chrome-muted line-clamp-2 leading-tight mt-0.5">
+                    {ecoLabels[p.mode].desc}
+                  </div>
                 </div>
-                {active && (
-                  <span className="text-[10px] font-semibold text-accent">{t('common.active')}</span>
-                )}
               </button>
             );
           })}
         </div>
 
-        {/* Hibernate Inactive Tabs Now */}
-        <button
-          type="button"
-          onClick={async () => {
-            const count = await api.tabs.hibernateInactive();
-            showToast(
-              count > 0
-                ? `${count} ${t('tabs.hibernated')}`
-                : t('eco.hibernateNow'),
-              'success'
-            );
-            setActivePopover('none');
-          }}
-          className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90"
-        >
-          <Moon className="w-3.5 h-3.5" />
-          {t('eco.hibernateNow')}
-        </button>
+        {/* GX+ Resource Limiter Controls */}
+        <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+              {t('limiter.title')}
+            </span>
+            {(limiter.cpuLimitEnabled || limiter.ramLimitEnabled || limiter.networkLimitEnabled) && (
+              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400">
+                {t('limiter.activeBadge')}
+              </span>
+            )}
+          </div>
+
+          {/* CPU Cap */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={limiter.cpuLimitEnabled}
+                  onChange={(e) => updateLimiter({ cpuLimitEnabled: e.target.checked })}
+                />
+                <Cpu className="w-3 h-3 text-indigo-400" />
+                <span>{t('limiter.cpuLimit')}</span>
+              </label>
+              <span className="font-mono text-chrome-muted tabular-nums">
+                {limiter.cpuLimitPercent}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={10}
+              max={100}
+              step={5}
+              value={limiter.cpuLimitPercent}
+              onChange={(e) =>
+                updateLimiter({ cpuLimitEnabled: true, cpuLimitPercent: Number(e.target.value) })
+              }
+              className="w-full accent-[var(--aether-accent)] h-1.5"
+            />
+          </div>
+
+          {/* RAM Cap */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={limiter.ramLimitEnabled}
+                  onChange={(e) => updateLimiter({ ramLimitEnabled: e.target.checked })}
+                />
+                <MemoryStick className="w-3 h-3 text-emerald-400" />
+                <span>{t('limiter.ramLimit')}</span>
+              </label>
+              <span className="font-mono text-chrome-muted tabular-nums">
+                {formatMB(limiter.ramLimitMb)}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={512}
+              max={8192}
+              step={256}
+              value={Math.min(8192, Math.max(512, limiter.ramLimitMb))}
+              onChange={(e) =>
+                updateLimiter({ ramLimitEnabled: true, ramLimitMb: Number(e.target.value) })
+              }
+              className="w-full accent-[var(--aether-accent)] h-1.5"
+            />
+          </div>
+
+          {/* Network Throttle Presets */}
+          <div className="space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <Wifi className="w-3 h-3 text-cyan-400" />
+              <span>{t('limiter.networkLimit')}</span>
+            </div>
+            <div className="grid grid-cols-4 gap-1">
+              {NET_PRESETS.map((preset) => {
+                const isSelected =
+                  preset.downKbps === 0
+                    ? !limiter.networkLimitEnabled || limiter.networkDownloadKbps === 0
+                    : limiter.networkLimitEnabled &&
+                      limiter.networkDownloadKbps === preset.downKbps;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() =>
+                      updateLimiter({
+                        networkLimitEnabled: preset.downKbps > 0,
+                        networkDownloadKbps: preset.downKbps,
+                        networkUploadKbps: preset.upKbps,
+                      })
+                    }
+                    className={`py-1 rounded-lg text-[10px] font-semibold border transition-colors ${
+                      isSelected
+                        ? 'bg-accent text-white border-accent'
+                        : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome'
+                    }`}
+                  >
+                    {preset.downKbps === 0 ? t('limiter.unlimited') : preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* Action Row: Trim Memory + Hibernate Inactive Tabs */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={trimming}
+            onClick={handleTrimMemory}
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-chrome-bg border border-chrome hover:border-accent text-[11px] font-semibold text-chrome disabled:opacity-50"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="truncate">{t('limiter.trimMemory')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const count = await api.tabs.hibernateInactive();
+              showToast(
+                count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
+                'success'
+              );
+              setActivePopover('none');
+            }}
+            className="flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl bg-accent text-white text-[11px] font-semibold hover:opacity-90"
+          >
+            <Moon className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{t('tabs.sleepIdle')}</span>
+          </button>
+        </div>
 
         <button
           type="button"

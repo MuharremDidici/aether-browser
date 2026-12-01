@@ -14,7 +14,6 @@ fn find_webview2_loader(dir: &Path, arch: &str) -> Option<PathBuf> {
                 if candidate.is_file() {
                     return Some(candidate);
                 }
-                // Check nested directories if Cargo uses hashed subdirectories
                 if let Some(found) = find_loader_recursive(&path, arch) {
                     return Some(found);
                 }
@@ -52,6 +51,102 @@ fn find_loader_recursive(dir: &Path, arch: &str) -> Option<PathBuf> {
     None
 }
 
+fn find_windows_sdk_rc_exe(arch: &str) -> Option<PathBuf> {
+    // 1. Explicit RC env var
+    if let Ok(rc) = env::var("RC") {
+        let p = PathBuf::from(rc);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    // 2. WindowsSdkDir + WindowsSDKVersion env vars (Developer Command Prompt / vsenv)
+    if let Ok(sdk_dir) = env::var("WindowsSdkDir") {
+        if let Ok(sdk_ver) = env::var("WindowsSDKVersion") {
+            let ver = sdk_ver.trim_end_matches(['\\', '/']);
+            let cand = PathBuf::from(&sdk_dir)
+                .join("bin")
+                .join(ver)
+                .join(arch)
+                .join("rc.exe");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    // 3. Probe standard Windows Kits 10 installations (newest SDK version first)
+    let kits_bases = [
+        PathBuf::from(r"C:\Program Files (x86)\Windows Kits\10\bin"),
+        PathBuf::from(r"C:\Program Files\Windows Kits\10\bin"),
+    ];
+    for base in &kits_bases {
+        let Ok(entries) = fs::read_dir(base) else {
+            continue;
+        };
+        let mut versions: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        versions.sort();
+        versions.reverse();
+        for ver_dir in versions {
+            for target_arch in [arch, "x64", "x86"] {
+                let cand = ver_dir.join(target_arch).join("rc.exe");
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    // 4. Rely on PATH lookup as final fallback
+    Some(PathBuf::from("rc.exe"))
+}
+
+fn embed_windows_icon(out_path: &Path, ico_path: &Path, arch: &str) {
+    let ico_escaped = ico_path.to_string_lossy().replace('\\', "/");
+    let rc_path = out_path.join("aether_icon.rc");
+    let rc_content = format!("1 ICON \"{ico_escaped}\"\n");
+    if fs::write(&rc_path, rc_content).is_err() {
+        return;
+    }
+
+    let is_msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+
+    // Try MSVC Windows SDK `rc.exe` first when targeting MSVC
+    if is_msvc {
+        let res_path = out_path.join("aether_icon.res");
+        if let Some(rc_exe) = find_windows_sdk_rc_exe(arch) {
+            if let Ok(status) = Command::new(&rc_exe)
+                .arg("/nologo")
+                .arg("/fo")
+                .arg(&res_path)
+                .arg(&rc_path)
+                .status()
+            {
+                if status.success() && res_path.is_file() {
+                    println!("cargo:rustc-link-arg-bins={}", res_path.display());
+                    return;
+                }
+            }
+        }
+    }
+
+    // GNU/MinGW fallback via `windres`
+    let obj_path = out_path.join("aether_icon.o");
+    if let Ok(status) = Command::new("windres")
+        .arg(&rc_path)
+        .arg("-O")
+        .arg("coff")
+        .arg("-o")
+        .arg(&obj_path)
+        .status()
+    {
+        if status.success() && obj_path.is_file() {
+            println!("cargo:rustc-link-arg-bins={}", obj_path.display());
+        }
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../assets/aether-icon.ico");
@@ -65,36 +160,6 @@ fn main() {
     };
     let out_path = PathBuf::from(&out_dir);
 
-    // 1. Embed Windows application icon (.ico) into aether-browser.exe via windres
-    if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
-        let ico_path = PathBuf::from(&manifest_dir)
-            .join("..")
-            .join("..")
-            .join("assets")
-            .join("aether-icon.ico");
-        if ico_path.is_file() {
-            let ico_escaped = ico_path.to_string_lossy().replace('\\', "/");
-            let rc_path = out_path.join("aether_icon.rc");
-            let obj_path = out_path.join("aether_icon.o");
-            let rc_content = format!("1 ICON \"{ico_escaped}\"\n");
-            if fs::write(&rc_path, rc_content).is_ok() {
-                if let Ok(status) = Command::new("windres")
-                    .arg(&rc_path)
-                    .arg("-O")
-                    .arg("coff")
-                    .arg("-o")
-                    .arg(&obj_path)
-                    .status()
-                {
-                    if status.success() && obj_path.is_file() {
-                        println!("cargo:rustc-link-arg={}", obj_path.display());
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Copy WebView2Loader.dll alongside aether-browser.exe
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
         Ok("x86_64") => "x64",
         Ok("x86") => "x86",
@@ -102,7 +167,19 @@ fn main() {
         _ => "x64",
     };
 
-    // Walk up from OUT_DIR until we find the `build` directory (works on all Cargo layouts)
+    // 1. Embed Windows application icon (.ico) into aether-browser.exe (MSVC rc.exe or GNU windres)
+    if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
+        let ico_path = PathBuf::from(&manifest_dir)
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("aether-icon.ico");
+        if ico_path.is_file() {
+            embed_windows_icon(&out_path, &ico_path, arch);
+        }
+    }
+
+    // 2. Copy WebView2Loader.dll alongside aether-browser.exe
     let Some(build_dir) = out_path
         .ancestors()
         .find(|p| p.file_name().and_then(|n| n.to_str()) == Some("build"))

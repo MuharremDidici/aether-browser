@@ -1,6 +1,11 @@
 import React from 'react';
 import { EyeOff, Moon, RotateCcw, Sparkles, Sun, Type, X } from 'lucide-react';
-import { useBrowser } from '../store/useBrowserStore';
+import {
+  useOverlay,
+  useSettings,
+  useTabs,
+  useTelemetry,
+} from '../store/useBrowserStore';
 import { DEFAULT_BOOST_CONFIG, type SiteBoostConfig } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { ToggleSwitch } from './popovers/ShieldPopover';
@@ -15,15 +20,10 @@ function getOriginSafe(url?: string): string {
 }
 
 export const BoostPopover: React.FC = () => {
-  const {
-    activePopover,
-    setActivePopover,
-    activeTab,
-    boosts,
-    updateSiteBoost,
-    resetSiteBoost,
-    showToast,
-  } = useBrowser();
+  const { boosts, updateSiteBoost, resetSiteBoost } = useSettings();
+  const { activeTab, activeTabId } = useTabs();
+  const { activePopover, setActivePopover } = useOverlay();
+  const { showToast } = useTelemetry();
   const { t } = useI18n();
 
   if (activePopover !== 'boost') return null;
@@ -33,12 +33,15 @@ export const BoostPopover: React.FC = () => {
 
   const patchBoost = (patch: Partial<SiteBoostConfig>) => {
     if (!origin) return;
-    updateSiteBoost(origin, { ...current, ...patch });
+    updateSiteBoost(origin, { ...current, ...patch }, activeTabId);
   };
 
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('boost.title')}
         className="surface-popover fixed top-[84px] right-24 w-80 rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3.5"
         onClick={(e) => e.stopPropagation()}
       >
@@ -52,6 +55,7 @@ export const BoostPopover: React.FC = () => {
           </div>
           <button
             type="button"
+            aria-label={t('common.close')}
             onClick={() => setActivePopover('none')}
             className="btn-ghost w-7 h-7"
           >
@@ -148,7 +152,7 @@ export const BoostPopover: React.FC = () => {
           disabled={!origin}
           onClick={async () => {
             if (!origin) return;
-            await resetSiteBoost(origin);
+            await resetSiteBoost(origin, activeTabId);
             showToast(t('boost.reset'), 'info');
           }}
           className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-chrome-elevated hover:bg-chrome-hover border border-chrome text-[12px] font-medium disabled:opacity-40"

@@ -1,22 +1,32 @@
 use crate::events::UserEvent;
+use crate::limiter::{self, CpuLimiter};
 use crate::translator;
-use crate::webview2_hooks;
-use aether_core::hibernation::HibernationEngine;
+use crate::webview2_hooks::{self, PermissionsStore};
+use aether_core::hibernation::{
+    select_tabs_for_ram_limit, select_tabs_to_suspend, HibernationEngine,
+};
+use aether_core::importer;
 use aether_core::layout::{compute_single_bounds, compute_split_bounds};
 use aether_core::models::{
-    now_millis, BrowserSettings, BrowserSnapshot, ChromeLayoutInsets, ClosedTabEntry, DownloadItem,
-    EcoMode, EcoPolicy, SavedTab, SecurityAuditSummary, SessionData, ShieldConfig, SplitViewState,
-    Tab, TabGroup, VaultEntry, WindowState, Workspace, INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL,
+    now_millis, BrowserSettings, BrowserSnapshot, ChromeLayoutInsets, ClearBrowsingDataOptions,
+    ClosedTabEntry, DownloadItem, EcoMode, EcoPolicy, ImportResult, ResourceLimiterConfig,
+    SavedTab, SecurityAuditSummary, SessionData, ShieldConfig, SiteBoostConfig,
+    SitePermissionRecord, SiteShieldOverride, SplitViewState, SystemMetrics, Tab, TabGroup,
+    VaultEntry, WindowState, Workspace, INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL,
 };
-use aether_core::omnibox::{build_omnibox_suggestions, resolve_omnibox_input_with_custom};
+use aether_core::omnibox::{
+    build_omnibox_suggestions_with_options, resolve_omnibox_input_with_custom,
+};
 use aether_core::storage::StorageManager;
-use aether_core::telemetry::TelemetryCollector;
+use aether_core::telemetry::{ProcessRole, TelemetryCollector};
 use aether_shield::{FilterListStatus, ShieldEngine};
 use aether_vault::PasswordVault;
+use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::event_loop::EventLoopProxy;
@@ -26,6 +36,10 @@ use wry::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 const COALESCE_WINDOW: Duration = Duration::from_millis(250);
+const SELECTION_OPEN_COOLDOWN: Duration = Duration::from_millis(450);
+const MAX_SELECTION_TEXT_LEN: usize = 8192;
+const SHIELD_SNAPSHOT_FILE: &str = "shield.snapshot";
+const AI_EXTRACT_PREFIX: &str = "__aether_ai__:";
 
 #[derive(Debug, Deserialize)]
 struct IpcMessage {
@@ -40,10 +54,160 @@ pub enum IpcReply {
     Deferred,
 }
 
+struct TelemetryJob {
+    roles: HashMap<u32, ProcessRole>,
+    tab_map: HashMap<u32, (String, String)>,
+    eco_mode: EcoMode,
+    active_tab_count: usize,
+    hibernated_tab_count: usize,
+    estimated_memory_saved_mb: u64,
+    estimated_cpu_saved_percent: f32,
+}
+
+struct PendingAiJob {
+    ipc_id: String,
+    messages: Vec<(String, String)>,
+    page_title: String,
+    page_url: String,
+    summarize_lang: Option<String>,
+}
+
+fn sanitize_partition_dir(partition: &str) -> String {
+    let cleaned: String = partition
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        "persist_personal".into()
+    } else {
+        cleaned
+    }
+}
+
+/// Compiles a typed `SiteBoostConfig` into live CSS matching `aetherClient.ts::compileBoostCss`.
+pub fn compile_boost_css(cfg: &SiteBoostConfig, raw_extra: Option<&Value>) -> String {
+    if !cfg.enabled {
+        return String::new();
+    }
+    let mut rules: Vec<String> = Vec::new();
+    let mut filters: Vec<&str> = Vec::new();
+
+    let sepia_extra = raw_extra
+        .and_then(|v| v.get("sepiaTint"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let grayscale_extra = raw_extra
+        .and_then(|v| v.get("grayscale"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let hide_images = raw_extra
+        .and_then(|v| v.get("hideImages"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if cfg.force_dark {
+        filters.push("invert(0.92) hue-rotate(180deg)");
+    }
+    if sepia_extra || cfg.reader_tint.eq_ignore_ascii_case("sepia") {
+        filters.push("sepia(0.28) contrast(0.96)");
+    }
+    if grayscale_extra || cfg.reader_tint.eq_ignore_ascii_case("grayscale") {
+        filters.push("grayscale(1)");
+    }
+    if !filters.is_empty() {
+        rules.push(format!("html {{ filter: {} !important; }}", filters.join(" ")));
+    }
+    if cfg.force_dark {
+        rules.push(
+            "img, video, picture, canvas, svg, [style*=\"background-image\"] { filter: invert(1) hue-rotate(180deg) !important; }"
+                .to_string(),
+        );
+    }
+    if cfg.font_scale > 0.0 {
+        let pct = if cfg.font_scale <= 4.0 {
+            (cfg.font_scale * 100.0).round() as i32
+        } else {
+            cfg.font_scale.round() as i32
+        };
+        if pct != 100 && (50..=300).contains(&pct) {
+            rules.push(format!("html {{ font-size: {pct}% !important; }}"));
+        }
+    }
+    if hide_images {
+        rules.push("img, picture, svg, video { opacity: 0.04 !important; }".into());
+    }
+    if !cfg.custom_css.trim().is_empty() {
+        rules.push(cfg.custom_css.trim().to_string());
+    }
+    rules.join("\n")
+}
+
+fn spawn_telemetry_worker(proxy: EventLoopProxy<UserEvent>) -> Sender<TelemetryJob> {
+    let (tx, rx) = mpsc::channel::<TelemetryJob>();
+    let _ = std::thread::Builder::new()
+        .name("aether-telemetry".into())
+        .spawn(move || {
+            let mut collector = TelemetryCollector::new();
+            while let Ok(mut job) = rx.recv() {
+                while let Ok(newer) = rx.try_recv() {
+                    job = newer;
+                }
+                if !job.roles.is_empty() {
+                    collector.set_tracked_processes(job.roles, job.tab_map);
+                }
+                let metrics = collector.collect(
+                    job.eco_mode,
+                    job.active_tab_count,
+                    job.hibernated_tab_count,
+                    job.estimated_memory_saved_mb,
+                    job.estimated_cpu_saved_percent,
+                );
+                if proxy.send_event(UserEvent::MetricsReady(metrics)).is_err() {
+                    break;
+                }
+            }
+        });
+    tx
+}
+
+fn remove_dir_with_retry(dir: PathBuf) {
+    if std::fs::remove_dir_all(&dir).is_ok() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for delay_ms in [150u64, 500, 1500] {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+            if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
+                break;
+            }
+        }
+    });
+}
+
+fn map_kind_to_role(kind: &str) -> ProcessRole {
+    let lower = kind.to_ascii_lowercase();
+    if lower.contains("gpu") {
+        ProcessRole::Gpu
+    } else if lower.contains("renderer") {
+        ProcessRole::Renderer
+    } else if lower.contains("browser") {
+        ProcessRole::Browser
+    } else if lower.contains("plugin") || lower.contains("ppapi") {
+        ProcessRole::Plugin
+    } else {
+        ProcessRole::Utility
+    }
+}
+
 pub struct BrowserEngine {
     pub storage: StorageManager,
     pub hibernation: HibernationEngine,
-    pub telemetry: TelemetryCollector,
     pub shield: Arc<Mutex<ShieldEngine>>,
     pub vault: PasswordVault,
 
@@ -60,32 +224,69 @@ pub struct BrowserEngine {
     pub f11_fullscreen: bool,
     was_maximized_before_fs: bool,
     pub downloads: Vec<DownloadItem>,
+    pub unclean_shutdown: bool,
+    crash_session_tabs: Vec<SavedTab>,
 
     tab_webviews: HashMap<String, WebView>,
     boost_css_map: Arc<Mutex<HashMap<String, String>>>,
-    normal_web_context: WebContext,
-    private_web_context: WebContext,
-    private_profile_dir: PathBuf,
+    permissions_map: PermissionsStore,
+    workspace_contexts: HashMap<String, WebContext>,
+    private_web_context: Option<WebContext>,
+    private_profile_dir: Option<PathBuf>,
     proxy: EventLoopProxy<UserEvent>,
 
-    // Coalescing state for high-frequency events (prevents IPC floods on ad-heavy pages)
+    // Opera GX+ resource controls & background telemetry (zero UI-thread sysinfo)
+    cpu_limiter: CpuLimiter,
+    telemetry_tx: Sender<TelemetryJob>,
+    latest_metrics: SystemMetrics,
+    tracked_pids: Vec<u32>,
+    pending_ai_jobs: HashMap<String, PendingAiJob>,
+
+    // Coalescing & rate-limiting state
     last_shield_emit: Instant,
     shield_stats_dirty: bool,
     last_blocked_emit: Instant,
     last_tabs_emit: Instant,
     tabs_dirty: bool,
+    last_downloads_emit: Instant,
+    downloads_dirty: bool,
+    last_selection_open: Instant,
+    last_ram_enforce: Instant,
 }
 
 impl BrowserEngine {
     pub fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
         let data_dir = StorageManager::default_data_dir();
-        let storage = StorageManager::new(data_dir.clone());
+        let mut storage = StorageManager::new(data_dir.clone());
+        let unclean_shutdown = storage.was_unclean_shutdown();
+        let crash_session_tabs = storage.session().map(|s| s.tabs).unwrap_or_default();
+        storage.mark_session_active();
+
         let settings = storage.settings();
         let hibernation = HibernationEngine::new(settings.eco.clone());
-        let telemetry = TelemetryCollector::new();
+
         let filters_dir = data_dir.join("filters");
+        let snapshot_path = filters_dir.join(SHIELD_SNAPSHOT_FILE);
         let mut shield_engine = ShieldEngine::new(settings.shield.clone());
-        let cached_rules = shield_engine.load_cached_lists(&filters_dir);
+        let snapshot_fresh = Self::is_snapshot_fresh(&snapshot_path, &filters_dir);
+        let cached_rules =
+            if snapshot_fresh && shield_engine.load_snapshot_from_disk(&snapshot_path).is_ok() {
+                shield_engine.filter_lists_status().0
+            } else {
+                let count = shield_engine.load_cached_lists(&filters_dir);
+                if count > 0 {
+                    let bytes = shield_engine.serialize_engine_snapshot();
+                    let snap_target = snapshot_path.clone();
+                    std::thread::spawn(move || {
+                        if let Some(parent) = snap_target.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(&snap_target, bytes);
+                    });
+                }
+                count
+            };
+        #[allow(clippy::arc_with_non_send_sync)]
         let shield = Arc::new(Mutex::new(shield_engine));
 
         // Background community filter list auto-updater (2s after startup, refreshes if missing or >24h old)
@@ -129,6 +330,7 @@ impl BrowserEngine {
                 });
             }
         }
+
         let vault = PasswordVault::new(data_dir.join("vault.enc.json"));
         let workspaces = storage.workspaces();
         let active_workspace_id = workspaces
@@ -136,31 +338,46 @@ impl BrowserEngine {
             .map(|w| w.id.clone())
             .unwrap_or_else(|| "ws-default".into());
         let tab_groups = storage.tab_groups();
-        let past = Instant::now() - Duration::from_secs(1);
-
-        let normal_profile_dir = data_dir.join("WebView2Profile");
-        let _ = std::fs::create_dir_all(&normal_profile_dir);
-        let normal_web_context = WebContext::new(Some(normal_profile_dir));
-
-        let private_profile_dir =
-            std::env::temp_dir().join(format!("AetherBrowserPrivate-{}", Uuid::new_v4()));
-        let _ = std::fs::create_dir_all(&private_profile_dir);
-        let private_web_context = WebContext::new(Some(private_profile_dir.clone()));
+        let downloads = storage.list_downloads();
+        let past = Instant::now() - Duration::from_secs(60);
 
         let mut initial_boost_css = HashMap::new();
-        for (origin, cfg) in storage.list_boosts() {
-            if let Some(css) = cfg.get("css").and_then(|v| v.as_str()) {
-                if !css.trim().is_empty() {
-                    initial_boost_css.insert(origin, css.to_string());
-                }
+        for (origin, cfg) in storage.list_boost_configs() {
+            let compiled = compile_boost_css(&cfg, None);
+            if !compiled.trim().is_empty() {
+                initial_boost_css.insert(origin, compiled);
             }
         }
         let boost_css_map = Arc::new(Mutex::new(initial_boost_css));
 
+        let mut perms = HashMap::new();
+        for p in storage.list_permissions(None) {
+            perms.insert((p.origin, p.permission), p.setting);
+        }
+        let permissions_map: PermissionsStore = Arc::new(Mutex::new(perms));
+
+        let mut cpu_limiter = CpuLimiter::new();
+        let lim = settings.resource_limiter.clone().clamped();
+        cpu_limiter.set_limit(lim.cpu_limit_enabled, lim.cpu_limit_percent);
+
+        let telemetry_tx = spawn_telemetry_worker(proxy.clone());
+        let latest_metrics = SystemMetrics {
+            timestamp: now_millis(),
+            total_cpu_percent: 0.0,
+            total_memory_mb: 0,
+            gpu_memory_mb: 0,
+            gpu_cpu_percent: 0.0,
+            active_tab_count: 0,
+            hibernated_tab_count: 0,
+            estimated_memory_saved_mb: 0,
+            estimated_cpu_saved_percent: 0.0,
+            eco_mode: settings.eco.mode,
+            processes: Vec::new(),
+        };
+
         Self {
             storage,
             hibernation,
-            telemetry,
             shield,
             vault,
             tabs: Vec::new(),
@@ -175,19 +392,57 @@ impl BrowserEngine {
             html_fullscreen: false,
             f11_fullscreen: false,
             was_maximized_before_fs: false,
-            downloads: Vec::new(),
+            downloads,
+            unclean_shutdown,
+            crash_session_tabs,
             tab_webviews: HashMap::new(),
             boost_css_map,
-            normal_web_context,
-            private_web_context,
-            private_profile_dir,
+            permissions_map,
+            workspace_contexts: HashMap::new(),
+            private_web_context: None,
+            private_profile_dir: None,
             proxy,
+            cpu_limiter,
+            telemetry_tx,
+            latest_metrics,
+            tracked_pids: vec![std::process::id()],
+            pending_ai_jobs: HashMap::new(),
             last_shield_emit: past,
             shield_stats_dirty: false,
             last_blocked_emit: past,
             last_tabs_emit: past,
             tabs_dirty: false,
+            last_downloads_emit: past,
+            downloads_dirty: false,
+            last_selection_open: past,
+            last_ram_enforce: past,
         }
+    }
+
+    fn is_snapshot_fresh(snapshot_path: &Path, filters_dir: &Path) -> bool {
+        let Ok(snap_mtime) = std::fs::metadata(snapshot_path).and_then(|m| m.modified()) else {
+            return false;
+        };
+        let Ok(entries) = std::fs::read_dir(filters_dir) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|e| e.to_str()) == Some("txt") {
+                if let Ok(m) = entry.metadata().and_then(|md| md.modified()) {
+                    if m > snap_mtime {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    pub fn shutdown_cleanly(&mut self) {
+        self.persist_session();
+        self.vault.lock();
+        self.cleanup_private_profile();
+        self.storage.mark_session_clean_exit();
     }
 
     pub fn restore_or_create_initial_tab(&mut self, window: &Window) {
@@ -199,7 +454,31 @@ impl BrowserEngine {
                         self.workspaces = saved.workspaces;
                     }
                     self.tab_groups = saved.tab_groups;
-                    self.active_workspace_id = saved.active_workspace_id;
+                    if self
+                        .workspaces
+                        .iter()
+                        .any(|w| w.id == saved.active_workspace_id)
+                    {
+                        self.active_workspace_id = saved.active_workspace_id;
+                    }
+                    for closed in saved.closed_tabs {
+                        if !closed.is_private && !closed.url.starts_with(INTERNAL_PROTOCOL) {
+                            self.closed_tabs.push(ClosedTabEntry {
+                                url: closed.url,
+                                title: closed.title,
+                                favicon: closed.favicon,
+                                workspace_id: closed.workspace_id,
+                                group_id: closed.group_id,
+                                is_pinned: closed.is_pinned,
+                                closed_at: closed.last_active_at,
+                            });
+                        }
+                    }
+                    self.closed_tabs.truncate(30);
+
+                    let split_left = saved.split_view.left_tab_id.clone();
+                    let split_right = saved.split_view.right_tab_id.clone();
+
                     for st in saved.tabs {
                         let is_private = self
                             .workspaces
@@ -207,8 +486,15 @@ impl BrowserEngine {
                             .find(|w| w.id == st.workspace_id)
                             .map(|w| w.is_private)
                             .unwrap_or(false);
+                        if is_private {
+                            continue;
+                        }
                         let is_active = saved.active_tab_id.as_deref() == Some(st.id.as_str());
-                        let hibernated = !is_active && !st.url.starts_with(INTERNAL_PROTOCOL);
+                        let in_split = saved.split_view.enabled
+                            && (split_left.as_deref() == Some(st.id.as_str())
+                                || split_right.as_deref() == Some(st.id.as_str()));
+                        let hibernated =
+                            !is_active && !in_split && !st.url.starts_with(INTERNAL_PROTOCOL);
                         self.tabs.push(Tab {
                             id: st.id,
                             url: st.url,
@@ -226,19 +512,53 @@ impl BrowserEngine {
                             memory_kb: 0,
                             cpu_percent: 0.0,
                             last_active_at: now_millis(),
-                            is_private,
+                            is_private: false,
                             zoom_factor: st.zoom_factor,
                             scroll_y: st.scroll_y,
                             blocked_count: Some(0),
+                            parent_tab_id: None,
+                            island_id: None,
+                            is_suspended: false,
+                            media_paused: false,
                         });
                     }
+
+                    if saved.split_view.enabled {
+                        let has_l = split_left
+                            .as_deref()
+                            .map(|id| self.tabs.iter().any(|t| t.id == id))
+                            .unwrap_or(false);
+                        let has_r = split_right
+                            .as_deref()
+                            .map(|id| self.tabs.iter().any(|t| t.id == id))
+                            .unwrap_or(false);
+                        if has_l && has_r {
+                            self.split_view = saved.split_view;
+                            if let Some(lid) = self.split_view.left_tab_id.clone() {
+                                if let Some(u) =
+                                    self.tabs.iter().find(|t| t.id == lid).map(|t| t.url.clone())
+                                {
+                                    self.ensure_tab_webview(&lid, &u, window);
+                                }
+                            }
+                            if let Some(rid) = self.split_view.right_tab_id.clone() {
+                                if let Some(u) =
+                                    self.tabs.iter().find(|t| t.id == rid).map(|t| t.url.clone())
+                                {
+                                    self.ensure_tab_webview(&rid, &u, window);
+                                }
+                            }
+                        }
+                    }
+
                     if let Some(active_id) = saved
                         .active_tab_id
+                        .filter(|id| self.tabs.iter().any(|t| &t.id == id))
                         .or_else(|| self.tabs.first().map(|t| t.id.clone()))
                     {
                         self.activate_tab(&active_id, window);
+                        return;
                     }
-                    return;
                 }
             }
         }
@@ -249,6 +569,7 @@ impl BrowserEngine {
             None,
             true,
             false,
+            None,
             None,
             window,
         );
@@ -265,18 +586,37 @@ impl BrowserEngine {
         }
     }
 
+    fn site_security_with_permissions(
+        &self,
+        url: &str,
+        tab_id: Option<&str>,
+    ) -> aether_core::models::SiteSecurityInfo {
+        let mut info = self
+            .shield
+            .lock()
+            .map(|s| s.site_security_info(url, tab_id))
+            .unwrap_or_else(|_| aether_core::models::SiteSecurityInfo::from_url(url));
+        info.permissions = self
+            .storage
+            .list_permissions(Some(&info.origin))
+            .into_iter()
+            .map(|p| SitePermissionRecord {
+                origin: p.origin,
+                permission: p.permission,
+                decision: p.setting,
+                updated_at: p.updated_at,
+            })
+            .collect();
+        info
+    }
+
     pub fn snapshot(&self, window: &Window) -> BrowserSnapshot {
         let shield_stats = self.shield.lock().map(|s| s.stats()).unwrap_or_default();
         let active_site_security = self
             .active_tab_id
             .as_deref()
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-            .map(|tab| {
-                self.shield
-                    .lock()
-                    .map(|s| s.site_security_info(&tab.url, Some(&tab.id)))
-                    .unwrap_or_else(|_| aether_core::models::SiteSecurityInfo::from_url(&tab.url))
-            });
+            .map(|tab| self.site_security_with_permissions(&tab.url, Some(&tab.id)));
 
         BrowserSnapshot {
             tabs: self.tabs.clone(),
@@ -337,7 +677,10 @@ impl BrowserEngine {
             .as_deref()
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
             .map(|tab| {
-                if tab.url.starts_with(INTERNAL_PROTOCOL) || tab.title.trim().is_empty() || tab.title == "New Tab" {
+                if tab.url.starts_with(INTERNAL_PROTOCOL)
+                    || tab.title.trim().is_empty()
+                    || tab.title == "New Tab"
+                {
                     "Aether Browser".to_string()
                 } else {
                     format!("{} — Aether", tab.title)
@@ -345,6 +688,88 @@ impl BrowserEngine {
             })
             .unwrap_or_else(|| "Aether Browser".to_string());
         window.set_title(&title);
+    }
+
+    fn visible_tab_ids(&self) -> Vec<String> {
+        let mut visible_ids = Vec::new();
+        if self.split_view.enabled {
+            if let Some(ref l) = self.split_view.left_tab_id {
+                visible_ids.push(l.clone());
+            }
+            if let Some(ref r) = self.split_view.right_tab_id {
+                if !visible_ids.contains(r) {
+                    visible_ids.push(r.clone());
+                }
+            }
+        } else if let Some(ref active) = self.active_tab_id {
+            visible_ids.push(active.clone());
+        }
+        visible_ids
+    }
+
+    fn remove_tab_webview(&mut self, tab_id: &str) {
+        if self.tab_webviews.remove(tab_id).is_some() {
+            webview2_hooks::cleanup_tab_hooks(tab_id);
+        }
+    }
+
+    fn refresh_all_tab_shields(&self) {
+        if let Ok(guard) = self.shield.lock() {
+            let block_3p = guard.config().enabled && guard.config().block_third_party_cookies;
+            let strict = guard.config().anti_fingerprint;
+            for (tid, wv) in &self.tab_webviews {
+                webview2_hooks::update_tracking_prevention(wv, block_3p, strict);
+                webview2_hooks::refresh_tab_shield_scripts(wv, tid, &guard);
+            }
+        }
+    }
+
+    fn apply_network_limiter_all(&self, cfg: &ResourceLimiterConfig) {
+        for wv in self.tab_webviews.values() {
+            let _ = webview2_hooks::apply_network_throttle_cdp(
+                wv,
+                cfg.network_limit_enabled,
+                cfg.network_download_kbps,
+                cfg.network_upload_kbps,
+            );
+        }
+    }
+
+    fn apply_memory_target_all(&self) {
+        let low_bg = self.hibernation.policy().memory_usage_target_low;
+        let visible = self.visible_tab_ids();
+        for (tid, wv) in &self.tab_webviews {
+            let is_vis = visible.contains(tid);
+            let _ = webview2_hooks::set_memory_usage_target_low(wv, low_bg && !is_vis);
+        }
+    }
+
+    fn collect_webview_roles(&self) -> (HashMap<u32, ProcessRole>, HashMap<u32, (String, String)>) {
+        let mut roles: HashMap<u32, ProcessRole> = HashMap::new();
+        let mut tab_map: HashMap<u32, (String, String)> = HashMap::new();
+        roles.insert(std::process::id(), ProcessRole::Browser);
+
+        for (tid, wv) in &self.tab_webviews {
+            let tab_title = self
+                .tabs
+                .iter()
+                .find(|t| &t.id == tid)
+                .map(|t| t.title.clone())
+                .unwrap_or_default();
+            for (pid, kind) in webview2_hooks::get_webview_process_pids(wv) {
+                if pid == 0 {
+                    continue;
+                }
+                let role = map_kind_to_role(&kind);
+                roles.entry(pid).or_insert(role);
+                if role == ProcessRole::Renderer {
+                    tab_map
+                        .entry(pid)
+                        .or_insert_with(|| (tid.clone(), tab_title.clone()));
+                }
+            }
+        }
+        (roles, tab_map)
     }
 
     pub fn on_shield_blocked_request(
@@ -396,6 +821,16 @@ impl BrowserEngine {
         }
     }
 
+    fn emit_downloads_throttled(&mut self) {
+        if self.last_downloads_emit.elapsed() >= COALESCE_WINDOW {
+            self.downloads_dirty = false;
+            self.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.downloads));
+        } else {
+            self.downloads_dirty = true;
+        }
+    }
+
     pub fn on_shield_stats_changed(&mut self) {
         if self.last_shield_emit.elapsed() >= COALESCE_WINDOW {
             self.emit_shield_stats_now();
@@ -413,6 +848,23 @@ impl BrowserEngine {
         }
     }
 
+    fn save_shield_snapshot_bg(&self) {
+        let snapshot_path = self
+            .storage
+            .data_dir()
+            .join("filters")
+            .join(SHIELD_SNAPSHOT_FILE);
+        if let Ok(guard) = self.shield.lock() {
+            let bytes = guard.serialize_engine_snapshot();
+            std::thread::spawn(move || {
+                if let Some(parent) = snapshot_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&snapshot_path, bytes);
+            });
+        }
+    }
+
     pub fn on_filter_lists_updated(
         &mut self,
         rules: Vec<String>,
@@ -421,10 +873,14 @@ impl BrowserEngine {
     ) {
         let (total_rules, lists) = if let Ok(mut guard) = self.shield.lock() {
             guard.apply_downloaded_rules(rules, statuses);
+            for (tid, wv) in &self.tab_webviews {
+                webview2_hooks::refresh_tab_shield_scripts(wv, tid, &guard);
+            }
             guard.filter_lists_status()
         } else {
             (0, Vec::new())
         };
+        self.save_shield_snapshot_bg();
         self.emit_shield_stats_now();
         if let Some(id) = ipc_id {
             let _ = self.proxy.send_event(UserEvent::ResolveIpc {
@@ -446,12 +902,21 @@ impl BrowserEngine {
         if self.tabs_dirty && self.last_tabs_emit.elapsed() >= COALESCE_WINDOW {
             self.emit_tabs_now();
         }
+        if self.downloads_dirty && self.last_downloads_emit.elapsed() >= COALESCE_WINDOW {
+            self.downloads_dirty = false;
+            self.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.downloads));
+        }
     }
 
-    pub fn collect_and_emit_metrics(&mut self, window: &Window) {
+    /// Triggers non-blocking background telemetry collection (zero `sysinfo` on UI thread).
+    pub fn request_background_metrics(&mut self, window: &Window) {
         if window.is_minimized() {
             return;
         }
+        self.vault.check_auto_lock(now_millis());
+        self.sweep_delayed_suspends();
+
         let hibernated = self.tabs.iter().filter(|t| t.is_hibernated).count();
         let active = self.tabs.len().saturating_sub(hibernated);
         let blocked = self
@@ -460,17 +925,122 @@ impl BrowserEngine {
             .map(|s| s.stats().total_blocked)
             .unwrap_or(0);
         let (mem_saved, cpu_saved) = self.hibernation.estimate_savings(hibernated, blocked);
-        let metrics = self.telemetry.collect(
-            self.hibernation.policy().mode,
-            active,
-            hibernated,
-            mem_saved,
-            cpu_saved,
-        );
+        let (roles, tab_map) = self.collect_webview_roles();
+        let pids: Vec<u32> = roles.keys().copied().collect();
+        if !pids.is_empty() {
+            self.cpu_limiter.assign_pids(&pids);
+            self.tracked_pids = pids;
+        }
+
+        let _ = self.telemetry_tx.send(TelemetryJob {
+            roles,
+            tab_map,
+            eco_mode: self.hibernation.policy().mode,
+            active_tab_count: active,
+            hibernated_tab_count: hibernated,
+            estimated_memory_saved_mb: mem_saved,
+            estimated_cpu_saved_percent: cpu_saved,
+        });
+    }
+
+    pub fn on_metrics_ready(&mut self, metrics: SystemMetrics, window: &Window) {
+        let pids: Vec<u32> = metrics.processes.iter().map(|p| p.pid).collect();
+        if !pids.is_empty() {
+            self.cpu_limiter.assign_pids(&pids);
+            self.tracked_pids = pids;
+        }
+
+        let mut tab_changed = false;
+        for proc_m in &metrics.processes {
+            if let Some(ref tid) = proc_m.tab_id {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| &t.id == tid) {
+                    if tab.memory_kb != proc_m.memory_kb
+                        || (tab.cpu_percent - proc_m.cpu_percent).abs() > 0.2
+                    {
+                        tab.memory_kb = proc_m.memory_kb;
+                        tab.cpu_percent = proc_m.cpu_percent;
+                        tab_changed = true;
+                    }
+                }
+            }
+        }
+        if tab_changed {
+            self.emit_tabs_throttled();
+        }
+
+        let current_ram_mb = metrics.total_memory_mb;
+        self.latest_metrics = metrics.clone();
         self.emit("event:metrics-updated", json!(metrics));
+
+        let lim = self.storage.settings().resource_limiter.clamped();
+        if lim.ram_limit_enabled
+            && lim.ram_limit_mb > 0
+            && current_ram_mb > lim.ram_limit_mb
+            && self.last_ram_enforce.elapsed() >= Duration::from_secs(6)
+        {
+            self.last_ram_enforce = Instant::now();
+            self.enforce_ram_limit(current_ram_mb, lim.ram_limit_mb, lim.ram_hard_limit, window);
+        }
+    }
+
+    fn enforce_ram_limit(
+        &mut self,
+        current_ram_mb: u64,
+        limit_mb: u64,
+        hard_limit: bool,
+        window: &Window,
+    ) {
+        let _ = limiter::trim_process_memory(&self.tracked_pids);
+        let visible = self.visible_tab_ids();
+        let active_refs: Vec<&str> = visible.iter().map(String::as_str).collect();
+        let victims =
+            select_tabs_for_ram_limit(&self.tabs, &active_refs, current_ram_mb, limit_mb);
+        for id in victims {
+            if hard_limit {
+                self.hibernate_tab(&id, window);
+            } else if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                if !tab.is_suspended {
+                    if let Some(wv) = self.tab_webviews.get(&id) {
+                        let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
+                        webview2_hooks::suspend_webview(wv);
+                        tab.is_suspended = true;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Smart delayed `TrySuspend()` sweep respecting audio, pinned, active/split, and `try_suspend_delay_secs`.
+    pub fn sweep_delayed_suspends(&mut self) {
+        let policy = self.hibernation.policy();
+        let visible = self.visible_tab_ids();
+        let active_refs: Vec<&str> = visible.iter().map(String::as_str).collect();
+        let to_suspend = select_tabs_to_suspend(&self.tabs, now_millis(), &active_refs, &policy);
+        if to_suspend.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for id in to_suspend {
+            if let Some(wv) = self.tab_webviews.get(&id) {
+                if policy.memory_usage_target_low {
+                    let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
+                }
+                webview2_hooks::suspend_webview(wv);
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.is_suspended = true;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.emit_tabs_throttled();
+        }
     }
 
     pub fn sweep_idle_tabs(&mut self, window: &Window) {
+        self.sweep_delayed_suspends();
+        self.vault.check_auto_lock(now_millis());
+
         let to_hibernate = self.hibernation.find_tabs_to_hibernate(
             &self.tabs,
             self.active_tab_id.as_deref(),
@@ -480,6 +1050,10 @@ impl BrowserEngine {
         for id in to_hibernate {
             self.hibernate_tab(&id, window);
         }
+
+        if self.hibernation.policy().memory_trim_enabled {
+            let _ = limiter::trim_process_memory(&self.tracked_pids);
+        }
     }
 
     fn resolve_download_dir(&self) -> PathBuf {
@@ -488,6 +1062,25 @@ impl BrowserEngine {
             return PathBuf::from(configured);
         }
         dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    fn workspace_partition(&self, workspace_id: &str) -> String {
+        self.workspaces
+            .iter()
+            .find(|w| w.id == workspace_id)
+            .map(|w| w.partition.clone())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| format!("persist:{workspace_id}"))
+    }
+
+    fn wipe_private_context_if_empty(&mut self) {
+        if self.tabs.iter().any(|t| t.is_private) {
+            return;
+        }
+        self.private_web_context = None;
+        if let Some(dir) = self.private_profile_dir.take() {
+            remove_dir_with_retry(dir);
+        }
     }
 
     // --- Native Child WebView2 Lifecycle ---
@@ -505,18 +1098,46 @@ impl BrowserEngine {
         let proxy_nav = self.proxy.clone();
         let proxy_load = self.proxy.clone();
 
-        let is_private = self
+        let (is_private, ws_id) = self
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
-            .map(|t| t.is_private)
-            .unwrap_or(false);
-        let web_ctx = if is_private {
-            &mut self.private_web_context
+            .map(|t| (t.is_private, t.workspace_id.clone()))
+            .unwrap_or((false, self.active_workspace_id.clone()));
+
+        let partition = self.workspace_partition(&ws_id);
+        let data_dir = self.storage.data_dir().to_path_buf();
+
+        let web_ctx: &mut WebContext = if is_private {
+            if self.private_web_context.is_none() {
+                let dir = std::env::temp_dir()
+                    .join(format!("AetherBrowserPrivate-{}", Uuid::new_v4()));
+                let _ = std::fs::create_dir_all(&dir);
+                self.private_web_context = Some(WebContext::new(Some(dir.clone())));
+                self.private_profile_dir = Some(dir);
+            }
+            self.private_web_context
+                .as_mut()
+                .expect("private context initialized")
         } else {
-            &mut self.normal_web_context
+            self.workspace_contexts
+                .entry(partition.clone())
+                .or_insert_with(|| {
+                    let dir = if partition == "persist:personal"
+                        || partition == "persist:ws-default"
+                    {
+                        data_dir.join("WebView2Profile")
+                    } else {
+                        data_dir
+                            .join("Profiles")
+                            .join(sanitize_partition_dir(&partition))
+                    };
+                    let _ = std::fs::create_dir_all(&dir);
+                    WebContext::new(Some(dir))
+                })
         };
 
+        let shield_nav_gate = self.shield.clone();
         let builder = WebViewBuilder::with_web_context(web_ctx)
             .with_url(url)
             .with_bounds(Rect {
@@ -530,6 +1151,13 @@ impl BrowserEngine {
                 });
             })
             .with_navigation_handler(move |next_url| {
+                let allowed = shield_nav_gate
+                    .lock()
+                    .map(|s| s.is_url_allowed(&next_url))
+                    .unwrap_or(true);
+                if !allowed {
+                    return false;
+                }
                 let _ = proxy_nav.send_event(UserEvent::TabNavigated {
                     tab_id: tab_id_nav.clone(),
                     url: next_url,
@@ -553,9 +1181,22 @@ impl BrowserEngine {
                 self.resolve_download_dir(),
                 self.proxy.clone(),
             );
-            let ua_preset = self.storage.settings().user_agent_preset;
-            if ua_preset != "default" {
-                webview2_hooks::apply_user_agent_preset(&wv, &ua_preset);
+            webview2_hooks::attach_permission_handler(
+                &wv,
+                self.permissions_map.clone(),
+                is_private,
+            );
+            let settings = self.storage.settings();
+            if settings.user_agent_preset != "default" {
+                webview2_hooks::apply_user_agent_preset(&wv, &settings.user_agent_preset);
+            }
+            if settings.resource_limiter.network_limit_enabled {
+                let _ = webview2_hooks::apply_network_throttle_cdp(
+                    &wv,
+                    true,
+                    settings.resource_limiter.network_download_kbps,
+                    settings.resource_limiter.network_upload_kbps,
+                );
             }
             if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) {
                 if tab.is_muted {
@@ -572,25 +1213,16 @@ impl BrowserEngine {
     pub fn layout_webviews(&mut self, window: &Window) {
         let size = window.inner_size().to_logical::<i32>(window.scale_factor());
 
-        let mut visible_ids: Vec<String> = Vec::new();
-        if !self.overlay_visible {
-            if self.split_view.enabled {
-                if let Some(ref l) = self.split_view.left_tab_id {
-                    visible_ids.push(l.clone());
-                }
-                if let Some(ref r) = self.split_view.right_tab_id {
-                    if !visible_ids.contains(r) {
-                        visible_ids.push(r.clone());
-                    }
-                }
-            } else if let Some(ref active) = self.active_tab_id {
-                visible_ids.push(active.clone());
-            }
-        }
+        let visible_ids: Vec<String> = if self.overlay_visible {
+            Vec::new()
+        } else {
+            self.visible_tab_ids()
+        };
 
-        let throttle_bg = self.hibernation.policy().throttle_background_tabs;
+        let low_bg_target = self.hibernation.policy().memory_usage_target_low;
 
-        // Hide & TrySuspend() non-visible background WebViews (0% CPU / 0% GPU!)
+        // Hide non-visible background WebViews cleanly (delayed TrySuspend is handled on tick,
+        // never spamming COM or killing background audio/pinned tabs on resize!)
         for (id, wv) in &self.tab_webviews {
             let is_internal = self
                 .tabs
@@ -600,8 +1232,8 @@ impl BrowserEngine {
                 .unwrap_or(true);
             if !visible_ids.contains(id) || is_internal {
                 let _ = wv.set_visible(false);
-                if throttle_bg && !self.overlay_visible {
-                    webview2_hooks::suspend_webview(wv);
+                if low_bg_target && !self.overlay_visible && !is_internal {
+                    let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
                 }
             }
         }
@@ -610,14 +1242,18 @@ impl BrowserEngine {
             return;
         }
 
-        // True pixel-exact fullscreen matching the exact Win32 client rect (never overflows bottom controls!)
+        // True pixel-exact fullscreen matching the exact Win32 client rect
         if self.html_fullscreen || window.fullscreen().is_some() {
-            if let Some(ref active_id) = self.active_tab_id.clone() {
-                if let Some(tab) = self.tabs.iter().find(|t| &t.id == active_id) {
+            if let Some(active_id) = self.active_tab_id.clone() {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active_id) {
                     if !tab.is_hibernated && !tab.url.starts_with(INTERNAL_PROTOCOL) {
-                        if let Some(wv) = self.tab_webviews.get(active_id) {
+                        if let Some(wv) = self.tab_webviews.get(&active_id) {
                             let phys = window.inner_size();
-                            webview2_hooks::resume_webview(wv);
+                            if tab.is_suspended {
+                                webview2_hooks::resume_webview(wv);
+                                tab.is_suspended = false;
+                            }
+                            let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
                             let _ = wv.set_bounds(Rect {
                                 position: PhysicalPosition::new(0, 0).into(),
                                 size: PhysicalSize::new(phys.width.max(1), phys.height.max(1))
@@ -639,32 +1275,54 @@ impl BrowserEngine {
                 self.split_view.ratio,
                 4,
             );
-            if let Some(ref left_id) = self.split_view.left_tab_id {
-                self.show_tab_at(left_id, split.left);
+            if let Some(left_id) = self.split_view.left_tab_id.clone() {
+                self.show_tab_at(&left_id, split.left);
             }
-            if let Some(ref right_id) = self.split_view.right_tab_id {
-                self.show_tab_at(right_id, split.right);
+            if let Some(right_id) = self.split_view.right_tab_id.clone() {
+                self.show_tab_at(&right_id, split.right);
             }
-        } else if let Some(ref active_id) = self.active_tab_id.clone() {
+        } else if let Some(active_id) = self.active_tab_id.clone() {
             let rect = compute_single_bounds(size.width, size.height, self.insets);
-            self.show_tab_at(active_id, rect);
+            self.show_tab_at(&active_id, rect);
         }
     }
 
-    fn show_tab_at(&self, tab_id: &str, rect: aether_core::layout::Rect) {
-        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+    fn show_tab_at(&mut self, tab_id: &str, rect: aether_core::layout::Rect) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
         if tab.is_hibernated || tab.url.starts_with(INTERNAL_PROTOCOL) {
             return;
         }
         if let Some(wv) = self.tab_webviews.get(tab_id) {
-            webview2_hooks::resume_webview(wv);
+            if tab.is_suspended {
+                webview2_hooks::resume_webview(wv);
+                tab.is_suspended = false;
+            }
+            let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
             let _ = wv.set_bounds(Rect {
                 position: LogicalPosition::new(rect.x, rect.y).into(),
                 size: LogicalSize::new(rect.width.max(1), rect.height.max(1)).into(),
             });
             let _ = wv.set_visible(true);
+        }
+    }
+
+    fn sanitize_and_validate_url(&self, candidate: String) -> Option<String> {
+        if candidate.starts_with(INTERNAL_PROTOCOL) || candidate.starts_with("view-source:") {
+            return Some(candidate);
+        }
+        if let Ok(mut sh) = self.shield.lock() {
+            if !sh.is_url_allowed(&candidate) {
+                return None;
+            }
+            let (clean, stripped) = sh.sanitize_url_with_count(&candidate);
+            if stripped > 0 {
+                let _ = self.proxy.send_event(UserEvent::ShieldStatsChanged);
+            }
+            Some(clean)
+        } else {
+            Some(candidate)
         }
     }
 
@@ -678,6 +1336,7 @@ impl BrowserEngine {
         activate: bool,
         is_pinned: bool,
         is_private: Option<bool>,
+        parent_tab_id: Option<String>,
         window: &Window,
     ) -> Tab {
         let settings = self.storage.settings();
@@ -689,7 +1348,7 @@ impl BrowserEngine {
                 .map(|w| w.is_private)
                 .unwrap_or(false)
         });
-        let resolved_url = url
+        let raw_resolved = url
             .map(|u| {
                 if u.starts_with("view-source:") {
                     u
@@ -702,6 +1361,29 @@ impl BrowserEngine {
                 }
             })
             .unwrap_or_else(|| INTERNAL_NEW_TAB_URL.to_string());
+
+        let resolved_url = self
+            .sanitize_and_validate_url(raw_resolved)
+            .unwrap_or_else(|| INTERNAL_NEW_TAB_URL.to_string());
+
+        let island_id = if settings.auto_tab_islands {
+            if let Some(ref pid) = parent_tab_id {
+                if let Some(parent) = self.tabs.iter_mut().find(|t| &t.id == pid) {
+                    let isl = parent
+                        .island_id
+                        .clone()
+                        .unwrap_or_else(|| format!("isl-{}", &pid[..pid.len().min(8)]));
+                    parent.island_id = Some(isl.clone());
+                    Some(isl)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         let tab = Tab {
             id: Uuid::new_v4().to_string(),
@@ -728,6 +1410,10 @@ impl BrowserEngine {
             zoom_factor: settings.default_zoom_factor,
             scroll_y: None,
             blocked_count: Some(0),
+            parent_tab_id,
+            island_id,
+            is_suspended: false,
+            media_paused: false,
         };
 
         let id = tab.id.clone();
@@ -745,8 +1431,6 @@ impl BrowserEngine {
         self.emit_tabs_now();
         self.persist_session();
 
-        // Bulletproof focus handoff: when activating a new tab page, hand OS focus
-        // straight to Chrome UI and trigger omnibox focus so the user can type immediately!
         if activate && resolved_url == INTERNAL_NEW_TAB_URL {
             self.focus_chrome_ui();
             self.emit("event:shortcut-triggered", json!("nav.focusOmnibox"));
@@ -759,9 +1443,24 @@ impl BrowserEngine {
             .tabs
             .iter()
             .find(|t| t.id == source_tab_id)
-            .map(|t| (Some(t.workspace_id.clone()), t.group_id.clone(), Some(t.is_private)))
+            .map(|t| {
+                (
+                    Some(t.workspace_id.clone()),
+                    t.group_id.clone(),
+                    Some(t.is_private),
+                )
+            })
             .unwrap_or((None, None, None));
-        self.create_tab(Some(url), ws_id, grp_id, true, false, is_priv, window);
+        self.create_tab(
+            Some(url),
+            ws_id,
+            grp_id,
+            true,
+            false,
+            is_priv,
+            Some(source_tab_id.to_string()),
+            window,
+        );
     }
 
     pub fn activate_tab(&mut self, tab_id: &str, window: &Window) {
@@ -799,9 +1498,11 @@ impl BrowserEngine {
             return;
         };
         let removed = self.tabs.remove(idx);
-        self.tab_webviews.remove(tab_id);
+        self.remove_tab_webview(tab_id);
 
-        if !removed.is_private && !removed.url.starts_with(INTERNAL_PROTOCOL) {
+        if removed.is_private {
+            self.wipe_private_context_if_empty();
+        } else if !removed.url.starts_with(INTERNAL_PROTOCOL) {
             self.closed_tabs.insert(
                 0,
                 ClosedTabEntry {
@@ -845,6 +1546,7 @@ impl BrowserEngine {
                     true,
                     false,
                     None,
+                    None,
                     window,
                 );
                 return;
@@ -858,7 +1560,7 @@ impl BrowserEngine {
 
     pub fn navigate(&mut self, tab_id: &str, raw_input: &str, window: &Window) {
         let settings = self.storage.settings();
-        let target = if raw_input.starts_with("view-source:") {
+        let raw_target = if raw_input.starts_with("view-source:") {
             raw_input.to_string()
         } else {
             resolve_omnibox_input_with_custom(
@@ -867,17 +1569,21 @@ impl BrowserEngine {
                 &settings.custom_search_engines,
             )
         };
+        let Some(target) = self.sanitize_and_validate_url(raw_target) else {
+            return;
+        };
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
         tab.url = target.clone();
         tab.is_hibernated = false;
+        tab.is_suspended = false;
         tab.last_active_at = now_millis();
 
         if target.starts_with(INTERNAL_PROTOCOL) {
             tab.title = "New Tab".into();
             tab.is_loading = false;
-            self.tab_webviews.remove(tab_id);
+            self.remove_tab_webview(tab_id);
         } else if let Some(wv) = self.tab_webviews.get(tab_id) {
             let _ = wv.load_url(&target);
         } else {
@@ -889,7 +1595,6 @@ impl BrowserEngine {
         self.emit_tabs_now();
         self.persist_session();
 
-        // Transfer OS keyboard focus to the web page when navigating the active tab to http(s)://
         if !target.starts_with(INTERNAL_PROTOCOL) && self.active_tab_id.as_deref() == Some(tab_id) {
             self.focus_active_tab();
         }
@@ -912,12 +1617,34 @@ impl BrowserEngine {
             return false;
         }
 
-        self.tab_webviews.remove(tab_id);
         tab.is_hibernated = true;
+        tab.is_suspended = false;
         tab.is_loading = false;
         tab.is_audible = false;
         tab.memory_kb = 0;
         tab.cpu_percent = 0.0;
+        self.remove_tab_webview(tab_id);
+        self.layout_webviews(window);
+        self.emit_tabs_now();
+        true
+    }
+
+    pub fn kill_tab_process(&mut self, tab_id: &str, window: &Window) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
+            return false;
+        };
+        if tab.url.starts_with(INTERNAL_PROTOCOL) {
+            return false;
+        }
+        tab.is_hibernated = true;
+        tab.is_suspended = false;
+        tab.is_loading = false;
+        tab.is_audible = false;
+        tab.media_paused = false;
+        tab.memory_kb = 0;
+        tab.cpu_percent = 0.0;
+        self.remove_tab_webview(tab_id);
+        let _ = limiter::trim_process_memory(&self.tracked_pids);
         self.layout_webviews(window);
         self.emit_tabs_now();
         true
@@ -928,6 +1655,7 @@ impl BrowserEngine {
             return false;
         };
         self.tabs[idx].is_hibernated = false;
+        self.tabs[idx].is_suspended = false;
         self.tabs[idx].last_active_at = now_millis();
         let url = self.tabs[idx].url.clone();
         if !url.starts_with(INTERNAL_PROTOCOL) {
@@ -935,6 +1663,43 @@ impl BrowserEngine {
         }
         self.layout_webviews(window);
         self.emit_tabs_now();
+        true
+    }
+
+    fn move_tab_to_workspace_container(
+        &mut self,
+        tab_id: &str,
+        ws_id: &str,
+        window: &Window,
+    ) -> bool {
+        let Some(target_ws) = self.workspaces.iter().find(|w| w.id == ws_id).cloned() else {
+            return false;
+        };
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        let old_ws_id = self.tabs[idx].workspace_id.clone();
+        let old_private = self.tabs[idx].is_private;
+        let url = self.tabs[idx].url.clone();
+        let was_hibernated = self.tabs[idx].is_hibernated;
+
+        self.tabs[idx].workspace_id = target_ws.id.clone();
+        self.tabs[idx].is_private = target_ws.is_private;
+        self.tabs[idx].group_id = None;
+
+        if old_ws_id != target_ws.id {
+            self.remove_tab_webview(tab_id);
+            if old_private && !target_ws.is_private {
+                self.wipe_private_context_if_empty();
+            }
+            if !was_hibernated && !url.starts_with(INTERNAL_PROTOCOL) {
+                self.ensure_tab_webview(tab_id, &url, window);
+            }
+        }
+
+        self.layout_webviews(window);
+        self.emit_tabs_now();
+        self.persist_session();
         true
     }
 
@@ -946,7 +1711,11 @@ impl BrowserEngine {
                 self.storage.record_history(
                     &tab.url,
                     &title,
-                    if tab.favicon.is_empty() { None } else { Some(tab.favicon.clone()) },
+                    if tab.favicon.is_empty() {
+                        None
+                    } else {
+                        Some(tab.favicon.clone())
+                    },
                     Some(tab.workspace_id.clone()),
                 );
             }
@@ -964,7 +1733,11 @@ impl BrowserEngine {
                 self.storage.record_history(
                     &url,
                     &tab.title,
-                    if tab.favicon.is_empty() { None } else { Some(tab.favicon.clone()) },
+                    if tab.favicon.is_empty() {
+                        None
+                    } else {
+                        Some(tab.favicon.clone())
+                    },
                     Some(tab.workspace_id.clone()),
                 );
             }
@@ -980,7 +1753,12 @@ impl BrowserEngine {
         }
     }
 
-    pub fn on_tab_history_changed(&mut self, tab_id: &str, can_go_back: bool, can_go_forward: bool) {
+    pub fn on_tab_history_changed(
+        &mut self,
+        tab_id: &str,
+        can_go_back: bool,
+        can_go_forward: bool,
+    ) {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if tab.can_go_back != can_go_back || tab.can_go_forward != can_go_forward {
                 tab.can_go_back = can_go_back;
@@ -1003,6 +1781,9 @@ impl BrowserEngine {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if tab.is_audible != is_audible {
                 tab.is_audible = is_audible;
+                if is_audible {
+                    tab.media_paused = false;
+                }
                 self.emit_tabs_now();
             }
         }
@@ -1012,8 +1793,6 @@ impl BrowserEngine {
         if window.fullscreen().is_none() {
             self.was_maximized_before_fs = window.is_maximized();
             if self.was_maximized_before_fs {
-                // Clear WS_MAXIMIZE before entering borderless fullscreen so Win32
-                // expands the client rect to full monitor height (e.g. 1080px, not 1040px work area)
                 window.set_maximized(false);
             }
             window.set_fullscreen(Some(Fullscreen::Borderless(None)));
@@ -1049,7 +1828,12 @@ impl BrowserEngine {
         self.emit("event:window-state-updated", json!(st));
     }
 
-    pub fn on_html_fullscreen_changed(&mut self, _tab_id: &str, is_fullscreen: bool, window: &Window) {
+    pub fn on_html_fullscreen_changed(
+        &mut self,
+        _tab_id: &str,
+        is_fullscreen: bool,
+        window: &Window,
+    ) {
         if is_fullscreen {
             self.html_fullscreen = true;
             self.enter_borderless_fullscreen(window);
@@ -1068,12 +1852,98 @@ impl BrowserEngine {
     }
 
     pub fn on_download_updated(&mut self, item: DownloadItem) {
-        if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == item.id) {
-            *existing = item;
-        } else {
-            self.downloads.insert(0, item);
+        let is_terminal = item.state == "completed"
+            || item.state == "interrupted"
+            || item.state == "cancelled";
+        let active_is_private = self
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .map(|t| t.is_private)
+            .unwrap_or(false);
+
+        if item.state == "completed" && !item.save_path.is_empty() {
+            limiter::write_motw(Path::new(&item.save_path), &item.url);
         }
-        self.emit("event:downloads-updated", json!(self.downloads));
+
+        if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == item.id) {
+            *existing = item.clone();
+        } else {
+            self.downloads.insert(0, item.clone());
+        }
+        if !active_is_private && (is_terminal || item.received_bytes == 0) {
+            self.storage.upsert_download(item);
+        }
+        if is_terminal {
+            self.downloads_dirty = false;
+            self.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.downloads));
+        } else {
+            self.emit_downloads_throttled();
+        }
+    }
+
+    pub fn on_save_image_finished(
+        &mut self,
+        ipc_id: String,
+        tab_id: String,
+        img_url: String,
+        result: Result<(PathBuf, u64), String>,
+    ) {
+        let is_private = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.is_private)
+            .unwrap_or(false);
+
+        match result {
+            Ok((saved_path, size)) => {
+                let path_str = saved_path.to_string_lossy().to_string();
+                let filename = saved_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("image.png")
+                    .to_string();
+                let sha = webview2_hooks::compute_file_sha256(&saved_path);
+                let now = now_millis();
+                if !is_private {
+                    let item = DownloadItem {
+                        id: Uuid::new_v4().to_string(),
+                        filename,
+                        url: img_url,
+                        save_path: path_str.clone(),
+                        mime_type: "image/*".into(),
+                        total_bytes: size,
+                        received_bytes: size,
+                        speed_bytes_per_sec: 0,
+                        state: "completed".into(),
+                        started_at: now,
+                        completed_at: Some(now),
+                        sha256: sha,
+                        is_dangerous: false,
+                        danger_reason: None,
+                    };
+                    self.on_download_updated(item);
+                }
+                if !ipc_id.is_empty() {
+                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!({ "ok": true, "path": path_str }),
+                    });
+                }
+            }
+            Err(err) => {
+                if !ipc_id.is_empty() {
+                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!({ "ok": false, "error": err }),
+                    });
+                }
+            }
+        }
     }
 
     pub fn on_overlay_backdrop_ready(&mut self, data_url: Option<String>, window: &Window) {
@@ -1090,19 +1960,94 @@ impl BrowserEngine {
         text: String,
         window: &Window,
     ) {
+        let trimmed: String = text.trim().chars().take(MAX_SELECTION_TEXT_LEN).collect();
+        if trimmed.is_empty() {
+            return;
+        }
+        let is_private = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.is_private)
+            .unwrap_or(false);
+
         match action.as_str() {
             "copy" => {
-                webview2_hooks::write_text_to_clipboard(&text);
+                webview2_hooks::write_text_to_clipboard(&trimmed);
             }
-            "search" | "open" => {
-                self.create_tab(Some(text), None, None, true, false, None, window);
+            "search" => {
+                if self.last_selection_open.elapsed() < SELECTION_OPEN_COOLDOWN {
+                    return;
+                }
+                self.last_selection_open = Instant::now();
+                let settings = self.storage.settings();
+                let encoded: String =
+                    url::form_urlencoded::byte_serialize(trimmed.as_bytes()).collect();
+                let search_url = resolve_omnibox_input_with_custom(
+                    &trimmed,
+                    &settings.default_search_engine_id,
+                    &settings.custom_search_engines,
+                );
+                let safe_url =
+                    if search_url.starts_with("http://") || search_url.starts_with("https://") {
+                        search_url
+                    } else {
+                        format!("https://duckduckgo.com/?q={encoded}")
+                    };
+                self.create_tab(
+                    Some(safe_url),
+                    None,
+                    None,
+                    true,
+                    false,
+                    Some(is_private),
+                    Some(tab_id),
+                    window,
+                );
+            }
+            "open" => {
+                if self.last_selection_open.elapsed() < SELECTION_OPEN_COOLDOWN {
+                    return;
+                }
+                let lower = trimmed.to_ascii_lowercase();
+                if lower.starts_with("aether:")
+                    || lower.starts_with("file:")
+                    || lower.starts_with("javascript:")
+                    || lower.starts_with("vbscript:")
+                    || lower.starts_with("data:")
+                {
+                    return;
+                }
+                let candidate = if lower.starts_with("http://") || lower.starts_with("https://") {
+                    trimmed
+                } else if !trimmed.chars().any(char::is_whitespace) && trimmed.contains('.') {
+                    format!("https://{trimmed}")
+                } else {
+                    return;
+                };
+                if let Some(safe) = self.sanitize_and_validate_url(candidate) {
+                    if safe.starts_with("http://") || safe.starts_with("https://") {
+                        self.last_selection_open = Instant::now();
+                        self.create_tab(
+                            Some(safe),
+                            None,
+                            None,
+                            true,
+                            false,
+                            Some(is_private),
+                            Some(tab_id),
+                            window,
+                        );
+                    }
+                }
             }
             "translate" => {
                 let target_lang = self.storage.settings().language;
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
-                    let translated = translator::translate_single(&text, &target_lang)
-                        .unwrap_or_else(|_| text);
+                    let translated =
+                        translator::translate_single_scoped(&trimmed, &target_lang, is_private)
+                            .unwrap_or(trimmed);
                     let _ = proxy.send_event(UserEvent::SelectionTranslationReady {
                         tab_id,
                         translated,
@@ -1129,8 +2074,16 @@ impl BrowserEngine {
         match action.as_str() {
             "open-link-split" => {
                 if !payload.is_empty() {
-                    let new_tab =
-                        self.create_tab(Some(payload), None, None, false, false, None, window);
+                    let new_tab = self.create_tab(
+                        Some(payload),
+                        None,
+                        None,
+                        false,
+                        false,
+                        None,
+                        Some(tab_id),
+                        window,
+                    );
                     let left = self.active_tab_id.clone();
                     self.split_view = SplitViewState {
                         enabled: left.is_some(),
@@ -1152,6 +2105,7 @@ impl BrowserEngine {
                         true,
                         false,
                         Some(true),
+                        None,
                         window,
                     );
                 }
@@ -1164,7 +2118,7 @@ impl BrowserEngine {
             }
             "search-selection" => {
                 if !payload.is_empty() {
-                    self.create_tab(Some(payload), None, None, true, false, None, window);
+                    self.on_selection_toolbar_action(tab_id, "search".into(), payload, window);
                 }
             }
             "translate-selection" => {
@@ -1184,18 +2138,27 @@ impl BrowserEngine {
             }
             "pip" => {
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::toggle_pip(wv);
+                    webview2_hooks::control_tab_media(wv, "pip");
                 }
             }
             "save-pdf" => {
                 let dl_dir = self.resolve_download_dir();
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::print_to_pdf_async(wv, dl_dir, String::new(), self.proxy.clone());
+                    webview2_hooks::print_to_pdf_async(
+                        wv,
+                        dl_dir,
+                        String::new(),
+                        self.proxy.clone(),
+                    );
                 }
             }
             "screenshot" => {
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::capture_screenshot_async(wv, String::new(), self.proxy.clone());
+                    webview2_hooks::capture_screenshot_async(
+                        wv,
+                        String::new(),
+                        self.proxy.clone(),
+                    );
                 }
             }
             _ => {}
@@ -1207,20 +2170,108 @@ impl BrowserEngine {
     }
 
     pub fn on_translate_dom_extracted(
-        &self,
+        &mut self,
         tab_id: String,
         target_lang: String,
         ipc_id: String,
         texts: Vec<String>,
     ) {
+        // Intercept AI Assistant DOM text extractions cleanly
+        if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
+            if let Some(job) = self.pending_ai_jobs.remove(&ipc_id) {
+                let page_text: String = texts.join("\n").chars().take(12_000).collect();
+                let _ = self.proxy.send_event(UserEvent::AiPageContextReady {
+                    ipc_id: job.ipc_id,
+                    messages: job.messages,
+                    page_title: job.page_title,
+                    page_url: job.page_url,
+                    page_text,
+                    summarize_lang: job.summarize_lang,
+                });
+            }
+            return;
+        }
+
+        let is_private = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.is_private)
+            .unwrap_or(false);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let res = translator::translate_batch(texts, &target_lang);
+            let res = translator::translate_batch_scoped(texts, &target_lang, is_private);
             let _ = proxy.send_event(UserEvent::TranslateBatchReady {
                 tab_id,
                 target_lang,
                 ipc_id,
                 translated: res,
+            });
+        });
+    }
+
+    pub fn on_ai_page_context_ready(
+        &self,
+        ipc_id: String,
+        mut messages: Vec<(String, String)>,
+        page_title: String,
+        page_url: String,
+        page_text: String,
+        summarize_lang: Option<String>,
+    ) {
+        let settings = self.storage.settings();
+        let provider = settings.ai_provider;
+        let endpoint = settings.ai_endpoint;
+        let model = settings.ai_model;
+        let api_key = settings.ai_api_key;
+        let proxy = self.proxy.clone();
+
+        let excerpt: String = page_text.chars().take(12_000).collect();
+        if let Some(lang) = summarize_lang {
+            let prompt = format!(
+                "Summarize the following webpage clearly in language '{lang}' with concise bullet points.\n\nTitle: {page_title}\nURL: {page_url}\n\nContent:\n{excerpt}"
+            );
+            messages = vec![
+                (
+                    "system".into(),
+                    "You are Aether Browser's privacy-first reading assistant. Be concise and accurate."
+                        .into(),
+                ),
+                ("user".into(), prompt),
+            ];
+        } else if !excerpt.trim().is_empty() {
+            messages.insert(
+                0,
+                (
+                    "system".into(),
+                    format!(
+                        "Context of the user's currently open tab:\nTitle: {page_title}\nURL: {page_url}\n\n{excerpt}"
+                    ),
+                ),
+            );
+        }
+
+        std::thread::spawn(move || {
+            let payload =
+                match translator::ai_chat_sync(&provider, &endpoint, &model, &api_key, &messages) {
+                    Ok(reply) => json!({
+                        "ok": true,
+                        "message": reply,
+                        "provider": provider,
+                        "model": model,
+                    }),
+                    Err(err) => json!({
+                        "ok": false,
+                        "message": "",
+                        "error": err,
+                        "provider": provider,
+                        "model": model,
+                    }),
+                };
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload,
             });
         });
     }
@@ -1276,7 +2327,6 @@ impl BrowserEngine {
     }
 
     /// Handles global native shortcuts intercepted via `add_AcceleratorKeyPressed`.
-    /// Executes native OS/WebView2 actions immediately and forwards to Chrome UI for UI-level actions.
     pub fn handle_shortcut(&mut self, shortcut_id: &str, window: &Window) {
         match shortcut_id {
             "window.fullscreen" => {
@@ -1351,7 +2401,9 @@ impl BrowserEngine {
                     .and_then(|id| self.tabs.iter().find(|t| t.id == id))
                     .cloned()
                 {
-                    if !tab.url.starts_with(INTERNAL_PROTOCOL) && !tab.url.starts_with("view-source:") {
+                    if !tab.url.starts_with(INTERNAL_PROTOCOL)
+                        && !tab.url.starts_with("view-source:")
+                    {
                         let vs = format!("view-source:{}", tab.url);
                         self.create_tab(
                             Some(vs),
@@ -1360,13 +2412,13 @@ impl BrowserEngine {
                             true,
                             false,
                             Some(tab.is_private),
+                            Some(tab.id),
                             window,
                         );
                     }
                 }
             }
             _ => {
-                // Shortcuts requiring keyboard input inside Chrome UI must move native WebView2 focus first
                 if matches!(
                     shortcut_id,
                     "tab.new"
@@ -1379,6 +2431,9 @@ impl BrowserEngine {
                         | "tab.search"
                         | "tab.visual-switcher"
                         | "privacy.clear-data"
+                        | "app.settings"
+                        | "view.settings"
+                        | "security.shieldPopover"
                 ) {
                     self.exit_html_fullscreen_if_active(window);
                     self.focus_chrome_ui();
@@ -1389,16 +2444,65 @@ impl BrowserEngine {
     }
 
     pub fn cleanup_private_profile(&mut self) {
-        self.tab_webviews.clear();
-        let _ = std::fs::remove_dir_all(&self.private_profile_dir);
+        let all_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        for id in all_ids {
+            self.remove_tab_webview(&id);
+        }
+        self.private_web_context = None;
+        if let Some(dir) = self.private_profile_dir.take() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     pub fn persist_session(&mut self) {
+        let active_is_private = self
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .map(|t| t.is_private)
+            .unwrap_or(false);
+
+        let closed_tabs: Vec<Tab> = self
+            .closed_tabs
+            .iter()
+            .take(20)
+            .map(|c| Tab {
+                id: Uuid::new_v4().to_string(),
+                url: c.url.clone(),
+                title: c.title.clone(),
+                favicon: c.favicon.clone(),
+                is_loading: false,
+                can_go_back: false,
+                can_go_forward: false,
+                is_pinned: c.is_pinned,
+                is_muted: false,
+                is_audible: false,
+                is_hibernated: true,
+                group_id: c.group_id.clone(),
+                workspace_id: c.workspace_id.clone(),
+                memory_kb: 0,
+                cpu_percent: 0.0,
+                last_active_at: c.closed_at,
+                is_private: false,
+                zoom_factor: 1.0,
+                scroll_y: None,
+                blocked_count: None,
+                parent_tab_id: None,
+                island_id: None,
+                is_suspended: false,
+                media_paused: false,
+            })
+            .collect();
+
         let session = SessionData {
             version: 2,
             saved_at: now_millis(),
             active_workspace_id: self.active_workspace_id.clone(),
-            active_tab_id: self.active_tab_id.clone(),
+            active_tab_id: if active_is_private {
+                None
+            } else {
+                self.active_tab_id.clone()
+            },
             split_view: self.split_view.clone(),
             workspaces: self.workspaces.clone(),
             tab_groups: self.tab_groups.clone(),
@@ -1419,6 +2523,8 @@ impl BrowserEngine {
                     scroll_y: t.scroll_y,
                 })
                 .collect(),
+            closed_tabs,
+            unclean_shutdown: true,
         };
         self.storage.save_session(session);
     }
@@ -1427,18 +2533,75 @@ impl BrowserEngine {
     pub fn handle_ipc_raw(&mut self, raw: &str, window: &Window) -> Option<IpcReply> {
         let msg: IpcMessage = serde_json::from_str(raw).ok()?;
 
-        // Async COM operations resolve the IPC promise directly from their completion handler
+        // Deferred / async IPC operations
         match msg.channel.as_str() {
-            "tab:capture-screenshot" | "tab:screenshot" => {
-                let id = msg
-                    .args
-                    .first()
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .or_else(|| self.active_tab_id.clone())
-                    .unwrap_or_default();
+            "tab:capture-screenshot" | "tab:screenshot" | "screenshot:capture" => {
+                let (id, mode) = if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
+                    (
+                        obj.get("tabId")
+                            .and_then(|v| v.as_str())
+                            .map(String::from)
+                            .or_else(|| self.active_tab_id.clone())
+                            .unwrap_or_default(),
+                        obj.get("mode")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("visible")
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        msg.args
+                            .first()
+                            .and_then(|v| v.as_str())
+                            .map(String::from)
+                            .or_else(|| self.active_tab_id.clone())
+                            .unwrap_or_default(),
+                        msg.args
+                            .get(1)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("visible")
+                            .to_string(),
+                    )
+                };
                 if let Some(wv) = self.tab_webviews.get(&id) {
-                    webview2_hooks::capture_screenshot_async(wv, msg.id, self.proxy.clone());
+                    if mode == "full" {
+                        let proxy = self.proxy.clone();
+                        let ipc_id = msg.id;
+                        webview2_hooks::capture_fullpage_screenshot_cdp(wv, move |bytes_opt| {
+                            let payload = match bytes_opt {
+                                Some(bytes) if !bytes.is_empty() => {
+                                    let dir = dirs::picture_dir()
+                                        .or_else(dirs::download_dir)
+                                        .unwrap_or_else(|| PathBuf::from("."))
+                                        .join("AetherBrowser");
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let file_path = dir.join(format!(
+                                        "aether-fullpage-{}.png",
+                                        now_millis()
+                                    ));
+                                    let _ = std::fs::write(&file_path, &bytes);
+                                    let data_url = format!(
+                                        "data:image/png;base64,{}",
+                                        base64::engine::general_purpose::STANDARD.encode(&bytes)
+                                    );
+                                    json!({
+                                        "ok": true,
+                                        "savedPath": file_path.to_string_lossy().to_string(),
+                                        "dataUrl": data_url,
+                                        "mode": "full",
+                                    })
+                                }
+                                _ => Value::Null,
+                            };
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: true,
+                                payload,
+                            });
+                        });
+                    } else {
+                        webview2_hooks::capture_screenshot_async(wv, msg.id, self.proxy.clone());
+                    }
                     return Some(IpcReply::Deferred);
                 }
                 return Some(IpcReply::Immediate(msg.id, true, Value::Null));
@@ -1560,13 +2723,20 @@ impl BrowserEngine {
                                 .to_string(),
                         )
                     };
+                let is_private = self
+                    .active_tab_id
+                    .as_deref()
+                    .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+                    .map(|t| t.is_private)
+                    .unwrap_or(false);
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id;
                 std::thread::spawn(move || {
-                    let payload = match translator::translate_single(&text, &target_lang) {
-                        Ok(translated) => json!({ "ok": true, "translatedText": translated }),
-                        Err(e) => json!({ "ok": false, "error": e, "translatedText": text }),
-                    };
+                    let payload =
+                        match translator::translate_single_scoped(&text, &target_lang, is_private) {
+                            Ok(translated) => json!({ "ok": true, "translatedText": translated }),
+                            Err(e) => json!({ "ok": false, "error": e, "translatedText": text }),
+                        };
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,
@@ -1574,6 +2744,43 @@ impl BrowserEngine {
                     });
                 });
                 return Some(IpcReply::Deferred);
+            }
+            "tab:context-action" => {
+                let obj = msg.args.first().cloned().unwrap_or(json!({}));
+                let action = obj.get("action").and_then(|v| v.as_str()).unwrap_or("");
+                if action == "save-image" {
+                    let tab_id = obj
+                        .get("tabId")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                        .or_else(|| self.active_tab_id.clone())
+                        .unwrap_or_default();
+                    let img_url = obj
+                        .get("payload")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if img_url.is_empty() {
+                        return Some(IpcReply::Immediate(
+                            msg.id,
+                            true,
+                            json!({ "ok": false }),
+                        ));
+                    }
+                    let dl_dir = self.resolve_download_dir();
+                    let proxy = self.proxy.clone();
+                    let ipc_id = msg.id;
+                    std::thread::spawn(move || {
+                        let result = translator::download_image_to_dir(&img_url, &dl_dir);
+                        let _ = proxy.send_event(UserEvent::SaveImageFinished {
+                            ipc_id,
+                            tab_id,
+                            url: img_url,
+                            result,
+                        });
+                    });
+                    return Some(IpcReply::Deferred);
+                }
             }
             "shield:update-filter-lists" => {
                 let filters_dir = self.storage.data_dir().join("filters");
@@ -1588,6 +2795,137 @@ impl BrowserEngine {
                     });
                 });
                 return Some(IpcReply::Deferred);
+            }
+            "importer:detect" => {
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id;
+                std::thread::spawn(move || {
+                    let detected = importer::detect_browsers();
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!(detected),
+                    });
+                });
+                return Some(IpcReply::Deferred);
+            }
+            "ai:chat" => {
+                let obj = msg.args.first().cloned().unwrap_or(json!({}));
+                let messages: Vec<(String, String)> = obj
+                    .get("messages")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| {
+                                let role = m.get("role")?.as_str()?.to_string();
+                                let content = m.get("content")?.as_str()?.to_string();
+                                Some((role, content))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let include_ctx = obj
+                    .get("includePageContext")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let tab_id = obj
+                    .get("tabId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| self.active_tab_id.clone())
+                    .unwrap_or_default();
+                let (page_title, page_url) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| (t.title.clone(), t.url.clone()))
+                    .unwrap_or_default();
+
+                if include_ctx {
+                    if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                        let token = format!("{AI_EXTRACT_PREFIX}{}", msg.id);
+                        self.pending_ai_jobs.insert(
+                            token.clone(),
+                            PendingAiJob {
+                                ipc_id: msg.id,
+                                messages,
+                                page_title,
+                                page_url,
+                                summarize_lang: None,
+                            },
+                        );
+                        webview2_hooks::extract_translatable_nodes_async(
+                            wv,
+                            tab_id,
+                            String::new(),
+                            token,
+                            self.proxy.clone(),
+                        );
+                        return Some(IpcReply::Deferred);
+                    }
+                }
+
+                self.on_ai_page_context_ready(
+                    msg.id,
+                    messages,
+                    page_title,
+                    page_url,
+                    String::new(),
+                    None,
+                );
+                return Some(IpcReply::Deferred);
+            }
+            "ai:summarize-tab" => {
+                let obj = msg.args.first().cloned().unwrap_or(json!({}));
+                let tab_id = obj
+                    .get("tabId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| self.active_tab_id.clone())
+                    .unwrap_or_default();
+                let lang = obj
+                    .get("language")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| self.storage.settings().language);
+                let (page_title, page_url) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| (t.title.clone(), t.url.clone()))
+                    .unwrap_or_default();
+
+                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                    let token = format!("{AI_EXTRACT_PREFIX}{}", msg.id);
+                    self.pending_ai_jobs.insert(
+                        token.clone(),
+                        PendingAiJob {
+                            ipc_id: msg.id,
+                            messages: Vec::new(),
+                            page_title,
+                            page_url,
+                            summarize_lang: Some(lang.clone()),
+                        },
+                    );
+                    webview2_hooks::extract_translatable_nodes_async(
+                        wv,
+                        tab_id,
+                        lang,
+                        token,
+                        self.proxy.clone(),
+                    );
+                    return Some(IpcReply::Deferred);
+                }
+
+                return Some(IpcReply::Immediate(
+                    msg.id,
+                    true,
+                    json!({
+                        "ok": false,
+                        "message": "",
+                        "error": "No active web page to summarize",
+                    }),
+                ));
             }
             _ => {}
         }
@@ -1614,7 +2952,13 @@ impl BrowserEngine {
 
         match channel {
             // Bootstrap & Window
-            "app:get-snapshot" => Ok(json!(self.snapshot(window))),
+            "app:get-snapshot" => {
+                let mut val = json!(self.snapshot(window));
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("uncleanShutdown".into(), json!(self.unclean_shutdown));
+                }
+                Ok(val)
+            }
             "window:start-drag" => {
                 let _ = window.drag_window();
                 Ok(Value::Null)
@@ -1630,9 +2974,8 @@ impl BrowserEngine {
                 Ok(json!(st))
             }
             "window:close" => {
-                self.persist_session();
-                self.cleanup_private_profile();
-                std::process::exit(0);
+                let _ = self.proxy.send_event(UserEvent::RequestExit);
+                Ok(Value::Null)
             }
             "window:fullscreen-toggle" | "window:toggle-fullscreen" => {
                 if self.html_fullscreen || self.f11_fullscreen || window.fullscreen().is_some() {
@@ -1665,24 +3008,19 @@ impl BrowserEngine {
                 let next_visible = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
                 self.overlay_visible = next_visible;
                 if next_visible {
-                    // Capture an instant JPEG backdrop frame of the active web tab BEFORE hiding it
-                    // so Chrome UI menus/popovers NEVER show a blank white screen!
-                    let active_wv = self
-                        .active_tab_id
-                        .as_deref()
-                        .and_then(|id| {
-                            let is_web = self
-                                .tabs
-                                .iter()
-                                .find(|t| t.id == id)
-                                .map(|t| !t.url.starts_with(INTERNAL_PROTOCOL) && !t.is_hibernated)
-                                .unwrap_or(false);
-                            if is_web {
-                                self.tab_webviews.get(id)
-                            } else {
-                                None
-                            }
-                        });
+                    let active_wv = self.active_tab_id.as_deref().and_then(|id| {
+                        let is_web = self
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == id)
+                            .map(|t| !t.url.starts_with(INTERNAL_PROTOCOL) && !t.is_hibernated)
+                            .unwrap_or(false);
+                        if is_web {
+                            self.tab_webviews.get(id)
+                        } else {
+                            None
+                        }
+                    });
                     if let Some(wv) = active_wv {
                         webview2_hooks::capture_overlay_backdrop_async(wv, self.proxy.clone());
                     } else {
@@ -1700,13 +3038,36 @@ impl BrowserEngine {
             "tab:create" => {
                 let opts = args.first().cloned().unwrap_or(json!({}));
                 let url = opts.get("url").and_then(|v| v.as_str()).map(String::from);
-                let ws_id = opts.get("workspaceId").and_then(|v| v.as_str()).map(String::from);
-                let grp_id = opts.get("groupId").and_then(|v| v.as_str()).map(String::from);
-                let activate = opts.get("activate").and_then(|v| v.as_bool()).unwrap_or(true);
-                let is_pinned = opts.get("isPinned").and_then(|v| v.as_bool()).unwrap_or(false);
+                let ws_id = opts
+                    .get("workspaceId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let grp_id = opts
+                    .get("groupId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let activate = opts
+                    .get("activate")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let is_pinned = opts
+                    .get("isPinned")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let is_private = opts.get("isPrivate").and_then(|v| v.as_bool());
+                let parent_tab_id = opts
+                    .get("parentTabId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
                 Ok(json!(self.create_tab(
-                    url, ws_id, grp_id, activate, is_pinned, is_private, window
+                    url,
+                    ws_id,
+                    grp_id,
+                    activate,
+                    is_pinned,
+                    is_private,
+                    parent_tab_id,
+                    window
                 )))
             }
             "tab:close" => {
@@ -1727,6 +3088,7 @@ impl BrowserEngine {
                         true,
                         entry.is_pinned,
                         Some(false),
+                        None,
                         window,
                     );
                     Ok(json!(tab))
@@ -1744,6 +3106,7 @@ impl BrowserEngine {
                         true,
                         false,
                         Some(src.is_private),
+                        Some(src.id),
                         window
                     )))
                 } else {
@@ -1801,10 +3164,10 @@ impl BrowserEngine {
                     .or_else(|| self.active_tab_id.clone())
                     .unwrap_or_default();
                 if let Some(wv) = self.tab_webviews.get(&id) {
-                    webview2_hooks::toggle_pip(wv);
-                    Ok(json!(true))
+                    webview2_hooks::control_tab_media(wv, "pip");
+                    Ok(json!({ "ok": true }))
                 } else {
-                    Ok(json!(false))
+                    Ok(json!({ "ok": false }))
                 }
             }
             "tab:translate-restore" => {
@@ -1833,7 +3196,7 @@ impl BrowserEngine {
                         "count": 0,
                     }),
                 );
-                Ok(json!(true))
+                Ok(json!({ "ok": true }))
             }
             "tab:context-action" => {
                 let obj = args.first().cloned().unwrap_or(json!({}));
@@ -1843,10 +3206,7 @@ impl BrowserEngine {
                     .map(String::from)
                     .or_else(|| self.active_tab_id.clone())
                     .unwrap_or_default();
-                let action = obj
-                    .get("action")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let action = obj.get("action").and_then(|v| v.as_str()).unwrap_or("");
                 let payload = obj
                     .get("payload")
                     .and_then(|v| v.as_str())
@@ -1899,6 +3259,7 @@ impl BrowserEngine {
                                 true,
                                 false,
                                 Some(true),
+                                None,
                                 window,
                             );
                         }
@@ -1912,6 +3273,7 @@ impl BrowserEngine {
                                 false,
                                 false,
                                 None,
+                                Some(tab_id),
                                 window,
                             );
                             let left = self.active_tab_id.clone();
@@ -1926,74 +3288,36 @@ impl BrowserEngine {
                             self.emit("event:split-view-updated", json!(self.split_view));
                         }
                     }
-                    "search-selection" => {
-                        if !payload.is_empty() {
-                            self.create_tab(Some(payload), None, None, true, false, None, window);
-                        }
-                    }
-                    "save-image" => {
-                        if !payload.is_empty() {
-                            let dl_dir = self.resolve_download_dir();
-                            let proxy = self.proxy.clone();
-                            let img_url = payload.clone();
-                            std::thread::spawn(move || {
-                                if let Ok((saved_path, size)) =
-                                    translator::download_image_to_dir(&img_url, &dl_dir)
-                                {
-                                    let filename = saved_path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or("image.png")
-                                        .to_string();
-                                    let sha = webview2_hooks::compute_file_sha256(&saved_path);
-                                    let now = now_millis();
-                                    let item = DownloadItem {
-                                        id: Uuid::new_v4().to_string(),
-                                        filename,
-                                        url: img_url,
-                                        save_path: saved_path.to_string_lossy().to_string(),
-                                        mime_type: "image/*".into(),
-                                        total_bytes: size,
-                                        received_bytes: size,
-                                        speed_bytes_per_sec: 0,
-                                        state: "completed".into(),
-                                        started_at: now,
-                                        completed_at: Some(now),
-                                        sha256: sha,
-                                        is_dangerous: false,
-                                        danger_reason: None,
-                                    };
-                                    let _ = proxy.send_event(UserEvent::DownloadUpdated(item));
-                                }
-                            });
-                        }
+                    "search-selection" if !payload.is_empty() => {
+                        self.on_selection_toolbar_action(tab_id, "search".into(), payload, window);
                     }
                     _ => {}
                 }
-                Ok(json!(true))
+                Ok(json!({ "ok": true }))
             }
             "tab:translate" => {
-                let (id, target_lang) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-                    (
-                        obj.get("tabId")
-                            .and_then(|v| v.as_str())
-                            .map(String::from)
-                            .or_else(|| self.active_tab_id.clone())
-                            .unwrap_or_default(),
-                        obj.get("targetLang")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("tr")
-                            .to_string(),
-                    )
-                } else {
-                    (
-                        arg_str(0),
-                        args.get(1)
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("tr")
-                            .to_string(),
-                    )
-                };
+                let (id, target_lang) =
+                    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                        (
+                            obj.get("tabId")
+                                .and_then(|v| v.as_str())
+                                .map(String::from)
+                                .or_else(|| self.active_tab_id.clone())
+                                .unwrap_or_default(),
+                            obj.get("targetLang")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tr")
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            arg_str(0),
+                            args.get(1)
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tr")
+                                .to_string(),
+                        )
+                    };
                 if let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() {
                     if !tab.url.starts_with(INTERNAL_PROTOCOL) {
                         let encoded: String =
@@ -2087,9 +3411,18 @@ impl BrowserEngine {
                 let id = arg_str(0);
                 let text = arg_str(1);
                 let opts = args.get(2).cloned().unwrap_or(json!({}));
-                let forward = opts.get("forward").and_then(|v| v.as_bool()).unwrap_or(true);
-                let match_case = opts.get("matchCase").and_then(|v| v.as_bool()).unwrap_or(false);
-                let find_next = opts.get("findNext").and_then(|v| v.as_bool()).unwrap_or(false);
+                let forward = opts
+                    .get("forward")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let match_case = opts
+                    .get("matchCase")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let find_next = opts
+                    .get("findNext")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 if let Some(wv) = self.tab_webviews.get(&id) {
                     webview2_hooks::find_in_page(
                         wv,
@@ -2124,7 +3457,9 @@ impl BrowserEngine {
             "tab:view-source" => {
                 let id = arg_str(0);
                 if let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() {
-                    if !tab.url.starts_with(INTERNAL_PROTOCOL) && !tab.url.starts_with("view-source:") {
+                    if !tab.url.starts_with(INTERNAL_PROTOCOL)
+                        && !tab.url.starts_with("view-source:")
+                    {
                         let vs = format!("view-source:{}", tab.url);
                         self.create_tab(
                             Some(vs),
@@ -2133,6 +3468,7 @@ impl BrowserEngine {
                             true,
                             false,
                             Some(tab.is_private),
+                            Some(tab.id),
                             window,
                         );
                     }
@@ -2149,15 +3485,22 @@ impl BrowserEngine {
                 }
                 Ok(Value::Null)
             }
-            "tab:move-to-workspace" => {
-                let id = arg_str(0);
-                let ws_id = arg_str(1);
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    t.workspace_id = ws_id;
-                    t.group_id = None;
-                    self.emit_tabs_now();
-                    self.persist_session();
-                }
+            "tab:move-to-workspace" | "tab:reopen-in-workspace" => {
+                let (id, ws_id) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    (
+                        obj.get("tabId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        obj.get("workspaceId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                } else {
+                    (arg_str(0), arg_str(1))
+                };
+                self.move_tab_to_workspace_container(&id, &ws_id, window);
                 Ok(Value::Null)
             }
 
@@ -2212,7 +3555,7 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
 
-            // Workspaces
+            // Workspaces / Multi-Account Containers
             "workspace:create" => {
                 let id = format!("ws-{}", &Uuid::new_v4().to_string()[..8]);
                 let is_private = args.get(3).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -2222,7 +3565,7 @@ impl BrowserEngine {
                     icon: arg_str(1),
                     color: arg_str(2),
                     partition: if is_private {
-                        format!("aether-private-{id}")
+                        format!("private:{id}")
                     } else {
                         format!("persist:{id}")
                     },
@@ -2236,6 +3579,45 @@ impl BrowserEngine {
                 );
                 Ok(json!(ws))
             }
+            "workspace:update" => {
+                let (id, patch) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    let wid = obj
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    (wid, Value::Object(obj.clone()))
+                } else {
+                    (arg_str(0), args.get(1).cloned().unwrap_or(json!({})))
+                };
+                let updated = self.workspaces.iter_mut().find(|w| w.id == id).map(|w| {
+                    if let Some(n) = patch.get("name").and_then(|v| v.as_str()) {
+                        if !n.trim().is_empty() {
+                            w.name = n.trim().to_string();
+                        }
+                    }
+                    if let Some(i) = patch.get("icon").and_then(|v| v.as_str()) {
+                        if !i.trim().is_empty() {
+                            w.icon = i.trim().to_string();
+                        }
+                    }
+                    if let Some(c) = patch.get("color").and_then(|v| v.as_str()) {
+                        if !c.trim().is_empty() {
+                            w.color = c.trim().to_string();
+                        }
+                    }
+                    w.clone()
+                });
+                if updated.is_some() {
+                    self.storage.save_workspaces(self.workspaces.clone());
+                    self.emit(
+                        "event:workspaces-updated",
+                        json!({ "workspaces": self.workspaces, "activeWorkspaceId": self.active_workspace_id }),
+                    );
+                    self.persist_session();
+                }
+                Ok(json!(updated))
+            }
             "workspace:switch" => {
                 let ws_id = arg_str(0);
                 if self.workspaces.iter().any(|w| w.id == ws_id) {
@@ -2248,7 +3630,7 @@ impl BrowserEngine {
                     {
                         self.activate_tab(&tab_id, window);
                     } else {
-                        self.create_tab(None, Some(ws_id), None, true, false, None, window);
+                        self.create_tab(None, Some(ws_id), None, true, false, None, None, window);
                     }
                     self.emit(
                         "event:workspaces-updated",
@@ -2260,17 +3642,92 @@ impl BrowserEngine {
             "workspace:delete" => {
                 let ws_id = arg_str(0);
                 if self.workspaces.len() > 1 {
+                    let removed_partition = self
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == ws_id)
+                        .map(|w| w.partition.clone());
+
+                    let doomed_ids: Vec<String> = self
+                        .tabs
+                        .iter()
+                        .filter(|t| t.workspace_id == ws_id)
+                        .map(|t| t.id.clone())
+                        .collect();
+                    let active_doomed = self
+                        .active_tab_id
+                        .as_ref()
+                        .map(|a| doomed_ids.contains(a))
+                        .unwrap_or(false);
+
+                    for tid in &doomed_ids {
+                        self.remove_tab_webview(tid);
+                    }
+                    if self.split_view.enabled
+                        && (self
+                            .split_view
+                            .left_tab_id
+                            .as_ref()
+                            .map(|id| doomed_ids.contains(id))
+                            .unwrap_or(false)
+                            || self
+                                .split_view
+                                .right_tab_id
+                                .as_ref()
+                                .map(|id| doomed_ids.contains(id))
+                                .unwrap_or(false))
+                    {
+                        self.split_view.enabled = false;
+                        self.split_view.left_tab_id = None;
+                        self.split_view.right_tab_id = None;
+                        self.emit("event:split-view-updated", json!(self.split_view));
+                    }
+
                     self.workspaces.retain(|w| w.id != ws_id);
                     self.tabs.retain(|t| t.workspace_id != ws_id);
+                    self.tab_groups.retain(|g| g.workspace_id != ws_id);
+                    if let Some(part) = removed_partition {
+                        self.workspace_contexts.remove(&part);
+                    }
+                    self.wipe_private_context_if_empty();
                     self.storage.save_workspaces(self.workspaces.clone());
+                    self.storage.save_tab_groups(self.tab_groups.clone());
+
                     if self.active_workspace_id == ws_id {
                         self.active_workspace_id = self.workspaces[0].id.clone();
                     }
+                    if active_doomed {
+                        if let Some(next_id) = self
+                            .tabs
+                            .iter()
+                            .find(|t| t.workspace_id == self.active_workspace_id)
+                            .or_else(|| self.tabs.first())
+                            .map(|t| t.id.clone())
+                        {
+                            self.activate_tab(&next_id, window);
+                        } else {
+                            self.create_tab(
+                                None,
+                                Some(self.active_workspace_id.clone()),
+                                None,
+                                true,
+                                false,
+                                None,
+                                None,
+                                window,
+                            );
+                        }
+                    } else {
+                        self.layout_webviews(window);
+                        self.emit_tabs_now();
+                        self.persist_session();
+                    }
+
+                    self.emit("event:groups-updated", json!(self.tab_groups));
                     self.emit(
                         "event:workspaces-updated",
                         json!({ "workspaces": self.workspaces, "activeWorkspaceId": self.active_workspace_id }),
                     );
-                    self.emit_tabs_now();
                 }
                 Ok(Value::Null)
             }
@@ -2295,7 +3752,7 @@ impl BrowserEngine {
                 let right = match right {
                     Some(r) => Some(r),
                     None => Some(
-                        self.create_tab(None, None, None, false, false, None, window)
+                        self.create_tab(None, None, None, false, false, None, None, window)
                             .id,
                     ),
                 };
@@ -2326,7 +3783,10 @@ impl BrowserEngine {
                 Ok(json!(self.split_view))
             }
             "split:swap" => {
-                std::mem::swap(&mut self.split_view.left_tab_id, &mut self.split_view.right_tab_id);
+                std::mem::swap(
+                    &mut self.split_view.left_tab_id,
+                    &mut self.split_view.right_tab_id,
+                );
                 self.layout_webviews(window);
                 self.emit("event:split-view-updated", json!(self.split_view));
                 Ok(json!(self.split_view))
@@ -2344,12 +3804,20 @@ impl BrowserEngine {
                 let settings = self.storage.settings();
                 let bookmarks = self.storage.list_bookmarks();
                 let history = self.storage.query_history(&q, 6);
-                let out = build_omnibox_suggestions(
+                let active_is_private = self
+                    .active_tab_id
+                    .as_deref()
+                    .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+                    .map(|t| t.is_private)
+                    .unwrap_or(false);
+                let out = build_omnibox_suggestions_with_options(
                     &q,
                     &settings.default_search_engine_id,
+                    &settings.custom_search_engines,
                     &self.tabs,
                     &bookmarks,
                     &history,
+                    !active_is_private,
                 );
                 Ok(json!(out))
             }
@@ -2358,14 +3826,25 @@ impl BrowserEngine {
             "bookmarks:list" => Ok(json!(self.storage.list_bookmarks())),
             "bookmarks:add" => {
                 let obj = args.first().cloned().unwrap_or(json!({}));
-                let title = obj.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let title = obj
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let url = obj
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let folder = obj
                     .get("folder")
                     .and_then(|v| v.as_str())
                     .unwrap_or("Bookmarks Bar")
                     .to_string();
-                let favicon = obj.get("favicon").and_then(|v| v.as_str()).map(String::from);
+                let favicon = obj
+                    .get("favicon")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
                 Ok(json!(self.storage.add_bookmark(title, url, folder, favicon)))
             }
             "bookmarks:remove" => Ok(json!(self.storage.remove_bookmark(&arg_str(0)))),
@@ -2376,7 +3855,10 @@ impl BrowserEngine {
                     &id,
                     patch.get("title").and_then(|v| v.as_str()).map(String::from),
                     patch.get("url").and_then(|v| v.as_str()).map(String::from),
-                    patch.get("folder").and_then(|v| v.as_str()).map(String::from),
+                    patch
+                        .get("folder")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
                 )))
             }
             "bookmarks:is-bookmarked" => Ok(json!(self.storage.is_bookmarked(&arg_str(0)))),
@@ -2396,7 +3878,7 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
 
-            // Downloads (Full native WebView2 integration)
+            // Downloads (Safe Win32 ShellExecuteW + SHOpenFolderAndSelectItems)
             "downloads:list" => Ok(json!(self.downloads)),
             "downloads:pause" => {
                 let id = arg_str(0);
@@ -2436,11 +3918,9 @@ impl BrowserEngine {
             "downloads:open" => {
                 let id = arg_str(0);
                 if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
-                    let ok = std::process::Command::new("cmd")
-                        .args(["/C", "start", "", &d.save_path])
-                        .spawn()
-                        .is_ok();
-                    Ok(json!(ok))
+                    Ok(json!(
+                        limiter::open_file_safely(Path::new(&d.save_path)).is_ok()
+                    ))
                 } else {
                     Ok(json!(false))
                 }
@@ -2448,11 +3928,9 @@ impl BrowserEngine {
             "downloads:show-in-folder" => {
                 let id = arg_str(0);
                 if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
-                    let ok = std::process::Command::new("explorer")
-                        .arg(format!("/select,{}", d.save_path))
-                        .spawn()
-                        .is_ok();
-                    Ok(json!(ok))
+                    Ok(json!(
+                        limiter::reveal_in_explorer(Path::new(&d.save_path)).is_ok()
+                    ))
                 } else {
                     Ok(json!(false))
                 }
@@ -2460,15 +3938,16 @@ impl BrowserEngine {
             "downloads:clear-completed" => {
                 self.downloads
                     .retain(|d| d.state == "progressing" || d.state == "paused");
+                self.storage.clear_completed_downloads();
                 self.emit("event:downloads-updated", json!(self.downloads));
                 Ok(Value::Null)
             }
 
-            // Settings & Eco Performance
+            // Settings, Eco Performance & Opera GX+ Resource Limiters
             "settings:get" => Ok(json!(self.storage.settings())),
             "settings:update" => {
-                let mut current =
-                    serde_json::to_value(self.storage.settings()).unwrap_or(json!({}));
+                let prev = self.storage.settings();
+                let mut current = serde_json::to_value(&prev).unwrap_or(json!({}));
                 if let (Some(dst), Some(src)) = (
                     current.as_object_mut(),
                     args.first().and_then(|v| v.as_object()),
@@ -2477,12 +3956,20 @@ impl BrowserEngine {
                         dst.insert(k.clone(), v.clone());
                     }
                 }
-                if let Ok(next) = serde_json::from_value::<BrowserSettings>(current) {
+                if let Ok(mut next) = serde_json::from_value::<BrowserSettings>(current) {
+                    next.resource_limiter = next.resource_limiter.clamped();
                     self.hibernation.update_policy(next.eco.clone());
                     if let Ok(mut sh) = self.shield.lock() {
                         sh.update_config(next.shield.clone());
                     }
-                    if next.user_agent_preset != "default" {
+                    self.refresh_all_tab_shields();
+                    self.cpu_limiter.set_limit(
+                        next.resource_limiter.cpu_limit_enabled,
+                        next.resource_limiter.cpu_limit_percent,
+                    );
+                    self.apply_network_limiter_all(&next.resource_limiter);
+                    self.apply_memory_target_all();
+                    if next.user_agent_preset != prev.user_agent_preset {
                         for wv in self.tab_webviews.values() {
                             webview2_hooks::apply_user_agent_preset(wv, &next.user_agent_preset);
                         }
@@ -2491,21 +3978,12 @@ impl BrowserEngine {
                     self.emit("event:settings-updated", json!(saved));
                     Ok(json!(saved))
                 } else {
-                    Ok(json!(self.storage.settings()))
+                    Ok(json!(prev))
                 }
             }
             "perf:get-metrics" => {
-                let hibernated = self.tabs.iter().filter(|t| t.is_hibernated).count();
-                let active = self.tabs.len().saturating_sub(hibernated);
-                let blocked = self.shield.lock().map(|s| s.stats().total_blocked).unwrap_or(0);
-                let (mem_saved, cpu_saved) = self.hibernation.estimate_savings(hibernated, blocked);
-                Ok(json!(self.telemetry.collect(
-                    self.hibernation.policy().mode,
-                    active,
-                    hibernated,
-                    mem_saved,
-                    cpu_saved
-                )))
+                self.request_background_metrics(window);
+                Ok(json!(self.latest_metrics))
             }
             "perf:set-eco-mode" => {
                 let mode: EcoMode = args
@@ -2517,12 +3995,13 @@ impl BrowserEngine {
                 s.eco = policy.clone();
                 let saved = self.storage.update_settings(s);
                 self.emit("event:settings-updated", json!(saved));
+                self.apply_memory_target_all();
                 self.layout_webviews(window);
+                self.sweep_delayed_suspends();
                 Ok(json!(policy))
             }
             "perf:update-eco-policy" => {
-                let mut cur =
-                    serde_json::to_value(self.hibernation.policy()).unwrap_or(json!({}));
+                let mut cur = serde_json::to_value(self.hibernation.policy()).unwrap_or(json!({}));
                 if let (Some(dst), Some(src)) = (
                     cur.as_object_mut(),
                     args.first().and_then(|v| v.as_object()),
@@ -2537,15 +4016,68 @@ impl BrowserEngine {
                     s.eco = policy.clone();
                     let saved = self.storage.update_settings(s);
                     self.emit("event:settings-updated", json!(saved));
+                    self.apply_memory_target_all();
                     Ok(json!(policy))
                 } else {
                     Ok(json!(self.hibernation.policy()))
                 }
             }
+            "perf:update-limiter" => {
+                let mut cur = serde_json::to_value(self.storage.settings().resource_limiter)
+                    .unwrap_or(json!({}));
+                if let (Some(dst), Some(src)) = (
+                    cur.as_object_mut(),
+                    args.first().and_then(|v| v.as_object()),
+                ) {
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+                let next = serde_json::from_value::<ResourceLimiterConfig>(cur)
+                    .unwrap_or_default()
+                    .clamped();
+                self.cpu_limiter
+                    .set_limit(next.cpu_limit_enabled, next.cpu_limit_percent);
+                self.apply_network_limiter_all(&next);
+                if next.ram_limit_enabled && self.latest_metrics.total_memory_mb > next.ram_limit_mb
+                {
+                    self.enforce_ram_limit(
+                        self.latest_metrics.total_memory_mb,
+                        next.ram_limit_mb,
+                        next.ram_hard_limit,
+                        window,
+                    );
+                }
+                let mut s = self.storage.settings();
+                s.resource_limiter = next.clone();
+                let saved = self.storage.update_settings(s);
+                self.emit("event:settings-updated", json!(saved));
+                Ok(json!(next))
+            }
+            "perf:trim-memory" => {
+                let visible = self.visible_tab_ids();
+                for (tid, wv) in &self.tab_webviews {
+                    if !visible.contains(tid) {
+                        let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
+                    }
+                }
+                let trimmed_count = limiter::trim_process_memory(&self.tracked_pids);
+                self.request_background_metrics(window);
+                Ok(json!({
+                    "ok": true,
+                    "trimmedProcesses": trimmed_count,
+                    "freedMB": (trimmed_count as u64) * 14,
+                }))
+            }
+            "perf:kill-tab" => Ok(json!(self.kill_tab_process(&arg_str(0), window))),
 
-            // Security & Shield
+            // Security, Shield & Real Permissions
             "security:get-shield-config" => {
-                let cfg = self.shield.lock().map(|s| s.config().clone()).unwrap_or_default();
+                let cfg = self
+                    .shield
+                    .lock()
+                    .map(|s| s.config().clone())
+                    .unwrap_or_default();
                 Ok(json!(cfg))
             }
             "security:update-shield-config" => {
@@ -2569,25 +4101,57 @@ impl BrowserEngine {
                     .lock()
                     .map(|mut s| s.update_config(next.clone()))
                     .unwrap_or(next);
+                self.refresh_all_tab_shields();
                 let mut settings = self.storage.settings();
                 settings.shield = applied.clone();
                 let saved = self.storage.update_settings(settings);
                 self.emit("event:settings-updated", json!(saved));
                 Ok(json!(applied))
             }
+            "security:set-site-override" => {
+                let host = arg_str(0);
+                let override_arg = args.get(1);
+                let applied_cfg = if let Ok(mut sh) = self.shield.lock() {
+                    if override_arg.is_none() || override_arg == Some(&Value::Null) {
+                        sh.remove_site_override(&host);
+                    } else if let Some(val) = override_arg {
+                        let base = sh
+                            .config()
+                            .site_overrides
+                            .get(&host)
+                            .cloned()
+                            .unwrap_or_else(|| SiteShieldOverride::for_host(&host));
+                        let mut merged = serde_json::to_value(base).unwrap_or(json!({}));
+                        if let (Some(dst), Some(src)) = (merged.as_object_mut(), val.as_object()) {
+                            for (k, v) in src {
+                                dst.insert(k.clone(), v.clone());
+                            }
+                            dst.insert("host".into(), json!(host));
+                        }
+                        if let Ok(ov) = serde_json::from_value::<SiteShieldOverride>(merged) {
+                            sh.set_site_override(ov);
+                        }
+                    }
+                    sh.config().clone()
+                } else {
+                    self.storage.settings().shield
+                };
+                self.refresh_all_tab_shields();
+                let mut settings = self.storage.settings();
+                settings.shield = applied_cfg.clone();
+                let saved = self.storage.update_settings(settings);
+                self.emit("event:settings-updated", json!(saved));
+                Ok(json!(applied_cfg))
+            }
             "security:toggle-whitelist" => {
                 let origin = arg_str(0);
-                let mut cfg = self.shield.lock().map(|s| s.config().clone()).unwrap_or_default();
-                let added = if let Some(pos) = cfg.custom_whitelist.iter().position(|x| x == &origin) {
-                    cfg.custom_whitelist.remove(pos);
-                    false
+                let (added, cfg) = if let Ok(mut sh) = self.shield.lock() {
+                    let added = sh.toggle_whitelist(&origin);
+                    (added, sh.config().clone())
                 } else {
-                    cfg.custom_whitelist.push(origin);
-                    true
+                    (false, self.storage.settings().shield)
                 };
-                if let Ok(mut sh) = self.shield.lock() {
-                    sh.update_config(cfg.clone());
-                }
+                self.refresh_all_tab_shields();
                 let mut settings = self.storage.settings();
                 settings.shield = cfg;
                 let saved = self.storage.update_settings(settings);
@@ -2616,33 +4180,165 @@ impl BrowserEngine {
             "security:get-site-info" => {
                 let url = arg_str(0);
                 let tab_id = args.get(1).and_then(|v| v.as_str());
-                let info = self
-                    .shield
-                    .lock()
-                    .map(|s| s.site_security_info(&url, tab_id))
-                    .unwrap_or_else(|_| aether_core::models::SiteSecurityInfo::from_url(&url));
-                Ok(json!(info))
+                Ok(json!(self.site_security_with_permissions(&url, tab_id)))
             }
-            "security:get-permissions" => Ok(json!(Vec::<Value>::new())),
-            "security:set-permission" | "security:clear-permissions" => Ok(Value::Null),
+            "security:get-permissions" => {
+                let origin = args.first().and_then(|v| v.as_str());
+                let list: Vec<SitePermissionRecord> = self
+                    .storage
+                    .list_permissions(origin)
+                    .into_iter()
+                    .map(|p| SitePermissionRecord {
+                        origin: p.origin,
+                        permission: p.permission,
+                        decision: p.setting,
+                        updated_at: p.updated_at,
+                    })
+                    .collect();
+                Ok(json!(list))
+            }
+            "security:set-permission" => {
+                let origin = arg_str(0);
+                let permission = arg_str(1);
+                let decision = arg_str(2);
+                if !origin.is_empty() && !permission.is_empty() && !decision.is_empty() {
+                    self.storage
+                        .set_permission(origin.clone(), permission.clone(), decision.clone());
+                    if let Ok(mut map) = self.permissions_map.lock() {
+                        map.insert((origin, permission), decision);
+                    }
+                }
+                Ok(Value::Null)
+            }
+            "security:clear-permissions" => {
+                let origin = args.first().and_then(|v| v.as_str());
+                self.storage.clear_permissions(origin);
+                if let Ok(mut map) = self.permissions_map.lock() {
+                    match origin {
+                        Some(orig) if !orig.is_empty() => map.retain(|(o, _), _| o != orig),
+                        _ => map.clear(),
+                    }
+                }
+                Ok(Value::Null)
+            }
             "security:clear-browsing-data" | "privacy:clear-browsing-data" => {
-                self.storage.clear_history("all");
-                self.closed_tabs.clear();
-                for wv in self.tab_webviews.values() {
-                    webview2_hooks::clear_webview2_browsing_data(wv);
-                    break;
+                let opts = args
+                    .first()
+                    .and_then(|v| serde_json::from_value::<ClearBrowsingDataOptions>(v.clone()).ok())
+                    .unwrap_or_default();
+
+                if opts.history {
+                    self.storage.clear_history_since(opts.range_ms);
+                }
+                if opts.closed_tabs {
+                    self.closed_tabs.clear();
+                }
+                if opts.downloads {
+                    self.downloads
+                        .retain(|d| d.state == "progressing" || d.state == "paused");
+                    self.storage.clear_completed_downloads();
+                    self.emit("event:downloads-updated", json!(self.downloads));
+                }
+                if opts.cookies || opts.cache || opts.local_storage {
+                    let mut cleared_partitions: HashSet<String> = HashSet::new();
+                    for tab in &self.tabs {
+                        let part = if tab.is_private {
+                            "private:ephemeral".to_string()
+                        } else {
+                            self.workspace_partition(&tab.workspace_id)
+                        };
+                        if cleared_partitions.insert(part) {
+                            if let Some(wv) = self.tab_webviews.get(&tab.id) {
+                                webview2_hooks::clear_webview2_browsing_data(wv);
+                            }
+                        }
+                    }
                 }
                 Ok(json!(true))
+            }
+            "security:panic-burn" => {
+                self.vault.lock();
+                self.storage.clear_history_since(None);
+                self.closed_tabs.clear();
+                self.downloads.clear();
+                self.storage.save_downloads(Vec::new());
+
+                let mut cleared_partitions: HashSet<String> = HashSet::new();
+                for tab in &self.tabs {
+                    let part = self.workspace_partition(&tab.workspace_id);
+                    if cleared_partitions.insert(part) {
+                        if let Some(wv) = self.tab_webviews.get(&tab.id) {
+                            webview2_hooks::clear_webview2_browsing_data(wv);
+                        }
+                    }
+                }
+
+                let priv_ids: Vec<String> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.is_private)
+                    .map(|t| t.id.clone())
+                    .collect();
+                for pid in &priv_ids {
+                    self.remove_tab_webview(pid);
+                }
+                self.tabs.retain(|t| !t.is_private);
+                self.wipe_private_context_if_empty();
+
+                if self.tabs.is_empty() {
+                    self.active_workspace_id = self
+                        .workspaces
+                        .iter()
+                        .find(|w| !w.is_private)
+                        .map(|w| w.id.clone())
+                        .unwrap_or_else(|| "ws-default".into());
+                    self.create_tab(
+                        None,
+                        Some(self.active_workspace_id.clone()),
+                        None,
+                        true,
+                        false,
+                        Some(false),
+                        None,
+                        window,
+                    );
+                } else if self
+                    .active_tab_id
+                    .as_ref()
+                    .map(|id| priv_ids.contains(id))
+                    .unwrap_or(true)
+                {
+                    let next = self.tabs[0].id.clone();
+                    self.activate_tab(&next, window);
+                } else {
+                    self.layout_webviews(window);
+                    self.emit_tabs_now();
+                }
+                self.emit("event:downloads-updated", json!(self.downloads));
+                Ok(json!({ "ok": true }))
             }
 
             // Reading List
             "reading-list:list" => Ok(json!(self.storage.list_reading_list())),
             "reading-list:add" => {
                 let obj = args.first().cloned().unwrap_or(json!({}));
-                let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let title = obj.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let favicon = obj.get("favicon").and_then(|v| v.as_str()).map(String::from);
-                Ok(json!(self.storage.add_reading_list_item(url, title, favicon)))
+                let url = obj
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let title = obj
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let favicon = obj
+                    .get("favicon")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                Ok(json!(
+                    self.storage.add_reading_list_item(url, title, favicon)
+                ))
             }
             "reading-list:toggle-read" => {
                 Ok(json!(self.storage.toggle_reading_list_item(&arg_str(0))))
@@ -2656,7 +4352,7 @@ impl BrowserEngine {
                 Ok(json!(true))
             }
 
-            // Site Boosts (Arc-inspired generic live CSS injection & persistence)
+            // Site Boosts (Full SiteBoostConfig persistence + live CSS compilation)
             "tab:apply-boost" => {
                 let (id, css) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
                     (
@@ -2690,42 +4386,54 @@ impl BrowserEngine {
                 }
                 Ok(json!(true))
             }
-            "boosts:list" => Ok(json!(self.storage.list_boosts())),
+            "boosts:list" => Ok(json!(self.storage.list_boost_configs())),
             "boosts:save" => {
-                let (origin, config) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-                    (
-                        obj.get("origin")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        obj.get("config").cloned().unwrap_or(json!({})),
-                    )
-                } else {
-                    (arg_str(0), args.get(1).cloned().unwrap_or(json!({})))
-                };
+                let (origin, config_val) =
+                    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                        (
+                            obj.get("origin")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            obj.get("config").cloned().unwrap_or(json!({})),
+                        )
+                    } else {
+                        (arg_str(0), args.get(1).cloned().unwrap_or(json!({})))
+                    };
                 if !origin.is_empty() {
-                    if let Some(css) = config.get("css").and_then(|v| v.as_str()) {
-                        if let Ok(mut map) = self.boost_css_map.lock() {
-                            if css.trim().is_empty() {
-                                map.remove(&origin);
-                            } else {
-                                map.insert(origin.clone(), css.to_string());
-                            }
+                    let mut cfg = serde_json::from_value::<SiteBoostConfig>(config_val.clone())
+                        .unwrap_or_default();
+                    if cfg.host.is_empty() {
+                        cfg.host = origin.clone();
+                    }
+                    let effective_css = config_val
+                        .get("css")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .unwrap_or_else(|| compile_boost_css(&cfg, Some(&config_val)));
+
+                    if let Ok(mut map) = self.boost_css_map.lock() {
+                        if effective_css.trim().is_empty() {
+                            map.remove(&origin);
+                        } else {
+                            map.insert(origin.clone(), effective_css.clone());
                         }
-                        for tab in &self.tabs {
-                            if let Ok(parsed) = url::Url::parse(&tab.url) {
-                                if parsed.origin().ascii_serialization() == origin {
-                                    if let Some(wv) = self.tab_webviews.get(&tab.id) {
-                                        webview2_hooks::apply_site_boost_css(wv, css);
-                                    }
+                    }
+                    for tab in &self.tabs {
+                        if let Ok(parsed) = url::Url::parse(&tab.url) {
+                            if parsed.origin().ascii_serialization() == origin {
+                                if let Some(wv) = self.tab_webviews.get(&tab.id) {
+                                    webview2_hooks::apply_site_boost_css(wv, &effective_css);
                                 }
                             }
                         }
                     }
-                    let all = self.storage.save_boost(origin, config);
+                    let all = self.storage.save_boost_config(origin, cfg);
                     Ok(json!(all))
                 } else {
-                    Ok(json!(self.storage.list_boosts()))
+                    Ok(json!(self.storage.list_boost_configs()))
                 }
             }
             "boosts:delete" => {
@@ -2745,7 +4453,7 @@ impl BrowserEngine {
                 Ok(json!(self.storage.delete_boost(&origin)))
             }
 
-            // Copy Clean Tracking-Free URL straight to Windows clipboard
+            // Copy Clean Tracking-Free URL
             "tab:copy-clean-url" => {
                 let id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
                     obj.get("tabId")
@@ -2767,7 +4475,13 @@ impl BrowserEngine {
                 let clean = self
                     .shield
                     .lock()
-                    .map(|mut s| s.sanitize_url(&raw_url))
+                    .map(|mut s| {
+                        let (url, stripped) = s.sanitize_url_with_count(&raw_url);
+                        if stripped > 0 {
+                            self.shield_stats_dirty = true;
+                        }
+                        url
+                    })
                     .unwrap_or(raw_url);
                 let ok = if !clean.is_empty() {
                     webview2_hooks::write_text_to_clipboard(&clean)
@@ -2777,7 +4491,7 @@ impl BrowserEngine {
                 Ok(json!({ "ok": ok, "url": clean }))
             }
 
-            // Named Session Snapshots
+            // Named Session Snapshots & Crash Recovery
             "sessions:list" => Ok(json!(self.storage.list_session_snapshots())),
             "sessions:save" => {
                 let name = arg_str(0);
@@ -2833,6 +4547,10 @@ impl BrowserEngine {
                             zoom_factor: st.zoom_factor,
                             scroll_y: st.scroll_y,
                             blocked_count: Some(0),
+                            parent_tab_id: None,
+                            island_id: None,
+                            is_suspended: false,
+                            media_paused: false,
                         });
                     }
                     if let Some(first_id) = first_new_id {
@@ -2846,8 +4564,151 @@ impl BrowserEngine {
                 }
             }
             "sessions:delete" => Ok(json!(self.storage.delete_session_snapshot(&arg_str(0)))),
+            "session:restore-crash" => {
+                self.unclean_shutdown = false;
+                let mut restored = 0usize;
+                let existing_urls: HashSet<String> =
+                    self.tabs.iter().map(|t| t.url.clone()).collect();
+                let to_restore = std::mem::take(&mut self.crash_session_tabs);
+                for st in to_restore {
+                    if st.url.starts_with(INTERNAL_PROTOCOL) || existing_urls.contains(&st.url) {
+                        continue;
+                    }
+                    self.tabs.push(Tab {
+                        id: Uuid::new_v4().to_string(),
+                        url: st.url,
+                        title: st.title,
+                        favicon: st.favicon,
+                        is_loading: false,
+                        can_go_back: false,
+                        can_go_forward: false,
+                        is_pinned: st.is_pinned,
+                        is_muted: st.is_muted,
+                        is_audible: false,
+                        is_hibernated: true,
+                        group_id: st.group_id,
+                        workspace_id: st.workspace_id,
+                        memory_kb: 0,
+                        cpu_percent: 0.0,
+                        last_active_at: now_millis(),
+                        is_private: false,
+                        zoom_factor: st.zoom_factor,
+                        scroll_y: st.scroll_y,
+                        blocked_count: Some(0),
+                        parent_tab_id: None,
+                        island_id: None,
+                        is_suspended: false,
+                        media_paused: false,
+                    });
+                    restored += 1;
+                }
+                if restored > 0 {
+                    self.emit_tabs_now();
+                    self.persist_session();
+                }
+                Ok(json!({ "ok": true, "restoredCount": restored }))
+            }
+
+            // Browser Data Importer
+            "importer:run" => {
+                let browser_id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    obj.get("browserId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    arg_str(0)
+                };
+                let items = importer::import_bookmarks_from_browser(&browser_id)?;
+                let (bookmarks_imported, skipped_duplicates) =
+                    self.storage.import_bookmarks_batch(items);
+                Ok(json!(ImportResult {
+                    browser_id,
+                    bookmarks_imported,
+                    skipped_duplicates,
+                }))
+            }
+
+            // Global Media & PiP Hub
+            "media:list" => {
+                let sessions: Vec<Value> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.is_audible || t.is_muted || t.media_paused)
+                    .map(|t| {
+                        json!({
+                            "tabId": t.id,
+                            "title": t.title,
+                            "url": t.url,
+                            "favicon": t.favicon,
+                            "isAudible": t.is_audible,
+                            "isMuted": t.is_muted,
+                            "isPaused": t.media_paused,
+                            "workspaceId": t.workspace_id,
+                        })
+                    })
+                    .collect();
+                Ok(json!(sessions))
+            }
+            "media:control" => {
+                let (tab_id, action) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    (
+                        obj.get("tabId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        obj.get("action")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                } else {
+                    (arg_str(0), arg_str(1))
+                };
+                let ok = match action.as_str() {
+                    "mute" | "unmute" => {
+                        let muted = action == "mute";
+                        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            t.is_muted = muted;
+                        }
+                        if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                            webview2_hooks::set_webview_muted(wv, muted);
+                            self.emit_tabs_now();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "pip" | "play" | "pause" | "toggle" => {
+                        if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                            webview2_hooks::control_tab_media(wv, &action);
+                            if action != "pip" {
+                                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                    t.media_paused = match action.as_str() {
+                                        "play" => false,
+                                        "pause" => true,
+                                        _ => !t.media_paused,
+                                    };
+                                }
+                                self.emit_tabs_now();
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                Ok(json!({ "ok": ok }))
+            }
+
             "security:get-audit" => {
-                let cfg = self.shield.lock().map(|s| s.config().clone()).unwrap_or_default();
+                let cfg = self
+                    .shield
+                    .lock()
+                    .map(|s| s.config().clone())
+                    .unwrap_or_default();
+                self.vault.check_auto_lock(now_millis());
                 Ok(json!(SecurityAuditSummary {
                     csp_enforced: true,
                     sandbox_enabled: true,
@@ -2860,8 +4721,11 @@ impl BrowserEngine {
                 }))
             }
 
-            // Password Vault
-            "vault:get-status" => Ok(json!(self.vault.status())),
+            // Password Vault Pro
+            "vault:get-status" => {
+                self.vault.check_auto_lock(now_millis());
+                Ok(json!(self.vault.status()))
+            }
             "vault:setup" => Ok(json!(self.vault.setup(&arg_str(0))?)),
             "vault:unlock" => Ok(json!(self.vault.unlock(&arg_str(0))?)),
             "vault:lock" => {
@@ -2869,11 +4733,17 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
             "vault:list" => {
+                self.vault.check_auto_lock(now_millis());
+                self.vault.touch(now_millis());
                 let origin = args.first().and_then(|v| v.as_str());
                 Ok(json!(self.vault.list(origin)))
             }
-            "vault:get" => Ok(json!(self.vault.get(&arg_str(0)))),
-            "vault:save" => {
+            "vault:get" => {
+                self.vault.check_auto_lock(now_millis());
+                self.vault.touch(now_millis());
+                Ok(json!(self.vault.get(&arg_str(0))))
+            }
+            "vault:save" | "vault:update" => {
                 let obj = args.first().cloned().unwrap_or(json!({}));
                 let now = now_millis();
                 let entry = VaultEntry {
@@ -2883,25 +4753,89 @@ impl BrowserEngine {
                         .filter(|s| !s.is_empty())
                         .map(String::from)
                         .unwrap_or_else(|| Uuid::new_v4().to_string()),
-                    title: obj.get("title").and_then(|v| v.as_str()).unwrap_or("").into(),
-                    origin: obj.get("origin").and_then(|v| v.as_str()).unwrap_or("").into(),
-                    username: obj.get("username").and_then(|v| v.as_str()).unwrap_or("").into(),
-                    password: obj.get("password").and_then(|v| v.as_str()).unwrap_or("").into(),
+                    title: obj
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .into(),
+                    origin: obj
+                        .get("origin")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .into(),
+                    username: obj
+                        .get("username")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .into(),
+                    password: obj
+                        .get("password")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .into(),
                     notes: obj.get("notes").and_then(|v| v.as_str()).map(String::from),
                     created_at: now,
                     updated_at: now,
                     last_used_at: None,
+                    totp_secret: obj
+                        .get("totpSecret")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(String::from),
+                    password_updated_at: obj
+                        .get("passwordUpdatedAt")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(now),
                 };
                 Ok(json!(self.vault.save(entry)?))
             }
             "vault:delete" => Ok(json!(self.vault.delete(&arg_str(0))?)),
+            "vault:totp" => {
+                self.vault.check_auto_lock(now_millis());
+                self.vault.touch(now_millis());
+                let id = arg_str(0);
+                let now_secs = now_millis() / 1000;
+                match self.vault.entry_totp(&id, now_secs) {
+                    Ok(code) => Ok(json!(code)),
+                    Err(_) => Ok(Value::Null),
+                }
+            }
+            "vault:health" => {
+                self.vault.check_auto_lock(now_millis());
+                self.vault.touch(now_millis());
+                let report = self.vault.analyze_health();
+                let totp_enabled = report
+                    .total_entries
+                    .saturating_sub(report.missing_totp_count);
+                let mut val = json!(report);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("totpEnabledCount".into(), json!(totp_enabled));
+                }
+                Ok(val)
+            }
             "vault:generate-password" => {
                 let len = args.first().and_then(|v| v.as_u64()).unwrap_or(20) as usize;
                 let opts = args.get(1).cloned().unwrap_or(json!({}));
-                let symbols = opts.get("symbols").and_then(|v| v.as_bool()).unwrap_or(true);
-                let numbers = opts.get("numbers").and_then(|v| v.as_bool()).unwrap_or(true);
-                let upper = opts.get("uppercase").and_then(|v| v.as_bool()).unwrap_or(true);
-                Ok(json!(self.vault.generate_password(len, symbols, numbers, upper)))
+                let symbols = opts
+                    .get("symbols")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let numbers = opts
+                    .get("numbers")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let upper = opts
+                    .get("uppercase")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let lower = opts
+                    .get("lowercase")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                Ok(json!(
+                    self.vault
+                        .generate_password(len, upper, lower, numbers, symbols)
+                ))
             }
 
             _ => Ok(Value::Null),

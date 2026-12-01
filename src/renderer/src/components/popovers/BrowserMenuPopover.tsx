@@ -9,6 +9,7 @@ import {
   Download,
   FileDown,
   Globe,
+  Headphones,
   History,
   KeyRound,
   Languages,
@@ -29,19 +30,17 @@ import {
   Trash2,
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
-import { useBrowser } from '../../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
 import { aetherExtras } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
 
 export const BrowserMenuPopover: React.FC = () => {
+  const { api, settings } = useSettings();
+  const { activeTab, activeTabId, openInternalPage } = useTabs();
   const {
-    api,
     activePopover,
     setActivePopover,
-    activeTab,
-    activeTabId,
-    settings,
     setCommandPaletteOpen,
     setFindBarOpen,
     setClearDataModalOpen,
@@ -50,9 +49,8 @@ export const BrowserMenuPopover: React.FC = () => {
     setZenMode,
     setVisualSwitcherOpen,
     setQrModalOpen,
-    openInternalPage,
-    showToast,
-  } = useBrowser();
+  } = useOverlay();
+  const { showToast } = useTelemetry();
   const { t, lang, setLang, languages } = useI18n();
 
   if (activePopover !== 'menu') return null;
@@ -74,6 +72,8 @@ export const BrowserMenuPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={close}>
       <div
+        role="menu"
+        aria-label={t('toolbar.menu')}
         className="surface-popover fixed top-[84px] right-2 w-72 max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome py-2 text-[12px]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -105,6 +105,19 @@ export const BrowserMenuPopover: React.FC = () => {
           }}
         />
         <MenuBtn
+          icon={<Sparkles className="w-4 h-4 text-indigo-400" />}
+          label={t('ai.title')}
+          onClick={() => {
+            close();
+            setSidebarPanel('ai');
+          }}
+        />
+        <MenuBtn
+          icon={<Headphones className="w-4 h-4 text-emerald-400" />}
+          label={t('media.title')}
+          onClick={() => setActivePopover('media')}
+        />
+        <MenuBtn
           icon={<Maximize2 className="w-4 h-4 text-cyan-400" />}
           label={zenMode ? t('zen.exit') : t('zen.enter')}
           shortcut="Alt+Z"
@@ -116,7 +129,7 @@ export const BrowserMenuPopover: React.FC = () => {
         <MenuBtn
           icon={<Layers className="w-4 h-4 text-indigo-400" />}
           label={t('switcher.title')}
-          shortcut="Ctrl+Shift+E"
+          shortcut="Ctrl+Shift+Y"
           onClick={() => {
             close();
             setVisualSwitcherOpen(true);
@@ -141,7 +154,7 @@ export const BrowserMenuPopover: React.FC = () => {
               onClick={async () => {
                 close();
                 if (activeTab) {
-                  await aetherExtras.copyCleanUrl(activeTabId, activeTab.url);
+                  await api.tabs.copyCleanUrl(activeTabId, activeTab.url);
                   showToast(t('qr.copiedClean'), 'success');
                 }
               }}
@@ -220,7 +233,6 @@ export const BrowserMenuPopover: React.FC = () => {
         <MenuBtn
           icon={<Bookmark className="w-4 h-4" />}
           label={t('menu.bookmarks')}
-          shortcut="Ctrl+Shift+B"
           onClick={() => openInternalPage('bookmarks')}
         />
         <MenuBtn
@@ -294,8 +306,8 @@ export const BrowserMenuPopover: React.FC = () => {
               label={t('menu.pip')}
               onClick={async () => {
                 close();
-                await aetherExtras.pip(activeTabId);
-                showToast(t('menu.pip'), 'info');
+                const res = await api.tabs.togglePip(activeTabId);
+                showToast(t('menu.pip'), res.ok ? 'info' : 'error');
               }}
             />
             <MenuBtn
@@ -303,10 +315,10 @@ export const BrowserMenuPopover: React.FC = () => {
               label={t('menu.savePdf')}
               onClick={async () => {
                 close();
-                const res = await aetherExtras.savePdf(activeTabId);
+                const res = await api.tabs.printToPdf(activeTabId);
                 showToast(
                   res.path ? `PDF: ${res.path}` : t('menu.savePdf'),
-                  res.ok ? 'success' : 'info'
+                  res.ok ? 'success' : 'error'
                 );
               }}
             />
@@ -315,22 +327,20 @@ export const BrowserMenuPopover: React.FC = () => {
               label={t('menu.translatePage')}
               onClick={async () => {
                 close();
-                await aetherExtras.translate(activeTabId, lang);
-                showToast(`${t('menu.translatePage')} (${lang.toUpperCase()})`, 'info');
+                const res = await api.tabs.translateInPlace(activeTabId, lang);
+                showToast(
+                  `${t('menu.translatePage')} (${lang.toUpperCase()})`,
+                  res.ok ? 'success' : 'error'
+                );
               }}
             />
           </>
         )}
         <MenuBtn
           icon={<Camera className="w-4 h-4" />}
-          label={t('menu.screenshot')}
+          label={t('screenshot.title')}
           shortcut="Ctrl+Shift+S"
-          onClick={async () => {
-            close();
-            if (!activeTabId) return;
-            const res = await api.tabs.captureScreenshot(activeTabId);
-            showToast(res ? `Screenshot: ${res.savedPath}` : 'Screenshot unavailable', 'success');
-          }}
+          onClick={() => setActivePopover('screenshot')}
         />
         <MenuBtn
           icon={<Printer className="w-4 h-4" />}
@@ -365,6 +375,7 @@ export const BrowserMenuPopover: React.FC = () => {
         <MenuBtn
           icon={<Bookmark className="w-4 h-4" />}
           label={settings.showBookmarksBar ? t('menu.hideBookmarksBar') : t('menu.showBookmarksBar')}
+          shortcut="Ctrl+Shift+B"
           onClick={() => {
             api.settings.update({ showBookmarksBar: !settings.showBookmarksBar });
             close();

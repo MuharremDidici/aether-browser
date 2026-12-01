@@ -10,6 +10,7 @@ aes-gcm = "0.10"
 base64 = "0.22"
 rand = "0.8"
 scrypt = "0.11"
+sha2 = "0.10"
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true

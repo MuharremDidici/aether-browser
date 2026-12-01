@@ -1,95 +1,112 @@
 # Aether Browser v2 — Security Architecture & Threat Model
 
-**Version:** 2.0 (Native Rust + System WebView2 + `adblock-rust`)  
-**Scope:** Rust Memory Safety, WebView2 AppContainer Isolation, STRIDE Threat Model, Network/Cosmetic Ad-Blocking, Anti-Fingerprinting, and Pure-Rust AES-256-GCM Vault
+**Version:** 2.0 (Native Rust + System WebView2 + 4-Engine `adblock-rust` + Hardened Vault Pro)  
+**Scope:** Rust Memory Safety, WebView2 AppContainer & Container Isolation, STRIDE Threat Model, Authenticated WebMessage Bridge, 4-Engine Network/Scriptlet Shield, Safe Browsing & IDN Guard, DoH & WebRTC Hardening, Download Security, and Hardened Pure-Rust Vault Pro
 
 ---
 
 ## 1. Security Philosophy & Trust Boundaries
 
-Aether Browser v2 enforces a **Zero-Trust Web Content** architecture backed by **Rust's compile-time memory safety** and **Windows OS-level WebView2 AppContainer sandboxing**. Migrating from Electron to Native Rust eliminates the entire Node.js/V8 host attack surface.
+Aether Browser v2 enforces a **Zero-Trust Web Content** architecture backed by **Rust's compile-time memory safety** and **Windows OS-level WebView2 AppContainer sandboxing**. Eliminating Electron completely removes the Node.js/V8 host attack surface.
 
 Four concentric trust boundaries protect the user:
-1. **Boundary A (Untrusted Web → OS WebView2 AppContainer):** Every web tab runs inside an OS-sandboxed Microsoft Edge WebView2 renderer process with **zero** IPC bindings to the Rust host (`ipc_handler` is never attached to web tabs).
-2. **Boundary B (Chrome UI `aether://` → Rust Host):** The React Chrome UI is embedded at compile time via `rust-embed` and served exclusively over the read-only `aether://` custom protocol. Its `wry` JSON-RPC `ipc_handler` accepts strictly typed channels (`IPC_INVOKE.*`) and rejects arbitrary filesystem/shell commands.
-3. **Boundary C (WebView2 Network Edge → `aether-shield`):** Every subresource and navigation request passes through `ICoreWebView2::add_WebResourceRequested` and is evaluated by Brave's **`adblock-rust`** engine before any network fetch occurs.
-4. **Boundary D (Rust Host → Disk Storage):** Password Vault secrets are encrypted at rest by **`crates/aether-vault`** using pure-Rust **AES-256-GCM** + **`scrypt`** + **`zeroize`**, ensuring derived keys are cryptographically wiped from RAM on lock or drop.
+1. **Boundary A (Untrusted Web → OS WebView2 AppContainer & Container Partition):** Every web tab runs inside an OS-sandboxed Microsoft Edge WebView2 renderer process isolated to its workspace's dedicated `WebContext` data directory (or ephemeral temp directory for Private mode). Untrusted web tabs **never** receive the `wry` JSON-RPC `ipc_handler`. The only host channel on web tabs is the narrowly scoped selection-toolbar `WebMessage` bridge, which is gated by a per-tab **256-bit CSPRNG closure-scoped token** (never exposed on `window`, hardened against `Object.prototype.toJSON` hijacking) and strictly limited to `copy`/`search`/`open`/`translate` payloads (`<= 8192` bytes).
+2. **Boundary B (Chrome UI `aether://localhost` → Rust Host):** The React Chrome UI is compiled into `aether-browser.exe` via `rust-embed` (`crates/aether-app/src/assets.rs`) and served exclusively from `aether://localhost` (rejecting all other hosts and `..`/`\` path traversal) with a strict Content Security Policy. Its `wry` JSON-RPC `ipc_handler` accepts only typed `IPC_INVOKE.*` channels.
+3. **Boundary C (WebView2 Network & Navigation Edge → `aether-shield`):** Every navigation (`NavigationStarting`), popup (`NewWindowRequested`), permission prompt (`PermissionRequested`), and resource request (`add_WebResourceRequested`) passes through `webview2_hooks.rs` and `aether-shield` before network bytes or unsafe schemes are processed.
+4. **Boundary D (Rust Host → Disk Storage):** Password Vault secrets are encrypted at rest by **`crates/aether-vault`** using pure-Rust **AES-256-GCM with AAD**, **`scrypt` (`log_n = 17`)**, whole-vault **HMAC-SHA256**, and full **`zeroize`** memory wiping.
 
 ---
 
 ## 2. STRIDE Threat Model
 
-| Category | Threat Scenario | Attack Surface | Concrete Mitigation in Aether v2 |
+| Category | Threat Scenario | Attack Surface | Concrete Mitigation in Aether v2.0 |
 | :--- | :--- | :--- | :--- |
-| **Spoofing** | Malicious webpage tries to invoke Rust host IPC or spoof the Omnibox / Vault modal. | Child `WebView2`, `wry` IPC | Child tab WebViews have **no `ipc_handler`** and cannot call `window.ipc.postMessage` into the Rust dispatcher. Chrome UI is served exclusively from compiled `rust-embed` assets on `aether://`. Strict `set_bounds()` layout prevents web views from overlapping the Chrome UI. |
-| **Tampering** | On-path MITM downgrades HTTP traffic, or local attacker tampers with `vault.enc.json` or downloaded binaries. | Network, Downloads, Disk | **HTTPS-Only** upgrades `http://` to `https://`. **Downloads** compute streaming **SHA-256** (`sha2` crate). **Vault** uses AES-256-GCM authenticated encryption; any bit modification invalidates the 128-bit GCM auth tag. |
-| **Repudiation** | Silent background permission grants or unauthorized protocol execution (`file://`, `ms-msdt:`, `javascript:`). | Navigation / Protocol Handler | Strict protocol allowlist (`https:`, `http:`, `aether:`, `about:blank`) enforced before navigation. Arbitrary OS URI schemes and untrusted `file://` navigations are blocked. |
-| **Information Disclosure** | Cross-site trackers, Canvas/WebGL/Audio fingerprinting, URL tracking parameters, or Vault key lingering in RAM. | Web APIs, URLs, Memory | **`adblock-rust`** blocks EasyPrivacy trackers & strips `utm_*`/`fbclid`/`gclid`. **Anti-Fingerprinting** injected via `AddScriptToExecuteOnDocumentCreated`. **Private Workspaces** exclude history/sessions from disk. **`zeroize`** wipes derived vault keys from memory on `lock()` and `Drop`. |
-| **Denial of Service** | Cryptominer WASM scripts, popup storms, or memory-leaking background tabs exhausting system RAM/CPU. | `add_WebResourceRequested`, Background Tabs | **`adblock-rust`** cancels cryptominer domains/scripts with empty `204` before download. **`ICoreWebView2_3::TrySuspend()`** freezes background tabs at 0% CPU. **Hibernation** destroys idle WebViews completely. |
-| **Elevation of Privilege** | Memory corruption in browser host or XSS in Chrome UI attempting RCE. | Host Process, Chrome UI | Host written in **memory-safe Rust** (zero Node.js, zero `remote` module, zero `eval()`). Chrome UI enforces strict CSP (`default-src 'self' aether:; script-src 'self' aether:; object-src 'none'`). |
+| **Spoofing** | Malicious webpage attempts to invoke Rust host IPC, forge selection messages, or spoof a trusted brand via IDN homographs. | Child `WebView2`, `WebMessage`, Omnibox | Child tabs have **no `wry` JSON-RPC `ipc_handler`**. The selection-toolbar `WebMessage` requires a per-tab 256-bit CSPRNG closure-scoped token (immune to `Object.prototype.toJSON` leaks) and strict action/length validation. **RFC 3492 punycode + mixed-script/brand homograph + userinfo guard** blocks spoofed domains in `NavigationStarting` & `NewWindowRequested`. Chrome UI renders exclusively from `aether://localhost` (`rust-embed`). |
+| **Tampering** | On-path MITM downgrades HTTP traffic, disk attacker tampers with `vault.enc.json` (deleting/swapping entries), or malicious download alters payload. | Network, Downloads, Disk | **HTTPS-Only** upgrades `http://` → `https://` in a single `NavigationStarting` pass (respecting allowlist & per-site overrides) and **DoH** encrypts DNS queries. **Vault Pro** protects every entry with AES-256-GCM + AAD (binding entry ID & version) **and** a whole-vault HMAC-SHA256 MAC detecting truncation, deletion, or swapping. **Downloads** verify streaming **SHA-256** (`sha2`) and write NTFS **Mark-of-the-Web** (`Zone.Identifier`). |
+| **Repudiation / Unauthorized Execution** | Malicious link launches `file://`, `javascript:`, `vbscript:`, `ms-msdt:`, `search-ms:`, or `data:text/html`; site silently grabs camera/mic; shell command injection via downloaded filename. | Navigation, Permissions, Downloads | **Fail-closed protocol allowlist** (`is_url_allowed`) enforced in both `NavigationStarting` and `NewWindowRequested` (`.unwrap_or(false)` on lock failure). **Persistent Per-Origin Permissions** (`permissions.json`) gate camera, mic, geolocation, notifications, clipboard, media, and external links via WebView2 `PermissionRequested`. Downloads sanitize filenames (`limiter::sanitize_filename`), block SSRF targets, and open/reveal safely via Win32 **`ShellExecuteW`** (never shell-interpolated `cmd.exe`). |
+| **Information Disclosure** | Cross-site trackers, third-party ad iframes, Canvas/WebGL/Audio fingerprinting, WebRTC local IP leaks, URL tracking parameters, Edge native autofill/password save, cross-workspace cookie leakage, or Vault keys lingering in RAM. | Web APIs, Network, Workspaces, Memory | **4-engine `adblock-rust`** blocks ads, trackers, and 3P iframes (`subdocument`). **Default-on all-frame Anti-Fingerprinting** + **`Sec-GPC: 1`** HTTP header + `--webrtc-ip-handling-policy=disable_non_proxied_udp` + Privacy Sandbox disabled + WebView2 Tracking Prevention (`STRICT`/`BALANCED`) + Edge autofill/autosave disabled. Single-pass `NavigationStarting` tracking param stripping (`utm_*`, `fbclid`, `gclid`). **Dedicated per-workspace `WebContext` data dirs** + ephemeral Private temp dirs (orphan-swept on startup). **`zeroize`** wipes derived keys, MAC subkeys, plaintext buffers, and all `VaultEntry` secrets on `lock()` / `Drop`. |
+| **Denial of Service** | Cryptominer WASM scripts, popup storms, filter-list OOM bombs, or runaway tabs exhausting CPU/RAM. | Network, Popups, Updater, Background Tabs | **`adblock-rust`** cancels cryptominer/malware requests before download. **`NewWindowRequested`** blocks non-user-initiated popups (`IsUserInitiated()`). Filter list updater enforces a **15 MiB streaming cap**, ETag/304 caching, and atomic writes. **Win32 Job Object CPU Limiter**, **RAM Limiter**, delayed **`TrySuspend()`**, and **Hibernation** cap resource usage. |
+| **Elevation of Privilege** | Memory corruption in browser host, XSS in Chrome UI or Reader Mode attempting code execution. | Host Process, Chrome UI, Reader View | Host written in **memory-safe Rust** (zero Electron/Node.js). Chrome UI enforces strict CSP on `aether://localhost` (`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none';`) plus `X-Content-Type-Options: nosniff`. **Reader Mode** extracts plain `{ tag, text }` blocks in Rust and renders sanitized React elements with **zero `dangerouslySetInnerHTML`**. |
 
 ---
 
-## 3. Native Rust & WebView2 Security Hardening
+## 3. Native Rust & WebView2 Security Hardening Matrix
 
-| Control | Chrome UI WebView (`aether://`) | Child Web Tab (`WebView2`) |
+| Control | Chrome UI WebView (`aether://localhost`) | Child Web Tab (`WebView2`) |
 | :--- | :---: | :---: |
-| **Static Embedded Origin (`rust-embed`)** | Yes (`aether://`) | No (external web origins) |
-| **`wry` `ipc_handler` Bound** | Yes (JSON-RPC validated) | **Never** |
-| **`add_WebResourceRequested` Shield Hook** | N/A | **Yes (`COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL`)** |
-| **`AddScriptToExecuteOnDocumentCreated`** | None | **Cosmetic CSS + YouTube Cleaner + Anti-FP** |
-| **OS AppContainer Sandbox** | Enabled | Enabled |
-| **Node.js / Native FS Exposure** | **Zero (No Node.js)** | **Zero** |
-| **DevTools in Production** | Disabled | User-togglable (`F12`) |
+| **Static Embedded Origin (`rust-embed`)** | Yes (`aether://localhost` only, path-traversal blocked) | No (external web origins) |
+| **Strict CSP (`object-src 'none'`, `connect-src 'none'`)** | Yes (`crates/aether-app/src/assets.rs`) | Site-governed |
+| **`wry` JSON-RPC `ipc_handler` Bound** | Yes (typed `IPC_INVOKE.*` channels) | **Never** |
+| **Selection Toolbar `WebMessage` Bridge** | N/A | **CSPRNG 256-bit closure token + strict action/size allowlist** |
+| **Edge Native Autofill & Password Autosave** | Disabled | **Disabled (`SetIsGeneralAutofillEnabled(false)`, `SetIsPasswordAutosaveEnabled(false)`)** |
+| **WebView2 Tracking Prevention** | N/A | **Aligned with `blockThirdPartyCookies` / `antiFingerprint` (`STRICT`/`BALANCED`)** |
+| **`AdditionalBrowserArguments` Hardening** | Shared WebView2 env | **DoH flags, `--webrtc-ip-handling-policy=disable_non_proxied_udp`, Privacy Sandbox disabled, `PartitionedCookies`** |
+| **`add_WebResourceRequested` Shield Hook** | N/A | **Yes (`COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL`, 4-engine + surrogates + `Sec-GPC: 1`)** |
+| **`NavigationStarting` & `NewWindowRequested` Gates** | N/A | **Protocol allowlist + Safe Browsing/IDN + param strip + HTTPS-Only + popup block** |
+| **`PermissionRequested` Handler** | N/A | **Persistent per-origin allow/deny/ask (`permissions.json`)** |
+| **`AddScriptToExecuteOnDocumentCreated`** | None | **All-frame Cosmetic CSS + 37+ Scriptlets + YouTube Cleaner + Anti-FP** |
+| **OS AppContainer Sandbox & Container Partition** | Enabled | **Enabled + Dedicated Workspace `WebContext` / Ephemeral Private Dir** |
+| **Node.js / Electron Exposure** | **Zero (Purged)** | **Zero** |
 
 ---
 
-## 4. Network & Cosmetic Shield Architecture (`crates/aether-shield`)
-
-Aether v2 integrates Brave's battle-tested **`adblock-rust`** (`adblock` crate) directly into the native Windows WebView2 network pipeline:
+## 4. 4-Engine Network & Scriptlet Shield (`crates/aether-shield`)
 
 ```mermaid
 flowchart LR
-    REQ["ICoreWebView2::add_WebResourceRequested<br/>(All Resource Contexts)"] --> WL{"Origin in<br/>Allowlist?"}
+    NAV["NavigationStarting / NewWindowRequested"] --> PROTO{"Protocol Allowlist<br/>(Fail-Closed)"}
+    PROTO -- Blocked --> CANCEL["Cancel Navigation"]
+    PROTO -- Allowed --> THREAT{"Safe Browsing &<br/>RFC 3492 IDN Guard"}
+    THREAT -- Threat --> WARN["Escaped HTML<br/>Warning Interstitial"]
+    THREAT -- Clean --> CLEAN["Single-Pass Tracking Param Strip<br/>& HTTPS-Only Upgrade"]
+    CLEAN --> REQ["add_WebResourceRequested<br/>(All Resource Contexts + Accurate Main-Frame Check)"]
+    REQ --> GPC["Inject Sec-GPC: 1<br/>(when Privacy Active)"]
+    GPC --> WL{"Whitelisted or<br/>Site Override Off?"}
     WL -- Yes --> ALLOW["Allow Request"]
-    WL -- No --> PARAMS["Strip Tracking Params<br/>(utm_*, fbclid, gclid)"]
-    PARAMS --> ADBLOCK["adblock-rust Engine<br/>(EasyList + EasyPrivacy + uBlock<br/>+ Cryptominers + Custom Rules)"]
-    ADBLOCK -- Matched --> BLK["CreateWebResourceResponse<br/>204 No Content (Zero Bytes Fetched)<br/>Emit Live Counter to Chrome UI"]
-    ADBLOCK -- Clean --> HTTPS{"HTTPS-Only &<br/>http:// ?"}
-    HTTPS -- Yes --> UPG["Upgrade to https://"]
-    HTTPS -- No --> ALLOW
+    WL -- No --> ENGINES["4-Engine adblock-rust (RwLock)<br/>ad | tracker | malware | annoyance<br/>(3P iframe document -> subdocument)"]
+    ENGINES -- Matched + Surrogate --> SURR["200 OK Surrogate (COM IStream + Exact MIME + CORS)<br/>(Bypassed for Malware -> 204)"]
+    ENGINES -- Matched --> BLK["204 No Content (Zero Bytes Fetched)<br/>No X-Aether-Shield Oracle Header"]
+    ENGINES -- Clean --> ALLOW
 ```
 
-### Key Capabilities
-1. **Pre-Download Network Interception (`add_WebResourceRequested`):**
-   - Registers `AddWebResourceRequestedFilter("*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)`.
-   - Evaluates `(request_url, source_url, resource_type)` in `aether_shield::ShieldEngine` in **< 0.1 ms**.
-   - Blocked ads, trackers, telemetry beacons, and cryptominers immediately receive an empty **HTTP 204 No Content** response before any socket connection or JavaScript parse occurs.
-2. **Cosmetic CSS Element Hiding & YouTube Ad Cleaner (`AddScriptToExecuteOnDocumentCreated`):**
-   - Injects domain-matched cosmetic CSS rules from `adblock-rust` to collapse residual ad slots, promoted cards, and consent overlays.
-   - Injects a lightweight **YouTube Ad Cleaner** script that removes ad banners/overlays and fast-forwards/skips ad containers cleanly without breaking video playback.
-3. **Anti-Fingerprinting Injection (`AddScriptToExecuteOnDocumentCreated`):**
-   - Deterministic per-session ±1 LSB noise on `HTMLCanvasElement.prototype.toDataURL` / `getImageData`.
-   - Normalized `WEBGL_debug_renderer_info` vendor/renderer strings.
-   - Subtle floating-point jitter on `AudioBuffer.prototype.getChannelData`.
-   - Clamped `navigator.hardwareConcurrency` (`4`) and `navigator.deviceMemory` (`8`).
-   - Sets `navigator.globalPrivacyControl = true` (`Sec-GPC: 1`).
+### Key Shield Capabilities
+1. **4-Engine Category Isolation (`crates/aether-shield/src/lib.rs`):** Separate `ad_engine`, `tracker_engine`, `malware_engine`, and `annoyance_engine` ensure toggles (`blockAds`, `blockTrackers`, `blockCryptominers`, `blockMalware`, `blockAnnoyances`, `blockCookieBanners`) and per-site overrides (`SiteShieldOverride`) enforce independently without cross-category leakage.
+2. **Third-Party Iframe Blocking & `$redirect` Surrogates:** Tracks per-tab top-level URLs (stripping `#fragment`) so third-party ad/tracker iframe `document` requests normalize to `subdocument` and are blocked. Built-in uBO/Brave surrogates (`noopjs`, `noopcss`, `nooptext`, `noophtml`, `noopjson`, `1x1.gif`, `1x1.png`, `adsbygoogle`, `ima3.js`, `google-analytics`, `gpt.js`) prevent site breakage while malware blocks strictly bypass surrogates for `204 No Content`. No `X-Aether-Shield` response header oracle is emitted.
+3. **37+ All-Frame Scriptlets, Cosmetic CSS & Default-On Anti-Fingerprinting (`scriptlets.rs`):** Injected across all frames (no `window !== window.top` bailout) via `AddScriptToExecuteOnDocumentCreated`:
+   - 37+ uBO/Brave scriptlets (YouTube ad/overlay cleaner, anti-adblock defusers, `set-constant`, `abort-on-property-read`, etc.).
+   - Domain cosmetic CSS and cookie banner auto-dismissal.
+   - Deterministic session-scoped Anti-Fingerprinting (default-on): `HTMLCanvasElement.prototype.toDataURL` / `toBlob` / `CanvasRenderingContext2D.prototype.getImageData`, normalized `WEBGL_debug_renderer_info`, `AudioBuffer.prototype.getChannelData` jitter, clamped `navigator.hardwareConcurrency` / `deviceMemory`, and `navigator.globalPrivacyControl = true` paired with the `Sec-GPC: 1` HTTP request header.
+4. **Honest TLS Reporting:** Aether never fabricates TLS certificate authorities or issuers; `SiteSecurityInfo` reports `certificate: None` when WebView2 does not expose parsed X.509 metadata and displays verified vs. unverified/unknown status honestly in `SiteInfoPopover`.
+5. **Bounded Remote Filter Updates (`updater.rs`):** Optional community filter list refreshes (EasyList, EasyPrivacy, uBlock, AdGuard Turkish, Peter Lowe) enforce a strict **15 MiB** download cap, **ETag / HTTP 304** caching, and atomic writes. No user identifiers or telemetry are transmitted.
 
 ---
 
-## 5. Pure-Rust Encrypted Password Vault (`crates/aether-vault`)
+## 5. Hardened Pure-Rust Password Vault Pro (`crates/aether-vault`)
 
-Implemented with 100% pure-Rust, audited cryptographic crates (`aes-gcm`, `scrypt`, `rand`, `zeroize`):
+Implemented in 100% pure Rust (`aes-gcm`, `scrypt`, `sha2`, `rand`, `zeroize`) with zero plaintext ever written to disk:
 
-- **Key Derivation (`scrypt`):** Derives a 256-bit master key from the user's master password using `scrypt::Params` (`log_n = 14` → `N = 16384`, `r = 8`, `p = 1`, `len = 32`) and a cryptographically random 32-byte salt (`OsRng`).
-- **Authenticated Encryption (`aes-gcm`):** Encrypts the serialized vault entries with **AES-256-GCM** using a freshly generated 96-bit (12-byte) random nonce on **every** write.
-- **Compile-Time Memory Zeroization (`zeroize`):** The in-memory derived key wrapper implements `Zeroize` + `ZeroizeOnDrop`. Calling `vault.lock()` or dropping the vault struct deterministically overwrites the key buffer with zeroes (resistant to compiler dead-store elimination).
-- **Atomic Persistence:** Writes `vault.enc.json.tmp` and atomically renames to `%APPDATA%\AetherBrowser\vault.enc.json` — zero plaintext ever touches disk.
-- **Unbiased Password Generator:** Uses `rand::rngs::OsRng` with rejection sampling for 16–64 character passphrases.
+- **Master Password Policy:** Minimum **10 characters** enforced in both Rust (`MIN_MASTER_PASSWORD_LEN = 10`) and UI (`VaultPage.tsx`).
+- **Key Derivation (`scrypt`):** Derives a 256-bit master key using `scrypt` (`log_n = 17` / `N = 131,072`, `r = 8`, `p = 1` in production; `log_n = 12` under `#[cfg(test)]`) with a 32-byte `OsRng` salt and strict KDF deserialization bounds (`log_n 12..=20`, `r 1..=16`, `p 1..=4`, `salt >= 16` bytes) to prevent KDF DoS/downgrade attacks.
+- **Per-Entry AES-256-GCM + AAD & Whole-Vault HMAC-SHA256:**
+  - Every entry is encrypted with a fresh 12-byte `OsRng` nonce and explicit Additional Authenticated Data (AAD) binding the entry ID and vault version (`version = 2`).
+  - A whole-vault **HMAC-SHA256** integrity MAC covers the version, KDF header, verifier, and all sorted entries, detecting offline entry deletion, truncation, or swapping.
+  - Setup refuses to overwrite an already-initialized vault file.
+- **Brute-Force Resistance & Idle Auto-Lock:**
+  - **5 consecutive failed unlocks** trigger exponential backoff lockout (`30 s` base up to `1 hour`), surfaced live in `VaultPage.tsx`.
+  - `touch(now_ms)` / `check_auto_lock(now_ms)` enforces `autoLockMinutes` (default `15 min`).
+- **Full Memory Zeroization (`zeroize`):** Derived keys, MAC subkeys, temporary plaintext buffers, and every in-memory `VaultEntry` secret (`password`, `totp_secret`, `notes`) are explicitly zeroized on `lock()` and `Drop`.
+- **Vault Pro Capabilities:**
+  - **PSL-Aware Origin Matching (`origins_match`):** Matches scheme + port + eTLD+1 (recognizing multi-tenant public suffixes like `github.io`, `vercel.app`, `pages.dev`, `co.uk`, `com.tr`).
+  - **RFC 6238 TOTP 2FA Authenticator:** Pure-Rust HMAC-SHA1 Base32 TOTP generation with 30-second countdown.
+  - **Unbiased CSPRNG Password Generator:** `OsRng` rejection sampling supporting configurable length (`8–64`) and uppercase/lowercase/digits/symbols options.
+  - **Password Health Analyzer:** Computes a `0–100` vault security score and flags weak/common, short, reused, aged (`180+ days`), and 2FA-missing credentials.
+  - **Safe Clipboard Auto-Clear:** `VaultPage.tsx` schedules a 30-second clipboard wipe and cleanly cancels timers on unmount/lock.
 
 ---
 
-## 6. Download Security
+## 6. Download Security (`crates/aether-app/src/limiter.rs` & `webview2_hooks.rs`)
 
-- **Streaming SHA-256 (`sha2` crate):** Computes SHA-256 digests on completed downloads so users can verify binary integrity directly in the Downloads panel.
-- **Dangerous Extension Warnings:** Flags Windows executable/script formats (`.exe`, `.msi`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.scr`, `.hta`, `.lnk`, `.dll`) with `isDangerous: true` and never auto-executes downloads.
+- **SSRF & Filename Hardening:** Download URLs are validated against unsafe schemes/targets, and filenames are sanitized via `limiter::sanitize_filename` (stripping path separators, traversal, reserved Windows device names, and control characters).
+- **NTFS Mark-of-the-Web (MOTW):** Completed downloads automatically receive an NTFS Alternate Data Stream (`<file>:Zone.Identifier` with `ZoneId=3`) via `limiter::write_motw` so Windows SmartScreen/Defender recognizes Internet origin.
+- **Streaming SHA-256 (`sha2`):** Computes SHA-256 checksums for completed downloads, inspectable and copyable in `DownloadsPage.tsx`.
+- **Safe File Launch & Explorer Reveal:** Open and Show-in-Folder actions use native Win32 **`ShellExecuteW`** (never `cmd.exe /c` shell interpolation) and never auto-execute downloads. Dangerous extensions (`.exe`, `.msi`, `.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.scr`, `.hta`, `.lnk`, `.dll`, etc.) are prominently flagged.

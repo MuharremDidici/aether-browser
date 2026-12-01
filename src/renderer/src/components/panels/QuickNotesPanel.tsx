@@ -11,6 +11,9 @@ export const QuickNotesPanel: React.FC = () => {
 
   useEffect(() => {
     aetherExtras.notes.get().then(setText).catch(() => {});
+    return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+    };
   }, []);
 
   const handleChange = (val: string) => {

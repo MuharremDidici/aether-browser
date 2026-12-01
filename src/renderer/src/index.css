@@ -79,11 +79,34 @@ body,
 }
 
 .app-drag {
-  -webkit-app-region: drag;
+  user-select: none;
 }
 
 .app-no-drag {
-  -webkit-app-region: no-drag;
+  user-select: auto;
+}
+
+/* Compact Mode density class */
+.compact-mode {
+  font-size: 12px;
+}
+
+.compact-mode .aether-titlebar {
+  height: 32px;
+}
+
+.compact-mode .aether-toolbar {
+  height: 38px;
+}
+
+.compact-mode .aether-omnibox {
+  height: 28px;
+}
+
+.font-dyslexic {
+  font-family: 'OpenDyslexic', 'Verdana', 'Tahoma', system-ui, sans-serif;
+  letter-spacing: 0.03em;
+  word-spacing: 0.12em;
 }
 
 /* Refined 6px scrollbars */

@@ -1,0 +1,452 @@
+//! Native Windows resource controls, safety utilities, and orphan cleanup:
+//! - Opera GX+ CPU Limiter via Win32 Job Objects (`JobObjectCpuRateControlInformation`)
+//! - Immediate RAM trimming via `SetProcessWorkingSetSizeEx(..., -1, -1, 0)`
+//! - Safe file opening (`ShellExecuteW`) and Explorer reveal (`SHOpenFolderAndSelectItems`)
+//! - Mark-of-the-Web (`Zone.Identifier` ADS) and hardened filename sanitization
+//! - Orphan `%TEMP%\AetherBrowserPrivate-*` profile directory sweeper
+
+use std::path::Path;
+
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}' // LRE, RLE, PDF, LRO, RLO
+            | '\u{2066}'..='\u{2069}' // LRI, RLI, FSI, PDI
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+    )
+}
+
+/// Hardens untrusted download/image filenames against RLO spoofing (`U+202E`),
+/// path traversal (`..`), control characters, shell metacharacters, and Windows reserved names.
+pub fn sanitize_filename(name: &str) -> String {
+    // Take only the final path component to defeat traversal
+    let base = name
+        .rsplit(['/', '\\'])
+        .find(|seg| !seg.trim().is_empty())
+        .unwrap_or("download.bin");
+
+    let mut cleaned: String = base
+        .chars()
+        .filter(|&c| !is_bidi_control(c))
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '&' | '^' | '%' | '!' | ';'
+            | '`' | '$' => '_',
+            c if (c as u32) < 0x20 || c as u32 == 0x7F => '_',
+            other => other,
+        })
+        .collect();
+
+    // Prevent path traversal tokens and trailing dots/spaces (invalid on Windows NTFS)
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", "_");
+    }
+    let trimmed = cleaned.trim_matches(|c: char| c == ' ' || c == '.');
+    let mut result = if trimmed.is_empty() || trimmed.chars().all(|c| c == '_') {
+        "download.bin".to_string()
+    } else {
+        trimmed.to_string()
+    };
+
+    // Guard against Windows reserved device names (e.g. `CON`, `NUL.txt`, `COM1.exe`)
+    let stem = Path::new(&result)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if WINDOWS_RESERVED_NAMES
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(stem))
+    {
+        result = format!("_{result}");
+    }
+
+    // Enforce sensible max filename length (preserving extension)
+    if result.len() > 200 {
+        let ext = Path::new(&result)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.len() <= 16)
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        let max_stem = 200usize.saturating_sub(ext.len());
+        let mut prefix = String::new();
+        for ch in result.chars() {
+            if prefix.len() + ch.len_utf8() > max_stem {
+                break;
+            }
+            prefix.push(ch);
+        }
+        result = format!("{prefix}{ext}");
+    }
+
+    result
+}
+
+/// Writes a Windows NTFS Mark-of-the-Web (`Zone.Identifier`) Alternate Data Stream
+/// so Windows SmartScreen & Defender treat downloaded files as Internet-originated (`ZoneId=3`).
+pub fn write_motw(path: &Path, source_url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsString;
+        let mut ads_path = OsString::from(path.as_os_str());
+        ads_path.push(":Zone.Identifier");
+
+        let clean_url: String = source_url
+            .chars()
+            .filter(|&c| c != '\r' && c != '\n' && (c as u32) >= 0x20)
+            .take(2048)
+            .collect();
+
+        let body = if clean_url.starts_with("http://") || clean_url.starts_with("https://") {
+            format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={clean_url}\r\n")
+        } else {
+            "[ZoneTransfer]\r\nZoneId=3\r\n".to_string()
+        };
+
+        let _ = std::fs::write(ads_path, body);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (path, source_url);
+    }
+}
+
+/// Removes stale `%TEMP%\AetherBrowserPrivate-*` directories left behind by prior crashes.
+pub fn sweep_orphan_private_profiles() -> usize {
+    let temp_dir = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&temp_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with("AetherBrowserPrivate-")
+            && entry.path().is_dir()
+            && std::fs::remove_dir_all(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+#[cfg(target_os = "windows")]
+mod win {
+    use std::collections::HashSet;
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr::{null, null_mut};
+
+    type Handle = *mut c_void;
+
+    const JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION_CLASS: u32 = 15;
+    const JOB_OBJECT_CPU_RATE_CONTROL_ENABLE: u32 = 0x0000_0001;
+    const JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP: u32 = 0x0000_0004;
+
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[repr(C)]
+    struct JobObjectCpuRateControlInformation {
+        control_flags: u32,
+        cpu_rate: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> Handle;
+        fn SetInformationJobObject(
+            h_job: Handle,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+        fn OpenProcess(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            dw_process_id: u32,
+        ) -> Handle;
+        fn CloseHandle(h_object: Handle) -> i32;
+        fn SetProcessWorkingSetSizeEx(
+            h_process: Handle,
+            dw_minimum_working_set_size: usize,
+            dw_maximum_working_set_size: usize,
+            flags: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: Handle,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+        fn ILCreateFromPathW(psz_path: *const u16) -> *mut c_void;
+        fn SHOpenFolderAndSelectItems(
+            pidl_folder: *const c_void,
+            cidl: u32,
+            apidl: *const *const c_void,
+            dw_flags: u32,
+        ) -> i32;
+        fn ILFree(pidl: *mut c_void);
+    }
+
+    fn to_wide(s: &OsStr) -> Vec<u16> {
+        let mut wide: Vec<u16> = s.encode_wide().collect();
+        wide.push(0);
+        wide
+    }
+
+    /// Win32 Job Object hard CPU rate capper for Aether + its WebView2 child processes.
+    pub struct CpuLimiter {
+        job: Handle,
+        assigned_pids: HashSet<u32>,
+        current_percent: u32,
+    }
+
+    impl CpuLimiter {
+        pub fn new() -> Self {
+            let job = unsafe { CreateJobObjectW(null(), null()) };
+            let mut limiter = Self {
+                job,
+                assigned_pids: HashSet::new(),
+                current_percent: 100,
+            };
+            limiter.assign_pid(std::process::id());
+            limiter
+        }
+
+        /// Assigns a process PID to the Job Object (records PID only when Win32 assignment succeeds).
+        pub fn assign_pid(&mut self, pid: u32) {
+            if self.job.is_null() || pid == 0 || self.assigned_pids.contains(&pid) {
+                return;
+            }
+            unsafe {
+                let proc_h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+                if !proc_h.is_null() {
+                    let ok = AssignProcessToJobObject(self.job, proc_h) != 0;
+                    let _ = CloseHandle(proc_h);
+                    if ok {
+                        self.assigned_pids.insert(pid);
+                    }
+                }
+            }
+        }
+
+        pub fn assign_pids(&mut self, pids: &[u32]) {
+            // Prune exited PIDs so OS PID reuse never skips Job Object assignment
+            let self_pid = std::process::id();
+            self.assigned_pids
+                .retain(|&p| p == self_pid || pids.contains(&p));
+            for &pid in pids {
+                self.assign_pid(pid);
+            }
+        }
+
+        /// Sets hard CPU cap percentage (10..=100; 100 or `enabled == false` disables the cap).
+        pub fn set_limit(&mut self, enabled: bool, percent: u32) -> bool {
+            if self.job.is_null() {
+                return false;
+            }
+            let clamped = percent.clamp(10, 100);
+            let effective = if enabled && clamped < 100 { clamped } else { 100 };
+            if effective == self.current_percent {
+                return true;
+            }
+
+            let info = if effective < 100 {
+                JobObjectCpuRateControlInformation {
+                    control_flags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                        | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                    cpu_rate: effective * 100,
+                }
+            } else {
+                JobObjectCpuRateControlInformation {
+                    control_flags: 0,
+                    cpu_rate: 0,
+                }
+            };
+
+            let ok = unsafe {
+                SetInformationJobObject(
+                    self.job,
+                    JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION_CLASS,
+                    (&info as *const JobObjectCpuRateControlInformation).cast::<c_void>(),
+                    std::mem::size_of::<JobObjectCpuRateControlInformation>() as u32,
+                ) != 0
+            };
+            if ok {
+                self.current_percent = effective;
+            }
+            ok
+        }
+
+        #[allow(dead_code)]
+        pub fn current_percent(&self) -> u32 {
+            self.current_percent
+        }
+    }
+
+    impl Default for CpuLimiter {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl Drop for CpuLimiter {
+        fn drop(&mut self) {
+            if !self.job.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.job);
+                }
+                self.job = null_mut();
+            }
+        }
+    }
+
+    /// Trims unused working-set RAM pages for the given PIDs immediately.
+    pub fn trim_process_memory(pids: &[u32]) -> usize {
+        let mut trimmed = 0usize;
+        for &pid in pids {
+            if pid == 0 {
+                continue;
+            }
+            unsafe {
+                let proc_h =
+                    OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if !proc_h.is_null() {
+                    if SetProcessWorkingSetSizeEx(proc_h, usize::MAX, usize::MAX, 0) != 0 {
+                        trimmed += 1;
+                    }
+                    let _ = CloseHandle(proc_h);
+                }
+            }
+        }
+        trimmed
+    }
+
+    /// Opens a file with its registered Windows handler via native `ShellExecuteW` (never `cmd /C`).
+    pub fn open_file_safely(path: &Path) -> Result<(), String> {
+        if !path.exists() {
+            return Err("File does not exist".into());
+        }
+        let op_w = to_wide(OsStr::new("open"));
+        let file_w = to_wide(path.as_os_str());
+        let res = unsafe {
+            ShellExecuteW(
+                null_mut(),
+                op_w.as_ptr(),
+                file_w.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if res > 32 {
+            Ok(())
+        } else {
+            Err(format!("ShellExecuteW failed with code {res}"))
+        }
+    }
+
+    /// Reveals and highlights a file in Windows Explorer via `SHOpenFolderAndSelectItems`
+    /// (zero shell/command-line parsing, immune to metacharacters).
+    pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+        if !path.exists() {
+            return Err("File does not exist".into());
+        }
+        let path_w = to_wide(path.as_os_str());
+        unsafe {
+            let pidl = ILCreateFromPathW(path_w.as_ptr());
+            if !pidl.is_null() {
+                let hr = SHOpenFolderAndSelectItems(pidl, 0, null(), 0);
+                ILFree(pidl);
+                if hr >= 0 {
+                    return Ok(());
+                }
+            }
+        }
+        // Safe fallback: open parent directory via ShellExecuteW
+        if let Some(parent) = path.parent() {
+            return open_file_safely(parent);
+        }
+        Err("Failed to reveal file in Explorer".into())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win {
+    use std::path::Path;
+
+    pub struct CpuLimiter {
+        current_percent: u32,
+    }
+
+    impl CpuLimiter {
+        pub fn new() -> Self {
+            Self {
+                current_percent: 100,
+            }
+        }
+        pub fn assign_pid(&mut self, _pid: u32) {}
+        pub fn assign_pids(&mut self, _pids: &[u32]) {}
+        pub fn set_limit(&mut self, enabled: bool, percent: u32) -> bool {
+            let clamped = percent.clamp(10, 100);
+            self.current_percent = if enabled && clamped < 100 { clamped } else { 100 };
+            true
+        }
+        #[allow(dead_code)]
+        pub fn current_percent(&self) -> u32 {
+            self.current_percent
+        }
+    }
+
+    impl Default for CpuLimiter {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    pub fn trim_process_memory(_pids: &[u32]) -> usize {
+        0
+    }
+
+    pub fn open_file_safely(_path: &Path) -> Result<(), String> {
+        Err("Unsupported platform".into())
+    }
+
+    pub fn reveal_in_explorer(_path: &Path) -> Result<(), String> {
+        Err("Unsupported platform".into())
+    }
+}
+
+pub use win::{open_file_safely, reveal_in_explorer, trim_process_memory, CpuLimiter};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_rlo_traversal_metachars_and_reserved_names() {
+        assert_eq!(sanitize_filename("../../evil&calc.exe"), "evil_calc.exe");
+        assert_eq!(sanitize_filename("invoice\u{202E}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("nul"), "_nul");
+        assert_eq!(sanitize_filename("   ...  "), "download.bin");
+    }
+}

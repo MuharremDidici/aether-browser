@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   Briefcase,
   ChevronDown,
   ChevronRight,
@@ -14,33 +15,43 @@ import {
   X,
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
-import { useBrowser } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs } from '../store/useBrowserStore';
 import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { getHostname } from '../utils/format';
 import { TabItem } from './TabItem';
 
+const ISLAND_PALETTE = ['#6366f1', '#10b981', '#06b6d4', '#f59e0b', '#ec4899', '#8b5cf6'];
+
+function getIslandColor(key: string): string {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
+  return ISLAND_PALETTE[Math.abs(h) % ISLAND_PALETTE.length];
+}
+
 export const Titlebar: React.FC = () => {
+  const { api, settings } = useSettings();
   const {
-    api,
     workspaceTabs,
     activeTabId,
     tabGroups,
     activeWorkspace,
     activeWorkspaceId,
     splitView,
-    settings,
     windowState,
-    activePopover,
-    setActivePopover,
-    setTabContextMenu,
-    focusOmnibox,
-  } = useBrowser();
+  } = useTabs();
+  const { activePopover, setActivePopover, setTabContextMenu, focusOmnibox } = useOverlay();
 
   const { t } = useI18n();
   const tabStripRef = useRef<HTMLDivElement>(null);
   const isHorizontal = settings.tabLayout === 'horizontal';
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const [collapsedIslands, setCollapsedIslands] = useState<Record<string, boolean>>({});
+
+  const workspaceColorHex = activeWorkspace
+    ? TAB_GROUP_COLORS[activeWorkspace.color]?.hex ?? '#6366f1'
+    : '#6366f1';
 
   const handleDropOnTab = useCallback(
     async (targetId: string) => {
@@ -66,8 +77,8 @@ export const Titlebar: React.FC = () => {
     return map;
   }, [tabGroups, activeWorkspaceId]);
 
-  const pinnedTabs = useMemo(() => workspaceTabs.filter((t) => t.isPinned), [workspaceTabs]);
-  const unpinnedTabs = useMemo(() => workspaceTabs.filter((t) => !t.isPinned), [workspaceTabs]);
+  const pinnedTabs = useMemo(() => workspaceTabs.filter((tab) => tab.isPinned), [workspaceTabs]);
+  const unpinnedTabs = useMemo(() => workspaceTabs.filter((tab) => !tab.isPinned), [workspaceTabs]);
 
   const handleActivate = useCallback((id: string) => api.tabs.activate(id), [api]);
   const handleClose = useCallback((id: string) => api.tabs.close(id), [api]);
@@ -83,31 +94,34 @@ export const Titlebar: React.FC = () => {
   const renderWorkspaceIcon = (icon: string) => {
     if (icon === 'briefcase') return <Briefcase className="w-3.5 h-3.5" />;
     if (icon === 'shield') return <Shield className="w-3.5 h-3.5" />;
+    if (icon === 'book-open') return <BookOpen className="w-3.5 h-3.5" />;
     if (icon === 'layers') return <Layers className="w-3.5 h-3.5" />;
     return <Globe className="w-3.5 h-3.5" />;
   };
 
-  // Group consecutive unpinned tabs by groupId for clean pill headers in horizontal mode
+  // Group unpinned tabs by manual TabGroup OR Auto Tab Island (consecutive same-domain tabs)
   const renderedHorizontalItems = useMemo(() => {
     if (!isHorizontal) return null;
     const seenGroups = new Set<string>();
     const nodes: React.ReactNode[] = [];
 
-    for (const tab of unpinnedTabs) {
+    let i = 0;
+    while (i < unpinnedTabs.length) {
+      const tab = unpinnedTabs[i];
       if (tab.groupId && groupMap.has(tab.groupId)) {
         const grp = groupMap.get(tab.groupId)!;
         const hex = TAB_GROUP_COLORS[grp.color].hex;
         if (!seenGroups.has(grp.id)) {
           seenGroups.add(grp.id);
-          const count = unpinnedTabs.filter((t) => t.groupId === grp.id).length;
+          const count = unpinnedTabs.filter((x) => x.groupId === grp.id).length;
           nodes.push(
             <button
               key={`grp-${grp.id}`}
               type="button"
               onClick={() => api.groups.update(grp.id, { collapsed: !grp.collapsed })}
-              className="app-no-drag flex items-center gap-1 h-6 px-2 rounded-md text-[11px] font-semibold text-white shrink-0"
+              className="app-no-drag flex items-center gap-1 h-6 px-2 mb-[5px] rounded-md text-[11px] font-semibold text-white shrink-0"
               style={{ backgroundColor: hex }}
-              title={`${grp.name} (${count} tabs)`}
+              title={`${grp.name} (${count})`}
             >
               {grp.collapsed ? (
                 <ChevronRight className="w-3 h-3" />
@@ -119,52 +133,142 @@ export const Titlebar: React.FC = () => {
             </button>
           );
         }
-        if (grp.collapsed) continue;
-        nodes.push(
-          <TabItem
-            key={tab.id}
-            tab={tab}
-            isActive={tab.id === activeTabId}
-            isInSplit={
-              splitView.enabled &&
-              (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
-            }
-            variant="horizontal"
-            groupColorHex={hex}
-            onActivate={handleActivate}
-            onClose={handleClose}
-            onToggleMute={handleToggleMute}
-            onContextMenu={handleContextMenu}
-            onDragStart={setDragTabId}
-            onDragEnterTab={setDragOverTabId}
-            onDropOnTab={handleDropOnTab}
-            onDragEnd={handleDragEnd}
-            isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
-          />
-        );
-      } else {
-        nodes.push(
-          <TabItem
-            key={tab.id}
-            tab={tab}
-            isActive={tab.id === activeTabId}
-            isInSplit={
-              splitView.enabled &&
-              (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
-            }
-            variant="horizontal"
-            onActivate={handleActivate}
-            onClose={handleClose}
-            onToggleMute={handleToggleMute}
-            onContextMenu={handleContextMenu}
-            onDragStart={setDragTabId}
-            onDragEnterTab={setDragOverTabId}
-            onDropOnTab={handleDropOnTab}
-            onDragEnd={handleDragEnd}
-            isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
-          />
-        );
+        if (!grp.collapsed) {
+          nodes.push(
+            <TabItem
+              key={tab.id}
+              tab={tab}
+              isActive={tab.id === activeTabId}
+              isInSplit={
+                splitView.enabled &&
+                (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+              }
+              variant="horizontal"
+              groupColorHex={hex}
+              workspaceColorHex={workspaceColorHex}
+              onActivate={handleActivate}
+              onClose={handleClose}
+              onToggleMute={handleToggleMute}
+              onContextMenu={handleContextMenu}
+              onDragStart={setDragTabId}
+              onDragEnterTab={setDragOverTabId}
+              onDropOnTab={handleDropOnTab}
+              onDragEnd={handleDragEnd}
+              isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+            />
+          );
+        }
+        i++;
+        continue;
       }
+
+      // Check for Auto Tab Island: 2+ consecutive ungrouped web tabs sharing islandId or hostname
+      const islandKey =
+        settings.autoTabIslands && !tab.url.startsWith('aether://')
+          ? tab.islandId || getHostname(tab.url).replace(/^www\./i, '')
+          : '';
+
+      if (islandKey) {
+        let j = i + 1;
+        while (j < unpinnedTabs.length) {
+          const next = unpinnedTabs[j];
+          if (next.groupId && groupMap.has(next.groupId)) break;
+          const nextKey = next.url.startsWith('aether://')
+            ? ''
+            : next.islandId || getHostname(next.url).replace(/^www\./i, '');
+          if (nextKey !== islandKey) break;
+          j++;
+        }
+
+        if (j - i >= 2) {
+          const islandTabs = unpinnedTabs.slice(i, j);
+          const islandId = `island-${islandKey}-${i}`;
+          const colorHex = getIslandColor(islandKey);
+          const hasActive = islandTabs.some((x) => x.id === activeTabId);
+          const isCollapsed = Boolean(collapsedIslands[islandKey]) && !hasActive;
+          const shortLabel = islandKey.split('.')[0] || islandKey;
+
+          nodes.push(
+            <div
+              key={islandId}
+              className="flex items-end gap-0.5 px-1 rounded-t-xl border-b-2 shrink-0"
+              style={{ borderColor: colorHex }}
+            >
+              <button
+                type="button"
+                title={`${t('islands.title')}: ${islandKey} (${islandTabs.length})`}
+                onClick={() =>
+                  setCollapsedIslands((prev) => ({ ...prev, [islandKey]: !prev[islandKey] }))
+                }
+                className="app-no-drag flex items-center gap-1 h-6 px-1.5 mb-[4px] rounded-md text-[10px] font-semibold shrink-0 border"
+                style={{
+                  borderColor: `${colorHex}66`,
+                  backgroundColor: `${colorHex}22`,
+                  color: colorHex,
+                }}
+              >
+                {isCollapsed ? (
+                  <ChevronRight className="w-2.5 h-2.5" />
+                ) : (
+                  <ChevronDown className="w-2.5 h-2.5" />
+                )}
+                <span className="max-w-[64px] truncate capitalize">{shortLabel}</span>
+                <span className="opacity-80 tabular-nums">{islandTabs.length}</span>
+              </button>
+              {!isCollapsed &&
+                islandTabs.map((it) => (
+                  <TabItem
+                    key={it.id}
+                    tab={it}
+                    isActive={it.id === activeTabId}
+                    isInSplit={
+                      splitView.enabled &&
+                      (splitView.leftTabId === it.id || splitView.rightTabId === it.id)
+                    }
+                    variant="horizontal"
+                    islandColorHex={colorHex}
+                    workspaceColorHex={workspaceColorHex}
+                    onActivate={handleActivate}
+                    onClose={handleClose}
+                    onToggleMute={handleToggleMute}
+                    onContextMenu={handleContextMenu}
+                    onDragStart={setDragTabId}
+                    onDragEnterTab={setDragOverTabId}
+                    onDropOnTab={handleDropOnTab}
+                    onDragEnd={handleDragEnd}
+                    isDragOver={dragOverTabId === it.id && dragTabId !== it.id}
+                  />
+                ))}
+            </div>
+          );
+          i = j;
+          continue;
+        }
+      }
+
+      nodes.push(
+        <TabItem
+          key={tab.id}
+          tab={tab}
+          isActive={tab.id === activeTabId}
+          isInSplit={
+            splitView.enabled &&
+            (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+          }
+          variant="horizontal"
+          workspaceColorHex={workspaceColorHex}
+          onActivate={handleActivate}
+          onClose={handleClose}
+          onToggleMute={handleToggleMute}
+          onContextMenu={handleContextMenu}
+          onDragStart={setDragTabId}
+          onDragEnterTab={setDragOverTabId}
+          onDropOnTab={handleDropOnTab}
+          onDragEnd={handleDragEnd}
+          isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+        />
+      );
+      i++;
     }
     return nodes;
   }, [
@@ -174,6 +278,9 @@ export const Titlebar: React.FC = () => {
     activeTabId,
     splitView,
     api,
+    settings.autoTabIslands,
+    collapsedIslands,
+    workspaceColorHex,
     handleActivate,
     handleClose,
     handleToggleMute,
@@ -182,6 +289,7 @@ export const Titlebar: React.FC = () => {
     dragOverTabId,
     handleDropOnTab,
     handleDragEnd,
+    t,
   ]);
 
   const handleTitlebarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
@@ -201,12 +309,12 @@ export const Titlebar: React.FC = () => {
     <header
       onMouseDown={handleTitlebarMouseDown}
       onDoubleClick={handleTitlebarDoubleClick}
-      className="app-drag flex items-center h-[38px] pl-2 pr-0 bg-chrome-bg border-b border-chrome select-none shrink-0 gap-1.5"
+      className="aether-titlebar app-drag flex items-center h-[38px] pl-2 pr-0 bg-chrome-bg border-b border-chrome select-none shrink-0 gap-1.5"
     >
-      {/* Workspace Switcher Pill */}
+      {/* Workspace / Container Switcher Pill */}
       <button
         type="button"
-        aria-label="Switch Workspace"
+        aria-label={t('workspace.title')}
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
@@ -214,11 +322,7 @@ export const Titlebar: React.FC = () => {
       >
         <span
           className="w-2 h-2 rounded-full shrink-0"
-          style={{
-            backgroundColor: activeWorkspace
-              ? TAB_GROUP_COLORS[activeWorkspace.color].hex
-              : '#6366f1',
-          }}
+          style={{ backgroundColor: workspaceColorHex }}
         />
         <span className="text-chrome-muted">
           {renderWorkspaceIcon(activeWorkspace?.icon ?? 'globe')}
@@ -235,7 +339,7 @@ export const Titlebar: React.FC = () => {
         </span>
       )}
 
-      {/* Seamless Horizontal Tab Strip (wheel-scrollable + pinned '+' button always visible) */}
+      {/* Seamless Horizontal Tab Strip */}
       {isHorizontal ? (
         <div className="flex items-end flex-1 min-w-0 h-full gap-0.5">
           <div
@@ -260,6 +364,7 @@ export const Titlebar: React.FC = () => {
                   (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
                 }
                 variant="horizontal"
+                workspaceColorHex={workspaceColorHex}
                 onActivate={handleActivate}
                 onClose={handleClose}
                 onToggleMute={handleToggleMute}

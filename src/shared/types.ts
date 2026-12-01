@@ -3,7 +3,15 @@ import type { ShieldConfig, ShieldStats, SiteSecurityInfo } from './security-typ
 export type EcoMode = 'performance' | 'balanced' | 'eco' | 'ultra-eco';
 export type ThemeMode = 'dark' | 'light' | 'midnight' | 'system';
 export type TabLayoutMode = 'horizontal' | 'vertical';
-export type SidebarPanel = 'none' | 'bookmarks' | 'history' | 'downloads' | 'shield' | 'performance' | 'vault' | 'settings';
+export type SidebarPanel =
+  | 'none'
+  | 'bookmarks'
+  | 'history'
+  | 'downloads'
+  | 'shield'
+  | 'performance'
+  | 'vault'
+  | 'settings';
 
 export type TabGroupColor =
   | 'indigo'
@@ -14,6 +22,8 @@ export type TabGroupColor =
   | 'violet'
   | 'orange'
   | 'slate';
+
+export type UserAgentPreset = 'default' | 'chrome-win' | 'chrome-mac' | 'mobile-ios';
 
 export interface Tab {
   id: string;
@@ -36,6 +46,10 @@ export interface Tab {
   zoomFactor: number;
   scrollY?: number;
   blockedCount?: number;
+  parentTabId?: string | null;
+  islandId?: string | null;
+  isSuspended?: boolean;
+  mediaPaused?: boolean;
 }
 
 export interface ClosedTabEntry {
@@ -65,6 +79,13 @@ export interface Workspace {
   isPrivate: boolean;
 }
 
+export interface WorkspaceUpdate {
+  id: string;
+  name?: string;
+  icon?: string;
+  color?: TabGroupColor;
+}
+
 export interface SplitViewState {
   enabled: boolean;
   leftTabId: string | null;
@@ -80,6 +101,17 @@ export interface ChromeLayoutInsets {
   bottom: number;
 }
 
+export interface ResourceLimiterConfig {
+  cpuLimitEnabled: boolean;
+  cpuLimitPercent: number; // 10..=100
+  ramLimitEnabled: boolean;
+  ramLimitMb: number; // 256..=16384
+  ramHardLimit: boolean;
+  networkLimitEnabled: boolean;
+  networkDownloadKbps: number; // 0 = unlimited
+  networkUploadKbps: number; // 0 = unlimited
+}
+
 export interface EcoPolicy {
   mode: EcoMode;
   hibernateAfterMinutes: number; // 0 = disabled
@@ -89,6 +121,9 @@ export interface EcoPolicy {
   hardwareAcceleration: boolean;
   aggressiveGc: boolean;
   suspendAudiolessBackgroundMedia: boolean;
+  trySuspendDelaySecs: number;
+  memoryTrimEnabled: boolean;
+  memoryUsageTargetLow: boolean;
 }
 
 export interface ProcessMetric {
@@ -187,6 +222,13 @@ export interface SearchEngine {
   icon?: string;
 }
 
+export interface CustomSearchEngine {
+  id: string;
+  name: string;
+  keyword: string;
+  searchUrl: string;
+}
+
 export interface BangDefinition {
   bang: string; // e.g. "!g", "!gh"
   name: string;
@@ -203,18 +245,163 @@ export interface OmniboxSuggestion {
   score: number;
 }
 
+export interface SidebarApp {
+  id: string;
+  name: string;
+  url: string;
+  icon: string;
+  enabled: boolean;
+}
+
+export interface NtpWidgetConfig {
+  showClock: boolean;
+  showEcoStats: boolean;
+  showShieldStats: boolean;
+  showSpeedDial: boolean;
+  showNotes: boolean;
+  customWallpaperUrl: string;
+}
+
+export interface SiteBoostConfig {
+  host?: string;
+  enabled?: boolean;
+  forceDark: boolean;
+  fontScale: number; // 85..140
+  sepiaTint: boolean;
+  grayscale: boolean;
+  hideImages: boolean;
+  readerTint?: string;
+  customCss: string;
+  css?: string; // compiled CSS snapshot persisted for Rust auto-injection
+}
+
+export interface ReadingListItem {
+  id: string;
+  url: string;
+  title: string;
+  favicon?: string;
+  addedAt: number;
+  isRead: boolean;
+}
+
+export interface SessionSnapshot {
+  id: string;
+  name: string;
+  createdAt: number;
+  tabs: Array<{ url: string; title: string }>;
+}
+
+export interface PageContextMenuPayload {
+  x: number;
+  y: number;
+  kind: 'page' | 'image' | 'selectedText' | 'audio' | 'video' | 'other';
+  linkUri?: string | null;
+  srcUri?: string | null;
+  selectionText?: string | null;
+  isEditable: boolean;
+  pageUrl: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  tabId: string;
+}
+
+export interface TranslateStatePayload {
+  tabId: string;
+  translated: boolean;
+  targetLang: string;
+  count?: number;
+}
+
+export interface FilterListInfo {
+  id: string;
+  name: string;
+  ruleCount: number;
+  updatedAt?: number;
+}
+
+export interface FilterListsStatus {
+  totalRules: number;
+  lists: FilterListInfo[];
+}
+
+export interface DetectedBrowser {
+  id: string;
+  name: string;
+  profilePath: string;
+  hasBookmarks: boolean;
+  bookmarkCountEstimate: number;
+  hasHistory?: boolean;
+  hasPasswords?: boolean;
+}
+
+export interface ImportResult {
+  browserId: string;
+  bookmarksImported: number;
+  skippedDuplicates: number;
+  historyImported?: number;
+  passwordsImported?: number;
+  errors?: string[];
+}
+
+export interface MediaSessionInfo {
+  tabId: string;
+  title: string;
+  url: string;
+  favicon?: string;
+  isAudible: boolean;
+  isMuted: boolean;
+  isPaused: boolean;
+  isPip?: boolean;
+  workspaceId?: string;
+}
+
+export interface ScreenshotResult {
+  ok: boolean;
+  savedPath: string;
+  dataUrl: string;
+  mode?: 'visible' | 'full' | 'region';
+  width?: number;
+  height?: number;
+}
+
+export interface AiChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+  timestamp?: number;
+}
+
+export interface AiChatResponse {
+  ok: boolean;
+  message: string;
+  model?: string;
+  provider?: string;
+  error?: string;
+}
+
 export interface BrowserSettings {
   theme: ThemeMode;
   tabLayout: TabLayoutMode;
   defaultSearchEngineId: string;
   homepageUrl: string;
-  newTabPage: 'aether' | 'blank' | 'custom';
+  newTabPage: 'aether' | 'blank' | 'custom' | string;
   restoreSessionOnStartup: boolean;
   showBookmarksBar: boolean;
   compactMode: boolean;
   defaultZoomFactor: number;
   downloadDirectory: string;
   askWhereToSave: boolean;
+  language: string;
+  customSearchEngines: CustomSearchEngine[];
+  userAgentPreset: UserAgentPreset;
+  mouseGesturesEnabled: boolean;
+  autoTabIslands: boolean;
+  aiProvider: string;
+  aiEndpoint: string;
+  aiModel: string;
+  aiApiKey: string;
+  sidebarApps: SidebarApp[];
+  ntpWidgets: NtpWidgetConfig;
+  resourceLimiter: ResourceLimiterConfig;
   eco: EcoPolicy;
   shield: ShieldConfig;
 }
@@ -238,6 +425,7 @@ export interface BrowserSnapshot {
   windowState: WindowState;
   shieldStats: ShieldStats;
   activeSiteSecurity?: SiteSecurityInfo;
+  uncleanShutdown?: boolean;
 }
 
 export interface SessionData {
@@ -260,6 +448,8 @@ export interface SessionData {
     zoomFactor: number;
     scrollY?: number;
   }>;
+  closedTabs?: Tab[];
+  uncleanShutdown?: boolean;
 }
 
 export interface KeyboardShortcut {

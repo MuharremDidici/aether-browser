@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { BookMarked, CheckCircle2, Circle, Plus, Trash2 } from 'lucide-react';
-import { useBrowser } from '../../store/useBrowserStore';
+import { useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
 import { aetherExtras, type ReadingListItem } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
 
 export const ReadingListPanel: React.FC = () => {
-  const { api, activeTab, activeTabId, showToast } = useBrowser();
+  const { api } = useSettings();
+  const { showToast } = useTelemetry();
+  const { activeTab, activeTabId } = useTabs();
   const { t } = useI18n();
   const [items, setItems] = useState<ReadingListItem[]>([]);
 

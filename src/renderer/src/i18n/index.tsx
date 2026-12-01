@@ -6,7 +6,7 @@ import {
   type LanguageCode,
   type LanguageOption,
 } from './translations';
-import { useBrowser } from '../store/useBrowserStore';
+import { useSettings } from '../store/useBrowserStore';
 
 const LANG_STORAGE_KEY = 'aether.language';
 
@@ -40,8 +40,8 @@ export interface I18nContextValue {
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { api, settings } = useBrowser();
-  const settingsLang = (settings as BrowserSettings & { language?: string }).language;
+  const { api, settings } = useSettings();
+  const settingsLang = settings.language;
   const [lang, setLangState] = useState<LanguageCode>(() =>
     settingsLang ? normalizeLang(settingsLang) : getSavedLang()
   );

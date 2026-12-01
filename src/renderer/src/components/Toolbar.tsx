@@ -2,50 +2,101 @@ import React, { useMemo } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Columns2,
   Download,
+  Headphones,
   Leaf,
   MoreHorizontal,
-  Music,
   PanelLeft,
   PanelRight,
-  PictureInPicture2,
   RotateCw,
+  Sparkles,
   Timer,
-  VolumeX,
   X,
 } from 'lucide-react';
-import { useBrowser } from '../store/useBrowserStore';
-import { aetherExtras } from '../services/aetherClient';
+import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Omnibox } from './Omnibox';
 import { formatCountdown } from './FocusTimerPopover';
 
-export const Toolbar: React.FC = () => {
-  const {
-    api,
-    tabs,
-    activeTab,
-    activeTabId,
-    activeWorkspace,
-    splitView,
-    settings,
-    metrics,
-    downloads,
-    sidebarPanel,
-    toggleSidebarPanel,
-    activePopover,
-    setActivePopover,
-    focusTimer,
-    showToast,
-  } = useBrowser();
-
+const FocusTimerPill: React.FC = () => {
+  const { focusTimer } = useTelemetry();
+  const { activePopover, setActivePopover } = useOverlay();
   const { t } = useI18n();
+
+  if (!focusTimer.running) return null;
+
+  return (
+    <button
+      type="button"
+      title={t('timer.title')}
+      onClick={() =>
+        setActivePopover(activePopover === 'focus-timer' ? 'none' : 'focus-timer')
+      }
+      className="flex items-center gap-1 h-7 px-2 rounded-full bg-accent-soft text-accent text-[11px] font-mono font-semibold tabular-nums"
+    >
+      <Timer className="w-3 h-3" />
+      {formatCountdown(focusTimer.secondsLeft)}
+    </button>
+  );
+};
+
+const EcoStatusButton: React.FC = () => {
+  const { metrics } = useTelemetry();
+  const { settings } = useSettings();
+  const { activePopover, setActivePopover } = useOverlay();
+  const { t } = useI18n();
+
+  const ecoDotColors: Record<string, string> = {
+    performance: 'bg-indigo-400',
+    balanced: 'bg-cyan-400',
+    eco: 'bg-emerald-400',
+    'ultra-eco': 'bg-amber-400',
+  };
+
+  const limiterActive =
+    settings.resourceLimiter.cpuLimitEnabled ||
+    settings.resourceLimiter.ramLimitEnabled ||
+    settings.resourceLimiter.networkLimitEnabled;
+
+  const ecoTooltip = metrics
+    ? `${t('eco.title')} (${settings.eco.mode.toUpperCase()}) • ${metrics.totalCpuPercent.toFixed(1)}% CPU • ${Math.round(metrics.totalMemoryMB)} MB RAM${limiterActive ? ` • ${t('limiter.activeBadge')}` : ''}`
+    : `${t('eco.title')} (${settings.eco.mode.toUpperCase()})`;
+
+  return (
+    <button
+      type="button"
+      aria-label={t('eco.title')}
+      title={ecoTooltip}
+      onClick={() => setActivePopover(activePopover === 'eco' ? 'none' : 'eco')}
+      className={`btn-ghost relative w-8 h-8 ${
+        activePopover === 'eco' ? 'bg-accent-soft text-accent' : ''
+      }`}
+    >
+      <Leaf className="w-4 h-4" />
+      <span
+        className={`absolute bottom-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+          limiterActive
+            ? 'bg-rose-400'
+            : ecoDotColors[settings.eco.mode] ?? 'bg-emerald-400'
+        }`}
+      />
+    </button>
+  );
+};
+
+export const Toolbar: React.FC = () => {
+  const { api, settings } = useSettings();
+  const { tabs, activeTab, activeTabId, activeWorkspace, splitView, downloads } = useTabs();
+  const { sidebarPanel, toggleSidebarPanel, activePopover, setActivePopover } = useOverlay();
+  const { t } = useI18n();
+
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
-  const bgAudibleTab = useMemo(
-    () => tabs.find((tab) => tab.id !== activeTabId && tab.isAudible && !tab.isMuted) ?? null,
-    [tabs, activeTabId]
+  const mediaTabCount = useMemo(
+    () => tabs.filter((tab) => tab.isAudible || tab.isMuted).length,
+    [tabs]
   );
 
   const activeDownloads = useMemo(
@@ -64,24 +115,13 @@ export const Toolbar: React.FC = () => {
     return Math.min(100, Math.round((received / total) * 100));
   }, [activeDownloads]);
 
-  const ecoDotColors: Record<string, string> = {
-    performance: 'bg-indigo-400',
-    balanced: 'bg-cyan-400',
-    eco: 'bg-emerald-400',
-    'ultra-eco': 'bg-amber-400',
-  };
-
-  const ecoTooltip = metrics
-    ? `${t('eco.title')} (${settings.eco.mode.toUpperCase()}) • ${metrics.totalCpuPercent.toFixed(1)}% CPU • ${Math.round(metrics.totalMemoryMB)} MB RAM`
-    : `${t('eco.title')} (${settings.eco.mode.toUpperCase()})`;
-
   return (
     <div
-      className={`relative flex items-center h-[44px] px-2.5 gap-2 bg-chrome-surface border-b shrink-0 select-none ${
+      className={`aether-toolbar relative flex items-center h-[44px] px-2.5 gap-2 bg-chrome-surface border-b shrink-0 select-none ${
         isPrivateMode ? 'border-violet-500/50' : 'border-chrome'
       }`}
     >
-      {/* Clean Left Navigation Ghost Cluster */}
+      {/* Left Navigation Ghost Cluster */}
       <div className="flex items-center gap-0.5 shrink-0">
         <NavButton
           label={t('toolbar.back')}
@@ -128,85 +168,50 @@ export const Toolbar: React.FC = () => {
         </NavButton>
       </div>
 
-      {/* Sculptural Centered Omnibox */}
+      {/* Centered Omnibox */}
       <Omnibox />
 
-      {/* Clean Borderless Right Ghost Cluster */}
+      {/* Right Utility Ghost Cluster */}
       <div className="flex items-center gap-1 shrink-0">
-        {/* Arc-Style Background Audio Media Pill */}
-        {bgAudibleTab && (
-          <div
-            title={`${t('media.nowPlaying')}: ${bgAudibleTab.title}`}
-            className="hidden lg:flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-full bg-chrome-bg border border-chrome text-[11px] max-w-[170px]"
-          >
-            <button
-              type="button"
-              onClick={() => api.tabs.activate(bgAudibleTab.id)}
-              className="flex items-center gap-1.5 min-w-0 flex-1 text-left hover:text-accent transition-colors"
-            >
-              <Music className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span className="truncate text-chrome font-medium">
-                {bgAudibleTab.title || bgAudibleTab.url}
-              </span>
-            </button>
-            <button
-              type="button"
-              title={t('tabs.mute')}
-              onClick={() => api.tabs.toggleMute(bgAudibleTab.id)}
-              className="p-1 rounded-full hover:bg-chrome-hover text-chrome-muted hover:text-rose-400 shrink-0"
-            >
-              <VolumeX className="w-3 h-3" />
-            </button>
-          </div>
-        )}
+        <FocusTimerPill />
 
-        {/* Calm Focus Timer Countdown Pill when Running */}
-        {focusTimer.running && (
-          <button
-            type="button"
-            title={t('timer.title')}
-            onClick={() =>
-              setActivePopover(activePopover === 'focus-timer' ? 'none' : 'focus-timer')
-            }
-            className="flex items-center gap-1 h-7 px-2 rounded-full bg-accent-soft text-accent text-[11px] font-mono font-semibold tabular-nums"
-          >
-            <Timer className="w-3 h-3" />
-            {formatCountdown(focusTimer.secondsLeft)}
-          </button>
-        )}
-
-        {/* Show PiP inline ONLY when active tab is playing audio */}
-        {activeTab?.isAudible && activeTabId && (
-          <NavButton
-            label={t('toolbar.pip')}
-            onClick={async () => {
-              await aetherExtras.pip(activeTabId);
-              showToast(t('toolbar.pip'), 'info');
-            }}
-          >
-            <PictureInPicture2 className="w-4 h-4 text-accent" />
-          </NavButton>
-        )}
-
-        {/* Eco Leaf Ghost Icon with Subtle Profile Dot (live CPU/RAM in tooltip & popover) */}
+        {/* Global Media & PiP Hub */}
         <button
           type="button"
-          aria-label={t('eco.title')}
-          title={ecoTooltip}
+          aria-label={t('media.title')}
+          title={t('media.title')}
           onClick={() =>
-            setActivePopover(activePopover === 'eco' ? 'none' : 'eco')
+            setActivePopover(activePopover === 'media' ? 'none' : 'media')
           }
           className={`btn-ghost relative w-8 h-8 ${
-            activePopover === 'eco' ? 'bg-accent-soft text-accent' : ''
+            activePopover === 'media'
+              ? 'bg-accent-soft text-accent'
+              : mediaTabCount > 0
+                ? 'text-emerald-400'
+                : ''
           }`}
         >
-          <Leaf className="w-4 h-4" />
-          <span
-            className={`absolute bottom-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-              ecoDotColors[settings.eco.mode] ?? 'bg-emerald-400'
-            }`}
-          />
+          <Headphones className="w-4 h-4" />
+          {mediaTabCount > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-emerald-500 text-[9px] font-bold text-slate-950 flex items-center justify-center tabular-nums">
+              {mediaTabCount}
+            </span>
+          )}
         </button>
+
+        {/* Page Snapshot / Screenshot Studio */}
+        <NavButton
+          label={`${t('screenshot.title')} (Ctrl+Shift+S)`}
+          active={activePopover === 'screenshot'}
+          onClick={() =>
+            setActivePopover(activePopover === 'screenshot' ? 'none' : 'screenshot')
+          }
+        >
+          <Camera className="w-4 h-4" />
+        </NavButton>
+
+        {/* Eco & Resource Limiter */}
+        <EcoStatusButton />
 
         {/* Split View */}
         <NavButton
@@ -220,7 +225,7 @@ export const Toolbar: React.FC = () => {
           <Columns2 className="w-4 h-4" />
         </NavButton>
 
-        {/* Downloads Button with Progress Ring ONLY while downloading */}
+        {/* Downloads Button with Progress Ring */}
         <button
           type="button"
           aria-label={t('toolbar.downloads')}
@@ -256,10 +261,19 @@ export const Toolbar: React.FC = () => {
           <Download className="w-4 h-4" />
         </button>
 
+        {/* Privacy-First AI Assistant Toggle */}
+        <NavButton
+          label={t('ai.title')}
+          active={sidebarPanel === 'ai'}
+          onClick={() => toggleSidebarPanel('ai')}
+        >
+          <Sparkles className="w-4 h-4" />
+        </NavButton>
+
         {/* Right Sidebar Toggle */}
         <NavButton
           label={t('toolbar.sidebar')}
-          active={sidebarPanel !== 'none'}
+          active={sidebarPanel !== 'none' && sidebarPanel !== 'ai'}
           onClick={() => toggleSidebarPanel('bookmarks')}
         >
           <PanelRight className="w-4 h-4" />

@@ -1,28 +1,53 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
-import { useBrowser } from '../store/useBrowserStore';
-import { aetherExtras } from '../services/aetherClient';
+import { useOverlay, useSettings, useTelemetry } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const ClearDataModal: React.FC = () => {
-  const { clearDataModalOpen, setClearDataModalOpen, showToast } = useBrowser();
+  const { api } = useSettings();
+  const { clearDataModalOpen, setClearDataModalOpen, pushModalOverlay, popModalOverlay } =
+    useOverlay();
+  const { showToast } = useTelemetry();
   const { t } = useI18n();
+
   const [range, setRange] = useState<'hour' | 'day' | 'week' | 'all'>('day');
   const [clearHistory, setClearHistory] = useState(true);
   const [clearCache, setClearCache] = useState(true);
   const [clearCookies, setClearCookies] = useState(false);
+  const [clearDownloads, setClearDownloads] = useState(false);
+  const [clearClosedTabs, setClearClosedTabs] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!clearDataModalOpen) return;
+    pushModalOverlay();
+    return () => popModalOverlay();
+  }, [clearDataModalOpen, pushModalOverlay, popModalOverlay]);
 
   if (!clearDataModalOpen) return null;
 
+  const hasAnySelected =
+    clearHistory || clearCache || clearCookies || clearDownloads || clearClosedTabs;
+
   const handleClear = async () => {
-    await aetherExtras.clearBrowsingData({
-      range,
-      history: clearHistory,
-      cache: clearCache,
-      cookies: clearCookies,
-    });
-    setClearDataModalOpen(false);
-    showToast(t('settings.clearDataTitle'), 'success');
+    if (!hasAnySelected) return;
+    setBusy(true);
+    try {
+      await api.security.clearBrowsingData({
+        range,
+        history: clearHistory,
+        cache: clearCache,
+        cookies: clearCookies,
+        downloads: clearDownloads,
+        closedTabs: clearClosedTabs,
+      });
+      setClearDataModalOpen(false);
+      showToast(t('settings.clearDataTitle'), 'success');
+    } catch {
+      showToast(t('settings.clearDataTitle'), 'error');
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -31,7 +56,10 @@ export const ClearDataModal: React.FC = () => {
       onClick={() => setClearDataModalOpen(false)}
     >
       <div
-        className="w-full max-w-sm mx-4 rounded-2xl bg-chrome-surface border border-chrome shadow-2xl p-5 space-y-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('settings.clearDataTitle')}
+        className="surface-popover w-full max-w-sm mx-4 rounded-2xl bg-chrome-surface border border-chrome p-5 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -41,6 +69,7 @@ export const ClearDataModal: React.FC = () => {
           </h2>
           <button
             type="button"
+            aria-label={t('common.close')}
             onClick={() => setClearDataModalOpen(false)}
             className="p-1 rounded hover:bg-chrome-hover"
           >
@@ -49,16 +78,19 @@ export const ClearDataModal: React.FC = () => {
         </div>
 
         <div className="space-y-2.5 text-[12px]">
-          <select
-            value={range}
-            onChange={(e) => setRange(e.target.value as typeof range)}
-            className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome outline-none"
-          >
-            <option value="hour">{t('history.lastHour')}</option>
-            <option value="day">{t('history.last24Hours')}</option>
-            <option value="week">{t('history.lastWeek')}</option>
-            <option value="all">{t('history.allTime')}</option>
-          </select>
+          <label className="block space-y-1">
+            <span className="text-[11px] text-chrome-muted">{t('history.timeRange')}</span>
+            <select
+              value={range}
+              onChange={(e) => setRange(e.target.value as typeof range)}
+              className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome outline-none focus:border-accent"
+            >
+              <option value="hour">{t('history.lastHour')}</option>
+              <option value="day">{t('history.last24Hours')}</option>
+              <option value="week">{t('history.lastWeek')}</option>
+              <option value="all">{t('history.allTime')}</option>
+            </select>
+          </label>
 
           <label className="flex items-center gap-2 cursor-pointer">
             <input
@@ -84,6 +116,22 @@ export const ClearDataModal: React.FC = () => {
             />
             {t('history.clearCookies')}
           </label>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={clearDownloads}
+              onChange={(e) => setClearDownloads(e.target.checked)}
+            />
+            {t('menu.downloads')}
+          </label>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={clearClosedTabs}
+              onChange={(e) => setClearClosedTabs(e.target.checked)}
+            />
+            {t('tabs.recentlyClosed')}
+          </label>
         </div>
 
         <div className="flex justify-end gap-2 pt-1">
@@ -96,8 +144,9 @@ export const ClearDataModal: React.FC = () => {
           </button>
           <button
             type="button"
+            disabled={!hasAnySelected || busy}
             onClick={handleClear}
-            className="px-3.5 py-1.5 rounded-lg bg-rose-600 text-white text-[12px] font-semibold hover:bg-rose-500"
+            className="px-3.5 py-1.5 rounded-lg bg-rose-600 text-white text-[12px] font-semibold hover:bg-rose-500 disabled:opacity-40"
           >
             {t('settings.clearDataBtn')}
           </button>

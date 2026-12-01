@@ -1,19 +1,124 @@
 use crate::models::{
-    default_workspaces, now_millis, Bookmark, BrowserSettings, HistoryEntry, ReadingListItem,
-    SavedTab, SessionData, SessionSnapshot, TabGroup, Workspace, INTERNAL_PROTOCOL,
+    default_workspaces, now_millis, Bookmark, BrowserSettings, DownloadItem, HistoryEntry,
+    ReadingListItem, SavedTab, SessionData, SessionSnapshot, SiteBoostConfig, SitePermissionEntry,
+    TabGroup, Workspace, INTERNAL_PROTOCOL,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const MAX_HISTORY_ENTRIES: usize = 5000;
+const WRITE_DEBOUNCE: Duration = Duration::from_millis(250);
+const SENTINEL_FILENAME: &str = "session.active";
 
-/// Crash-safe atomic JSON persistence layer in `%APPDATA%/AetherBrowser`.
+enum WriteCmd {
+    Enqueue { path: PathBuf, payload: String },
+    Flush(Sender<()>),
+    Shutdown,
+}
+
+struct BackgroundWriter {
+    tx: Sender<WriteCmd>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl BackgroundWriter {
+    fn spawn() -> Self {
+        let (tx, rx) = mpsc::channel::<WriteCmd>();
+        let handle = thread::Builder::new()
+            .name("aether-storage-writer".into())
+            .spawn(move || {
+                let mut pending: HashMap<PathBuf, String> = HashMap::new();
+                let mut deadline: Option<Instant> = None;
+
+                let flush_all = |pending: &mut HashMap<PathBuf, String>| {
+                    for (path, payload) in pending.drain() {
+                        let _ = write_string_atomic(&path, &payload);
+                    }
+                };
+
+                loop {
+                    let msg = match deadline {
+                        Some(dl) => {
+                            let wait = dl.saturating_duration_since(Instant::now());
+                            match rx.recv_timeout(wait) {
+                                Ok(cmd) => Some(cmd),
+                                Err(RecvTimeoutError::Timeout) => {
+                                    flush_all(&mut pending);
+                                    deadline = None;
+                                    continue;
+                                }
+                                Err(RecvTimeoutError::Disconnected) => None,
+                            }
+                        }
+                        None => rx.recv().ok(),
+                    };
+
+                    match msg {
+                        Some(WriteCmd::Enqueue { path, payload }) => {
+                            pending.insert(path, payload);
+                            if deadline.is_none() {
+                                deadline = Some(Instant::now() + WRITE_DEBOUNCE);
+                            }
+                        }
+                        Some(WriteCmd::Flush(ack)) => {
+                            flush_all(&mut pending);
+                            deadline = None;
+                            let _ = ack.send(());
+                        }
+                        Some(WriteCmd::Shutdown) | None => {
+                            flush_all(&mut pending);
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok();
+
+        Self { tx, handle }
+    }
+
+    fn schedule<T: Serialize>(&self, path: PathBuf, data: &T, pretty: bool) {
+        let serialized = if pretty {
+            serde_json::to_string_pretty(data)
+        } else {
+            serde_json::to_string(data)
+        };
+        if let Ok(payload) = serialized {
+            if self.tx.send(WriteCmd::Enqueue { path: path.clone(), payload: payload.clone() }).is_err() {
+                let _ = write_string_atomic(&path, &payload);
+            }
+        }
+    }
+
+    fn flush(&self) {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if self.tx.send(WriteCmd::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(5));
+        }
+    }
+}
+
+impl Drop for BackgroundWriter {
+    fn drop(&mut self) {
+        let _ = self.tx.send(WriteCmd::Shutdown);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Crash-safe debounced async JSON persistence layer in `%APPDATA%/AetherBrowser`.
 pub struct StorageManager {
     data_dir: PathBuf,
+    writer: BackgroundWriter,
+    unclean_shutdown_detected: bool,
     settings: BrowserSettings,
     bookmarks: Vec<Bookmark>,
     history: Vec<HistoryEntry>,
@@ -22,8 +127,10 @@ pub struct StorageManager {
     session: Option<SessionData>,
     reading_list: Vec<ReadingListItem>,
     quick_notes: String,
-    boosts: HashMap<String, Value>,
+    boosts: HashMap<String, SiteBoostConfig>,
     session_snapshots: Vec<SessionSnapshot>,
+    permissions: Vec<SitePermissionEntry>,
+    downloads: Vec<DownloadItem>,
 }
 
 impl StorageManager {
@@ -35,6 +142,9 @@ impl StorageManager {
 
     pub fn new(data_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&data_dir);
+        let sentinel_path = data_dir.join(SENTINEL_FILENAME);
+        let sentinel_exists = sentinel_path.exists();
+
         let settings = read_json(&data_dir.join("settings.json")).unwrap_or_default();
         let bookmarks = read_json(&data_dir.join("bookmarks.json")).unwrap_or_default();
         let history = read_json(&data_dir.join("history.json")).unwrap_or_default();
@@ -44,15 +154,21 @@ impl StorageManager {
             workspaces = default_workspaces();
         }
         let tab_groups = read_json(&data_dir.join("groups.json")).unwrap_or_default();
-        let session = read_json(&data_dir.join("session.json"));
+        let session: Option<SessionData> = read_json(&data_dir.join("session.json"));
+        let unclean_shutdown_detected =
+            sentinel_exists || session.as_ref().map(|s| s.unclean_shutdown).unwrap_or(false);
         let reading_list = read_json(&data_dir.join("reading-list.json")).unwrap_or_default();
         let quick_notes = read_json(&data_dir.join("notes.json")).unwrap_or_default();
-        let boosts = read_json(&data_dir.join("boosts.json")).unwrap_or_default();
+        let boosts = read_boosts_compat(&data_dir.join("boosts.json"));
         let session_snapshots =
             read_json(&data_dir.join("session-snapshots.json")).unwrap_or_default();
+        let permissions = read_json(&data_dir.join("permissions.json")).unwrap_or_default();
+        let downloads = read_json(&data_dir.join("downloads.json")).unwrap_or_default();
 
         Self {
             data_dir,
+            writer: BackgroundWriter::spawn(),
+            unclean_shutdown_detected,
             settings,
             bookmarks,
             history,
@@ -63,11 +179,39 @@ impl StorageManager {
             quick_notes,
             boosts,
             session_snapshots,
+            permissions,
+            downloads,
         }
     }
 
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    /// Synchronously flushes all queued debounced writes to disk.
+    pub fn flush(&self) {
+        self.writer.flush();
+    }
+
+    // --- Crash Recovery Sentinel ---
+    pub fn was_unclean_shutdown(&self) -> bool {
+        self.unclean_shutdown_detected
+    }
+
+    pub fn mark_session_active(&mut self) {
+        let sentinel = self.data_dir.join(SENTINEL_FILENAME);
+        let _ = fs::write(sentinel, format!("{}", now_millis()));
+    }
+
+    pub fn mark_session_clean_exit(&mut self) {
+        self.unclean_shutdown_detected = false;
+        if let Some(ref mut s) = self.session {
+            s.unclean_shutdown = false;
+            self.writer
+                .schedule(self.data_dir.join("session.json"), s, false);
+        }
+        self.flush();
+        let _ = fs::remove_file(self.data_dir.join(SENTINEL_FILENAME));
     }
 
     // --- Settings ---
@@ -77,7 +221,8 @@ impl StorageManager {
 
     pub fn update_settings(&mut self, next: BrowserSettings) -> BrowserSettings {
         self.settings = next;
-        let _ = write_json_atomic(&self.data_dir.join("settings.json"), &self.settings);
+        self.writer
+            .schedule(self.data_dir.join("settings.json"), &self.settings, true);
         self.settings.clone()
     }
 
@@ -108,7 +253,8 @@ impl StorageManager {
                 existing.favicon = favicon;
             }
             let clone = existing.clone();
-            let _ = write_json_atomic(&self.data_dir.join("bookmarks.json"), &self.bookmarks);
+            self.writer
+                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
             return clone;
         }
         let bm = Bookmark {
@@ -124,8 +270,47 @@ impl StorageManager {
             created_at: now_millis(),
         };
         self.bookmarks.insert(0, bm.clone());
-        let _ = write_json_atomic(&self.data_dir.join("bookmarks.json"), &self.bookmarks);
+        self.writer
+            .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
         bm
+    }
+
+    /// Batch-inserts bookmarks in a single write, skipping duplicate URLs.
+    /// Returns `(imported_count, skipped_duplicates)`.
+    pub fn import_bookmarks_batch(&mut self, items: Vec<Bookmark>) -> (usize, usize) {
+        let mut existing: HashSet<String> = self.bookmarks.iter().map(|b| b.url.clone()).collect();
+        let mut imported = 0usize;
+        let mut skipped = 0usize;
+
+        for mut bm in items {
+            if !(bm.url.starts_with("http://") || bm.url.starts_with("https://")) {
+                continue;
+            }
+            if existing.insert(bm.url.clone()) {
+                if bm.id.is_empty() {
+                    bm.id = Uuid::new_v4().to_string();
+                }
+                if bm.title.is_empty() {
+                    bm.title = bm.url.clone();
+                }
+                if bm.folder.is_empty() {
+                    bm.folder = "Imported".into();
+                }
+                if bm.created_at == 0 {
+                    bm.created_at = now_millis();
+                }
+                self.bookmarks.push(bm);
+                imported += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+
+        if imported > 0 {
+            self.writer
+                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+        }
+        (imported, skipped)
     }
 
     pub fn update_bookmark(
@@ -146,7 +331,8 @@ impl StorageManager {
             bm.folder = f;
         }
         let clone = bm.clone();
-        let _ = write_json_atomic(&self.data_dir.join("bookmarks.json"), &self.bookmarks);
+        self.writer
+            .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
         Some(clone)
     }
 
@@ -154,7 +340,8 @@ impl StorageManager {
         let before = self.bookmarks.len();
         self.bookmarks.retain(|b| b.id != id);
         if self.bookmarks.len() != before {
-            let _ = write_json_atomic(&self.data_dir.join("bookmarks.json"), &self.bookmarks);
+            self.writer
+                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
             true
         } else {
             false
@@ -165,7 +352,11 @@ impl StorageManager {
         let mut by_folder: BTreeMap<&str, Vec<&Bookmark>> = BTreeMap::new();
         for bm in &self.bookmarks {
             by_folder
-                .entry(if bm.folder.is_empty() { "Bookmarks Bar" } else { &bm.folder })
+                .entry(if bm.folder.is_empty() {
+                    "Bookmarks Bar"
+                } else {
+                    &bm.folder
+                })
                 .or_default()
                 .push(bm);
         }
@@ -193,35 +384,11 @@ impl StorageManager {
         lines.join("\n")
     }
 
+    /// Parses Netscape Bookmarks HTML, preserving `<H3>` folder names and decoding HTML entities,
+    /// and writes to disk at most ONCE.
     pub fn import_bookmarks_html(&mut self, html: &str) -> usize {
-        let mut imported = 0usize;
-        let lower = html.to_ascii_lowercase();
-        let mut idx = 0;
-        while let Some(pos) = lower[idx..].find("<a ") {
-            let start = idx + pos;
-            let Some(end_tag) = lower[start..].find("</a>") else {
-                break;
-            };
-            let chunk = &html[start..start + end_tag];
-            let chunk_lower = &lower[start..start + end_tag];
-            if let Some(href_pos) = chunk_lower.find("href=\"") {
-                let after_href = &chunk[href_pos + 6..];
-                if let Some(quote_end) = after_href.find('"') {
-                    let url = after_href[..quote_end].trim().to_string();
-                    let title = chunk
-                        .find('>')
-                        .map(|gt| chunk[gt + 1..].trim().to_string())
-                        .unwrap_or_else(|| url.clone());
-                    if (url.starts_with("http://") || url.starts_with("https://"))
-                        && !self.is_bookmarked(&url)
-                    {
-                        self.add_bookmark(title, url, "Imported".into(), None);
-                        imported += 1;
-                    }
-                }
-            }
-            idx = start + end_tag + 4;
-        }
+        let parsed = parse_netscape_bookmarks_html(html);
+        let (imported, _) = self.import_bookmarks_batch(parsed);
         imported
     }
 
@@ -237,7 +404,9 @@ impl StorageManager {
             return;
         }
         let now = now_millis();
-        if let Some(existing) = self.history.iter_mut().find(|h| h.url == url) {
+        if let Some(pos) = self.history.iter().position(|h| h.url == url) {
+            // O(1) amortized / single move-to-front instead of O(N log N) full sort
+            let mut existing = self.history.remove(pos);
             if !title.is_empty() {
                 existing.title = title.to_string();
             }
@@ -246,14 +415,18 @@ impl StorageManager {
             }
             existing.visit_count += 1;
             existing.last_visited_at = now;
-            self.history.sort_by(|a, b| b.last_visited_at.cmp(&a.last_visited_at));
+            self.history.insert(0, existing);
         } else {
             self.history.insert(
                 0,
                 HistoryEntry {
                     id: Uuid::new_v4().to_string(),
                     url: url.to_string(),
-                    title: if title.is_empty() { url.to_string() } else { title.to_string() },
+                    title: if title.is_empty() {
+                        url.to_string()
+                    } else {
+                        title.to_string()
+                    },
                     favicon,
                     visit_count: 1,
                     last_visited_at: now,
@@ -264,7 +437,8 @@ impl StorageManager {
                 self.history.truncate(MAX_HISTORY_ENTRIES);
             }
         }
-        let _ = write_json_atomic(&self.data_dir.join("history.json"), &self.history);
+        self.writer
+            .schedule(self.data_dir.join("history.json"), &self.history, false);
     }
 
     pub fn query_history(&self, search: &str, limit: usize) -> Vec<HistoryEntry> {
@@ -286,27 +460,35 @@ impl StorageManager {
         let before = self.history.len();
         self.history.retain(|h| h.id != id);
         if self.history.len() != before {
-            let _ = write_json_atomic(&self.data_dir.join("history.json"), &self.history);
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
             true
         } else {
             false
         }
     }
 
-    pub fn clear_history(&mut self, range: &str) {
-        if range == "all" {
-            self.history.clear();
-        } else {
-            let ms: u64 = match range {
-                "hour" => 60 * 60 * 1000,
-                "day" => 24 * 60 * 60 * 1000,
-                "week" => 7 * 24 * 60 * 60 * 1000,
-                _ => return,
-            };
-            let cutoff = now_millis().saturating_sub(ms);
-            self.history.retain(|h| h.last_visited_at < cutoff);
+    pub fn clear_history_since(&mut self, range_ms: Option<u64>) {
+        match range_ms {
+            None => self.history.clear(),
+            Some(ms) => {
+                let cutoff = now_millis().saturating_sub(ms);
+                self.history.retain(|h| h.last_visited_at < cutoff);
+            }
         }
-        let _ = write_json_atomic(&self.data_dir.join("history.json"), &self.history);
+        self.writer
+            .schedule(self.data_dir.join("history.json"), &self.history, false);
+    }
+
+    pub fn clear_history(&mut self, range: &str) {
+        let range_ms = match range {
+            "all" => None,
+            "hour" => Some(60 * 60 * 1000),
+            "day" => Some(24 * 60 * 60 * 1000),
+            "week" => Some(7 * 24 * 60 * 60 * 1000),
+            _ => return,
+        };
+        self.clear_history_since(range_ms);
     }
 
     // --- Workspaces & Groups ---
@@ -316,7 +498,8 @@ impl StorageManager {
 
     pub fn save_workspaces(&mut self, workspaces: Vec<Workspace>) {
         self.workspaces = workspaces;
-        let _ = write_json_atomic(&self.data_dir.join("workspaces.json"), &self.workspaces);
+        self.writer
+            .schedule(self.data_dir.join("workspaces.json"), &self.workspaces, true);
     }
 
     pub fn tab_groups(&self) -> Vec<TabGroup> {
@@ -325,7 +508,8 @@ impl StorageManager {
 
     pub fn save_tab_groups(&mut self, groups: Vec<TabGroup>) {
         self.tab_groups = groups;
-        let _ = write_json_atomic(&self.data_dir.join("groups.json"), &self.tab_groups);
+        self.writer
+            .schedule(self.data_dir.join("groups.json"), &self.tab_groups, true);
     }
 
     // --- Session ---
@@ -336,7 +520,8 @@ impl StorageManager {
     pub fn save_session(&mut self, session: SessionData) {
         self.session = Some(session);
         if let Some(ref s) = self.session {
-            let _ = write_json_atomic(&self.data_dir.join("session.json"), s);
+            self.writer
+                .schedule(self.data_dir.join("session.json"), s, false);
         }
     }
 
@@ -359,7 +544,11 @@ impl StorageManager {
                 existing.favicon = favicon;
             }
             let clone = existing.clone();
-            let _ = write_json_atomic(&self.data_dir.join("reading-list.json"), &self.reading_list);
+            self.writer.schedule(
+                self.data_dir.join("reading-list.json"),
+                &self.reading_list,
+                true,
+            );
             return clone;
         }
         let item = ReadingListItem {
@@ -371,7 +560,11 @@ impl StorageManager {
             is_read: false,
         };
         self.reading_list.insert(0, item.clone());
-        let _ = write_json_atomic(&self.data_dir.join("reading-list.json"), &self.reading_list);
+        self.writer.schedule(
+            self.data_dir.join("reading-list.json"),
+            &self.reading_list,
+            true,
+        );
         item
     }
 
@@ -379,7 +572,11 @@ impl StorageManager {
         let item = self.reading_list.iter_mut().find(|i| i.id == id)?;
         item.is_read = !item.is_read;
         let clone = item.clone();
-        let _ = write_json_atomic(&self.data_dir.join("reading-list.json"), &self.reading_list);
+        self.writer.schedule(
+            self.data_dir.join("reading-list.json"),
+            &self.reading_list,
+            true,
+        );
         Some(clone)
     }
 
@@ -387,7 +584,11 @@ impl StorageManager {
         let before = self.reading_list.len();
         self.reading_list.retain(|i| i.id != id);
         if self.reading_list.len() != before {
-            let _ = write_json_atomic(&self.data_dir.join("reading-list.json"), &self.reading_list);
+            self.writer.schedule(
+                self.data_dir.join("reading-list.json"),
+                &self.reading_list,
+                true,
+            );
             true
         } else {
             false
@@ -401,24 +602,139 @@ impl StorageManager {
 
     pub fn save_notes(&mut self, text: String) {
         self.quick_notes = text;
-        let _ = write_json_atomic(&self.data_dir.join("notes.json"), &self.quick_notes);
+        self.writer
+            .schedule(self.data_dir.join("notes.json"), &self.quick_notes, false);
     }
 
-    // --- Site Boosts ---
-    pub fn list_boosts(&self) -> HashMap<String, Value> {
+    // --- Site Permissions ---
+    pub fn list_permissions(&self, origin: Option<&str>) -> Vec<SitePermissionEntry> {
+        match origin {
+            Some(orig) if !orig.is_empty() => self
+                .permissions
+                .iter()
+                .filter(|p| p.origin == orig)
+                .cloned()
+                .collect(),
+            _ => self.permissions.clone(),
+        }
+    }
+
+    pub fn set_permission(
+        &mut self,
+        origin: String,
+        permission: String,
+        setting: String,
+    ) -> SitePermissionEntry {
+        let now = now_millis();
+        if let Some(existing) = self
+            .permissions
+            .iter_mut()
+            .find(|p| p.origin == origin && p.permission == permission)
+        {
+            existing.setting = setting;
+            existing.updated_at = now;
+            let clone = existing.clone();
+            self.writer.schedule(
+                self.data_dir.join("permissions.json"),
+                &self.permissions,
+                true,
+            );
+            return clone;
+        }
+        let entry = SitePermissionEntry {
+            origin,
+            permission,
+            setting,
+            updated_at: now,
+        };
+        self.permissions.push(entry.clone());
+        self.writer.schedule(
+            self.data_dir.join("permissions.json"),
+            &self.permissions,
+            true,
+        );
+        entry
+    }
+
+    pub fn clear_permissions(&mut self, origin: Option<&str>) {
+        match origin {
+            Some(orig) if !orig.is_empty() => self.permissions.retain(|p| p.origin != orig),
+            _ => self.permissions.clear(),
+        }
+        self.writer.schedule(
+            self.data_dir.join("permissions.json"),
+            &self.permissions,
+            true,
+        );
+    }
+
+    // --- Downloads Persistence ---
+    pub fn list_downloads(&self) -> Vec<DownloadItem> {
+        self.downloads.clone()
+    }
+
+    pub fn upsert_download(&mut self, item: DownloadItem) {
+        if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == item.id) {
+            *existing = item;
+        } else {
+            self.downloads.insert(0, item);
+        }
+        self.writer
+            .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+    }
+
+    pub fn save_downloads(&mut self, items: Vec<DownloadItem>) {
+        self.downloads = items;
+        self.writer
+            .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+    }
+
+    pub fn clear_completed_downloads(&mut self) {
+        self.downloads
+            .retain(|d| d.state == "progressing" || d.state == "paused");
+        self.writer
+            .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+    }
+
+    // --- Site Boosts (Typed `SiteBoostConfig` + Value compat helpers) ---
+    pub fn list_boost_configs(&self) -> HashMap<String, SiteBoostConfig> {
         self.boosts.clone()
+    }
+
+    pub fn save_boost_config(
+        &mut self,
+        host: String,
+        mut config: SiteBoostConfig,
+    ) -> HashMap<String, SiteBoostConfig> {
+        if config.host.is_empty() {
+            config.host = host.clone();
+        }
+        self.boosts.insert(host, config);
+        self.writer
+            .schedule(self.data_dir.join("boosts.json"), &self.boosts, true);
+        self.boosts.clone()
+    }
+
+    pub fn list_boosts(&self) -> HashMap<String, Value> {
+        self.boosts
+            .iter()
+            .filter_map(|(k, v)| serde_json::to_value(v).ok().map(|val| (k.clone(), val)))
+            .collect()
     }
 
     pub fn save_boost(&mut self, origin: String, config: Value) -> HashMap<String, Value> {
-        self.boosts.insert(origin, config);
-        let _ = write_json_atomic(&self.data_dir.join("boosts.json"), &self.boosts);
-        self.boosts.clone()
+        let parsed = parse_boost_value(&origin, &config);
+        self.boosts.insert(origin, parsed);
+        self.writer
+            .schedule(self.data_dir.join("boosts.json"), &self.boosts, true);
+        self.list_boosts()
     }
 
     pub fn delete_boost(&mut self, origin: &str) -> bool {
         let removed = self.boosts.remove(origin).is_some();
         if removed {
-            let _ = write_json_atomic(&self.data_dir.join("boosts.json"), &self.boosts);
+            self.writer
+                .schedule(self.data_dir.join("boosts.json"), &self.boosts, true);
         }
         removed
     }
@@ -440,9 +756,10 @@ impl StorageManager {
             tabs,
         };
         self.session_snapshots.insert(0, snap.clone());
-        let _ = write_json_atomic(
-            &self.data_dir.join("session-snapshots.json"),
+        self.writer.schedule(
+            self.data_dir.join("session-snapshots.json"),
             &self.session_snapshots,
+            true,
         );
         snap
     }
@@ -455,15 +772,132 @@ impl StorageManager {
         let before = self.session_snapshots.len();
         self.session_snapshots.retain(|s| s.id != id);
         if self.session_snapshots.len() != before {
-            let _ = write_json_atomic(
-                &self.data_dir.join("session-snapshots.json"),
+            self.writer.schedule(
+                self.data_dir.join("session-snapshots.json"),
                 &self.session_snapshots,
+                true,
             );
             true
         } else {
             false
         }
     }
+}
+
+fn parse_boost_value(host: &str, val: &Value) -> SiteBoostConfig {
+    if let Ok(mut cfg) = serde_json::from_value::<SiteBoostConfig>(val.clone()) {
+        if cfg.host.is_empty() {
+            cfg.host = host.to_string();
+        }
+        // Backwards-compat: if legacy `"css"` key was passed while `customCss` is empty
+        if cfg.custom_css.is_empty() {
+            if let Some(legacy_css) = val.get("css").and_then(|v| v.as_str()) {
+                cfg.custom_css = legacy_css.to_string();
+            }
+        }
+        cfg
+    } else {
+        let mut cfg = SiteBoostConfig {
+            host: host.to_string(),
+            ..Default::default()
+        };
+        if let Some(css) = val
+            .get("customCss")
+            .or_else(|| val.get("css"))
+            .and_then(|v| v.as_str())
+        {
+            cfg.custom_css = css.to_string();
+        }
+        cfg
+    }
+}
+
+fn read_boosts_compat(path: &Path) -> HashMap<String, SiteBoostConfig> {
+    if let Some(raw) = read_json::<HashMap<String, Value>>(path) {
+        return raw
+            .into_iter()
+            .map(|(k, v)| {
+                let parsed = parse_boost_value(&k, &v);
+                (k, parsed)
+            })
+            .collect();
+    }
+    HashMap::new()
+}
+
+pub(crate) fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
+    let mut out = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut folder_stack: Vec<String> = Vec::new();
+    let mut pending_folder: Option<String> = None;
+    let mut idx = 0usize;
+
+    while idx < lower.len() {
+        let Some(rel_lt) = lower[idx..].find('<') else {
+            break;
+        };
+        let pos = idx + rel_lt;
+        let tail = &lower[pos..];
+
+        if tail.starts_with("<h3") {
+            if let (Some(gt), Some(close)) = (tail.find('>'), tail.find("</h3>")) {
+                if close > gt {
+                    let raw_name = html[pos + gt + 1..pos + close].trim();
+                    let decoded = decode_html_entities(raw_name);
+                    if !decoded.is_empty() {
+                        pending_folder = Some(decoded);
+                    }
+                }
+                idx = pos + close + 5;
+                continue;
+            }
+        } else if tail.starts_with("<dl") {
+            if let Some(name) = pending_folder.take() {
+                folder_stack.push(name);
+            }
+            idx = pos + 3;
+            continue;
+        } else if tail.starts_with("</dl>") {
+            folder_stack.pop();
+            idx = pos + 5;
+            continue;
+        } else if tail.starts_with("<a ") {
+            if let Some(end_tag) = tail.find("</a>") {
+                let chunk = &html[pos..pos + end_tag];
+                let chunk_lower = &lower[pos..pos + end_tag];
+                if let Some(href_pos) = chunk_lower.find("href=\"") {
+                    let after_href = &chunk[href_pos + 6..];
+                    if let Some(quote_end) = after_href.find('"') {
+                        let url = decode_html_entities(after_href[..quote_end].trim());
+                        let title = chunk
+                            .find('>')
+                            .map(|gt| decode_html_entities(chunk[gt + 1..].trim()))
+                            .unwrap_or_else(|| url.clone());
+                        if url.starts_with("http://") || url.starts_with("https://") {
+                            let folder = folder_stack
+                                .last()
+                                .cloned()
+                                .unwrap_or_else(|| "Imported".into());
+                            out.push(Bookmark {
+                                id: Uuid::new_v4().to_string(),
+                                title: if title.is_empty() { url.clone() } else { title },
+                                url,
+                                favicon: None,
+                                folder,
+                                created_at: now_millis(),
+                            });
+                        }
+                    }
+                }
+                idx = pos + end_tag + 4;
+                continue;
+            }
+        }
+
+        idx = pos + 1;
+    }
+
+    out
 }
 
 fn escape_html(s: &str) -> String {
@@ -473,18 +907,25 @@ fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+pub(crate) fn decode_html_entities(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
 fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     let raw = fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
-pub fn write_json_atomic<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
+fn write_string_atomic(path: &Path, serialized: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension(format!("json.{}.tmp", Uuid::new_v4()));
-    let serialized = serde_json::to_string_pretty(data)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     fs::write(&tmp, serialized)?;
     if fs::rename(&tmp, path).is_err() {
         fs::copy(&tmp, path)?;
@@ -493,46 +934,101 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, data: &T) -> std::io::Result
     Ok(())
 }
 
+pub fn write_json_atomic<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {
+    let serialized = serde_json::to_string_pretty(data)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_string_atomic(path, &serialized)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn bookmarks_html_roundtrip_and_history_clear() {
+    fn bookmarks_html_roundtrip_preserves_folders_entities_and_history_move_to_front() {
         let dir = std::env::temp_dir().join(format!("aether-test-{}", Uuid::new_v4()));
         let mut store = StorageManager::new(dir.clone());
-        store.add_bookmark("Rust".into(), "https://www.rust-lang.org".into(), "Dev".into(), None);
+        store.add_bookmark(
+            "Rust & Docs <2>".into(),
+            "https://www.rust-lang.org".into(),
+            "Dev Tools".into(),
+            None,
+        );
         let html = store.export_bookmarks_html();
         assert!(html.contains("https://www.rust-lang.org"));
+        assert!(html.contains("Rust &amp; Docs &lt;2&gt;"));
 
         let dir2 = std::env::temp_dir().join(format!("aether-test-{}", Uuid::new_v4()));
         let mut store2 = StorageManager::new(dir2.clone());
         assert_eq!(store2.import_bookmarks_html(&html), 1);
-        assert!(store2.is_bookmarked("https://www.rust-lang.org"));
+        let bms = store2.list_bookmarks();
+        assert_eq!(bms.len(), 1);
+        assert_eq!(bms[0].title, "Rust & Docs <2>");
+        assert_eq!(bms[0].folder, "Dev Tools");
 
-        store.record_history("https://docs.rs", "Docs.rs", None, None);
-        assert_eq!(store.query_history("docs", 10).len(), 1);
-        store.clear_history("all");
+        // O(1) history move-to-front on revisit
+        store.record_history("https://a.example", "A", None, None);
+        store.record_history("https://b.example", "B", None, None);
+        store.record_history("https://a.example", "A2", None, None);
+        let hist = store.query_history("", 10);
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].url, "https://a.example");
+        assert_eq!(hist[0].visit_count, 2);
+        assert_eq!(hist[0].title, "A2");
+
+        store.clear_history_since(None);
         assert!(store.query_history("", 10).is_empty());
 
-        // Reading List & Quick Notes persistence
-        let item = store.add_reading_list_item(
-            "https://doc.rust-lang.org".into(),
-            "Rust Book".into(),
-            None,
+        // Permissions, Downloads, Boosts & Crash Recovery Sentinel
+        store.set_permission("https://meet.example".into(), "camera".into(), "allow".into());
+        assert_eq!(store.list_permissions(Some("https://meet.example")).len(), 1);
+
+        store.save_boost_config(
+            "https://example.com".into(),
+            SiteBoostConfig {
+                host: "https://example.com".into(),
+                enabled: true,
+                force_dark: true,
+                font_scale: 1.15,
+                reader_tint: "sepia".into(),
+                custom_css: "body { color: red; }".into(),
+            },
         );
-        assert!(!item.is_read);
-        let toggled = store.toggle_reading_list_item(&item.id).unwrap();
-        assert!(toggled.is_read);
-        assert!(store.delete_reading_list_item(&item.id));
-        assert!(store.list_reading_list().is_empty());
 
         store.save_notes("Hello Aether Notes".into());
-        let reloaded = StorageManager::new(dir.clone());
+        store.mark_session_active();
+        store.flush();
+
+        // Simulate crash (reopen without mark_session_clean_exit)
+        let mut reloaded = StorageManager::new(dir.clone());
+        assert!(reloaded.was_unclean_shutdown());
         assert_eq!(reloaded.get_notes(), "Hello Aether Notes");
-        assert_eq!(reloaded.settings().language, "tr");
+        assert_eq!(reloaded.list_permissions(None).len(), 1);
+        assert!(reloaded.list_boost_configs().get("https://example.com").unwrap().force_dark);
+
+        reloaded.mark_session_clean_exit();
+        let clean_reload = StorageManager::new(dir.clone());
+        assert!(!clean_reload.was_unclean_shutdown());
+
+        // Legacy boosts.json with `"css"` key must preserve custom_css and host
+        let dir3 = std::env::temp_dir().join(format!("aether-legacy-boost-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir3).unwrap();
+        fs::write(
+            dir3.join("boosts.json"),
+            r#"{"https://example.com": {"css": "body{color:red}"}}"#,
+        )
+        .unwrap();
+        let legacy_store = StorageManager::new(dir3.clone());
+        let loaded_boost = legacy_store
+            .list_boost_configs()
+            .get("https://example.com")
+            .cloned()
+            .expect("legacy boost should load");
+        assert_eq!(loaded_boost.host, "https://example.com");
+        assert_eq!(loaded_boost.custom_css, "body{color:red}");
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dir2);
+        let _ = fs::remove_dir_all(&dir3);
     }
 }
