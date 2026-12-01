@@ -271,7 +271,7 @@ mod imp {
         WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     };
     use windows::core::{w, Interface, HSTRING, PWSTR};
-    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, RECT};
     use windows::Win32::Graphics::Gdi::{
         CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF,
     };
@@ -288,6 +288,7 @@ mod imp {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
     use wry::WebViewExtWindows;
 
     // UI-thread-local registries for active download COM operations & generic Shield script IDs
@@ -1325,6 +1326,36 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// Synchronously resizes both the WebView2 container HWND and its `ICoreWebView2Controller`
+    /// bounds to match the parent client rect `(width x height)`, bypassing wry's parent subclass
+    /// which gets detached when sibling child webviews are dropped.
+    pub fn sync_webview_to_client_rect(webview: &WebView, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let w = width.min(i32::MAX as u32) as i32;
+        let h = height.min(i32::MAX as u32) as i32;
+        unsafe {
+            let controller = webview.controller();
+            let mut hwnd = windows::Win32::Foundation::HWND::default();
+            if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+                let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+            }
+            let _ = controller.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            });
+        }
+    }
+
+    /// Notifies the WebView2 controller that its parent window moved so native popups/dropdowns
+    /// remain anchored correctly.
+    pub fn notify_parent_position_changed(webview: &WebView) {
+        let _ = unsafe { webview.controller().NotifyParentWindowPositionChanged() };
     }
 
     pub fn show_selection_translation(webview: &WebView, translated: &str) {
@@ -2841,6 +2872,8 @@ mod imp {
     ) {
     }
     pub fn show_selection_translation(_webview: &WebView, _translated: &str) {}
+    pub fn sync_webview_to_client_rect(_webview: &WebView, _width: u32, _height: u32) {}
+    pub fn notify_parent_position_changed(_webview: &WebView) {}
     pub fn capture_screenshot_async(
         _webview: &WebView,
         ipc_id: String,
@@ -2882,9 +2915,10 @@ pub use imp::{
     attach_permission_handler, attach_tab_hooks, cancel_download, capture_fullpage_screenshot_cdp,
     capture_screenshot_async, cleanup_tab_hooks, clear_webview2_browsing_data, control_tab_media,
     extract_reader_content_async, extract_translatable_nodes_async, find_in_page, focus_webview,
-    get_webview_process_pids, go_back, go_forward, open_devtools, pause_download,
-    print_to_pdf_async, refresh_tab_shield_scripts, reload, restore_translated_nodes,
-    resume_download, resume_webview, set_memory_usage_target_low, set_webview_muted,
-    set_zoom_factor, show_selection_translation, stop, stop_find, suspend_webview,
-    update_tracking_prevention, write_text_to_clipboard,
+    get_webview_process_pids, go_back, go_forward, notify_parent_position_changed, open_devtools,
+    pause_download, print_to_pdf_async, refresh_tab_shield_scripts, reload,
+    restore_translated_nodes, resume_download, resume_webview, set_memory_usage_target_low,
+    set_webview_muted, set_zoom_factor, show_selection_translation, stop, stop_find,
+    suspend_webview, sync_webview_to_client_rect, update_tracking_prevention,
+    write_text_to_clipboard,
 };

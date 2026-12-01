@@ -320,7 +320,7 @@ export const Titlebar: React.FC = () => {
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, input, a, [role="tab"], .app-no-drag')) return;
 
-    if (e.detail >= 2) {
+    if (e.detail === 2) {
       e.preventDefault();
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;

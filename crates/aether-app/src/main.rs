@@ -95,7 +95,7 @@ fn main() {
         .with_window_icon(load_window_icon())
         .with_decorations(false)
         .with_inner_size(LogicalSize::new(1400.0, 900.0))
-        .with_min_inner_size(LogicalSize::new(920.0, 600.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 520.0))
         .build(&event_loop)
     {
         Ok(w) => w,
@@ -107,6 +107,9 @@ fn main() {
             return;
         }
     };
+
+    browser::clamp_window_to_monitor(&window, false);
+    let initial_phys = window.inner_size();
 
     let ipc_proxy = proxy.clone();
     let chrome_webview = match WebViewBuilder::new()
@@ -121,7 +124,15 @@ fn main() {
                 let _ = ipc_proxy.send_event(UserEvent::IpcRequest(request.body().to_string()));
             }
         })
-        .build(&window)
+        .with_bounds(wry::Rect {
+            position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+            size: wry::dpi::PhysicalSize::new(
+                initial_phys.width.max(1),
+                initial_phys.height.max(1),
+            )
+            .into(),
+        })
+        .build_as_child(&window)
     {
         Ok(wv) => wv,
         Err(e) => {
@@ -135,6 +146,12 @@ fn main() {
             return;
         }
     };
+
+    webview2_hooks::sync_webview_to_client_rect(
+        &chrome_webview,
+        initial_phys.width,
+        initial_phys.height,
+    );
 
     // Hook global browser keyboard shortcuts on the Chrome UI WebView as well
     webview2_hooks::attach_accelerator_keys(&chrome_webview, proxy.clone());
@@ -181,13 +198,23 @@ fn main() {
         }
     });
 
+    let mut last_chrome_phys: (u32, u32) = (initial_phys.width, initial_phys.height);
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         match event {
             Event::WindowEvent { event, .. } => match event {
-                WindowEvent::Resized(_) => {
+                WindowEvent::Resized(new_size) => {
                     is_minimized.store(window.is_minimized(), Ordering::Relaxed);
+                    if new_size.width > 0 && new_size.height > 0 {
+                        webview2_hooks::sync_webview_to_client_rect(
+                            &chrome_webview,
+                            new_size.width,
+                            new_size.height,
+                        );
+                        last_chrome_phys = (new_size.width, new_size.height);
+                    }
                     engine.layout_webviews(&window);
                     let st = engine.window_state(&window);
                     let js = format!(
@@ -195,6 +222,27 @@ fn main() {
                         serde_json::to_string(&st).unwrap_or_else(|_| "{}".into())
                     );
                     let _ = chrome_webview.evaluate_script(&js);
+                }
+                WindowEvent::ScaleFactorChanged { new_inner_size, .. } => {
+                    if new_inner_size.width > 0 && new_inner_size.height > 0 {
+                        webview2_hooks::sync_webview_to_client_rect(
+                            &chrome_webview,
+                            new_inner_size.width,
+                            new_inner_size.height,
+                        );
+                        last_chrome_phys = (new_inner_size.width, new_inner_size.height);
+                    }
+                    engine.layout_webviews(&window);
+                    let st = engine.window_state(&window);
+                    let js = format!(
+                        "window.__aetherEmit && window.__aetherEmit('event:window-state-updated', {});",
+                        serde_json::to_string(&st).unwrap_or_else(|_| "{}".into())
+                    );
+                    let _ = chrome_webview.evaluate_script(&js);
+                }
+                WindowEvent::Moved(_) => {
+                    webview2_hooks::notify_parent_position_changed(&chrome_webview);
+                    engine.notify_tabs_position_changed();
                 }
                 WindowEvent::Focused(focused) => {
                     is_minimized.store(window.is_minimized(), Ordering::Relaxed);
@@ -224,6 +272,21 @@ fn main() {
                         engine.handle_ipc_raw(&raw, &window)
                     {
                         resolve_ipc_in_chrome(&chrome_webview, &id, ok, &payload);
+                    }
+                    if !window.is_minimized() {
+                        let phys = window.inner_size();
+                        if phys.width > 0
+                            && phys.height > 0
+                            && (phys.width, phys.height) != last_chrome_phys
+                        {
+                            webview2_hooks::sync_webview_to_client_rect(
+                                &chrome_webview,
+                                phys.width,
+                                phys.height,
+                            );
+                            last_chrome_phys = (phys.width, phys.height);
+                            engine.layout_webviews(&window);
+                        }
                     }
                 }
                 UserEvent::ResolveIpc { id, ok, payload } => {
