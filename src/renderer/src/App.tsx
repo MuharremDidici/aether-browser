@@ -43,7 +43,10 @@ const StatusBarPill: React.FC = () => {
   const { statusBarText } = useTelemetry();
   if (!statusBarText) return null;
   return (
-    <div className="fixed bottom-1.5 left-1.5 z-40 max-w-[60vw] px-2.5 py-0.5 rounded-md bg-chrome-surface border border-chrome text-[11px] text-chrome-muted truncate pointer-events-none shadow-sm">
+    <div
+      data-aether-cutout="true"
+      className="fixed bottom-1.5 left-1.5 z-40 max-w-[60vw] px-2.5 py-0.5 rounded-md bg-chrome-surface border border-chrome text-[11px] text-chrome-muted truncate pointer-events-none shadow-sm"
+    >
       {statusBarText}
     </div>
   );
@@ -77,7 +80,6 @@ const BrowserShell: React.FC = () => {
     visualSwitcherOpen,
     setVisualSwitcherOpen,
     qrModalOpen,
-    overlayBackdropUrl,
     readerContent,
     tabContextMenu,
     pageContextMenu,
@@ -657,6 +659,100 @@ const BrowserShell: React.FC = () => {
   const hideChrome = isFullScreen;
   const edgeToEdge = isFullScreen || zenMode;
 
+  // Live zero-freeze WebView2 cutout sync: carves Win32 SetWindowRgn holes only around visible
+  // floating elements so videos, animations, and WebGL pages stay alive at 60 FPS behind overlays.
+  const lastCutoutSigRef = useRef<string>('');
+  useEffect(() => {
+    let rafId = 0;
+
+    const syncCutouts = () => {
+      rafId = 0;
+      if (showInternalPage || readerContent !== null) {
+        if (lastCutoutSigRef.current !== 'empty') {
+          lastCutoutSigRef.current = 'empty';
+          api.window.setOverlayCutouts([], false).catch(() => {});
+        }
+        return;
+      }
+
+      const nodes = document.querySelectorAll<HTMLElement>('[data-aether-cutout="true"]');
+      const rects: Array<{ x: number; y: number; width: number; height: number; radius: number }> =
+        [];
+      let interactive = false;
+
+      nodes.forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return;
+        const radius = parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '0') || 0;
+        rects.push({
+          x: Math.round(r.left),
+          y: Math.round(r.top),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+          radius: Math.round(radius),
+        });
+        if (el.dataset.cutoutInteractive === 'true') {
+          interactive = true;
+        }
+      });
+
+      const sig =
+        rects.length === 0
+          ? 'empty'
+          : `${rects.map((c) => `${c.x},${c.y},${c.width},${c.height},${c.radius}`).join('|')}#${interactive ? 1 : 0}`;
+
+      if (sig !== lastCutoutSigRef.current) {
+        lastCutoutSigRef.current = sig;
+        api.window.setOverlayCutouts(rects, interactive).catch(() => {});
+      }
+    };
+
+    const scheduleSync = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(syncCutouts);
+      }
+    };
+
+    scheduleSync();
+
+    const mo = new MutationObserver(scheduleSync);
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class', 'data-aether-cutout', 'data-cutout-interactive'],
+    });
+
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
+    if (ro) {
+      document
+        .querySelectorAll<HTMLElement>('[data-aether-cutout="true"]')
+        .forEach((el) => ro.observe(el));
+    }
+
+    window.addEventListener('resize', scheduleSync);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      mo.disconnect();
+      ro?.disconnect();
+      window.removeEventListener('resize', scheduleSync);
+    };
+  }, [
+    api,
+    showInternalPage,
+    readerContent,
+    activePopover,
+    omniboxDropdownOpen,
+    commandPaletteOpen,
+    clearDataModalOpen,
+    visualSwitcherOpen,
+    qrModalOpen,
+    tabContextMenu,
+    pageContextMenu,
+    gestureHud,
+  ]);
+
   return (
     <div
       className={`unified-frame flex flex-col w-full h-full text-chrome overflow-hidden ${
@@ -733,18 +829,7 @@ const BrowserShell: React.FC = () => {
             {showInternalPage ? (
               <InternalPageRouter url={activeTab?.url ?? 'aether://newtab'} />
             ) : (
-              <div className="relative w-full h-full bg-chrome-bg overflow-hidden">
-                {overlayBackdropUrl && (
-                  <>
-                    <img
-                      src={overlayBackdropUrl}
-                      alt=""
-                      className="w-full h-full object-cover pointer-events-none select-none"
-                    />
-                    <div className="absolute inset-0 bg-black/15 pointer-events-none" />
-                  </>
-                )}
-              </div>
+              <div className="relative w-full h-full bg-chrome-bg overflow-hidden" />
             )}
 
             {/* Dynamic-offset Reader View mounted cleanly inside viewport */}
@@ -776,7 +861,10 @@ const BrowserShell: React.FC = () => {
 
       {/* Mouse Gesture HUD */}
       {gestureHud && (
-        <div className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none">
+        <div
+          data-aether-cutout="true"
+          className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none"
+        >
           {gestureHud}
         </div>
       )}

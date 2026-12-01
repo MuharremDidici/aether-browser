@@ -130,6 +130,7 @@ describe('IPC Channel Registry', () => {
       'session:restore-crash',
       'boosts:save',
       'privacy:clear-browsing-data',
+      'window:set-overlay-cutouts',
     ];
     for (const ch of requiredChannels) {
       expect(unique.has(ch as (typeof values)[number])).toBe(true);
@@ -139,6 +140,7 @@ describe('IPC Channel Registry', () => {
   it('registers all push event channels uniquely with event: prefix', () => {
     const values = Object.values(IPC_EVENTS);
     expect(new Set(values).size).toBe(values.length);
+    expect(IPC_EVENTS.DISMISS_OVERLAYS).toBe('event:dismiss-overlays');
     for (const ev of values) {
       expect(ev.startsWith('event:')).toBe(true);
     }

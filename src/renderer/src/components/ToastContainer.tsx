@@ -22,6 +22,7 @@ export const ToastContainer: React.FC = () => {
       {toasts.map((t) => (
         <div
           key={t.id}
+          data-aether-cutout="true"
           onClick={() => dismissToast(t.id)}
           className={`surface-popover pointer-events-auto flex items-center gap-2 px-3 py-2 rounded-xl bg-chrome-surface border text-[12px] font-medium text-chrome cursor-pointer hover:border-accent ${
             t.tone === 'error' ? 'border-rose-500/50' : 'border-chrome'

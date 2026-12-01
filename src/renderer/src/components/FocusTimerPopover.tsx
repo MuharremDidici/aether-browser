@@ -28,6 +28,8 @@ export const FocusTimerPopover: React.FC = () => {
         role="dialog"
         aria-modal="true"
         aria-label={t('timer.title')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed top-[84px] right-12 w-72 rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >

@@ -98,6 +98,8 @@ export const MediaHubPopover: React.FC = () => {
         role="dialog"
         aria-modal="true"
         aria-label={t('media.title')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed top-[84px] right-28 w-[340px] max-h-[75vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >

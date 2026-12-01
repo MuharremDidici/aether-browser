@@ -74,6 +74,8 @@ export const BrowserMenuPopover: React.FC = () => {
       <div
         role="menu"
         aria-label={t('toolbar.menu')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed top-[84px] right-2 w-72 max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome py-2 text-[12px]"
         onClick={(e) => e.stopPropagation()}
       >

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Briefcase,
@@ -40,7 +40,8 @@ export const Titlebar: React.FC = () => {
     splitView,
     windowState,
   } = useTabs();
-  const { activePopover, setActivePopover, setTabContextMenu, focusOmnibox } = useOverlay();
+  const { activePopover, setActivePopover, setTabContextMenu, focusOmnibox, closeAllOverlays } =
+    useOverlay();
 
   const { t } = useI18n();
   const tabStripRef = useRef<HTMLDivElement>(null);
@@ -80,7 +81,21 @@ export const Titlebar: React.FC = () => {
   const pinnedTabs = useMemo(() => workspaceTabs.filter((tab) => tab.isPinned), [workspaceTabs]);
   const unpinnedTabs = useMemo(() => workspaceTabs.filter((tab) => !tab.isPinned), [workspaceTabs]);
 
-  const handleActivate = useCallback((id: string) => api.tabs.activate(id), [api]);
+  const handleActivate = useCallback(
+    (id: string) => {
+      closeAllOverlays(activeTabId);
+      api.tabs.activate(id);
+    },
+    [api, activeTabId, closeAllOverlays]
+  );
+
+  // Smoothly keep the active tab scrolled into view inside the horizontal strip
+  useEffect(() => {
+    const strip = tabStripRef.current;
+    if (!strip || !activeTabId) return;
+    const activeEl = strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    activeEl?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+  }, [activeTabId, workspaceTabs.length]);
   const handleClose = useCallback((id: string) => api.tabs.close(id), [api]);
   const handleToggleMute = useCallback((id: string) => api.tabs.toggleMute(id), [api]);
   const handleContextMenu = useCallback(
@@ -339,7 +354,7 @@ export const Titlebar: React.FC = () => {
         </span>
       )}
 
-      {/* Seamless Horizontal Tab Strip */}
+      {/* Seamless Horizontal Tab Strip (+ button right next to last open tab, sticky on overflow) */}
       {isHorizontal ? (
         <div className="flex items-end flex-1 min-w-0 h-full gap-0.5">
           <div
@@ -351,6 +366,14 @@ export const Titlebar: React.FC = () => {
               if (Math.abs(e.deltaY) > 0) {
                 el.scrollLeft += e.deltaY;
               }
+            }}
+            onAuxClick={async (e) => {
+              if (e.button !== 1) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('[role="tab"], button')) return;
+              e.preventDefault();
+              await api.tabs.create({ activate: true });
+              focusOmnibox();
             }}
             className="flex items-end gap-0.5 min-w-0 flex-1 h-full overflow-x-auto no-scrollbar px-1"
           >
@@ -382,20 +405,20 @@ export const Titlebar: React.FC = () => {
             )}
 
             {renderedHorizontalItems}
-          </div>
 
-          <button
-            type="button"
-            aria-label={t('tabs.newTab')}
-            title={`${t('tabs.newTab')} (Ctrl+T)`}
-            onClick={async () => {
-              await api.tabs.create({ activate: true });
-              focusOmnibox();
-            }}
-            className="app-no-drag btn-ghost w-7 h-7 mb-[4px] shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
+            <button
+              type="button"
+              aria-label={t('tabs.newTab')}
+              title={`${t('tabs.newTab')} (Ctrl+T)`}
+              onClick={async () => {
+                await api.tabs.create({ activate: true });
+                focusOmnibox();
+              }}
+              className="app-no-drag sticky right-0 btn-ghost w-7 h-7 mb-[4px] ml-0.5 bg-chrome-bg shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       ) : (
         <div className="flex items-center gap-2 flex-1 min-w-0 px-2">

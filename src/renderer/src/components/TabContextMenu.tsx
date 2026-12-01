@@ -84,6 +84,8 @@ export const TabContextMenu: React.FC = () => {
     >
       <div
         role="menu"
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed w-60 max-h-[82vh] overflow-y-auto rounded-xl bg-chrome-surface border border-chrome py-1.5 text-[12px] text-chrome"
         style={{ left: Math.max(8, menuX), top: Math.max(8, menuY) }}
         onClick={(e) => e.stopPropagation()}

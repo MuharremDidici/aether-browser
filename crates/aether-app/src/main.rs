@@ -339,8 +339,8 @@ fn main() {
                 } => {
                     engine.on_native_context_action(tab_id, action, payload, &window);
                 }
-                UserEvent::OverlayBackdropReady(data_url) => {
-                    engine.on_overlay_backdrop_ready(data_url, &window);
+                UserEvent::TabWebViewFocused(tab_id) => {
+                    engine.on_tab_webview_focused(tab_id, &window);
                 }
                 UserEvent::SelectionToolbarAction {
                     tab_id,

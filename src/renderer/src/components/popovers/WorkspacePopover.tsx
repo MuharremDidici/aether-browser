@@ -112,6 +112,8 @@ export const WorkspacePopover: React.FC = () => {
       <div
         role="dialog"
         aria-label={t('workspace.title')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed top-11 left-2 w-[336px] max-h-[82vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-3.5 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >

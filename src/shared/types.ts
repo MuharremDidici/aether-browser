@@ -101,6 +101,14 @@ export interface ChromeLayoutInsets {
   bottom: number;
 }
 
+export interface OverlayCutoutRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius?: number;
+}
+
 export interface ResourceLimiterConfig {
   cpuLimitEnabled: boolean;
   cpuLimitPercent: number; // 10..=100

@@ -74,6 +74,8 @@ export const PageContextMenu: React.FC = () => {
       }}
     >
       <div
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed w-64 max-h-[82vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome py-1.5 text-[12px] text-chrome"
         style={{ left, top }}
         onClick={(e) => e.stopPropagation()}

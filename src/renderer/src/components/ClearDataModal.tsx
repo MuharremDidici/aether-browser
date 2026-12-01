@@ -52,13 +52,15 @@ export const ClearDataModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+      className="fixed inset-0 z-50 flex items-center justify-center"
       onClick={() => setClearDataModalOpen(false)}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('settings.clearDataTitle')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover w-full max-w-sm mx-4 rounded-2xl bg-chrome-surface border border-chrome p-5 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >

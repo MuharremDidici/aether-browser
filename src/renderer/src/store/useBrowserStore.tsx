@@ -429,7 +429,6 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
   const [zenMode, setZenMode] = useState(false);
   const [visualSwitcherOpen, setVisualSwitcherOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
-  const [overlayBackdropUrl, setOverlayBackdropUrl] = useState<string | null>(null);
   const [readerContent, setReaderContent] = useState<ReaderModeContent | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
   const [pageContextMenu, setPageContextMenu] = useState<PageContextMenuPayload | null>(null);
@@ -443,43 +442,10 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
     setModalOverlayCount((c) => Math.max(0, c - 1));
   }, []);
 
-  // Ref-counted backwards-compatible setter so overlapping modals never prematurely unhide WebView2
+  // Ref-counted backwards-compatible setter for modal state tracking
   const setModalOverlayOpen = useCallback((open: boolean) => {
     setModalOverlayCount((c) => (open ? c + 1 : Math.max(0, c - 1)));
   }, []);
-
-  useEffect(() => {
-    const unsubs = [
-      api.on.overlayBackdrop((payload) => setOverlayBackdropUrl(payload?.dataUrl ?? null)),
-      api.on.pageContextMenu((payload) => {
-        if (!payload) return;
-        setActivePopover('none');
-        setTabContextMenu(null);
-        setPageContextMenu(payload);
-      }),
-    ];
-    return () => unsubs.forEach((u) => u());
-  }, [api]);
-
-  const modalOverlayOpen = modalOverlayCount > 0;
-
-  // Notify native Rust host whenever any overlay needs to render above WebView2
-  // Note: findBarOpen renders inline in the top chrome bar so live WebView2 stays visible.
-  const hasOverlay =
-    activePopover !== 'none' ||
-    omniboxDropdownOpen ||
-    commandPaletteOpen ||
-    readerContent !== null ||
-    tabContextMenu !== null ||
-    pageContextMenu !== null ||
-    modalOverlayOpen ||
-    clearDataModalOpen ||
-    visualSwitcherOpen ||
-    qrModalOpen;
-
-  useEffect(() => {
-    api.window.setOverlayVisible(hasOverlay).catch(() => {});
-  }, [api, hasOverlay]);
 
   const toggleSidebarPanel = useCallback((panel: Exclude<ExtendedSidebarPanel, 'none'>) => {
     setSidebarPanel((prev) => (prev === panel ? 'none' : panel));
@@ -510,6 +476,31 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
     },
     [api]
   );
+
+  useEffect(() => {
+    const unsubs = [
+      api.on.dismissOverlays(() => closeAllOverlays()),
+      api.on.pageContextMenu((payload) => {
+        if (!payload) return;
+        setActivePopover('none');
+        setTabContextMenu(null);
+        setPageContextMenu(payload);
+      }),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, [api, closeAllOverlays]);
+
+  const modalOverlayOpen = modalOverlayCount > 0;
+
+  // Full-viewport overlays (Reader Mode) hide child WebView2; floating popovers/dropdowns/menus
+  // render live at 60 FPS over playing video via Win32 SetWindowRgn cutouts (`setOverlayCutouts`).
+  const hasOverlay = readerContent !== null;
+
+  useEffect(() => {
+    api.window.setOverlayVisible(hasOverlay).catch(() => {});
+  }, [api, hasOverlay]);
+
+  const overlayBackdropUrl: string | null = null;
 
   const value = useMemo<OverlayContextValue>(
     () => ({

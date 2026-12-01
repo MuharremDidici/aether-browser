@@ -95,6 +95,8 @@ export const EcoPopover: React.FC = () => {
       <div
         role="dialog"
         aria-label={t('eco.title')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed top-[84px] right-16 w-[340px] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >

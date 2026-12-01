@@ -59,6 +59,8 @@ export const TabSearchPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed top-11 right-28 w-96 max-w-[calc(100vw-24px)] rounded-2xl bg-chrome-surface border border-chrome overflow-hidden flex flex-col max-h-[75vh]"
         onClick={(e) => e.stopPropagation()}
       >

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ChevronDown,
@@ -33,10 +33,13 @@ export const VerticalTabBar: React.FC = () => {
     setVerticalTabsCollapsed,
     setActivePopover,
     setTabContextMenu,
+    focusOmnibox,
+    closeAllOverlays,
   } = useOverlay();
   const { showToast } = useTelemetry();
 
   const { t } = useI18n();
+  const listRef = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState('');
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
@@ -72,7 +75,20 @@ export const VerticalTabBar: React.FC = () => {
     [tabGroups, activeWorkspaceId]
   );
 
-  const handleActivate = useCallback((id: string) => api.tabs.activate(id), [api]);
+  const handleActivate = useCallback(
+    (id: string) => {
+      closeAllOverlays(activeTabId);
+      api.tabs.activate(id);
+    },
+    [api, activeTabId, closeAllOverlays]
+  );
+
+  useEffect(() => {
+    const container = listRef.current;
+    if (!container || !activeTabId) return;
+    const activeEl = container.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    activeEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [activeTabId, workspaceTabs.length]);
   const handleClose = useCallback((id: string) => api.tabs.close(id), [api]);
   const handleToggleMute = useCallback((id: string) => api.tabs.toggleMute(id), [api]);
   const handleContextMenu = useCallback(
@@ -158,7 +174,7 @@ export const VerticalTabBar: React.FC = () => {
       )}
 
       {/* Scrollable Tabs & Arc-Style Pinned Favorites Grid */}
-      <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5">
+      <div ref={listRef} className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5">
         {pinnedTabs.length > 0 && (
           <div
             className={
@@ -273,7 +289,10 @@ export const VerticalTabBar: React.FC = () => {
         {/* New Tab Row */}
         <button
           type="button"
-          onClick={() => api.tabs.create({ activate: true })}
+          onClick={async () => {
+            await api.tabs.create({ activate: true });
+            focusOmnibox();
+          }}
           className={`flex items-center gap-2.5 h-9 rounded-xl text-[12px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors ${
             verticalTabsCollapsed ? 'justify-center w-9 mx-auto' : 'w-full px-2.5'
           }`}

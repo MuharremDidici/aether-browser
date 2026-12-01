@@ -228,13 +228,15 @@ export const QrCodeModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
+      className="fixed inset-0 z-50 flex items-center justify-center"
       onClick={() => setQrModalOpen(false)}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('qr.title')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover w-full max-w-xs mx-4 rounded-2xl bg-chrome-surface border border-chrome p-5 space-y-4 text-center"
         onClick={(e) => e.stopPropagation()}
       >

@@ -91,6 +91,8 @@ export const SiteInfoPopover: React.FC = () => {
       <div
         role="dialog"
         aria-label={t('siteInfo.permissions')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed top-[84px] left-1/2 -translate-x-1/2 sm:left-40 sm:translate-x-0 w-80 max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >

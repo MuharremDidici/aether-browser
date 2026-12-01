@@ -28,6 +28,16 @@ use wry::WebView;
 /// Shared per-origin permission store keyed by `(origin, permission_kind)` -> `"allow" | "deny" | "ask"`.
 pub type PermissionsStore = Arc<Mutex<HashMap<(String, String), String>>>;
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct OverlayCutoutRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub radius: f64,
+}
+
 const DANGEROUS_EXTENSIONS: &[&str] = &[
     ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".scr",
     ".pif", ".com", ".cpl", ".hta", ".jar", ".reg", ".dll", ".sys", ".iso", ".img", ".lnk", ".sh",
@@ -216,7 +226,7 @@ mod imp {
         ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Settings2,
         ICoreWebView2Settings4, ICoreWebView2_11, ICoreWebView2_12, ICoreWebView2_13,
         ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4,
-        ICoreWebView2_7, ICoreWebView2_8, COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+        ICoreWebView2_7, ICoreWebView2_8,
         COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
@@ -253,7 +263,7 @@ mod imp {
         ClearBrowsingDataCompletedHandler, ContainsFullScreenElementChangedEventHandler,
         ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
         DOMContentLoadedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-        FaviconChangedEventHandler, HistoryChangedEventHandler,
+        FaviconChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
         IsDocumentPlayingAudioChangedEventHandler, NavigationStartingEventHandler,
         NewWindowRequestedEventHandler, PermissionRequestedEventHandler,
         PrintToPdfCompletedHandler, SourceChangedEventHandler, StateChangedEventHandler,
@@ -262,6 +272,9 @@ mod imp {
     };
     use windows::core::{w, Interface, HSTRING, PWSTR};
     use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF,
+    };
     use windows::Win32::System::Com::StructuredStorage::{
         CreateStreamOnHGlobal, GetHGlobalFromStream,
     };
@@ -1240,39 +1253,77 @@ mod imp {
         );
     }
 
-    pub fn capture_overlay_backdrop_async(webview: &WebView, proxy: EventLoopProxy<UserEvent>) {
+    /// Carves rounded transparent cutouts out of a child WebView2 container HWND using
+    /// Win32 `SetWindowRgn` so floating Chrome UI popovers, dropdowns, context menus,
+    /// modals, toasts, and status pills render live at 60 FPS above playing video without freezing.
+    pub fn apply_webview_cutouts(
+        webview: &WebView,
+        child_logical_x: f64,
+        child_logical_y: f64,
+        child_logical_w: f64,
+        child_logical_h: f64,
+        scale_factor: f64,
+        cutouts: &[OverlayCutoutRect],
+    ) {
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
-                let _ = proxy.send_event(UserEvent::OverlayBackdropReady(None));
+            let mut hwnd = windows::Win32::Foundation::HWND::default();
+            if webview.controller().ParentWindow(&mut hwnd).is_err() || hwnd.is_invalid() {
                 return;
-            };
-            let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else {
-                let _ = proxy.send_event(UserEvent::OverlayBackdropReady(None));
+            }
+            if cutouts.is_empty()
+                || child_logical_w <= 0.0
+                || child_logical_h <= 0.0
+                || !scale_factor.is_finite()
+                || scale_factor <= 0.0
+            {
+                let _ = SetWindowRgn(hwnd, None, true);
                 return;
-            };
-            let stream_clone = stream.clone();
-            let handler = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
-                if hr.is_err() {
-                    let _ = proxy.send_event(UserEvent::OverlayBackdropReady(None));
-                    return Ok(());
+            }
+
+            let phys_w = (child_logical_w * scale_factor).round().max(1.0) as i32;
+            let phys_h = (child_logical_h * scale_factor).round().max(1.0) as i32;
+            let full_rgn = CreateRectRgn(0, 0, phys_w, phys_h);
+            let mut carved_any = false;
+
+            for rect in cutouts {
+                if rect.width <= 0.0 || rect.height <= 0.0 {
+                    continue;
                 }
-                let bytes = read_exact_istream_bytes(&stream_clone);
-                let data_url = if bytes.is_empty() {
-                    None
+                let l = (((rect.x - child_logical_x) * scale_factor).floor() as i32 - 1)
+                    .clamp(0, phys_w);
+                let t = (((rect.y - child_logical_y) * scale_factor).floor() as i32 - 1)
+                    .clamp(0, phys_h);
+                let r = (((rect.x + rect.width - child_logical_x) * scale_factor).ceil() as i32
+                    + 1)
+                .clamp(0, phys_w);
+                let b = (((rect.y + rect.height - child_logical_y) * scale_factor).ceil() as i32
+                    + 1)
+                .clamp(0, phys_h);
+
+                if r <= l || b <= t {
+                    continue;
+                }
+
+                let rad = (rect.radius * scale_factor).round().max(0.0) as i32;
+                let hole = if rad > 0 {
+                    CreateRoundRectRgn(l, t, r + 1, b + 1, rad * 2, rad * 2)
                 } else {
-                    Some(format!(
-                        "data:image/jpeg;base64,{}",
-                        base64::engine::general_purpose::STANDARD.encode(&bytes)
-                    ))
+                    CreateRectRgn(l, t, r, b)
                 };
-                let _ = proxy.send_event(UserEvent::OverlayBackdropReady(data_url));
-                Ok(())
-            }));
-            let _ = core.CapturePreview(
-                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
-                &stream,
-                &handler,
-            );
+                CombineRgn(Some(full_rgn), Some(full_rgn), Some(hole), RGN_DIFF);
+                let _ = DeleteObject(hole.into());
+                carved_any = true;
+            }
+
+            if !carved_any {
+                let _ = DeleteObject(full_rgn.into());
+                let _ = SetWindowRgn(hwnd, None, true);
+            } else {
+                let res = SetWindowRgn(hwnd, Some(full_rgn), true);
+                if res == 0 {
+                    let _ = DeleteObject(full_rgn.into());
+                }
+            }
         }
     }
 
@@ -1637,9 +1688,25 @@ mod imp {
         attach_accelerator_keys(webview, proxy.clone());
 
         unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+            let controller = webview.controller();
+            let Ok(core) = controller.CoreWebView2() else {
                 return;
             };
+
+            // Notify BrowserEngine whenever the user clicks into a live WebView2 tab so any open
+            // floating popover / dropdown / context menu closes instantaneously.
+            {
+                let focus_tab_id = tab_id.clone();
+                let focus_proxy = proxy.clone();
+                let focus_handler =
+                    FocusChangedEventHandler::create(Box::new(move |_, _| {
+                        let _ = focus_proxy
+                            .send_event(UserEvent::TabWebViewFocused(focus_tab_id.clone()));
+                        Ok(())
+                    }));
+                let mut token = 0i64;
+                let _ = controller.add_GotFocus(&focus_handler, &mut token);
+            }
 
             // 0. Hardened WebView2 privacy & security defaults:
             //    Disable Edge built-in autofill & password autosave so credentials stay in aether-vault!
@@ -2763,8 +2830,15 @@ mod imp {
     ) {
     }
     pub fn stop_find(_webview: &WebView) {}
-    pub fn capture_overlay_backdrop_async(_webview: &WebView, proxy: EventLoopProxy<UserEvent>) {
-        let _ = proxy.send_event(UserEvent::OverlayBackdropReady(None));
+    pub fn apply_webview_cutouts(
+        _webview: &WebView,
+        _child_logical_x: f64,
+        _child_logical_y: f64,
+        _child_logical_w: f64,
+        _child_logical_h: f64,
+        _scale_factor: f64,
+        _cutouts: &[OverlayCutoutRect],
+    ) {
     }
     pub fn show_selection_translation(_webview: &WebView, _translated: &str) {}
     pub fn capture_screenshot_async(
@@ -2804,8 +2878,8 @@ mod imp {
 
 pub use imp::{
     apply_network_throttle_cdp, apply_site_boost_css, apply_translated_nodes,
-    apply_user_agent_preset, attach_accelerator_keys, attach_permission_handler, attach_tab_hooks,
-    cancel_download, capture_fullpage_screenshot_cdp, capture_overlay_backdrop_async,
+    apply_user_agent_preset, apply_webview_cutouts, attach_accelerator_keys,
+    attach_permission_handler, attach_tab_hooks, cancel_download, capture_fullpage_screenshot_cdp,
     capture_screenshot_async, cleanup_tab_hooks, clear_webview2_browsing_data, control_tab_media,
     extract_reader_content_async, extract_translatable_nodes_async, find_in_page, focus_webview,
     get_webview_process_pids, go_back, go_forward, open_devtools, pause_download,

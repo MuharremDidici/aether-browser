@@ -50,10 +50,12 @@ export const VisualTabSwitcher: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center p-6"
       onClick={() => setVisualSwitcherOpen(false)}
     >
       <div
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover w-full max-w-4xl max-h-[80vh] flex flex-col rounded-2xl bg-chrome-surface border border-chrome overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >

@@ -16,6 +16,7 @@ pub enum UserEvent {
         payload: Value,
     },
     FocusChromeUi,
+    TabWebViewFocused(String),
     ShortcutTriggered(String),
     OpenNewTab {
         url: String,
@@ -88,7 +89,6 @@ pub enum UserEvent {
         action: String,
         payload: String,
     },
-    OverlayBackdropReady(Option<String>),
     SelectionToolbarAction {
         tab_id: String,
         action: String,

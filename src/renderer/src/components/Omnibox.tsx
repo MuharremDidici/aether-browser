@@ -121,6 +121,7 @@ export const Omnibox: React.FC = () => {
 
   const isDirtyRef = useRef(false);
   const lastSyncedUrlRef = useRef<string>('');
+  const selectAllOnMouseUpRef = useRef(false);
 
   const focusInputReliably = useCallback((selectAll = true) => {
     const focusOnce = (allowSelect: boolean) => {
@@ -539,10 +540,18 @@ export const Omnibox: React.FC = () => {
               setOmniboxDropdownOpen(true);
               setActivePopover('none');
               if (!isDirtyRef.current && e.target.value) {
+                selectAllOnMouseUpRef.current = true;
                 e.target.select();
               }
             }}
+            onMouseUp={(e) => {
+              if (selectAllOnMouseUpRef.current) {
+                e.preventDefault();
+                selectAllOnMouseUpRef.current = false;
+              }
+            }}
             onBlur={() => {
+              selectAllOnMouseUpRef.current = false;
               window.setTimeout(() => {
                 if (document.activeElement === inputRef.current) return;
                 setOmniboxDropdownOpen(false);
@@ -689,6 +698,8 @@ export const Omnibox: React.FC = () => {
       {omniboxDropdownOpen && suggestions.length > 0 && (
         <div
           role="listbox"
+          data-aether-cutout="true"
+          data-cutout-interactive="true"
           className="surface-popover absolute left-0 right-0 top-10 z-50 rounded-2xl bg-chrome-surface border border-chrome overflow-hidden py-1.5"
         >
           {suggestions.map((item, idx) => (

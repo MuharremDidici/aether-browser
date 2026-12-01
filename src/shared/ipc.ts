@@ -17,6 +17,7 @@ import type {
   ImportResult,
   MediaSessionInfo,
   OmniboxSuggestion,
+  OverlayCutoutRect,
   PageContextMenuPayload,
   ReaderModeContent,
   ReadingListItem,
@@ -66,6 +67,7 @@ export const IPC_INVOKE = {
   WINDOW_FULLSCREEN_TOGGLE: 'window:fullscreen-toggle',
   WINDOW_SET_INSETS: 'window:set-insets',
   WINDOW_SET_OVERLAY_VISIBLE: 'window:set-overlay-visible',
+  WINDOW_SET_OVERLAY_CUTOUTS: 'window:set-overlay-cutouts',
 
   // Tabs
   TAB_CREATE: 'tab:create',
@@ -237,6 +239,7 @@ export const IPC_EVENTS = {
   SHORTCUT_TRIGGERED: 'event:shortcut-triggered',
   STATUS_BAR_TEXT: 'event:status-bar-text',
   OVERLAY_BACKDROP: 'event:overlay-backdrop',
+  DISMISS_OVERLAYS: 'event:dismiss-overlays',
   TRANSLATE_STATE: 'event:translate-state',
   PAGE_CONTEXT_MENU: 'event:page-context-menu',
 } as const;
@@ -266,6 +269,7 @@ export interface AetherAPI {
     toggleFullScreen(): Promise<WindowState>;
     setInsets(insets: ChromeLayoutInsets): Promise<void>;
     setOverlayVisible(visible: boolean): Promise<void>;
+    setOverlayCutouts(rects: OverlayCutoutRect[], interactive: boolean): Promise<void>;
   };
   tabs: {
     create(options?: CreateTabOptions): Promise<Tab>;
@@ -470,6 +474,7 @@ export interface AetherAPI {
     shortcutTriggered(cb: (shortcutId: string) => void): () => void;
     statusBarText(cb: (payload: { text: string }) => void): () => void;
     overlayBackdrop(cb: (payload: { dataUrl: string | null }) => void): () => void;
+    dismissOverlays(cb: () => void): () => void;
     translateState(cb: (payload: TranslateStatePayload) => void): () => void;
     pageContextMenu(cb: (payload: PageContextMenuPayload) => void): () => void;
   };

@@ -496,13 +496,15 @@ export const CommandPalette: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-20 bg-black/55"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-20"
       onClick={() => setCommandPaletteOpen(false)}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label={t('menu.commandPalette')}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover w-full max-w-xl mx-4 rounded-2xl bg-chrome-surface border border-chrome overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >

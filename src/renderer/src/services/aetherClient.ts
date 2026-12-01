@@ -26,6 +26,7 @@ import type {
   ImportResult,
   MediaSessionInfo,
   OmniboxSuggestion,
+  OverlayCutoutRect,
   PageContextMenuPayload,
   ReaderModeContent,
   ReadingListItem,
@@ -369,6 +370,8 @@ export function createNativeRustAPI(
       setInsets: (insets: ChromeLayoutInsets) => invoke<void>(IPC_INVOKE.WINDOW_SET_INSETS, insets),
       setOverlayVisible: (visible: boolean) =>
         invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_VISIBLE, visible),
+      setOverlayCutouts: (rects: OverlayCutoutRect[], interactive: boolean) =>
+        invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_CUTOUTS, { rects, interactive }),
     },
     tabs: {
       create: (options?: CreateTabOptions) => invoke<Tab>(IPC_INVOKE.TAB_CREATE, options),
@@ -746,6 +749,7 @@ export function createNativeRustAPI(
       statusBarText: (cb) => subscribe<{ text: string }>(IPC_EVENTS.STATUS_BAR_TEXT, cb),
       overlayBackdrop: (cb) =>
         subscribe<{ dataUrl: string | null }>(IPC_EVENTS.OVERLAY_BACKDROP, cb),
+      dismissOverlays: (cb) => subscribe<void>(IPC_EVENTS.DISMISS_OVERLAYS, cb),
       translateState: (cb) => subscribe<TranslateStatePayload>(IPC_EVENTS.TRANSLATE_STATE, cb),
       pageContextMenu: (cb) => subscribe<PageContextMenuPayload>(IPC_EVENTS.PAGE_CONTEXT_MENU, cb),
     },
@@ -937,6 +941,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async setInsets() {},
       async setOverlayVisible() {},
+      async setOverlayCutouts() {},
     },
     tabs: {
       async create(options?: CreateTabOptions) {
@@ -1816,6 +1821,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       shortcutTriggered: noopUnsub,
       statusBarText: noopUnsub,
       overlayBackdrop: noopUnsub,
+      dismissOverlays: noopUnsub,
       translateState: noopUnsub,
       pageContextMenu: noopUnsub,
     },

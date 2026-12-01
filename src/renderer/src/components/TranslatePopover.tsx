@@ -66,6 +66,8 @@ export const TranslatePopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
         className="surface-popover fixed top-[84px] right-20 w-80 rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3.5"
         onClick={(e) => e.stopPropagation()}
       >

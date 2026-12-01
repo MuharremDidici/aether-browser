@@ -220,6 +220,8 @@ pub struct BrowserEngine {
     pub split_view: SplitViewState,
     pub insets: ChromeLayoutInsets,
     pub overlay_visible: bool,
+    overlay_cutouts: Vec<webview2_hooks::OverlayCutoutRect>,
+    overlay_interactive: bool,
     pub html_fullscreen: bool,
     pub f11_fullscreen: bool,
     was_maximized_before_fs: bool,
@@ -389,6 +391,8 @@ impl BrowserEngine {
             split_view: SplitViewState::default(),
             insets: ChromeLayoutInsets::default(),
             overlay_visible: false,
+            overlay_cutouts: Vec::new(),
+            overlay_interactive: false,
             html_fullscreen: false,
             f11_fullscreen: false,
             was_maximized_before_fs: false,
@@ -1249,6 +1253,7 @@ impl BrowserEngine {
                     if !tab.is_hibernated && !tab.url.starts_with(INTERNAL_PROTOCOL) {
                         if let Some(wv) = self.tab_webviews.get(&active_id) {
                             let phys = window.inner_size();
+                            let scale = window.scale_factor();
                             if tab.is_suspended {
                                 webview2_hooks::resume_webview(wv);
                                 tab.is_suspended = false;
@@ -1259,6 +1264,15 @@ impl BrowserEngine {
                                 size: PhysicalSize::new(phys.width.max(1), phys.height.max(1))
                                     .into(),
                             });
+                            webview2_hooks::apply_webview_cutouts(
+                                wv,
+                                0.0,
+                                0.0,
+                                (phys.width.max(1) as f64) / scale,
+                                (phys.height.max(1) as f64) / scale,
+                                scale,
+                                &self.overlay_cutouts,
+                            );
                             let _ = wv.set_visible(true);
                         }
                     }
@@ -1267,6 +1281,7 @@ impl BrowserEngine {
             return;
         }
 
+        let scale = window.scale_factor();
         if self.split_view.enabled {
             let split = compute_split_bounds(
                 size.width,
@@ -1276,18 +1291,18 @@ impl BrowserEngine {
                 4,
             );
             if let Some(left_id) = self.split_view.left_tab_id.clone() {
-                self.show_tab_at(&left_id, split.left);
+                self.show_tab_at(&left_id, split.left, scale);
             }
             if let Some(right_id) = self.split_view.right_tab_id.clone() {
-                self.show_tab_at(&right_id, split.right);
+                self.show_tab_at(&right_id, split.right, scale);
             }
         } else if let Some(active_id) = self.active_tab_id.clone() {
             let rect = compute_single_bounds(size.width, size.height, self.insets);
-            self.show_tab_at(&active_id, rect);
+            self.show_tab_at(&active_id, rect, scale);
         }
     }
 
-    fn show_tab_at(&mut self, tab_id: &str, rect: aether_core::layout::Rect) {
+    fn show_tab_at(&mut self, tab_id: &str, rect: aether_core::layout::Rect, scale: f64) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
@@ -1304,7 +1319,106 @@ impl BrowserEngine {
                 position: LogicalPosition::new(rect.x, rect.y).into(),
                 size: LogicalSize::new(rect.width.max(1), rect.height.max(1)).into(),
             });
+            webview2_hooks::apply_webview_cutouts(
+                wv,
+                rect.x as f64,
+                rect.y as f64,
+                rect.width.max(1) as f64,
+                rect.height.max(1) as f64,
+                scale,
+                &self.overlay_cutouts,
+            );
             let _ = wv.set_visible(true);
+        }
+    }
+
+    fn apply_cutouts_to_visible(&self, window: &Window) {
+        if self.overlay_visible {
+            return;
+        }
+        let scale = window.scale_factor();
+        if self.html_fullscreen || window.fullscreen().is_some() {
+            if let Some(active_id) = self.active_tab_id.as_deref() {
+                let is_web = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == active_id)
+                    .map(|t| !t.is_hibernated && !t.url.starts_with(INTERNAL_PROTOCOL))
+                    .unwrap_or(false);
+                if is_web {
+                    if let Some(wv) = self.tab_webviews.get(active_id) {
+                        let phys = window.inner_size();
+                        webview2_hooks::apply_webview_cutouts(
+                            wv,
+                            0.0,
+                            0.0,
+                            (phys.width.max(1) as f64) / scale,
+                            (phys.height.max(1) as f64) / scale,
+                            scale,
+                            &self.overlay_cutouts,
+                        );
+                    }
+                }
+            }
+            return;
+        }
+
+        let size = window.inner_size().to_logical::<i32>(scale);
+        if self.split_view.enabled {
+            let split = compute_split_bounds(
+                size.width,
+                size.height,
+                self.insets,
+                self.split_view.ratio,
+                4,
+            );
+            for (opt_id, rect) in [
+                (&self.split_view.left_tab_id, split.left),
+                (&self.split_view.right_tab_id, split.right),
+            ] {
+                if let Some(id) = opt_id.as_deref() {
+                    let is_web = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map(|t| !t.is_hibernated && !t.url.starts_with(INTERNAL_PROTOCOL))
+                        .unwrap_or(false);
+                    if is_web {
+                        if let Some(wv) = self.tab_webviews.get(id) {
+                            webview2_hooks::apply_webview_cutouts(
+                                wv,
+                                rect.x as f64,
+                                rect.y as f64,
+                                rect.width.max(1) as f64,
+                                rect.height.max(1) as f64,
+                                scale,
+                                &self.overlay_cutouts,
+                            );
+                        }
+                    }
+                }
+            }
+        } else if let Some(active_id) = self.active_tab_id.as_deref() {
+            let is_web = self
+                .tabs
+                .iter()
+                .find(|t| t.id == active_id)
+                .map(|t| !t.is_hibernated && !t.url.starts_with(INTERNAL_PROTOCOL))
+                .unwrap_or(false);
+            if is_web {
+                if let Some(wv) = self.tab_webviews.get(active_id) {
+                    let rect = compute_single_bounds(size.width, size.height, self.insets);
+                    webview2_hooks::apply_webview_cutouts(
+                        wv,
+                        rect.x as f64,
+                        rect.y as f64,
+                        rect.width.max(1) as f64,
+                        rect.height.max(1) as f64,
+                        scale,
+                        &self.overlay_cutouts,
+                    );
+                }
+            }
         }
     }
 
@@ -1946,10 +2060,12 @@ impl BrowserEngine {
         }
     }
 
-    pub fn on_overlay_backdrop_ready(&mut self, data_url: Option<String>, window: &Window) {
-        if self.overlay_visible {
-            self.emit("event:overlay-backdrop", json!({ "dataUrl": data_url }));
-            self.layout_webviews(window);
+    pub fn on_tab_webview_focused(&mut self, _tab_id: String, window: &Window) {
+        if self.overlay_interactive {
+            self.overlay_interactive = false;
+            self.overlay_cutouts.clear();
+            self.apply_cutouts_to_visible(window);
+            self.emit("event:dismiss-overlays", Value::Null);
         }
     }
 
@@ -3006,30 +3122,31 @@ impl BrowserEngine {
             }
             "window:set-overlay-visible" => {
                 let next_visible = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
-                self.overlay_visible = next_visible;
-                if next_visible {
-                    let active_wv = self.active_tab_id.as_deref().and_then(|id| {
-                        let is_web = self
-                            .tabs
-                            .iter()
-                            .find(|t| t.id == id)
-                            .map(|t| !t.url.starts_with(INTERNAL_PROTOCOL) && !t.is_hibernated)
-                            .unwrap_or(false);
-                        if is_web {
-                            self.tab_webviews.get(id)
-                        } else {
-                            None
-                        }
-                    });
-                    if let Some(wv) = active_wv {
-                        webview2_hooks::capture_overlay_backdrop_async(wv, self.proxy.clone());
-                    } else {
-                        self.layout_webviews(window);
-                    }
-                } else {
+                if self.overlay_visible != next_visible {
+                    self.overlay_visible = next_visible;
                     self.layout_webviews(window);
-                    self.emit("event:overlay-backdrop", json!({ "dataUrl": Value::Null }));
-                    self.focus_active_tab();
+                    if !next_visible {
+                        self.focus_active_tab();
+                    }
+                }
+                Ok(Value::Null)
+            }
+            "window:set-overlay-cutouts" => {
+                let payload = args.first().cloned().unwrap_or(json!({}));
+                let rects: Vec<webview2_hooks::OverlayCutoutRect> = payload
+                    .get("rects")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let interactive = payload
+                    .get("interactive")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let was_interactive = self.overlay_interactive;
+                self.overlay_cutouts = rects;
+                self.overlay_interactive = interactive;
+                self.apply_cutouts_to_visible(window);
+                if interactive && !was_interactive {
+                    let _ = self.proxy.send_event(UserEvent::FocusChromeUi);
                 }
                 Ok(Value::Null)
             }
