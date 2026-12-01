@@ -47,9 +47,12 @@ import type {
   SiteSecurityInfo,
   SiteShieldOverride,
   TotpCode,
+  VaultAutofillStatePayload,
+  VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
   VaultHealthReport,
+  VaultPasswordPromptPayload,
   VaultStatus,
 } from './security-types';
 
@@ -194,6 +197,10 @@ export const IPC_INVOKE = {
   VAULT_GENERATE_PASSWORD: 'vault:generate-password',
   VAULT_TOTP: 'vault:totp',
   VAULT_HEALTH: 'vault:health',
+  VAULT_COMMIT_PROMPT: 'vault:commit-prompt',
+  VAULT_DISMISS_PROMPT: 'vault:dismiss-prompt',
+  VAULT_FILL_TAB: 'vault:fill-tab',
+  VAULT_AUTOFILL_STATE: 'vault:autofill-state',
 
   // Boosts, Reading List, Notes & Sessions
   BOOSTS_LIST: 'boosts:list',
@@ -242,6 +249,8 @@ export const IPC_EVENTS = {
   DISMISS_OVERLAYS: 'event:dismiss-overlays',
   TRANSLATE_STATE: 'event:translate-state',
   PAGE_CONTEXT_MENU: 'event:page-context-menu',
+  VAULT_PASSWORD_PROMPT: 'event:vault-password-prompt',
+  VAULT_AUTOFILL_STATE: 'event:vault-autofill-state',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -417,6 +426,14 @@ export interface AetherAPI {
     generatePassword(length?: number, options?: PasswordGenOptions): Promise<string>;
     getTotp(id: string): Promise<TotpCode | null>;
     getHealth(): Promise<VaultHealthReport>;
+    commitPrompt(
+      promptId: string,
+      username?: string,
+      title?: string
+    ): Promise<VaultCommitPromptResult>;
+    dismissPrompt(): Promise<void>;
+    fillTab(tabId: string, entryId: string): Promise<{ ok: boolean }>;
+    getAutofillState(tabId?: string): Promise<VaultAutofillStatePayload>;
   };
   boosts: {
     list(): Promise<Record<string, SiteBoostConfig>>;
@@ -478,5 +495,7 @@ export interface AetherAPI {
     dismissOverlays(cb: () => void): () => void;
     translateState(cb: (payload: TranslateStatePayload) => void): () => void;
     pageContextMenu(cb: (payload: PageContextMenuPayload) => void): () => void;
+    vaultPasswordPrompt(cb: (payload: VaultPasswordPromptPayload | null) => void): () => void;
+    vaultAutofillState(cb: (payload: VaultAutofillStatePayload) => void): () => void;
   };
 }

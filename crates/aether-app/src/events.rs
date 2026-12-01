@@ -98,6 +98,18 @@ pub enum UserEvent {
         tab_id: String,
         translated: String,
     },
+    PasswordFormSubmitted {
+        tab_id: String,
+        origin: String,
+        title: String,
+        username: String,
+        password: String,
+    },
+    PasswordFormDetected {
+        tab_id: String,
+        origin: String,
+        focused: bool,
+    },
     FlushCoalesced,
     TickTelemetry,
     TickHibernation,

@@ -207,6 +207,68 @@ fn map_kind_to_role(kind: &str) -> ProcessRole {
     }
 }
 
+struct PendingPasswordPrompt {
+    id: String,
+    origin: String,
+    title: String,
+    username: String,
+    password: String,
+}
+
+impl Drop for PendingPasswordPrompt {
+    fn drop(&mut self) {
+        self.password.clear();
+    }
+}
+
+/// Extracts canonical `scheme://host[:port]` origin for `http`/`https` URLs only.
+pub fn extract_origin_strict(raw_url: &str) -> Option<String> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    match parsed.port() {
+        Some(port) => Some(format!("{scheme}://{host}:{port}")),
+        None => Some(format!("{scheme}://{host}")),
+    }
+}
+
+/// Classifies a submitted `(username, password)` pair against decrypted matching-origin vault
+/// entries `(id, username, password)`.
+/// Returns:
+/// - `None` if identical `(username, password)` already exists (no prompt needed),
+/// - `Some(("update", Some(id)))` if the username matches (or a single entry exists for password-only change) with a new password,
+/// - `Some(("save", None))` otherwise.
+pub fn classify_password_prompt(
+    existing: &[(String, String, String)],
+    username: &str,
+    password: &str,
+) -> Option<(String, Option<String>)> {
+    let trimmed_user = username.trim();
+    if let Some((id, _, saved_pass)) = existing
+        .iter()
+        .find(|(_, u, _)| u.trim().eq_ignore_ascii_case(trimmed_user))
+    {
+        if saved_pass == password {
+            return None;
+        }
+        return Some(("update".to_string(), Some(id.clone())));
+    }
+    if trimmed_user.is_empty() && existing.len() == 1 {
+        let (id, _, saved_pass) = &existing[0];
+        if saved_pass == password {
+            return None;
+        }
+        return Some(("update".to_string(), Some(id.clone())));
+    }
+    if existing.iter().any(|(_, _, p)| p == password) && trimmed_user.is_empty() {
+        return None;
+    }
+    Some(("save".to_string(), None))
+}
+
 pub struct BrowserEngine {
     pub storage: StorageManager,
     pub hibernation: HibernationEngine,
@@ -245,6 +307,8 @@ pub struct BrowserEngine {
     latest_metrics: SystemMetrics,
     tracked_pids: Vec<u32>,
     pending_ai_jobs: HashMap<String, PendingAiJob>,
+    pending_password_prompt: Option<PendingPasswordPrompt>,
+    password_form_tabs: HashSet<String>,
 
     // Coalescing & rate-limiting state
     last_shield_emit: Instant,
@@ -413,6 +477,8 @@ impl BrowserEngine {
             latest_metrics,
             tracked_pids: vec![std::process::id()],
             pending_ai_jobs: HashMap::new(),
+            pending_password_prompt: None,
+            password_form_tabs: HashSet::new(),
             last_shield_emit: past,
             shield_stats_dirty: false,
             last_blocked_emit: past,
@@ -1551,6 +1617,7 @@ impl BrowserEngine {
         self.layout_webviews(window);
         self.sync_window_title(window);
         self.emit_tabs_now();
+        self.emit_autofill_state_for_active_tab(false);
         self.persist_session();
 
         if activate && resolved_url == INTERNAL_NEW_TAB_URL {
@@ -1606,6 +1673,7 @@ impl BrowserEngine {
         self.layout_webviews(window);
         self.sync_window_title(window);
         self.emit_tabs_now();
+        self.emit_autofill_state_for_active_tab(false);
         self.persist_session();
         if !self.overlay_visible && !url.starts_with(INTERNAL_PROTOCOL) {
             self.focus_active_tab();
@@ -1620,6 +1688,7 @@ impl BrowserEngine {
             return;
         };
         let removed = self.tabs.remove(idx);
+        self.password_form_tabs.remove(tab_id);
         self.remove_tab_webview(tab_id);
 
         if removed.is_private {
@@ -1715,6 +1784,7 @@ impl BrowserEngine {
         self.layout_webviews(window);
         self.sync_window_title(window);
         self.emit_tabs_now();
+        self.emit_autofill_state_for_active_tab(false);
         self.persist_session();
 
         if !target.starts_with(INTERNAL_PROTOCOL) && self.active_tab_id.as_deref() == Some(tab_id) {
@@ -1849,6 +1919,7 @@ impl BrowserEngine {
     }
 
     pub fn on_tab_navigated(&mut self, tab_id: &str, url: String) {
+        self.password_form_tabs.remove(tab_id);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.url = url.clone();
             if !tab.is_private {
@@ -1864,8 +1935,219 @@ impl BrowserEngine {
                 );
             }
             self.emit_tabs_now();
+            if self.active_tab_id.as_deref() == Some(tab_id) {
+                self.emit_autofill_state_for_active_tab(false);
+            }
             self.persist_session();
         }
+    }
+
+    fn build_autofill_state_payload(&mut self, tab_id: Option<&str>) -> Value {
+        self.vault.check_auto_lock(now_millis());
+        let status = self.vault.status();
+        let target_tab = tab_id
+            .or(self.active_tab_id.as_deref())
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .cloned();
+
+        let Some(tab) = target_tab else {
+            return json!({
+                "tabId": Value::Null,
+                "origin": Value::Null,
+                "hasForm": false,
+                "locked": !status.unlocked,
+                "initialized": status.initialized,
+                "entries": [],
+                "autoFilled": false,
+                "showPicker": false,
+            });
+        };
+
+        let origin = extract_origin_strict(&tab.url);
+        let has_form = self.password_form_tabs.contains(&tab.id);
+        let entries = if status.unlocked && !tab.is_private {
+            if let Some(ref orig) = origin {
+                self.vault.list(Some(orig))
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+
+        json!({
+            "tabId": tab.id,
+            "origin": origin,
+            "hasForm": has_form,
+            "locked": !status.unlocked,
+            "initialized": status.initialized,
+            "entries": entries,
+            "autoFilled": false,
+            "showPicker": false,
+        })
+    }
+
+    pub fn emit_autofill_state_for_active_tab(&mut self, auto_fill_if_single: bool) {
+        let Some(active_id) = self.active_tab_id.clone() else {
+            return;
+        };
+        let mut payload = self.build_autofill_state_payload(Some(&active_id));
+        if auto_fill_if_single && self.password_form_tabs.contains(&active_id) {
+            if let Some(tab) = self.tabs.iter().find(|t| t.id == active_id).cloned() {
+                if !tab.is_private && self.vault.is_unlocked() {
+                    if let Some(orig) = extract_origin_strict(&tab.url) {
+                        let matches = self.vault.list(Some(&orig));
+                        if matches.len() == 1 {
+                            if let (Some(entry), Some(wv)) =
+                                (self.vault.get(&matches[0].id), self.tab_webviews.get(&active_id))
+                            {
+                                webview2_hooks::fill_credentials_in_tab(
+                                    wv,
+                                    &entry.username,
+                                    &entry.password,
+                                );
+                                if let Some(obj) = payload.as_object_mut() {
+                                    obj.insert("autoFilled".into(), json!(true));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.emit("event:vault-autofill-state", payload);
+    }
+
+    pub fn on_password_form_detected(&mut self, tab_id: String, origin: String, focused: bool) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+            return;
+        };
+        let Some(tab_origin) = extract_origin_strict(&tab.url) else {
+            return;
+        };
+        if tab_origin != origin && !aether_vault::origins_match(&origin, &tab_origin) {
+            return;
+        }
+        self.password_form_tabs.insert(tab_id.clone());
+        self.vault.check_auto_lock(now_millis());
+        let status = self.vault.status();
+
+        let (entries, auto_filled) = if status.unlocked && !tab.is_private {
+            let list = self.vault.list(Some(&origin));
+            let mut filled = false;
+            if !focused && list.len() == 1 {
+                if let (Some(entry), Some(wv)) =
+                    (self.vault.get(&list[0].id), self.tab_webviews.get(&tab_id))
+                {
+                    webview2_hooks::fill_credentials_in_tab(wv, &entry.username, &entry.password);
+                    filled = true;
+                }
+            }
+            (list, filled)
+        } else {
+            (Vec::new(), false)
+        };
+
+        if self.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+            let show_picker = focused
+                && !tab.is_private
+                && ((!status.unlocked && status.initialized)
+                    || (status.unlocked && !entries.is_empty()));
+            self.emit(
+                "event:vault-autofill-state",
+                json!({
+                    "tabId": tab_id,
+                    "origin": origin,
+                    "hasForm": true,
+                    "locked": !status.unlocked,
+                    "initialized": status.initialized,
+                    "entries": entries,
+                    "autoFilled": auto_filled,
+                    "showPicker": show_picker,
+                }),
+            );
+        }
+    }
+
+    pub fn on_password_form_submitted(
+        &mut self,
+        tab_id: String,
+        origin: String,
+        title: String,
+        username: String,
+        password: String,
+    ) {
+        if password.is_empty() {
+            return;
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+            return;
+        };
+        if tab.is_private {
+            return;
+        }
+        let Some(tab_origin) = extract_origin_strict(&tab.url) else {
+            return;
+        };
+        if tab_origin != origin && !aether_vault::origins_match(&origin, &tab_origin) {
+            return;
+        }
+
+        self.vault.check_auto_lock(now_millis());
+        let status = self.vault.status();
+
+        let (mode, existing_id) = if status.unlocked {
+            let existing: Vec<(String, String, String)> = self
+                .vault
+                .list(Some(&origin))
+                .into_iter()
+                .filter_map(|sum| {
+                    self.vault
+                        .get(&sum.id)
+                        .map(|e| (e.id, e.username, e.password))
+                })
+                .collect();
+            let Some((m, ex_id)) = classify_password_prompt(&existing, &username, &password) else {
+                return;
+            };
+            (m, ex_id)
+        } else {
+            ("save".to_string(), None)
+        };
+
+        let clean_title = if !title.trim().is_empty() {
+            title.trim().to_string()
+        } else if !tab.title.trim().is_empty() {
+            tab.title.clone()
+        } else {
+            origin.clone()
+        };
+        let pass_len = password.chars().count();
+        let prompt_id = Uuid::new_v4().to_string();
+
+        self.pending_password_prompt = Some(PendingPasswordPrompt {
+            id: prompt_id.clone(),
+            origin: origin.clone(),
+            title: clean_title.clone(),
+            username: username.clone(),
+            password,
+        });
+
+        self.emit(
+            "event:vault-password-prompt",
+            json!({
+                "id": prompt_id,
+                "tabId": tab_id,
+                "origin": origin,
+                "title": clean_title,
+                "username": username,
+                "passwordLength": pass_len,
+                "mode": mode,
+                "existingId": existing_id,
+                "vaultInitialized": status.initialized,
+                "vaultUnlocked": status.unlocked,
+            }),
+        );
     }
 
     pub fn on_tab_loading_changed(&mut self, tab_id: &str, loading: bool) {
@@ -4924,10 +5206,23 @@ impl BrowserEngine {
                 self.vault.check_auto_lock(now_millis());
                 Ok(json!(self.vault.status()))
             }
-            "vault:setup" => Ok(json!(self.vault.setup(&arg_str(0))?)),
-            "vault:unlock" => Ok(json!(self.vault.unlock(&arg_str(0))?)),
+            "vault:setup" => {
+                let res = self.vault.setup(&arg_str(0))?;
+                if res {
+                    self.emit_autofill_state_for_active_tab(true);
+                }
+                Ok(json!(res))
+            }
+            "vault:unlock" => {
+                let res = self.vault.unlock(&arg_str(0))?;
+                if res {
+                    self.emit_autofill_state_for_active_tab(true);
+                }
+                Ok(json!(res))
+            }
             "vault:lock" => {
                 self.vault.lock();
+                self.emit_autofill_state_for_active_tab(false);
                 Ok(Value::Null)
             }
             "vault:list" => {
@@ -4985,9 +5280,170 @@ impl BrowserEngine {
                         .and_then(|v| v.as_u64())
                         .unwrap_or(now),
                 };
-                Ok(json!(self.vault.save(entry)?))
+                let saved = self.vault.save(entry)?;
+                self.emit_autofill_state_for_active_tab(false);
+                Ok(json!(saved))
             }
-            "vault:delete" => Ok(json!(self.vault.delete(&arg_str(0))?)),
+            "vault:delete" => {
+                let res = self.vault.delete(&arg_str(0))?;
+                self.emit_autofill_state_for_active_tab(false);
+                Ok(json!(res))
+            }
+            "vault:commit-prompt" => {
+                self.vault.check_auto_lock(now_millis());
+                if !self.vault.is_unlocked() {
+                    return Err("Password vault is locked".to_string());
+                }
+                let prompt_id = arg_str(0);
+                let Some(prompt) = self.pending_password_prompt.take() else {
+                    return Ok(json!({ "ok": false, "action": "missing" }));
+                };
+                if !prompt_id.is_empty() && prompt.id != prompt_id {
+                    self.pending_password_prompt = Some(prompt);
+                    return Ok(json!({ "ok": false, "action": "mismatch" }));
+                }
+                let final_username = args
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .map(String::from)
+                    .unwrap_or_else(|| prompt.username.clone());
+                let final_title = args
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| prompt.title.clone());
+
+                let existing_pairs: Vec<(String, String, String)> = self
+                    .vault
+                    .list(Some(&prompt.origin))
+                    .into_iter()
+                    .filter_map(|s| self.vault.get(&s.id).map(|e| (e.id, e.username, e.password)))
+                    .collect();
+
+                let classification =
+                    classify_password_prompt(&existing_pairs, &final_username, &prompt.password);
+
+                let Some((action, target_existing_id)) = classification else {
+                    self.emit("event:vault-password-prompt", Value::Null);
+                    return Ok(json!({ "ok": true, "action": "unchanged" }));
+                };
+
+                let now = now_millis();
+                let entry = if action == "update" {
+                    if let Some(ex) = target_existing_id
+                        .as_deref()
+                        .and_then(|id| self.vault.get(id))
+                    {
+                        VaultEntry {
+                            id: ex.id,
+                            title: if final_title.is_empty() {
+                                ex.title
+                            } else {
+                                final_title
+                            },
+                            origin: ex.origin,
+                            username: if final_username.is_empty() {
+                                ex.username
+                            } else {
+                                final_username
+                            },
+                            password: prompt.password.clone(),
+                            notes: ex.notes,
+                            created_at: ex.created_at,
+                            updated_at: now,
+                            last_used_at: ex.last_used_at,
+                            totp_secret: ex.totp_secret,
+                            password_updated_at: now,
+                        }
+                    } else {
+                        VaultEntry {
+                            id: Uuid::new_v4().to_string(),
+                            title: final_title,
+                            origin: prompt.origin.clone(),
+                            username: final_username,
+                            password: prompt.password.clone(),
+                            notes: None,
+                            created_at: now,
+                            updated_at: now,
+                            last_used_at: None,
+                            totp_secret: None,
+                            password_updated_at: now,
+                        }
+                    }
+                } else {
+                    VaultEntry {
+                        id: Uuid::new_v4().to_string(),
+                        title: final_title,
+                        origin: prompt.origin.clone(),
+                        username: final_username,
+                        password: prompt.password.clone(),
+                        notes: None,
+                        created_at: now,
+                        updated_at: now,
+                        last_used_at: None,
+                        totp_secret: None,
+                        password_updated_at: now,
+                    }
+                };
+
+                let saved = self.vault.save(entry)?;
+                self.emit("event:vault-password-prompt", Value::Null);
+                self.emit_autofill_state_for_active_tab(false);
+                Ok(json!({
+                    "ok": true,
+                    "action": if action == "update" { "updated" } else { "saved" },
+                    "entry": saved,
+                }))
+            }
+            "vault:dismiss-prompt" => {
+                self.pending_password_prompt = None;
+                self.emit("event:vault-password-prompt", Value::Null);
+                Ok(Value::Null)
+            }
+            "vault:fill-tab" => {
+                self.vault.check_auto_lock(now_millis());
+                self.vault.touch(now_millis());
+                if !self.vault.is_unlocked() {
+                    return Ok(json!({ "ok": false }));
+                }
+                let tab_id = arg_str(0);
+                let target_tab_id = if tab_id.is_empty() {
+                    self.active_tab_id.clone().unwrap_or_default()
+                } else {
+                    tab_id
+                };
+                let entry_id = arg_str(1);
+                let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
+                    return Ok(json!({ "ok": false }));
+                };
+                if tab.is_private {
+                    return Ok(json!({ "ok": false }));
+                }
+                let Some(tab_origin) = extract_origin_strict(&tab.url) else {
+                    return Ok(json!({ "ok": false }));
+                };
+                let Some(entry) = self.vault.get(&entry_id) else {
+                    return Ok(json!({ "ok": false }));
+                };
+                if !aether_vault::origins_match(&entry.origin, &tab_origin) {
+                    return Ok(json!({ "ok": false }));
+                }
+                if let Some(wv) = self.tab_webviews.get(&target_tab_id) {
+                    webview2_hooks::fill_credentials_in_tab(wv, &entry.username, &entry.password);
+                    return Ok(json!({ "ok": true }));
+                }
+                Ok(json!({ "ok": false }))
+            }
+            "vault:autofill-state" => {
+                let tab_id = args
+                    .first()
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                Ok(self.build_autofill_state_payload(tab_id))
+            }
             "vault:totp" => {
                 self.vault.check_auto_lock(now_millis());
                 self.vault.touch(now_millis());
@@ -5164,7 +5620,7 @@ pub fn clamp_window_to_monitor(window: &Window, shrink_if_near_full: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_clamped_window_rect;
+    use super::{classify_password_prompt, compute_clamped_window_rect, extract_origin_strict};
 
     #[test]
     fn preserves_window_cleanly_inside_large_monitor() {
@@ -5205,5 +5661,43 @@ mod tests {
         assert_eq!((w, h), (1200, 800));
         assert_eq!((x, y), (1360, 50));
         assert!(x + w as i32 <= 2560);
+    }
+
+    #[test]
+    fn extracts_strict_http_https_origins_only() {
+        assert_eq!(
+            extract_origin_strict("https://accounts.google.com/v3/signin?hl=tr").as_deref(),
+            Some("https://accounts.google.com")
+        );
+        assert_eq!(
+            extract_origin_strict("http://localhost:5173/login").as_deref(),
+            Some("http://localhost:5173")
+        );
+        assert_eq!(extract_origin_strict("aether://vault"), None);
+        assert_eq!(extract_origin_strict("file:///C:/test.html"), None);
+    }
+
+    #[test]
+    fn classifies_save_update_and_unchanged_credentials() {
+        let existing = vec![
+            ("id-1".to_string(), "ali@example.com".to_string(), "OldPass!1".to_string()),
+        ];
+
+        assert_eq!(
+            classify_password_prompt(&existing, "ALI@example.com", "OldPass!1"),
+            None
+        );
+        assert_eq!(
+            classify_password_prompt(&existing, "ALI@example.com", "NewPass!2"),
+            Some(("update".to_string(), Some("id-1".to_string())))
+        );
+        assert_eq!(
+            classify_password_prompt(&existing, "", "NewPass!2"),
+            Some(("update".to_string(), Some("id-1".to_string())))
+        );
+        assert_eq!(
+            classify_password_prompt(&existing, "other@example.com", "Another!3"),
+            Some(("save".to_string(), None))
+        );
     }
 }

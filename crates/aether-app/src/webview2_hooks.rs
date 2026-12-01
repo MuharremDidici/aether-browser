@@ -1366,6 +1366,303 @@ mod imp {
         let _ = webview.evaluate_script(&js);
     }
 
+    /// Injects saved credentials into the active page's visible login form (top frame only),
+    /// using `HTMLInputElement.prototype` native value setter so React/Vue/SPA controlled inputs
+    /// pick up the values without triggering spurious user-input tracking.
+    pub fn fill_credentials_in_tab(webview: &WebView, username: &str, password: &str) {
+        let user_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".into());
+        let pass_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".into());
+        let script = format!(
+            r#"(() => {{
+  if (window !== window.top) return false;
+  const USERNAME = {user_json};
+  const PASSWORD = {pass_json};
+  const isVisible = (el) => {{
+    if (!el || el.disabled || el.readOnly) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }};
+  const setNativeValue = (el, val) => {{
+    if (!el || val == null) return false;
+    const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (desc && typeof desc.set === 'function') {{
+      desc.set.call(el, String(val));
+    }} else {{
+      el.value = String(val);
+    }}
+    try {{ el.__aetherAutofilledAt = Date.now(); }} catch (_) {{}}
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return true;
+  }};
+
+  const allInputs = Array.from(document.querySelectorAll('input')).filter(isVisible);
+  const passInputs = allInputs.filter((el) => (el.type || '').toLowerCase() === 'password');
+  const activeEl = document.activeElement;
+  let targetPass = (activeEl && activeEl.tagName === 'INPUT' && (activeEl.type || '').toLowerCase() === 'password')
+    ? activeEl
+    : passInputs.find((el) => {{
+        const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+        return ac !== 'new-password';
+      }}) || passInputs[0] || null;
+
+  const isUsernameLike = (el) => {{
+    const t = (el.type || 'text').toLowerCase();
+    if (t !== 'text' && t !== 'email' && t !== 'tel' && t !== 'url') return false;
+    if (t === 'email') return true;
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (ac.includes('username') || ac.includes('email')) return true;
+    const hint = `${{el.name || ''}} ${{el.id || ''}} ${{el.placeholder || ''}} ${{el.getAttribute('aria-label') || ''}}`.toLowerCase();
+    return /(user|email|e-mail|mail|login|account|nick|handle|kullanici|eposta|hesap)/i.test(hint);
+  }};
+
+  let targetUser = null;
+  if (targetPass && targetPass.form) {{
+    const formInputs = Array.from(targetPass.form.querySelectorAll('input')).filter(isVisible);
+    targetUser = formInputs.find(isUsernameLike) || null;
+    if (!targetUser) {{
+      const pIdx = formInputs.indexOf(targetPass);
+      for (let i = pIdx - 1; i >= 0; i--) {{
+        const t = (formInputs[i].type || 'text').toLowerCase();
+        if (t === 'text' || t === 'email' || t === 'tel') {{ targetUser = formInputs[i]; break; }}
+      }}
+    }}
+  }}
+  if (!targetUser && targetPass) {{
+    const pIdx = allInputs.indexOf(targetPass);
+    for (let i = pIdx - 1; i >= 0; i--) {{
+      const t = (allInputs[i].type || 'text').toLowerCase();
+      if (t === 'text' || t === 'email' || t === 'tel') {{ targetUser = allInputs[i]; break; }}
+    }}
+  }}
+  if (!targetUser) {{
+    if (activeEl && activeEl.tagName === 'INPUT' && isUsernameLike(activeEl)) {{
+      targetUser = activeEl;
+    }} else {{
+      targetUser = allInputs.find(isUsernameLike) || null;
+    }}
+  }}
+
+  let changed = false;
+  if (targetUser && USERNAME) changed = setNativeValue(targetUser, USERNAME) || changed;
+  if (targetPass && PASSWORD) changed = setNativeValue(targetPass, PASSWORD) || changed;
+  return changed;
+}})()"#
+        );
+        let _ = webview.evaluate_script(&script);
+    }
+
+    /// Builds the top-frame Password Manager detector & submit-capture script using the same
+    /// closure-scoped per-tab CSPRNG `TOKEN_JSON` (never exposed on `window`).
+    fn build_password_manager_js(token: &str) -> String {
+        let token_literal = serde_json::to_string(&format!("\"{token}\""))
+            .unwrap_or_else(|_| "\"\\\"\\\"\"".into());
+        format!(
+            r#"(() => {{
+  if (window !== window.top) return;
+  if (window.__aetherPasswordMgrInit) return;
+  Object.defineProperty(window, '__aetherPasswordMgrInit', {{ value: true, enumerable: false }});
+  const TOKEN_JSON = {token_literal};
+  const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
+    ? window.chrome.webview.postMessage.bind(window.chrome.webview)
+    : null;
+  const jsonStringify = JSON.stringify;
+  const strFn = String;
+  const strSlice = String.prototype.slice;
+
+  const isVisible = (el) => {{
+    if (!el || el.disabled) return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }};
+
+  const isPasswordInput = (el) =>
+    el && el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password';
+
+  const isUsernameLike = (el) => {{
+    if (!el || el.tagName !== 'INPUT') return false;
+    const t = (el.type || 'text').toLowerCase();
+    if (t === 'email') return true;
+    if (t !== 'text' && t !== 'tel' && t !== 'url') return false;
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    if (ac.includes('username') || ac.includes('email')) return true;
+    const hint = `${{el.name || ''}} ${{el.id || ''}} ${{el.placeholder || ''}} ${{el.getAttribute('aria-label') || ''}}`.toLowerCase();
+    return /(user|email|e-mail|mail|login|account|nick|handle|kullanici|eposta|hesap)/i.test(hint);
+  }};
+
+  let lastUser = '';
+  let lastPass = '';
+  let passEditedByUser = false;
+  let lastSubmitSig = '';
+  let lastSubmitAt = 0;
+  let lastDetectedHref = '';
+  let lastFocusNotifyAt = 0;
+
+  const encodeField = (val, maxLen) => {{
+    const s = strSlice.call(strFn(val || ''), 0, maxLen);
+    return jsonStringify(s);
+  }};
+
+  const sendSimple = (kind) => {{
+    if (!postMsg || !TOKEN_JSON) return;
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+    const originEnc = encodeField(location.origin, 256);
+    if (typeof originEnc !== 'string') return;
+    postMsg('{{"__aetherToken":' + TOKEN_JSON + ',"__aetherPassword":"' + kind + '","origin":' + originEnc + '}}');
+  }};
+
+  const sendSubmitted = (username, password) => {{
+    if (!postMsg || !TOKEN_JSON || !password) return;
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+    const sig = location.origin + '\0' + username + '\0' + password;
+    const now = Date.now();
+    if (sig === lastSubmitSig && now - lastSubmitAt < 1500) return;
+    lastSubmitSig = sig;
+    lastSubmitAt = now;
+    passEditedByUser = false;
+    const originEnc = encodeField(location.origin, 256);
+    const titleEnc = encodeField(document.title || '', 256);
+    const userEnc = encodeField(username, 256);
+    const passEnc = encodeField(password, 512);
+    if (
+      typeof originEnc !== 'string' ||
+      typeof titleEnc !== 'string' ||
+      typeof userEnc !== 'string' ||
+      typeof passEnc !== 'string'
+    ) return;
+    postMsg(
+      '{{"__aetherToken":' + TOKEN_JSON +
+      ',"__aetherPassword":"submitted","origin":' + originEnc +
+      ',"title":' + titleEnc +
+      ',"username":' + userEnc +
+      ',"password":' + passEnc + '}}'
+    );
+  }};
+
+  const extractCredentials = (rootEl) => {{
+    const scope = (rootEl && rootEl.querySelectorAll) ? rootEl : document;
+    const inputs = Array.from(scope.querySelectorAll('input'));
+    const passEl = inputs.find((el) => isPasswordInput(el) && el.value) ||
+      Array.from(document.querySelectorAll('input[type="password"]')).find((el) => el.value);
+    const password = (passEl && passEl.value) ? passEl.value : (passEditedByUser ? lastPass : '');
+    let username = '';
+    if (passEl) {{
+      const pool = passEl.form
+        ? Array.from(passEl.form.querySelectorAll('input'))
+        : Array.from(document.querySelectorAll('input'));
+      const userEl = pool.find((el) => isUsernameLike(el) && el.value && el.value.trim());
+      if (userEl) {{
+        username = userEl.value.trim();
+      }} else {{
+        const pIdx = pool.indexOf(passEl);
+        for (let i = pIdx - 1; i >= 0; i--) {{
+          const t = (pool[i].type || 'text').toLowerCase();
+          if ((t === 'text' || t === 'email' || t === 'tel') && pool[i].value && pool[i].value.trim()) {{
+            username = pool[i].value.trim();
+            break;
+          }}
+        }}
+      }}
+    }}
+    if (!username && lastUser) username = lastUser;
+    return {{ username, password }};
+  }};
+
+  document.addEventListener('input', (e) => {{
+    const el = e.target;
+    if (!el || el.tagName !== 'INPUT') return;
+    if (isPasswordInput(el)) {{
+      if (e.isTrusted) {{
+        lastPass = el.value || '';
+        passEditedByUser = lastPass.length > 0;
+      }}
+    }} else if (isUsernameLike(el)) {{
+      if (el.value && el.value.trim()) lastUser = el.value.trim();
+    }}
+  }}, true);
+
+  document.addEventListener('submit', (e) => {{
+    const {{ username, password }} = extractCredentials(e.target);
+    if (password) sendSubmitted(username, password);
+  }}, true);
+
+  document.addEventListener('keydown', (e) => {{
+    if (e.key === 'Enter' && isPasswordInput(e.target) && e.target.value) {{
+      const {{ username, password }} = extractCredentials(e.target.form || document);
+      if (password) sendSubmitted(username, password);
+    }}
+  }}, true);
+
+  document.addEventListener('click', (e) => {{
+    const btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"], [role="button"]') : null;
+    if (!btn) return;
+    const scope = btn.form || (btn.closest ? btn.closest('form') : null) || document;
+    const {{ username, password }} = extractCredentials(scope);
+    if (password && passEditedByUser) {{
+      sendSubmitted(username, password);
+    }}
+  }}, true);
+
+  window.addEventListener('pagehide', () => {{
+    if (passEditedByUser && lastPass) {{
+      sendSubmitted(lastUser, lastPass);
+    }}
+  }}, true);
+
+  document.addEventListener('focusin', (e) => {{
+    const el = e.target;
+    if (!e.isTrusted || !el || el.tagName !== 'INPUT' || !isVisible(el)) return;
+    const hasPassOnPage = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
+    if (!hasPassOnPage) return;
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const t = (el.type || 'text').toLowerCase();
+    if (isPasswordInput(el) || t === 'email' || ac.includes('username') || isUsernameLike(el)) {{
+      const now = Date.now();
+      if (now - lastFocusNotifyAt > 1200) {{
+        lastFocusNotifyAt = now;
+        sendSimple('field-focused');
+      }}
+    }}
+  }}, true);
+
+  const scanForPasswordForm = () => {{
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+    const href = location.href;
+    if (lastDetectedHref === href) return;
+    const hasPass = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
+    if (hasPass) {{
+      lastDetectedHref = href;
+      sendSimple('form-detected');
+    }}
+  }};
+
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', scanForPasswordForm, {{ once: true }});
+  }} else {{
+    scanForPasswordForm();
+  }}
+  window.addEventListener('load', scanForPasswordForm);
+
+  let mutTimer = null;
+  const startObserver = () => {{
+    const root = document.documentElement || document.body;
+    if (!root || typeof MutationObserver === 'undefined') return;
+    const mo = new MutationObserver(() => {{
+      if (mutTimer) clearTimeout(mutTimer);
+      mutTimer = setTimeout(scanForPasswordForm, 380);
+    }});
+    mo.observe(root, {{ childList: true, subtree: true }});
+  }};
+  if (document.documentElement) startObserver();
+  else document.addEventListener('DOMContentLoaded', startObserver, {{ once: true }});
+}})()"#
+        )
+    }
+
     /// Builds the Floating Selection Mini-Toolbar script with a closure-scoped per-tab CSPRNG
     /// authentication token (NEVER exposed on `window`, preventing untrusted page JS from spoofing
     /// `window.chrome.webview.postMessage`!).
@@ -1768,7 +2065,7 @@ mod imp {
                 refresh_tab_shield_scripts(webview, &tab_id, &guard);
             }
 
-            // 1a. Per-tab CSPRNG-authenticated Selection Mini-Toolbar WebMessage bridge
+            // 1a. Per-tab CSPRNG-authenticated Selection Mini-Toolbar & Password Manager WebMessage bridge
             {
                 let auth_token = format!(
                     "{}{}",
@@ -1777,6 +2074,8 @@ mod imp {
                 );
                 let sel_js = build_selection_mini_toolbar_js(&auth_token);
                 let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(sel_js), None);
+                let pass_js = build_password_manager_js(&auth_token);
+                let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(pass_js), None);
 
                 let tab_id_msg = tab_id.clone();
                 let proxy_msg = proxy.clone();
@@ -1818,6 +2117,77 @@ mod imp {
                                                 text: text.to_string(),
                                             },
                                         );
+                                    }
+                                } else if let Some(pass_kind) =
+                                    val.get("__aetherPassword").and_then(|v| v.as_str())
+                                {
+                                    let origin = val
+                                        .get("origin")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_string();
+                                    if !origin.starts_with("http://")
+                                        && !origin.starts_with("https://")
+                                    {
+                                        return Ok(());
+                                    }
+                                    match pass_kind {
+                                        "form-detected" => {
+                                            let _ = proxy_msg.send_event(
+                                                UserEvent::PasswordFormDetected {
+                                                    tab_id: tab_id_msg.clone(),
+                                                    origin,
+                                                    focused: false,
+                                                },
+                                            );
+                                        }
+                                        "field-focused" => {
+                                            let _ = proxy_msg.send_event(
+                                                UserEvent::PasswordFormDetected {
+                                                    tab_id: tab_id_msg.clone(),
+                                                    origin,
+                                                    focused: true,
+                                                },
+                                            );
+                                        }
+                                        "submitted" => {
+                                            let title = val
+                                                .get("title")
+                                                .and_then(|v| v.as_str())
+                                                .unwrap_or("")
+                                                .trim()
+                                                .chars()
+                                                .take(256)
+                                                .collect::<String>();
+                                            let username = val
+                                                .get("username")
+                                                .and_then(|v| v.as_str())
+                                                .unwrap_or("")
+                                                .trim()
+                                                .chars()
+                                                .take(256)
+                                                .collect::<String>();
+                                            let password = val
+                                                .get("password")
+                                                .and_then(|v| v.as_str())
+                                                .unwrap_or("")
+                                                .chars()
+                                                .take(512)
+                                                .collect::<String>();
+                                            if !password.is_empty() {
+                                                let _ = proxy_msg.send_event(
+                                                    UserEvent::PasswordFormSubmitted {
+                                                        tab_id: tab_id_msg.clone(),
+                                                        origin,
+                                                        title,
+                                                        username,
+                                                        password,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                        _ => {}
                                     }
                                 }
                             }
@@ -2872,6 +3242,7 @@ mod imp {
     ) {
     }
     pub fn show_selection_translation(_webview: &WebView, _translated: &str) {}
+    pub fn fill_credentials_in_tab(_webview: &WebView, _username: &str, _password: &str) {}
     pub fn sync_webview_to_client_rect(_webview: &WebView, _width: u32, _height: u32) {}
     pub fn notify_parent_position_changed(_webview: &WebView) {}
     pub fn capture_screenshot_async(
@@ -2914,7 +3285,8 @@ pub use imp::{
     apply_user_agent_preset, apply_webview_cutouts, attach_accelerator_keys,
     attach_permission_handler, attach_tab_hooks, cancel_download, capture_fullpage_screenshot_cdp,
     capture_screenshot_async, cleanup_tab_hooks, clear_webview2_browsing_data, control_tab_media,
-    extract_reader_content_async, extract_translatable_nodes_async, find_in_page, focus_webview,
+    extract_reader_content_async, extract_translatable_nodes_async, fill_credentials_in_tab,
+    find_in_page, focus_webview,
     get_webview_process_pids, go_back, go_forward, notify_parent_position_changed, open_devtools,
     pause_download, print_to_pdf_async, refresh_tab_shield_scripts, reload,
     restore_translated_nodes, resume_download, resume_webview, set_memory_usage_target_low,

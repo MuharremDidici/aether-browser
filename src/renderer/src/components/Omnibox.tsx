@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Globe,
+  KeyRound,
   Languages,
   Lock,
   QrCode,
@@ -175,6 +176,8 @@ export const Omnibox: React.FC = () => {
     omniboxDropdownOpen,
     setOmniboxDropdownOpen,
     omniboxFocusTrigger,
+    passwordPrompt,
+    autofillState,
   } = useOverlay();
   const { showToast } = useTelemetry();
 
@@ -890,6 +893,34 @@ export const Omnibox: React.FC = () => {
               <BookOpen className="w-3.5 h-3.5" />
             </button>
           )}
+
+          {isWebPage &&
+            (passwordPrompt ||
+              autofillState?.hasForm ||
+              (autofillState?.entries.length ?? 0) > 0) && (
+              <button
+                type="button"
+                aria-label={t('vault.keyButtonTitle')}
+                title={t('vault.keyButtonTitle')}
+                onClick={() =>
+                  setActivePopover(activePopover === 'password' ? 'none' : 'password')
+                }
+                className={`relative flex items-center justify-center w-6 h-6 rounded-full transition-colors ${
+                  activePopover === 'password'
+                    ? 'bg-accent-soft text-accent'
+                    : passwordPrompt
+                      ? 'text-amber-400 hover:bg-chrome-hover'
+                      : (autofillState?.entries.length ?? 0) > 0
+                        ? 'text-emerald-400 hover:bg-chrome-hover'
+                        : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {passwordPrompt && (
+                  <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
+                )}
+              </button>
+            )}
 
           {isWebPage && (
             <button

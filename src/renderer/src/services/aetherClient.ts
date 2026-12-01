@@ -57,9 +57,12 @@ import type {
   SiteSecurityInfo,
   SiteShieldOverride,
   TotpCode,
+  VaultAutofillStatePayload,
+  VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
   VaultHealthReport,
+  VaultPasswordPromptPayload,
   VaultStatus,
 } from '@shared/security-types';
 
@@ -634,6 +637,18 @@ export function createNativeRustAPI(
         invoke<string>(IPC_INVOKE.VAULT_GENERATE_PASSWORD, length, options),
       getTotp: (id: string) => invoke<TotpCode | null>(IPC_INVOKE.VAULT_TOTP, id),
       getHealth: () => invoke<VaultHealthReport>(IPC_INVOKE.VAULT_HEALTH),
+      commitPrompt: (promptId: string, username?: string, title?: string) =>
+        invoke<VaultCommitPromptResult>(
+          IPC_INVOKE.VAULT_COMMIT_PROMPT,
+          promptId,
+          username,
+          title
+        ),
+      dismissPrompt: () => invoke<void>(IPC_INVOKE.VAULT_DISMISS_PROMPT),
+      fillTab: (tabId: string, entryId: string) =>
+        invoke<{ ok: boolean }>(IPC_INVOKE.VAULT_FILL_TAB, tabId, entryId),
+      getAutofillState: (tabId?: string) =>
+        invoke<VaultAutofillStatePayload>(IPC_INVOKE.VAULT_AUTOFILL_STATE, tabId),
     },
     boosts: {
       list: async () => {
@@ -767,6 +782,10 @@ export function createNativeRustAPI(
       dismissOverlays: (cb) => subscribe<void>(IPC_EVENTS.DISMISS_OVERLAYS, cb),
       translateState: (cb) => subscribe<TranslateStatePayload>(IPC_EVENTS.TRANSLATE_STATE, cb),
       pageContextMenu: (cb) => subscribe<PageContextMenuPayload>(IPC_EVENTS.PAGE_CONTEXT_MENU, cb),
+      vaultPasswordPrompt: (cb) =>
+        subscribe<VaultPasswordPromptPayload | null>(IPC_EVENTS.VAULT_PASSWORD_PROMPT, cb),
+      vaultAutofillState: (cb) =>
+        subscribe<VaultAutofillStatePayload>(IPC_EVENTS.VAULT_AUTOFILL_STATE, cb),
     },
   };
 }
@@ -1635,6 +1654,24 @@ export function createPreviewFallbackAPI(): AetherAPI {
         const remainingSecs = period - (Math.floor(Date.now() / 1000) % period);
         return { code: '000000', remainingSecs, period };
       },
+      async commitPrompt(): Promise<VaultCommitPromptResult> {
+        return { ok: true, action: 'saved' };
+      },
+      async dismissPrompt() {},
+      async fillTab() {
+        return { ok: true };
+      },
+      async getAutofillState(tabId?: string): Promise<VaultAutofillStatePayload> {
+        const t = tabs.find((x) => x.id === (tabId ?? activeTabId));
+        return {
+          tabId: t?.id ?? null,
+          origin: null,
+          hasForm: false,
+          locked: !vaultUnlocked,
+          initialized: vaultInitialized,
+          entries: [],
+        };
+      },
       async getHealth(): Promise<VaultHealthReport> {
         const totpCount = vaultEntries.filter((e) => Boolean(e.totpSecret)).length;
         return {
@@ -1870,6 +1907,8 @@ export function createPreviewFallbackAPI(): AetherAPI {
       dismissOverlays: noopUnsub,
       translateState: noopUnsub,
       pageContextMenu: noopUnsub,
+      vaultPasswordPrompt: noopUnsub,
+      vaultAutofillState: noopUnsub,
     },
   };
 }

@@ -34,6 +34,7 @@ import { EcoPopover } from './components/popovers/EcoPopover';
 import { WorkspacePopover } from './components/popovers/WorkspacePopover';
 import { BrowserMenuPopover } from './components/popovers/BrowserMenuPopover';
 import { MediaHubPopover } from './components/popovers/MediaHubPopover';
+import { PasswordPopover } from './components/popovers/PasswordPopover';
 import { ScreenshotPopover } from './components/popovers/ScreenshotPopover';
 import { InternalPageRouter } from './components/pages/InternalPageRouter';
 import { isInternalUrl } from './utils/format';
@@ -90,9 +91,20 @@ const BrowserShell: React.FC = () => {
     setClearDataModalOpen,
     toggleSidebarPanel,
     closeAllOverlays,
+    autofillState,
   } = useOverlay();
   const { showToast } = useTelemetry();
   const { t } = useI18n();
+
+  const lastAutofillStateRef = useRef<typeof autofillState>(null);
+  useEffect(() => {
+    if (autofillState && autofillState !== lastAutofillStateRef.current) {
+      lastAutofillStateRef.current = autofillState;
+      if (autofillState.autoFilled) {
+        showToast(t('vault.autofilledToast'), 'shield');
+      }
+    }
+  }, [autofillState, showToast, t]);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const [gestureHud, setGestureHud] = useState<string | null>(null);
@@ -884,6 +896,7 @@ const BrowserShell: React.FC = () => {
       {activePopover === 'focus-timer' && <FocusTimerPopover />}
       {activePopover === 'media' && <MediaHubPopover />}
       {activePopover === 'screenshot' && <ScreenshotPopover />}
+      {activePopover === 'password' && <PasswordPopover />}
       {qrModalOpen && <QrCodeModal />}
       {visualSwitcherOpen && <VisualTabSwitcher />}
       {tabContextMenu && <TabContextMenu />}

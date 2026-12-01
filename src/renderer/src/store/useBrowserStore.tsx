@@ -26,7 +26,13 @@ import type {
   WindowState,
   Workspace,
 } from '@shared/types';
-import type { BlockedRequestEvent, ShieldStats, SiteSecurityInfo } from '@shared/security-types';
+import type {
+  BlockedRequestEvent,
+  ShieldStats,
+  SiteSecurityInfo,
+  VaultAutofillStatePayload,
+  VaultPasswordPromptPayload,
+} from '@shared/security-types';
 import {
   compileBoostCss,
   getAetherAPI,
@@ -46,7 +52,8 @@ export type ActivePopover =
   | 'boost'
   | 'focus-timer'
   | 'media'
-  | 'screenshot';
+  | 'screenshot'
+  | 'password';
 
 export interface FocusTimerState {
   running: boolean;
@@ -174,6 +181,10 @@ export interface OverlayContextValue {
   popModalOverlay: () => void;
   setModalOverlayOpen: (open: boolean) => void;
   hasOverlay: boolean;
+  passwordPrompt: VaultPasswordPromptPayload | null;
+  setPasswordPrompt: (prompt: VaultPasswordPromptPayload | null) => void;
+  autofillState: VaultAutofillStatePayload | null;
+  setAutofillState: (state: VaultAutofillStatePayload | null) => void;
   closeAllOverlays: (activeTabId?: string | null) => void;
 }
 
@@ -433,6 +444,8 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
   const [pageContextMenu, setPageContextMenu] = useState<PageContextMenuPayload | null>(null);
   const [modalOverlayCount, setModalOverlayCount] = useState(0);
+  const [passwordPrompt, setPasswordPrompt] = useState<VaultPasswordPromptPayload | null>(null);
+  const [autofillState, setAutofillState] = useState<VaultAutofillStatePayload | null>(null);
 
   const pushModalOverlay = useCallback(() => {
     setModalOverlayCount((c) => c + 1);
@@ -485,6 +498,20 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
         setActivePopover('none');
         setTabContextMenu(null);
         setPageContextMenu(payload);
+      }),
+      api.on.vaultPasswordPrompt((payload) => {
+        setPasswordPrompt(payload);
+        if (payload) {
+          setActivePopover('password');
+        } else {
+          setActivePopover((prev) => (prev === 'password' ? 'none' : prev));
+        }
+      }),
+      api.on.vaultAutofillState((payload) => {
+        setAutofillState(payload);
+        if (payload?.showPicker) {
+          setActivePopover('password');
+        }
       }),
     ];
     return () => unsubs.forEach((u) => u());
@@ -540,6 +567,10 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
       popModalOverlay,
       setModalOverlayOpen,
       hasOverlay,
+      passwordPrompt,
+      setPasswordPrompt,
+      autofillState,
+      setAutofillState,
       closeAllOverlays,
     }),
     [
@@ -566,6 +597,8 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
       popModalOverlay,
       setModalOverlayOpen,
       hasOverlay,
+      passwordPrompt,
+      autofillState,
       closeAllOverlays,
     ]
   );
@@ -725,10 +758,18 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     );
   }, [activeWorkspace?.color]);
 
-  // Refresh site security info when active tab URL changes
+  // Refresh site security info and vault autofill state when active tab or URL changes
   useEffect(() => {
     refreshSiteSecurity();
-  }, [activeTab?.id, activeTab?.url, activeTab?.blockedCount, refreshSiteSecurity]);
+    if (!activeTab) {
+      overlay.setAutofillState(null);
+      return;
+    }
+    api.vault
+      .getAutofillState(activeTab.id)
+      .then((st) => overlay.setAutofillState(st))
+      .catch(() => {});
+  }, [activeTab?.id, activeTab?.url, activeTab?.blockedCount, refreshSiteSecurity, api, overlay.setAutofillState]);
 
   const toggleReaderMode = useCallback(async () => {
     if (overlay.readerContent) {

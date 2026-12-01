@@ -150,6 +150,36 @@ export interface VaultStatus {
   lockedUntil?: number | null;
 }
 
+export interface VaultPasswordPromptPayload {
+  id: string;
+  tabId: string;
+  origin: string;
+  title: string;
+  username: string;
+  passwordLength: number;
+  mode: 'save' | 'update';
+  existingId?: string | null;
+  vaultInitialized: boolean;
+  vaultUnlocked: boolean;
+}
+
+export interface VaultAutofillStatePayload {
+  tabId: string | null;
+  origin: string | null;
+  hasForm: boolean;
+  locked: boolean;
+  initialized: boolean;
+  entries: VaultEntrySummary[];
+  autoFilled?: boolean;
+  showPicker?: boolean;
+}
+
+export interface VaultCommitPromptResult {
+  ok: boolean;
+  action: 'saved' | 'updated' | 'unchanged' | 'missing' | 'mismatch';
+  entry?: VaultEntrySummary;
+}
+
 export interface TotpCode {
   code: string;
   remainingSecs: number;

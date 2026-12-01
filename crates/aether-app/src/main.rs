@@ -415,6 +415,22 @@ fn main() {
                 UserEvent::SelectionTranslationReady { tab_id, translated } => {
                     engine.on_selection_translation_ready(&tab_id, &translated);
                 }
+                UserEvent::PasswordFormSubmitted {
+                    tab_id,
+                    origin,
+                    title,
+                    username,
+                    password,
+                } => {
+                    engine.on_password_form_submitted(tab_id, origin, title, username, password);
+                }
+                UserEvent::PasswordFormDetected {
+                    tab_id,
+                    origin,
+                    focused,
+                } => {
+                    engine.on_password_form_detected(tab_id, origin, focused);
+                }
                 UserEvent::FlushCoalesced => {
                     engine.flush_coalesced();
                 }
