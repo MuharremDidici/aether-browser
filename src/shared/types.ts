@@ -77,6 +77,7 @@ export interface Workspace {
   color: TabGroupColor;
   partition: string;
   isPrivate: boolean;
+  strictIsolation?: boolean;
 }
 
 export interface WorkspaceUpdate {
@@ -84,6 +85,7 @@ export interface WorkspaceUpdate {
   name?: string;
   icon?: string;
   color?: TabGroupColor;
+  strictIsolation?: boolean;
 }
 
 export interface SplitViewState {
@@ -250,6 +252,7 @@ export interface OmniboxSuggestion {
   url: string;
   favicon?: string;
   tabId?: string;
+  workspaceId?: string;
   score: number;
 }
 

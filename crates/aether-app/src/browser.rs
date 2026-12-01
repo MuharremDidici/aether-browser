@@ -9,13 +9,14 @@ use aether_core::importer;
 use aether_core::layout::{compute_single_bounds, compute_split_bounds};
 use aether_core::models::{
     now_millis, BrowserSettings, BrowserSnapshot, ChromeLayoutInsets, ClearBrowsingDataOptions,
-    ClosedTabEntry, DownloadItem, EcoMode, EcoPolicy, ImportResult, ResourceLimiterConfig,
-    SavedTab, SecurityAuditSummary, SessionData, ShieldConfig, SiteBoostConfig,
-    SitePermissionRecord, SiteShieldOverride, SplitViewState, SystemMetrics, Tab, TabGroup,
-    VaultEntry, WindowState, Workspace, INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL,
+    ClosedTabEntry, DownloadItem, EcoMode, EcoPolicy, HistoryEntry, ImportResult,
+    ResourceLimiterConfig, SavedTab, SecurityAuditSummary, SessionData, ShieldConfig,
+    SiteBoostConfig, SitePermissionRecord, SiteShieldOverride, SplitViewState, SystemMetrics, Tab,
+    TabGroup, VaultEntry, WindowState, Workspace, INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL,
 };
 use aether_core::omnibox::{
-    build_omnibox_suggestions_with_options, resolve_omnibox_input_with_custom,
+    build_omnibox_suggestions_with_workspace, resolve_omnibox_input_with_custom,
+    OmniboxWorkspaceContext,
 };
 use aether_core::storage::StorageManager;
 use aether_core::telemetry::{ProcessRole, TelemetryCollector};
@@ -3688,6 +3689,11 @@ impl BrowserEngine {
             "workspace:create" => {
                 let id = format!("ws-{}", &Uuid::new_v4().to_string()[..8]);
                 let is_private = args.get(3).and_then(|v| v.as_bool()).unwrap_or(false);
+                let strict_isolation = if is_private {
+                    false
+                } else {
+                    args.get(4).and_then(|v| v.as_bool()).unwrap_or(false)
+                };
                 let ws = Workspace {
                     id: id.clone(),
                     name: arg_str(0),
@@ -3699,6 +3705,7 @@ impl BrowserEngine {
                         format!("persist:{id}")
                     },
                     is_private,
+                    strict_isolation,
                 };
                 self.workspaces.push(ws.clone());
                 self.storage.save_workspaces(self.workspaces.clone());
@@ -3733,6 +3740,11 @@ impl BrowserEngine {
                     if let Some(c) = patch.get("color").and_then(|v| v.as_str()) {
                         if !c.trim().is_empty() {
                             w.color = c.trim().to_string();
+                        }
+                    }
+                    if !w.is_private {
+                        if let Some(strict) = patch.get("strictIsolation").and_then(|v| v.as_bool()) {
+                            w.strict_isolation = strict;
                         }
                     }
                     w.clone()
@@ -3933,13 +3945,30 @@ impl BrowserEngine {
                 let settings = self.storage.settings();
                 let bookmarks = self.storage.list_bookmarks();
                 let history = self.storage.all_history();
+                let active_ws = self
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == self.active_workspace_id);
                 let active_is_private = self
                     .active_tab_id
                     .as_deref()
                     .and_then(|id| self.tabs.iter().find(|t| t.id == id))
                     .map(|t| t.is_private)
-                    .unwrap_or(false);
-                let out = build_omnibox_suggestions_with_options(
+                    .unwrap_or_else(|| active_ws.map(|w| w.is_private).unwrap_or(false));
+                let isolated_workspace_ids: HashSet<String> = self
+                    .workspaces
+                    .iter()
+                    .filter(|w| w.strict_isolation || w.is_private)
+                    .map(|w| w.id.clone())
+                    .collect();
+                let ws_ctx = OmniboxWorkspaceContext {
+                    active_workspace_id: Some(self.active_workspace_id.as_str()),
+                    strict_isolation: active_ws
+                        .map(|w| w.strict_isolation || w.is_private)
+                        .unwrap_or(false),
+                    isolated_workspace_ids,
+                };
+                let out = build_omnibox_suggestions_with_workspace(
                     &q,
                     &settings.default_search_engine_id,
                     &settings.custom_search_engines,
@@ -3947,6 +3976,7 @@ impl BrowserEngine {
                     &bookmarks,
                     history,
                     !active_is_private,
+                    &ws_ctx,
                 );
                 Ok(json!(out))
             }
@@ -3998,12 +4028,51 @@ impl BrowserEngine {
             "history:query" => {
                 let q = arg_str(0);
                 let limit = args.get(1).and_then(|v| v.as_u64()).unwrap_or(100) as usize;
-                Ok(json!(self.storage.query_history(&q, limit)))
+                let requested_ws = args
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "all");
+                let active_ws = self
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == self.active_workspace_id);
+                if active_ws.map(|w| w.is_private).unwrap_or(false) {
+                    return Ok(json!(Vec::<HistoryEntry>::new()));
+                }
+                let isolated_workspace_ids: HashSet<String> = self
+                    .workspaces
+                    .iter()
+                    .filter(|w| w.strict_isolation || w.is_private)
+                    .map(|w| w.id.clone())
+                    .collect();
+                let effective_ws = if active_ws.map(|w| w.strict_isolation).unwrap_or(false) {
+                    Some(self.active_workspace_id.as_str())
+                } else if let Some(req) = requested_ws {
+                    if isolated_workspace_ids.contains(req) && req != self.active_workspace_id {
+                        None
+                    } else {
+                        Some(req)
+                    }
+                } else {
+                    None
+                };
+                Ok(json!(self.storage.query_history_for_workspace(
+                    &q,
+                    limit,
+                    effective_ws,
+                    &isolated_workspace_ids,
+                )))
             }
             "history:delete" => Ok(json!(self.storage.delete_history(&arg_str(0)))),
             "history:clear" => {
                 let range = args.first().and_then(|v| v.as_str()).unwrap_or("all");
-                self.storage.clear_history(range);
+                let workspace_id = args
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "all");
+                self.storage.clear_history_for_workspace(range, workspace_id);
                 Ok(Value::Null)
             }
 

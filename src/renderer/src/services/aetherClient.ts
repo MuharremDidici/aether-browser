@@ -486,11 +486,26 @@ export function createNativeRustAPI(
       delete: (groupId: string) => invoke<void>(IPC_INVOKE.GROUP_DELETE, groupId),
     },
     workspaces: {
-      create: (name: string, icon: string, color: TabGroupColor, isPrivate?: boolean) =>
-        invoke<Workspace>(IPC_INVOKE.WORKSPACE_CREATE, name, icon, color, isPrivate),
+      create: (
+        name: string,
+        icon: string,
+        color: TabGroupColor,
+        isPrivate?: boolean,
+        strictIsolation?: boolean
+      ) =>
+        invoke<Workspace>(
+          IPC_INVOKE.WORKSPACE_CREATE,
+          name,
+          icon,
+          color,
+          isPrivate,
+          strictIsolation
+        ),
       switch: (workspaceId: string) => invoke<void>(IPC_INVOKE.WORKSPACE_SWITCH, workspaceId),
-      update: (workspaceId: string, patch: Partial<Pick<Workspace, 'name' | 'icon' | 'color'>>) =>
-        invoke<Workspace | null>(IPC_INVOKE.WORKSPACE_UPDATE, workspaceId, patch),
+      update: (
+        workspaceId: string,
+        patch: Partial<Pick<Workspace, 'name' | 'icon' | 'color' | 'strictIsolation'>>
+      ) => invoke<Workspace | null>(IPC_INVOKE.WORKSPACE_UPDATE, workspaceId, patch),
       delete: (workspaceId: string) => invoke<void>(IPC_INVOKE.WORKSPACE_DELETE, workspaceId),
     },
     splitView: {
@@ -517,11 +532,11 @@ export function createNativeRustAPI(
       importHtml: (html: string) => invoke<number>(IPC_INVOKE.BOOKMARKS_IMPORT_HTML, html),
     },
     history: {
-      query: (search?: string, limit?: number) =>
-        invoke<HistoryEntry[]>(IPC_INVOKE.HISTORY_QUERY, search, limit),
+      query: (search?: string, limit?: number, workspaceId?: string | null) =>
+        invoke<HistoryEntry[]>(IPC_INVOKE.HISTORY_QUERY, search, limit, workspaceId ?? undefined),
       delete: (id: string) => invoke<boolean>(IPC_INVOKE.HISTORY_DELETE, id),
-      clear: (range?: 'hour' | 'day' | 'week' | 'all') =>
-        invoke<void>(IPC_INVOKE.HISTORY_CLEAR, range),
+      clear: (range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null) =>
+        invoke<void>(IPC_INVOKE.HISTORY_CLEAR, range, workspaceId ?? undefined),
     },
     downloads: {
       list: () => invoke<DownloadItem[]>(IPC_INVOKE.DOWNLOADS_LIST),
@@ -1179,7 +1194,13 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
     },
     workspaces: {
-      async create(name: string, icon: string, color: TabGroupColor, isPrivate = false) {
+      async create(
+        name: string,
+        icon: string,
+        color: TabGroupColor,
+        isPrivate = false,
+        strictIsolation = false
+      ) {
         const id = `ws-${Date.now()}`;
         const ws: Workspace = {
           id,
@@ -1188,6 +1209,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
           color,
           partition: isPrivate ? `private:${id}` : `persist:${id}`,
           isPrivate,
+          strictIsolation: isPrivate ? false : strictIsolation,
         };
         workspaces = [...workspaces, ws];
         emitWorkspaces();
@@ -1289,19 +1311,43 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
     },
     history: {
-      async query(search?: string) {
-        if (!search) return [...history];
-        const q = search.toLowerCase();
-        return history.filter(
-          (h) => h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q)
+      async query(search?: string, limit = 200, workspaceId?: string | null) {
+        const activeWs = workspaces.find((w) => w.id === activeWorkspaceId);
+        if (activeWs?.isPrivate) return [];
+        const isolatedIds = new Set(
+          workspaces.filter((w) => w.strictIsolation || w.isPrivate).map((w) => w.id)
         );
+        const targetWs = activeWs?.strictIsolation
+          ? activeWorkspaceId
+          : workspaceId && workspaceId !== 'all'
+            ? isolatedIds.has(workspaceId) && workspaceId !== activeWorkspaceId
+              ? null
+              : workspaceId
+            : null;
+        const q = search?.trim().toLowerCase() ?? '';
+        return history
+          .filter((h) => {
+            const effWs = h.workspaceId ?? 'ws-default';
+            if (targetWs) {
+              if (effWs !== targetWs) return false;
+            } else if (isolatedIds.has(effWs)) {
+              return false;
+            }
+            if (!q) return true;
+            return h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q);
+          })
+          .slice(0, limit);
       },
       async delete(id: string) {
         history = history.filter((h) => h.id !== id);
         return true;
       },
-      async clear() {
-        history = [];
+      async clear(_range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null) {
+        if (workspaceId && workspaceId !== 'all') {
+          history = history.filter((h) => (h.workspaceId ?? 'ws-default') !== workspaceId);
+        } else {
+          history = [];
+        }
       },
     },
     downloads: {

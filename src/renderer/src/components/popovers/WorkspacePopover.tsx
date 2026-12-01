@@ -32,11 +32,14 @@ export const WorkspacePopover: React.FC = () => {
   const [color, setColor] = useState<TabGroupColor>('cyan');
   const [icon, setIcon] = useState<string>('layers');
   const [isPrivate, setIsPrivate] = useState(false);
+  const [strictIsolation, setStrictIsolation] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editColor, setEditColor] = useState<TabGroupColor>('indigo');
   const [editIcon, setEditIcon] = useState<string>('globe');
+  const [editIsPrivate, setEditIsPrivate] = useState(false);
+  const [editStrictIsolation, setEditStrictIsolation] = useState(false);
 
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
   const [sessionName, setSessionName] = useState('');
@@ -54,6 +57,8 @@ export const WorkspacePopover: React.FC = () => {
     setEditName(ws.name);
     setEditColor(ws.color);
     setEditIcon(ws.icon);
+    setEditIsPrivate(ws.isPrivate);
+    setEditStrictIsolation(Boolean(ws.strictIsolation));
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
@@ -65,6 +70,7 @@ export const WorkspacePopover: React.FC = () => {
       name: trimmed,
       color: editColor,
       icon: editIcon,
+      ...(editIsPrivate ? {} : { strictIsolation: editStrictIsolation }),
     });
     setEditingId(null);
     showToast(`${t('common.save')}: ${trimmed}`, 'success');
@@ -77,12 +83,14 @@ export const WorkspacePopover: React.FC = () => {
       label,
       isPrivate ? 'shield' : icon,
       color,
-      isPrivate
+      isPrivate,
+      isPrivate ? false : strictIsolation
     );
     await api.workspaces.switch(created.id);
     setName('');
     setCreating(false);
     setIsPrivate(false);
+    setStrictIsolation(false);
     setActivePopover('none');
   };
 
@@ -173,6 +181,24 @@ export const WorkspacePopover: React.FC = () => {
                       </button>
                     ))}
                   </div>
+                  {!editIsPrivate && (
+                    <label className="flex items-start gap-2 pt-1 text-[11px] text-chrome-muted cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editStrictIsolation}
+                        onChange={(e) => setEditStrictIsolation(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <span className="block text-chrome font-medium">
+                          {t('containers.strictIsolationLabel')}
+                        </span>
+                        <span className="block text-[10px] text-chrome-muted">
+                          {t('containers.strictIsolationHint')}
+                        </span>
+                      </span>
+                    </label>
+                  )}
                   <div className="flex gap-1.5">
                     <button
                       type="submit"
@@ -216,6 +242,10 @@ export const WorkspacePopover: React.FC = () => {
                     {ws.isPrivate ? (
                       <span className="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 shrink-0">
                         {t('containers.ephemeralBadge')}
+                      </span>
+                    ) : ws.strictIsolation ? (
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                        {t('containers.strictBadge')}
                       </span>
                     ) : (
                       <span className="text-[9px] px-1.5 py-0.5 rounded bg-chrome-bg border border-chrome text-chrome-muted shrink-0">
@@ -313,6 +343,24 @@ export const WorkspacePopover: React.FC = () => {
               />
               {t('workspace.privateSession')}
             </label>
+            {!isPrivate && (
+              <label className="flex items-start gap-2 text-[11px] text-chrome-muted cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={strictIsolation}
+                  onChange={(e) => setStrictIsolation(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="block text-chrome font-medium">
+                    {t('containers.strictIsolationLabel')}
+                  </span>
+                  <span className="block text-[10px] text-chrome-muted">
+                    {t('containers.strictIsolationHint')}
+                  </span>
+                </span>
+              </label>
+            )}
             <div className="flex gap-1.5">
               <button
                 type="submit"

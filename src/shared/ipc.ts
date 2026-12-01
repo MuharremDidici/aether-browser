@@ -324,12 +324,13 @@ export interface AetherAPI {
       name: string,
       icon: string,
       color: TabGroupColor,
-      isPrivate?: boolean
+      isPrivate?: boolean,
+      strictIsolation?: boolean
     ): Promise<Workspace>;
     switch(workspaceId: string): Promise<void>;
     update(
       workspaceId: string,
-      patch: Partial<Pick<Workspace, 'name' | 'icon' | 'color'>>
+      patch: Partial<Pick<Workspace, 'name' | 'icon' | 'color' | 'strictIsolation'>>
     ): Promise<Workspace | null>;
     delete(workspaceId: string): Promise<void>;
   };
@@ -356,9 +357,9 @@ export interface AetherAPI {
     importHtml(html: string): Promise<number>;
   };
   history: {
-    query(search?: string, limit?: number): Promise<HistoryEntry[]>;
+    query(search?: string, limit?: number, workspaceId?: string | null): Promise<HistoryEntry[]>;
     delete(id: string): Promise<boolean>;
-    clear(range?: 'hour' | 'day' | 'week' | 'all'): Promise<void>;
+    clear(range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null): Promise<void>;
   };
   downloads: {
     list(): Promise<DownloadItem[]>;

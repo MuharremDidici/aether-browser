@@ -158,6 +158,8 @@ export const Omnibox: React.FC = () => {
     tabs,
     activeTab,
     activeTabId,
+    workspaces,
+    activeWorkspaceId,
     activeWorkspace,
     activeSiteSecurity,
     bookmarks,
@@ -253,6 +255,12 @@ export const Omnibox: React.FC = () => {
     }
   }, [omniboxFocusTrigger, focusInputReliably]);
 
+  const workspaceMap = useMemo(() => {
+    const map = new Map<string, (typeof workspaces)[number]>();
+    for (const ws of workspaces) map.set(ws.id, ws);
+    return map;
+  }, [workspaces]);
+
   useEffect(() => {
     if (!omniboxDropdownOpen) return;
     const q = inputValue.trim();
@@ -269,7 +277,7 @@ export const Omnibox: React.FC = () => {
       }
     }, 35);
     return () => window.clearTimeout(timer);
-  }, [api, inputValue, omniboxDropdownOpen]);
+  }, [api, inputValue, omniboxDropdownOpen, activeWorkspaceId, activeWorkspace?.strictIsolation]);
 
   // Active custom search engine pill detection (`@keyword query` or `!keyword query`)
   const activeCustomEngine = useMemo(() => {
@@ -355,8 +363,14 @@ export const Omnibox: React.FC = () => {
       }
     }
 
+    const activeIsStrict = Boolean(activeWorkspace?.strictIsolation || activeWorkspace?.isPrivate);
+
     for (const tab of tabs) {
       if (tab.id === activeTabId || tab.isPrivate || isTransientAuthUrl(tab.url)) continue;
+      if (activeIsStrict && tab.workspaceId !== activeWorkspaceId) continue;
+      const tabWs = workspaceMap.get(tab.workspaceId);
+      if (tabWs?.strictIsolation && tab.workspaceId !== activeWorkspaceId) continue;
+
       const hostAndPath = (() => {
         try {
           const u = new URL(tab.url);
@@ -367,6 +381,7 @@ export const Omnibox: React.FC = () => {
       })();
       const score = Math.max(fuzzyMatch(q, tab.title), fuzzyMatch(q, hostAndPath));
       if (score >= 25) {
+        const wsBonus = tab.workspaceId === activeWorkspaceId ? 90 : 0;
         list.push({
           type: 'tab',
           title: tab.title || tab.url,
@@ -374,7 +389,8 @@ export const Omnibox: React.FC = () => {
           url: tab.url,
           favicon: tab.favicon,
           tabId: tab.id,
-          score: 480 + score * 2,
+          workspaceId: tab.workspaceId,
+          score: 480 + score * 2 + wsBonus,
         });
       }
     }
@@ -446,6 +462,9 @@ export const Omnibox: React.FC = () => {
     bookmarks,
     tabs,
     activeTabId,
+    activeWorkspaceId,
+    activeWorkspace,
+    workspaceMap,
     remoteSuggestions,
     settings.defaultSearchEngineId,
     settings.customSearchEngines,
@@ -944,6 +963,24 @@ export const Omnibox: React.FC = () => {
                   </div>
                 )}
               </div>
+              {item.workspaceId &&
+                item.workspaceId !== activeWorkspaceId &&
+                item.type !== 'search' &&
+                item.type !== 'calculator' &&
+                item.type !== 'bang' &&
+                (() => {
+                  const ws = workspaceMap.get(item.workspaceId);
+                  if (!ws) return null;
+                  return (
+                    <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-chrome-muted shrink-0">
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: TAB_GROUP_COLORS[ws.color]?.hex ?? '#6366f1' }}
+                      />
+                      {ws.name}
+                    </span>
+                  );
+                })()}
               {item.type === 'calculator' && (
                 <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 font-medium shrink-0">
                   <Copy className="w-3 h-3" /> {t('omnibox.copy')}

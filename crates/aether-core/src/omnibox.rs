@@ -535,13 +535,22 @@ fn score_candidate(
     Some(score)
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 struct DomainAgg {
     origin_url: String,
     clean_host: String,
     total_visits: u32,
     latest_at: u64,
     favicon: Option<String>,
+    in_active_ws: bool,
+    workspace_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OmniboxWorkspaceContext<'a> {
+    pub active_workspace_id: Option<&'a str>,
+    pub strict_isolation: bool,
+    pub isolated_workspace_ids: HashSet<String>,
 }
 
 pub fn build_omnibox_suggestions(
@@ -571,6 +580,29 @@ pub fn build_omnibox_suggestions_with_options(
     history: &[HistoryEntry],
     exclude_private: bool,
 ) -> Vec<OmniboxSuggestion> {
+    build_omnibox_suggestions_with_workspace(
+        query,
+        default_search_engine_id,
+        custom_engines,
+        tabs,
+        bookmarks,
+        history,
+        exclude_private,
+        &OmniboxWorkspaceContext::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_omnibox_suggestions_with_workspace(
+    query: &str,
+    default_search_engine_id: &str,
+    custom_engines: &[CustomSearchEngine],
+    tabs: &[Tab],
+    bookmarks: &[Bookmark],
+    history: &[HistoryEntry],
+    exclude_private: bool,
+    ws_ctx: &OmniboxWorkspaceContext<'_>,
+) -> Vec<OmniboxSuggestion> {
     let q = query.trim();
     if q.is_empty() {
         return Vec::new();
@@ -585,6 +617,7 @@ pub fn build_omnibox_suggestions_with_options(
             url: resolve_omnibox_input_with_custom(q, default_search_engine_id, custom_engines),
             favicon: None,
             tab_id: None,
+            workspace_id: None,
             score: 1500,
         });
     }
@@ -623,6 +656,7 @@ pub fn build_omnibox_suggestions_with_options(
                         .replace("{query}", &encode_query(rest_query)),
                     favicon: None,
                     tab_id: None,
+                    workspace_id: None,
                     score: 1420,
                 });
             }
@@ -653,11 +687,27 @@ pub fn build_omnibox_suggestions_with_options(
                     url: bang.template.replace("{query}", &encode_query(rest)),
                     favicon: None,
                     tab_id: None,
+                    workspace_id: None,
                     score: 1400,
                 });
             }
         }
     }
+
+    let is_ws_allowed = |entry_ws: Option<&str>| -> bool {
+        let eff_ws = entry_ws.unwrap_or("ws-default");
+        if ws_ctx.strict_isolation {
+            return ws_ctx.active_workspace_id == Some(eff_ws);
+        }
+        !(ws_ctx.isolated_workspace_ids.contains(eff_ws)
+            && ws_ctx.active_workspace_id != Some(eff_ws))
+    };
+    let is_active_ws = |entry_ws: Option<&str>| -> bool {
+        ws_ctx
+            .active_workspace_id
+            .map(|active| entry_ws.unwrap_or("ws-default") == active)
+            .unwrap_or(false)
+    };
 
     let lower = q.to_ascii_lowercase();
     let tokens: Vec<&str> = lower.split_whitespace().collect();
@@ -668,9 +718,14 @@ pub fn build_omnibox_suggestions_with_options(
         || lower.contains("accounts.");
 
     let mut domain_aggs: HashMap<String, DomainAgg> = HashMap::new();
-    let single_domain_query = tokens.len() == 1 && !lower.contains('/') && !lower.starts_with('!') && !lower.starts_with('@');
+    let single_domain_query =
+        tokens.len() == 1 && !lower.contains('/') && !lower.starts_with('!') && !lower.starts_with('@');
 
-    let mut consider_domain = |raw_url: &str, visits: u32, visited_at: u64, favicon: Option<&String>| {
+    let mut consider_domain = |raw_url: &str,
+                               visits: u32,
+                               visited_at: u64,
+                               favicon: Option<&String>,
+                               source_ws: Option<&str>| {
         if !single_domain_query || is_transient_auth_or_redirect_url(raw_url) {
             return;
         }
@@ -694,13 +749,25 @@ pub fn build_omnibox_suggestions_with_options(
         } else {
             format!("{scheme}://{host_low}/")
         };
+        let in_active = is_active_ws(source_ws);
         let entry = domain_aggs.entry(clean.clone()).or_insert_with(|| DomainAgg {
             origin_url: origin_url.clone(),
             clean_host: clean,
             total_visits: 0,
             latest_at: 0,
             favicon: None,
+            in_active_ws: in_active,
+            workspace_id: source_ws.map(str::to_string),
         });
+        if in_active {
+            entry.in_active_ws = true;
+            entry.workspace_id = ws_ctx
+                .active_workspace_id
+                .map(str::to_string)
+                .or_else(|| source_ws.map(str::to_string));
+        } else if entry.workspace_id.is_none() {
+            entry.workspace_id = source_ws.map(str::to_string);
+        }
         // Prefer https root over http root if encountered
         if scheme == "https" && entry.origin_url.starts_with("http://") {
             entry.origin_url = origin_url;
@@ -722,9 +789,12 @@ pub fn build_omnibox_suggestions_with_options(
         if exclude_private && tab.is_private {
             continue;
         }
+        if !is_ws_allowed(Some(&tab.workspace_id)) {
+            continue;
+        }
         if !tab.url.starts_with(INTERNAL_PROTOCOL) {
             let fav = if tab.favicon.is_empty() { None } else { Some(&tab.favicon) };
-            consider_domain(&tab.url, 2, tab.last_active_at, fav);
+            consider_domain(&tab.url, 2, tab.last_active_at, fav, Some(&tab.workspace_id));
         }
         if !explicit_auth_query && is_transient_auth_or_redirect_url(&tab.url) {
             continue;
@@ -738,6 +808,7 @@ pub fn build_omnibox_suggestions_with_options(
             tab.last_active_at,
             now_ms,
         ) {
+            let ws_bonus = if is_active_ws(Some(&tab.workspace_id)) { 90 } else { 0 };
             out.push(OmniboxSuggestion {
                 kind: "tab".into(),
                 title: tab.title.clone(),
@@ -749,13 +820,14 @@ pub fn build_omnibox_suggestions_with_options(
                     Some(tab.favicon.clone())
                 },
                 tab_id: Some(tab.id.clone()),
-                score: 480 + match_score,
+                workspace_id: Some(tab.workspace_id.clone()),
+                score: 480 + match_score + ws_bonus,
             });
         }
     }
 
     for bm in bookmarks {
-        consider_domain(&bm.url, 3, bm.created_at, bm.favicon.as_ref());
+        consider_domain(&bm.url, 3, bm.created_at, bm.favicon.as_ref(), None);
         if let Some(match_score) =
             score_candidate(&tokens, &lower, &bm.url, &bm.title, 3, bm.created_at, now_ms)
         {
@@ -766,16 +838,30 @@ pub fn build_omnibox_suggestions_with_options(
                 url: bm.url.clone(),
                 favicon: bm.favicon.clone(),
                 tab_id: None,
+                workspace_id: None,
                 score: 500 + match_score,
             });
         }
     }
 
     for h in history {
+        if !exclude_private {
+            continue;
+        }
+        if !is_ws_allowed(h.workspace_id.as_deref()) {
+            continue;
+        }
         if !explicit_auth_query && is_transient_auth_or_redirect_url(&h.url) {
             continue;
         }
-        consider_domain(&h.url, h.visit_count, h.last_visited_at, h.favicon.as_ref());
+        let eff_ws = h.workspace_id.as_deref().unwrap_or("ws-default");
+        consider_domain(
+            &h.url,
+            h.visit_count,
+            h.last_visited_at,
+            h.favicon.as_ref(),
+            Some(eff_ws),
+        );
         if let Some(match_score) = score_candidate(
             &tokens,
             &lower,
@@ -785,6 +871,7 @@ pub fn build_omnibox_suggestions_with_options(
             h.last_visited_at,
             now_ms,
         ) {
+            let ws_bonus = if is_active_ws(Some(eff_ws)) { 160 } else { 0 };
             out.push(OmniboxSuggestion {
                 kind: "history".into(),
                 title: h.title.clone(),
@@ -792,7 +879,8 @@ pub fn build_omnibox_suggestions_with_options(
                 url: h.url.clone(),
                 favicon: h.favicon.clone(),
                 tab_id: None,
-                score: 350 + match_score,
+                workspace_id: Some(eff_ws.to_string()),
+                score: 350 + match_score + ws_bonus,
             });
         }
     }
@@ -806,6 +894,12 @@ pub fn build_omnibox_suggestions_with_options(
             0
         };
         let frecency_bonus = ((agg.total_visits as f64).ln_1p() * 30.0).round() as i32;
+        let ws_bonus = if agg.in_active_ws { 120 } else { 0 };
+        let sugg_ws = if agg.in_active_ws {
+            ws_ctx.active_workspace_id.map(str::to_string)
+        } else {
+            agg.workspace_id
+        };
         out.push(OmniboxSuggestion {
             kind: "url".into(),
             title: format!("{} — {}", capitalize_site_label(&agg.clean_host), agg.clean_host),
@@ -813,7 +907,8 @@ pub fn build_omnibox_suggestions_with_options(
             url: agg.origin_url,
             favicon: agg.favicon,
             tab_id: None,
-            score: 1180 + exact_label_bonus + frecency_bonus,
+            workspace_id: sugg_ws,
+            score: 1180 + exact_label_bonus + frecency_bonus + ws_bonus,
         });
     }
 
@@ -838,6 +933,7 @@ pub fn build_omnibox_suggestions_with_options(
             url: resolved,
             favicon: None,
             tab_id: None,
+            workspace_id: None,
             score: if is_url { 1360 } else { 280 },
         });
     }
@@ -1110,5 +1206,75 @@ mod tests {
         assert!(multi
             .iter()
             .any(|s| s.url == "https://github.com/MuharremDidici/aether-browser"));
+    }
+
+    #[test]
+    fn hybrid_workspace_priority_boosts_active_and_respects_strict_isolation() {
+        let now = now_millis();
+        let make_ws_hist = |url: &str, title: &str, ws: &str, visits: u32| HistoryEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            url: url.into(),
+            title: title.into(),
+            favicon: None,
+            visit_count: visits,
+            last_visited_at: now.saturating_sub(2_000),
+            workspace_id: Some(ws.into()),
+        };
+
+        let history = vec![
+            make_ws_hist("https://docs.work.example/api", "Docs Portal Work", "ws-work", 1),
+            make_ws_hist("https://docs.personal.example/notes", "Docs Notes Personal", "ws-default", 5),
+            make_ws_hist("https://docs.isolated.example/secret", "Docs Secret Vault", "ws-iso", 10),
+        ];
+
+        let mut isolated = HashSet::new();
+        isolated.insert("ws-iso".to_string());
+
+        // 1. Non-isolated active workspace (ws-work) ranks its own history above ws-default,
+        // still includes ws-default with workspace_id, and hides strictly isolated ws-iso.
+        let ctx_hybrid = OmniboxWorkspaceContext {
+            active_workspace_id: Some("ws-work"),
+            strict_isolation: false,
+            isolated_workspace_ids: isolated.clone(),
+        };
+        let hybrid = build_omnibox_suggestions_with_workspace(
+            "docs",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+            &history,
+            true,
+            &ctx_hybrid,
+        );
+        let hist_items: Vec<&OmniboxSuggestion> =
+            hybrid.iter().filter(|s| s.kind == "history").collect();
+        assert_eq!(hist_items.len(), 2);
+        assert_eq!(hist_items[0].url, "https://docs.work.example/api");
+        assert_eq!(hist_items[0].workspace_id.as_deref(), Some("ws-work"));
+        assert_eq!(hist_items[1].url, "https://docs.personal.example/notes");
+        assert_eq!(hist_items[1].workspace_id.as_deref(), Some("ws-default"));
+        assert!(!hybrid.iter().any(|s| s.url.contains("isolated.example")));
+
+        // 2. Strictly isolated active workspace (ws-iso) sees ONLY its own history
+        let ctx_strict = OmniboxWorkspaceContext {
+            active_workspace_id: Some("ws-iso"),
+            strict_isolation: true,
+            isolated_workspace_ids: isolated,
+        };
+        let strict = build_omnibox_suggestions_with_workspace(
+            "docs",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+            &history,
+            true,
+            &ctx_strict,
+        );
+        let strict_hist: Vec<&OmniboxSuggestion> =
+            strict.iter().filter(|s| s.kind == "history").collect();
+        assert_eq!(strict_hist.len(), 1);
+        assert_eq!(strict_hist[0].url, "https://docs.isolated.example/secret");
     }
 }

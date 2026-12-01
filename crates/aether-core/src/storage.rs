@@ -452,6 +452,10 @@ impl StorageManager {
     }
 
     // --- History ---
+    fn matches_workspace(entry_ws: Option<&str>, target_ws: &str) -> bool {
+        entry_ws == Some(target_ws) || (target_ws == "ws-default" && entry_ws.is_none())
+    }
+
     pub fn record_history(
         &mut self,
         url: &str,
@@ -466,8 +470,13 @@ impl StorageManager {
         {
             return;
         }
+        let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
         let now = now_millis();
-        if let Some(pos) = self.history.iter().position(|h| h.url == url) {
+        if let Some(pos) = self
+            .history
+            .iter()
+            .position(|h| h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws))
+        {
             // O(1) amortized / single move-to-front instead of O(N log N) full sort
             let mut existing = self.history.remove(pos);
             if !title.is_empty() {
@@ -478,6 +487,9 @@ impl StorageManager {
             }
             existing.visit_count += 1;
             existing.last_visited_at = now;
+            if existing.workspace_id.is_none() {
+                existing.workspace_id = Some(normalized_ws);
+            }
             self.history.insert(0, existing);
         } else {
             self.history.insert(
@@ -493,7 +505,7 @@ impl StorageManager {
                     favicon,
                     visit_count: 1,
                     last_visited_at: now,
-                    workspace_id,
+                    workspace_id: Some(normalized_ws),
                 },
             );
             if self.history.len() > MAX_HISTORY_ENTRIES {
@@ -509,12 +521,34 @@ impl StorageManager {
     }
 
     pub fn query_history(&self, search: &str, limit: usize) -> Vec<HistoryEntry> {
+        let empty = HashSet::new();
+        self.query_history_for_workspace(search, limit, None, &empty)
+    }
+
+    pub fn query_history_for_workspace(
+        &self,
+        search: &str,
+        limit: usize,
+        workspace_id: Option<&str>,
+        excluded_workspaces: &HashSet<String>,
+    ) -> Vec<HistoryEntry> {
         let q = search.trim().to_ascii_lowercase();
         let tokens: Vec<&str> = q.split_whitespace().collect();
         let cap = limit.max(1);
         self.history
             .iter()
             .filter(|h| {
+                if let Some(target_ws) = workspace_id {
+                    if !Self::matches_workspace(h.workspace_id.as_deref(), target_ws) {
+                        return false;
+                    }
+                } else {
+                    let eff_ws = h.workspace_id.as_deref().unwrap_or("ws-default");
+                    if excluded_workspaces.contains(eff_ws) {
+                        return false;
+                    }
+                }
+
                 if tokens.is_empty() {
                     return true;
                 }
@@ -542,18 +576,37 @@ impl StorageManager {
     }
 
     pub fn clear_history_since(&mut self, range_ms: Option<u64>) {
-        match range_ms {
-            None => self.history.clear(),
-            Some(ms) => {
-                let cutoff = now_millis().saturating_sub(ms);
-                self.history.retain(|h| h.last_visited_at < cutoff);
+        self.clear_history_since_for_workspace(range_ms, None);
+    }
+
+    pub fn clear_history_since_for_workspace(
+        &mut self,
+        range_ms: Option<u64>,
+        workspace_id: Option<&str>,
+    ) {
+        let cutoff = range_ms.map(|ms| now_millis().saturating_sub(ms));
+        self.history.retain(|h| {
+            let in_target_ws = match workspace_id {
+                Some(target_ws) => Self::matches_workspace(h.workspace_id.as_deref(), target_ws),
+                None => true,
+            };
+            if !in_target_ws {
+                return true;
             }
-        }
+            match cutoff {
+                None => false,
+                Some(ts) => h.last_visited_at < ts,
+            }
+        });
         self.writer
             .schedule(self.data_dir.join("history.json"), &self.history, false);
     }
 
     pub fn clear_history(&mut self, range: &str) {
+        self.clear_history_for_workspace(range, None);
+    }
+
+    pub fn clear_history_for_workspace(&mut self, range: &str, workspace_id: Option<&str>) {
         let range_ms = match range {
             "all" => None,
             "hour" => Some(60 * 60 * 1000),
@@ -561,7 +614,7 @@ impl StorageManager {
             "week" => Some(7 * 24 * 60 * 60 * 1000),
             _ => return,
         };
-        self.clear_history_since(range_ms);
+        self.clear_history_since_for_workspace(range_ms, workspace_id);
     }
 
     // --- Workspaces & Groups ---
@@ -1103,5 +1156,68 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dir2);
         let _ = fs::remove_dir_all(&dir3);
+    }
+
+    #[test]
+    fn per_workspace_history_tracks_visits_filters_and_clears_independently() {
+        let dir = std::env::temp_dir().join(format!("aether-ws-hist-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        // Legacy None maps to ws-default, while ws-work tracks the same URL independently
+        store.record_history("https://github.com/org/repo", "Repo (Personal)", None, None);
+        store.record_history(
+            "https://github.com/org/repo",
+            "Repo (Work)",
+            None,
+            Some("ws-work".into()),
+        );
+        store.record_history(
+            "https://github.com/org/repo",
+            "Repo (Work)",
+            None,
+            Some("ws-work".into()),
+        );
+        store.record_history(
+            "https://vault.internal/",
+            "Secret Vault",
+            None,
+            Some("ws-isolated".into()),
+        );
+
+        let personal =
+            store.query_history_for_workspace("", 10, Some("ws-default"), &HashSet::new());
+        assert_eq!(personal.len(), 1);
+        assert_eq!(personal[0].visit_count, 1);
+
+        let work = store.query_history_for_workspace("", 10, Some("ws-work"), &HashSet::new());
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].visit_count, 2);
+
+        // "All" query excludes strictly isolated workspaces
+        let mut excluded = HashSet::new();
+        excluded.insert("ws-isolated".to_string());
+        let visible_all = store.query_history_for_workspace("", 10, None, &excluded);
+        assert_eq!(visible_all.len(), 2);
+        assert!(!visible_all.iter().any(|h| h.url == "https://vault.internal/"));
+
+        // Clearing only ws-work preserves ws-default and ws-isolated
+        store.clear_history_for_workspace("all", Some("ws-work"));
+        assert!(store
+            .query_history_for_workspace("", 10, Some("ws-work"), &HashSet::new())
+            .is_empty());
+        assert_eq!(
+            store
+                .query_history_for_workspace("", 10, Some("ws-default"), &HashSet::new())
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .query_history_for_workspace("", 10, Some("ws-isolated"), &HashSet::new())
+                .len(),
+            1
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

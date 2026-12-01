@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Copy, ExternalLink, Globe, Search, Trash2 } from 'lucide-react';
+import { Clock, Copy, ExternalLink, Globe, Lock, Search, Trash2 } from 'lucide-react';
+import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { HistoryEntry } from '@shared/types';
 import {
   useOverlay,
@@ -11,23 +12,49 @@ import { useI18n } from '../../i18n';
 
 export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api } = useSettings();
-  const { activeTabId } = useTabs();
+  const { activeTabId, workspaces, activeWorkspaceId, activeWorkspace } = useTabs();
   const { clearDataModalOpen, setClearDataModalOpen } = useOverlay();
   const { showToast } = useTelemetry();
   const { t } = useI18n();
 
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [search, setSearch] = useState('');
+  const [selectedScope, setSelectedScope] = useState<string>(activeWorkspaceId);
   const wasClearModalOpenRef = useRef(false);
+
+  const isLockedToActive = Boolean(activeWorkspace?.strictIsolation || activeWorkspace?.isPrivate);
+
+  useEffect(() => {
+    setSelectedScope(activeWorkspaceId);
+  }, [activeWorkspaceId, activeWorkspace?.strictIsolation]);
+
+  const workspaceMap = useMemo(() => {
+    const map = new Map<string, (typeof workspaces)[number]>();
+    for (const ws of workspaces) {
+      map.set(ws.id, ws);
+    }
+    return map;
+  }, [workspaces]);
+
+  const visibleFilterWorkspaces = useMemo(
+    () =>
+      workspaces.filter(
+        (ws) => !ws.isPrivate && (!ws.strictIsolation || ws.id === activeWorkspaceId)
+      ),
+    [workspaces, activeWorkspaceId]
+  );
+
+  const effectiveScope = isLockedToActive ? activeWorkspaceId : selectedScope;
 
   const load = useCallback(async () => {
     try {
-      const list = await api.history.query(search.trim() || undefined, 200);
+      const wsParam = effectiveScope === 'all' ? null : effectiveScope;
+      const list = await api.history.query(search.trim() || undefined, 200, wsParam);
       setEntries(list);
     } catch {
       setEntries([]);
     }
-  }, [api, search]);
+  }, [api, search, effectiveScope]);
 
   useEffect(() => {
     const timer = window.setTimeout(load, 100);
@@ -78,25 +105,102 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
     }
   };
 
+  const selectedWsObj = effectiveScope !== 'all' ? workspaceMap.get(effectiveScope) : undefined;
+
+  const handleClearWorkspace = async () => {
+    if (effectiveScope === 'all' || selectedWsObj?.isPrivate) return;
+    await api.history.clear('all', effectiveScope);
+    await load();
+    showToast(
+      t('history.clearedWorkspaceToast', { name: selectedWsObj?.name ?? effectiveScope }),
+      'success'
+    );
+  };
+
   return (
     <div className={`h-full flex flex-col bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-8'}`}>
       <div
         className={`${compact ? 'w-full' : 'max-w-4xl mx-auto w-full'} flex flex-col h-full gap-4`}
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
           <h1 className="text-lg font-bold flex items-center gap-2">
             <Clock className="w-5 h-5 text-accent" />
             {t('history.title')}
           </h1>
-          <button
-            type="button"
-            onClick={() => setClearDataModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 text-[12px] font-medium"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            {t('history.clearData')}
-          </button>
+          <div className="flex items-center gap-2">
+            {effectiveScope !== 'all' && !selectedWsObj?.isPrivate && (
+              <button
+                type="button"
+                onClick={handleClearWorkspace}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-chrome-muted hover:text-chrome text-[12px] font-medium"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {t('history.clearWorkspace')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setClearDataModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 text-[12px] font-medium"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {t('history.clearData')}
+            </button>
+          </div>
         </div>
+
+        {/* Workspace Hybrid Filter Pills / Strict Isolation Notice */}
+        {isLockedToActive ? (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[12px] text-amber-300">
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{t('history.strictIsolationNotice')}</span>
+            {activeWorkspace && (
+              <span className="ml-auto flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-chrome-surface border border-chrome text-[11px] text-chrome shrink-0">
+                <span
+                  className="w-2 h-2 rounded-full"
+                  style={{ backgroundColor: TAB_GROUP_COLORS[activeWorkspace.color]?.hex ?? '#6366f1' }}
+                />
+                {activeWorkspace.name}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {visibleFilterWorkspaces.map((ws) => {
+              const active = effectiveScope === ws.id;
+              return (
+                <button
+                  key={ws.id}
+                  type="button"
+                  onClick={() => setSelectedScope(ws.id)}
+                  className={`flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors ${
+                    active
+                      ? 'bg-accent-soft border-accent text-chrome'
+                      : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: TAB_GROUP_COLORS[ws.color]?.hex ?? '#6366f1' }}
+                  />
+                  <span>{ws.name}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setSelectedScope('all')}
+              className={`flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors ${
+                effectiveScope === 'all'
+                  ? 'bg-accent-soft border-accent text-chrome'
+                  : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome'
+              }`}
+            >
+              <Globe className="w-3 h-3" />
+              <span>{t('history.allWorkspaces')}</span>
+            </button>
+          </div>
+        )}
 
         <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-chrome-surface border border-chrome">
           <Search className="w-4 h-4 text-chrome-muted" />
@@ -132,6 +236,20 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                       </div>
                       <div className="text-[11px] text-chrome-muted truncate">{item.url}</div>
                     </div>
+                    {effectiveScope === 'all' &&
+                      (() => {
+                        const ws = workspaceMap.get(item.workspaceId ?? 'ws-default');
+                        if (!ws) return null;
+                        return (
+                          <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-[10px] text-chrome-muted shrink-0">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: TAB_GROUP_COLORS[ws.color]?.hex ?? '#6366f1' }}
+                            />
+                            {ws.name}
+                          </span>
+                        );
+                      })()}
                     <span className="text-[10px] text-chrome-muted tabular-nums shrink-0">
                       {new Date(item.lastVisitedAt).toLocaleTimeString([], {
                         hour: '2-digit',

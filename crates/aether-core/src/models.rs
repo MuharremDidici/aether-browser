@@ -254,6 +254,8 @@ pub struct Workspace {
     pub color: String,
     pub partition: String,
     pub is_private: bool,
+    #[serde(default)]
+    pub strict_isolation: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,6 +268,8 @@ pub struct WorkspaceUpdate {
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_isolation: Option<bool>,
 }
 
 pub fn default_workspaces() -> Vec<Workspace> {
@@ -277,6 +281,7 @@ pub fn default_workspaces() -> Vec<Workspace> {
             color: "indigo".into(),
             partition: "persist:personal".into(),
             is_private: false,
+            strict_isolation: false,
         },
         Workspace {
             id: "ws-work".into(),
@@ -285,6 +290,7 @@ pub fn default_workspaces() -> Vec<Workspace> {
             color: "emerald".into(),
             partition: "persist:work".into(),
             is_private: false,
+            strict_isolation: false,
         },
         Workspace {
             id: "ws-research".into(),
@@ -293,6 +299,7 @@ pub fn default_workspaces() -> Vec<Workspace> {
             color: "amber".into(),
             partition: "persist:research".into(),
             is_private: false,
+            strict_isolation: false,
         },
         Workspace {
             id: "ws-private".into(),
@@ -301,6 +308,7 @@ pub fn default_workspaces() -> Vec<Workspace> {
             color: "violet".into(),
             partition: "private:ephemeral".into(),
             is_private: true,
+            strict_isolation: false,
         },
     ]
 }
@@ -815,6 +823,8 @@ pub struct OmniboxSuggestion {
     pub favicon: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     pub score: i32,
 }
 
