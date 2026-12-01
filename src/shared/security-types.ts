@@ -169,6 +169,7 @@ export interface VaultAutofillStatePayload {
   hasForm: boolean;
   locked: boolean;
   initialized: boolean;
+  hasAnyEntries?: boolean;
   entries: VaultEntrySummary[];
   autoFilled?: boolean;
   showPicker?: boolean;

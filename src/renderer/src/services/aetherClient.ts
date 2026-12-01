@@ -1669,6 +1669,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
           hasForm: false,
           locked: !vaultUnlocked,
           initialized: vaultInitialized,
+          hasAnyEntries: vaultEntries.length > 0,
           entries: [],
         };
       },

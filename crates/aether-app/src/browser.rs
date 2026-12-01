@@ -269,6 +269,17 @@ pub fn classify_password_prompt(
     Some(("save".to_string(), None))
 }
 
+/// Only auto-open the autofill account picker when the user focuses a login field on a
+/// non-private tab, the vault is already unlocked, and multiple credentials exist to choose from.
+pub fn should_auto_show_autofill_picker(
+    focused: bool,
+    is_private: bool,
+    vault_unlocked: bool,
+    matching_entries: usize,
+) -> bool {
+    focused && !is_private && vault_unlocked && matching_entries > 1
+}
+
 pub struct BrowserEngine {
     pub storage: StorageManager,
     pub hibernation: HibernationEngine,
@@ -1957,6 +1968,7 @@ impl BrowserEngine {
                 "hasForm": false,
                 "locked": !status.unlocked,
                 "initialized": status.initialized,
+                "hasAnyEntries": status.entry_count > 0,
                 "entries": [],
                 "autoFilled": false,
                 "showPicker": false,
@@ -1981,6 +1993,7 @@ impl BrowserEngine {
             "hasForm": has_form,
             "locked": !status.unlocked,
             "initialized": status.initialized,
+            "hasAnyEntries": status.entry_count > 0,
             "entries": entries,
             "autoFilled": false,
             "showPicker": false,
@@ -2049,10 +2062,12 @@ impl BrowserEngine {
         };
 
         if self.active_tab_id.as_deref() == Some(tab_id.as_str()) {
-            let show_picker = focused
-                && !tab.is_private
-                && ((!status.unlocked && status.initialized)
-                    || (status.unlocked && !entries.is_empty()));
+            let show_picker = should_auto_show_autofill_picker(
+                focused,
+                tab.is_private,
+                status.unlocked,
+                entries.len(),
+            );
             self.emit(
                 "event:vault-autofill-state",
                 json!({
@@ -2061,6 +2076,7 @@ impl BrowserEngine {
                     "hasForm": true,
                     "locked": !status.unlocked,
                     "initialized": status.initialized,
+                    "hasAnyEntries": status.entry_count > 0,
                     "entries": entries,
                     "autoFilled": auto_filled,
                     "showPicker": show_picker,
@@ -5620,7 +5636,10 @@ pub fn clamp_window_to_monitor(window: &Window, shrink_if_near_full: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_password_prompt, compute_clamped_window_rect, extract_origin_strict};
+    use super::{
+        classify_password_prompt, compute_clamped_window_rect, extract_origin_strict,
+        should_auto_show_autofill_picker,
+    };
 
     #[test]
     fn preserves_window_cleanly_inside_large_monitor() {
@@ -5699,5 +5718,16 @@ mod tests {
             classify_password_prompt(&existing, "other@example.com", "Another!3"),
             Some(("save".to_string(), None))
         );
+    }
+
+    #[test]
+    fn never_auto_opens_autofill_picker_without_multiple_unlocked_matches() {
+        assert!(!should_auto_show_autofill_picker(true, false, false, 0));
+        assert!(!should_auto_show_autofill_picker(true, false, false, 2));
+        assert!(!should_auto_show_autofill_picker(true, false, true, 0));
+        assert!(!should_auto_show_autofill_picker(true, false, true, 1));
+        assert!(!should_auto_show_autofill_picker(true, true, true, 2));
+        assert!(!should_auto_show_autofill_picker(false, false, true, 2));
+        assert!(should_auto_show_autofill_picker(true, false, true, 2));
     }
 }

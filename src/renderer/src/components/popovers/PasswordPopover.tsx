@@ -129,6 +129,9 @@ export const PasswordPopover: React.FC = () => {
         await api.vault.fillTab(activeTabId, st.entries[0].id);
         showToast(t('vault.autofilledToast'), 'shield');
         setActivePopover('none');
+      } else if (st.entries.length === 0) {
+        setActivePopover('none');
+        showToast(t('vault.noSiteLogins'), 'info');
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('vault.wrongMaster'));

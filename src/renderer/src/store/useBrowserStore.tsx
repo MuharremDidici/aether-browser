@@ -509,7 +509,7 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
       }),
       api.on.vaultAutofillState((payload) => {
         setAutofillState(payload);
-        if (payload?.showPicker) {
+        if (payload?.showPicker && !payload.locked && payload.entries.length > 0) {
           setActivePopover('password');
         }
       }),

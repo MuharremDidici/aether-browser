@@ -895,9 +895,14 @@ export const Omnibox: React.FC = () => {
           )}
 
           {isWebPage &&
-            (passwordPrompt ||
-              autofillState?.hasForm ||
-              (autofillState?.entries.length ?? 0) > 0) && (
+            (Boolean(passwordPrompt) ||
+              (autofillState?.entries.length ?? 0) > 0 ||
+              Boolean(
+                autofillState?.hasForm &&
+                  autofillState.locked &&
+                  autofillState.initialized &&
+                  autofillState.hasAnyEntries
+              )) && (
               <button
                 type="button"
                 aria-label={t('vault.keyButtonTitle')}
