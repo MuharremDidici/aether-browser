@@ -1,9 +1,10 @@
 use crate::models::{
-    Bookmark, CustomSearchEngine, HistoryEntry, OmniboxSuggestion, Tab, INTERNAL_NEW_TAB_URL,
-    INTERNAL_PROTOCOL,
+    now_millis, Bookmark, CustomSearchEngine, HistoryEntry, OmniboxSuggestion, Tab,
+    INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL,
 };
+use crate::storage::is_transient_auth_or_redirect_url;
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub struct SearchEngineDef {
     pub id: &'static str,
@@ -370,6 +371,179 @@ fn parse_unary(toks: &[MathTok], pos: &mut usize, depth: usize) -> Option<f64> {
     }
 }
 
+fn strip_common_subdomains(host: &str) -> &str {
+    host.strip_prefix("www.")
+        .or_else(|| host.strip_prefix("m."))
+        .or_else(|| host.strip_prefix("mobile."))
+        .unwrap_or(host)
+}
+
+fn normalize_dedupe_url(raw: &str) -> String {
+    if let Ok(mut parsed) = url::Url::parse(raw) {
+        parsed.set_fragment(None);
+        let mut s = parsed.to_string();
+        if parsed.path() == "/" && parsed.query().is_none() && s.ends_with('/') {
+            s.pop();
+        }
+        return s.to_ascii_lowercase();
+    }
+    raw.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn extract_clean_host(raw_url: &str) -> String {
+    url::Url::parse(raw_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| strip_common_subdomains(&h.to_ascii_lowercase()).to_string()))
+        .unwrap_or_default()
+}
+
+fn capitalize_site_label(clean_host: &str) -> String {
+    let primary = clean_host.split('.').next().unwrap_or(clean_host);
+    let mut chars = primary.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+        None => clean_host.to_string(),
+    }
+}
+
+fn contains_word_prefix(text: &str, token: &str) -> bool {
+    if text.starts_with(token) {
+        return true;
+    }
+    for (idx, _) in text.match_indices(token) {
+        if let Some(prev) = text[..idx].chars().next_back() {
+            if !prev.is_ascii_alphanumeric() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn score_candidate(
+    tokens: &[&str],
+    raw_query_lower: &str,
+    url: &str,
+    title: &str,
+    visit_count: u32,
+    last_visited_at: u64,
+    now_ms: u64,
+) -> Option<i32> {
+    if tokens.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(url).ok();
+    let host_raw = parsed
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let clean_host = strip_common_subdomains(&host_raw);
+    let path_low = parsed
+        .as_ref()
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_default();
+    let query_low = parsed
+        .as_ref()
+        .and_then(|u| u.query())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let title_low = title.to_ascii_lowercase();
+    let allow_query_match = raw_query_lower.contains('=') || raw_query_lower.contains('?');
+
+    // Every token must match clean_host, title, or path (reject query-param-only matches like `?continue=youtube`)
+    for tok in tokens {
+        let in_main =
+            clean_host.contains(tok) || title_low.contains(tok) || path_low.contains(tok);
+        let in_query = allow_query_match && query_low.contains(tok);
+        if !in_main && !in_query {
+            return None;
+        }
+    }
+
+    let mut score: i32 = 0;
+
+    if tokens.len() == 1 {
+        let tok = tokens[0];
+        let primary_label = clean_host.split('.').next().unwrap_or("");
+        if clean_host == tok || primary_label == tok {
+            score += 480;
+        } else if clean_host.starts_with(tok) {
+            score += 380;
+        } else if contains_word_prefix(clean_host, tok) {
+            score += 220;
+        } else if clean_host.contains(tok) {
+            score += 140;
+        }
+    } else {
+        for tok in tokens {
+            if contains_word_prefix(clean_host, tok) {
+                score += 170;
+            } else if clean_host.contains(tok) {
+                score += 110;
+            }
+        }
+    }
+
+    if title_low.starts_with(raw_query_lower) {
+        score += 220;
+    } else if tokens.iter().all(|t| contains_word_prefix(&title_low, t)) {
+        score += 170;
+    } else {
+        for tok in tokens {
+            if contains_word_prefix(&title_low, tok) {
+                score += 110;
+            } else if title_low.contains(tok) {
+                score += 75;
+            }
+        }
+    }
+
+    for tok in tokens {
+        if path_low.contains(tok) {
+            score += 110;
+        }
+    }
+
+    // URL cleanliness vs noisy tracking/auth URLs
+    if (path_low.is_empty() || path_low == "/") && query_low.is_empty() {
+        score += 95;
+    } else if query_low.is_empty() && url.len() <= 60 {
+        score += 35;
+    } else if url.len() > 110 || query_low.len() > 35 {
+        score -= 80;
+    }
+
+    // Frecency: visit count + recency decay
+    if visit_count > 0 {
+        score += ((visit_count as f64).ln_1p() * 45.0).round() as i32;
+    }
+    if last_visited_at > 0 && now_ms >= last_visited_at {
+        let age_ms = now_ms - last_visited_at;
+        let hour = 3_600_000u64;
+        if age_ms < hour {
+            score += 90;
+        } else if age_ms < 24 * hour {
+            score += 65;
+        } else if age_ms < 7 * 24 * hour {
+            score += 40;
+        } else if age_ms < 30 * 24 * hour {
+            score += 20;
+        }
+    }
+
+    Some(score)
+}
+
+#[derive(Default)]
+struct DomainAgg {
+    origin_url: String,
+    clean_host: String,
+    total_visits: u32,
+    latest_at: u64,
+    favicon: Option<String>,
+}
+
 pub fn build_omnibox_suggestions(
     query: &str,
     default_search_engine_id: &str,
@@ -411,7 +585,7 @@ pub fn build_omnibox_suggestions_with_options(
             url: resolve_omnibox_input_with_custom(q, default_search_engine_id, custom_engines),
             favicon: None,
             tab_id: None,
-            score: 1000,
+            score: 1500,
         });
     }
 
@@ -449,7 +623,7 @@ pub fn build_omnibox_suggestions_with_options(
                         .replace("{query}", &encode_query(rest_query)),
                     favicon: None,
                     tab_id: None,
-                    score: 920,
+                    score: 1420,
                 });
             }
         }
@@ -479,25 +653,95 @@ pub fn build_omnibox_suggestions_with_options(
                     url: bang.template.replace("{query}", &encode_query(rest)),
                     favicon: None,
                     tab_id: None,
-                    score: 900,
+                    score: 1400,
                 });
             }
         }
     }
 
     let lower = q.to_ascii_lowercase();
+    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    let now_ms = now_millis();
+    let explicit_auth_query = lower.contains("signin")
+        || lower.contains("login")
+        || lower.contains("oauth")
+        || lower.contains("accounts.");
+
+    let mut domain_aggs: HashMap<String, DomainAgg> = HashMap::new();
+    let single_domain_query = tokens.len() == 1 && !lower.contains('/') && !lower.starts_with('!') && !lower.starts_with('@');
+
+    let mut consider_domain = |raw_url: &str, visits: u32, visited_at: u64, favicon: Option<&String>| {
+        if !single_domain_query || is_transient_auth_or_redirect_url(raw_url) {
+            return;
+        }
+        let Ok(parsed) = url::Url::parse(raw_url) else {
+            return;
+        };
+        let scheme = parsed.scheme();
+        if scheme != "http" && scheme != "https" {
+            return;
+        }
+        let Some(host) = parsed.host_str() else {
+            return;
+        };
+        let host_low = host.to_ascii_lowercase();
+        let clean = strip_common_subdomains(&host_low).to_string();
+        if clean.is_empty() || !clean.starts_with(tokens[0]) {
+            return;
+        }
+        let origin_url = if let Some(port) = parsed.port() {
+            format!("{scheme}://{host_low}:{port}/")
+        } else {
+            format!("{scheme}://{host_low}/")
+        };
+        let entry = domain_aggs.entry(clean.clone()).or_insert_with(|| DomainAgg {
+            origin_url: origin_url.clone(),
+            clean_host: clean,
+            total_visits: 0,
+            latest_at: 0,
+            favicon: None,
+        });
+        // Prefer https root over http root if encountered
+        if scheme == "https" && entry.origin_url.starts_with("http://") {
+            entry.origin_url = origin_url;
+        }
+        entry.total_visits = entry.total_visits.saturating_add(visits.max(1));
+        if visited_at > entry.latest_at {
+            entry.latest_at = visited_at;
+        }
+        if entry.favicon.is_none() {
+            if let Some(fav) = favicon {
+                if !fav.is_empty() {
+                    entry.favicon = Some(fav.clone());
+                }
+            }
+        }
+    };
 
     for tab in tabs {
         if exclude_private && tab.is_private {
             continue;
         }
-        if tab.title.to_ascii_lowercase().contains(&lower)
-            || tab.url.to_ascii_lowercase().contains(&lower)
-        {
+        if !tab.url.starts_with(INTERNAL_PROTOCOL) {
+            let fav = if tab.favicon.is_empty() { None } else { Some(&tab.favicon) };
+            consider_domain(&tab.url, 2, tab.last_active_at, fav);
+        }
+        if !explicit_auth_query && is_transient_auth_or_redirect_url(&tab.url) {
+            continue;
+        }
+        if let Some(match_score) = score_candidate(
+            &tokens,
+            &lower,
+            &tab.url,
+            &tab.title,
+            2,
+            tab.last_active_at,
+            now_ms,
+        ) {
             out.push(OmniboxSuggestion {
                 kind: "tab".into(),
                 title: tab.title.clone(),
-                subtitle: Some(format!("Switch to tab · {}", tab.url)),
+                subtitle: Some(tab.url.clone()),
                 url: tab.url.clone(),
                 favicon: if tab.favicon.is_empty() {
                     None
@@ -505,14 +749,15 @@ pub fn build_omnibox_suggestions_with_options(
                     Some(tab.favicon.clone())
                 },
                 tab_id: Some(tab.id.clone()),
-                score: 800,
+                score: 480 + match_score,
             });
         }
     }
 
     for bm in bookmarks {
-        if bm.title.to_ascii_lowercase().contains(&lower)
-            || bm.url.to_ascii_lowercase().contains(&lower)
+        consider_domain(&bm.url, 3, bm.created_at, bm.favicon.as_ref());
+        if let Some(match_score) =
+            score_candidate(&tokens, &lower, &bm.url, &bm.title, 3, bm.created_at, now_ms)
         {
             out.push(OmniboxSuggestion {
                 kind: "bookmark".into(),
@@ -521,15 +766,25 @@ pub fn build_omnibox_suggestions_with_options(
                 url: bm.url.clone(),
                 favicon: bm.favicon.clone(),
                 tab_id: None,
-                score: 700,
+                score: 500 + match_score,
             });
         }
     }
 
-    for h in history.iter().take(6) {
-        if h.title.to_ascii_lowercase().contains(&lower)
-            || h.url.to_ascii_lowercase().contains(&lower)
-        {
+    for h in history {
+        if !explicit_auth_query && is_transient_auth_or_redirect_url(&h.url) {
+            continue;
+        }
+        consider_domain(&h.url, h.visit_count, h.last_visited_at, h.favicon.as_ref());
+        if let Some(match_score) = score_candidate(
+            &tokens,
+            &lower,
+            &h.url,
+            &h.title,
+            h.visit_count,
+            h.last_visited_at,
+            now_ms,
+        ) {
             out.push(OmniboxSuggestion {
                 kind: "history".into(),
                 title: h.title.clone(),
@@ -537,9 +792,29 @@ pub fn build_omnibox_suggestions_with_options(
                 url: h.url.clone(),
                 favicon: h.favicon.clone(),
                 tab_id: None,
-                score: 600 + (h.visit_count.min(50) as i32),
+                score: 350 + match_score,
             });
         }
+    }
+
+    // Synthesize clean root-domain entries (e.g. typing `youtube` or `you` -> `https://www.youtube.com/`)
+    for agg in domain_aggs.into_values() {
+        let primary_label = agg.clean_host.split('.').next().unwrap_or("");
+        let exact_label_bonus = if primary_label == lower || agg.clean_host == lower {
+            100
+        } else {
+            0
+        };
+        let frecency_bonus = ((agg.total_visits as f64).ln_1p() * 30.0).round() as i32;
+        out.push(OmniboxSuggestion {
+            kind: "url".into(),
+            title: format!("{} — {}", capitalize_site_label(&agg.clean_host), agg.clean_host),
+            subtitle: Some(agg.origin_url.clone()),
+            url: agg.origin_url,
+            favicon: agg.favicon,
+            tab_id: None,
+            score: 1180 + exact_label_bonus + frecency_bonus,
+        });
     }
 
     let resolved = resolve_omnibox_input_with_custom(q, default_search_engine_id, custom_engines);
@@ -547,27 +822,55 @@ pub fn build_omnibox_suggestions_with_options(
         || q.starts_with("https://")
         || is_local_or_ip_input(q)
         || (!q.chars().any(char::is_whitespace) && q.contains('.'));
-    out.push(OmniboxSuggestion {
-        kind: if is_url { "url" } else { "search" }.into(),
-        title: if is_url {
-            resolved.clone()
-        } else {
-            format!("Search for \"{q}\"")
-        },
-        subtitle: Some(if is_url {
-            "Navigate to URL".into()
-        } else {
-            resolved.clone()
-        }),
-        url: resolved,
-        favicon: None,
-        tab_id: None,
-        score: 500,
-    });
+    if !q.starts_with('!') && !q.starts_with('@') {
+        out.push(OmniboxSuggestion {
+            kind: if is_url { "url" } else { "search" }.into(),
+            title: if is_url {
+                resolved.clone()
+            } else {
+                format!("Search for \"{q}\"")
+            },
+            subtitle: Some(if is_url {
+                "Navigate to URL".into()
+            } else {
+                resolved.clone()
+            }),
+            url: resolved,
+            favicon: None,
+            tab_id: None,
+            score: if is_url { 1360 } else { 280 },
+        });
+    }
 
     out.sort_by_key(|s| Reverse(s.score));
-    let mut seen = HashSet::new();
-    out.retain(|s| seen.insert(format!("{}:{}", s.kind, s.url)));
+
+    // Deduplicate by normalized URL, cap noisy per-host history rows to 3, and dedupe same (host, title)
+    let mut seen_urls: HashSet<String> = HashSet::new();
+    let mut seen_host_titles: HashSet<(String, String)> = HashSet::new();
+    let mut history_per_host: HashMap<String, usize> = HashMap::new();
+    out.retain(|s| {
+        if s.kind == "calculator" || s.kind == "bang" {
+            return true;
+        }
+        let norm = normalize_dedupe_url(&s.url);
+        if !seen_urls.insert(norm) {
+            return false;
+        }
+        if s.kind == "history" {
+            let host = extract_clean_host(&s.url);
+            let title_key = s.title.trim().to_ascii_lowercase();
+            if !seen_host_titles.insert((host.clone(), title_key)) {
+                return false;
+            }
+            let count = history_per_host.entry(host).or_insert(0);
+            if *count >= 3 {
+                return false;
+            }
+            *count += 1;
+        }
+        true
+    });
+
     out.truncate(8);
     out
 }
@@ -700,5 +1003,112 @@ mod tests {
         assert!(upper_bang
             .iter()
             .any(|s| s.kind == "bang" && s.url == "https://github.com/search?q=rust"));
+    }
+
+    #[test]
+    fn filters_oauth_noise_synthesizes_root_domain_and_ranks_all_history_by_frecency() {
+        let now = now_millis();
+        let make_hist = |url: &str, title: &str, visits: u32, age_ms: u64| HistoryEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            url: url.to_string(),
+            title: title.to_string(),
+            favicon: None,
+            visit_count: visits,
+            last_visited_at: now.saturating_sub(age_ms),
+            workspace_id: None,
+        };
+
+        // Simulate 5 noisy OAuth/SetSID entries + 1 real YouTube watch + older GitHub Aether entry beyond index 6
+        let history = vec![
+            make_hist(
+                "https://gds.google.com/web/landing?continue=https://www.youtube.com/",
+                "Profil resmi ekleyin",
+                1,
+                1000,
+            ),
+            make_hist(
+                "https://www.youtube.com/signin?action_handle_signin=true&next=/watch?v=dIRJonw5zP0",
+                "Profil resmi ekleyin",
+                1,
+                2000,
+            ),
+            make_hist(
+                "https://accounts.google.com.tr/accounts/SetSID?ssdc=1&continue=https://www.youtube.com",
+                "Profil resmi ekleyin",
+                1,
+                3000,
+            ),
+            make_hist(
+                "https://accounts.youtube.com/accounts/SetSID?ssdc=1&u=youtube",
+                "Profil resmi ekleyin",
+                1,
+                4000,
+            ),
+            make_hist(
+                "https://accounts.google.com/ServiceLogin?continue=https://www.youtube.com/signin",
+                "Profil resmi ekleyin",
+                1,
+                5000,
+            ),
+            make_hist(
+                "https://www.youtube.com/watch?v=dIRJonw5zP0",
+                "YouTube - Rust Async Deep Dive",
+                6,
+                60_000,
+            ),
+            make_hist(
+                "https://news.ycombinator.com/",
+                "Hacker News",
+                3,
+                120_000,
+            ),
+            make_hist(
+                "https://github.com/MuharremDidici/aether-browser",
+                "MuharremDidici/aether-browser",
+                12,
+                5000,
+            ),
+        ];
+
+        let yt = build_omnibox_suggestions_with_options(
+            "youtube",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+            &history,
+            true,
+        );
+        // Must surface clean root domain first and watch page cleanly, with ZERO OAuth/SetSID entries
+        assert_eq!(yt[0].kind, "url");
+        assert_eq!(yt[0].url, "https://www.youtube.com/");
+        assert!(yt.iter().any(|s| s.url == "https://www.youtube.com/watch?v=dIRJonw5zP0"));
+        assert!(!yt.iter().any(|s| s.url.contains("SetSID") || s.url.contains("ServiceLogin") || s.url.contains("gds.google.com")));
+
+        // Partial prefix `you` also synthesizes youtube.com root cleanly
+        let partial = build_omnibox_suggestions_with_options(
+            "you",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+            &history,
+            true,
+        );
+        assert_eq!(partial[0].url, "https://www.youtube.com/");
+
+        // Multi-token search beyond 6th entry must still match github.com/MuharremDidici/aether-browser
+        let multi = build_omnibox_suggestions_with_options(
+            "github aether",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+            &history,
+            true,
+        );
+        assert!(multi
+            .iter()
+            .any(|s| s.url == "https://github.com/MuharremDidici/aether-browser"));
     }
 }

@@ -37,6 +37,87 @@ function splitUrlForDisplay(url: string): { protocol: string; host: string; rest
   }
 }
 
+function normalizeUrlKey(raw: string): string {
+  try {
+    const u = new URL(raw);
+    u.hash = '';
+    let s = u.toString();
+    if (u.pathname === '/' && !u.search && s.endsWith('/')) {
+      s = s.slice(0, -1);
+    }
+    return s.toLowerCase();
+  } catch {
+    return raw.trim().replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function extractCleanHost(raw: string): string {
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host.replace(/^(www\.|m\.|mobile\.)/, '');
+  } catch {
+    return '';
+  }
+}
+
+function formatDisplaySubtitle(raw: string): string {
+  if (!/^https?:\/\//i.test(raw)) return raw;
+  try {
+    const u = new URL(raw);
+    const rest = `${u.pathname === '/' && !u.search && !u.hash ? '' : u.pathname}${u.search}${u.hash}`;
+    return `${u.host}${rest}`;
+  } catch {
+    return raw.replace(/^https?:\/\//i, '');
+  }
+}
+
+function isTransientAuthUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    const h = u.hostname.toLowerCase();
+    const p = u.pathname.toLowerCase();
+    if (
+      h === 'gds.google.com' ||
+      h === 'consent.google.com' ||
+      h === 'consent.youtube.com' ||
+      h === 'accounts.youtube.com'
+    ) {
+      return true;
+    }
+    if (h.startsWith('accounts.google.') && /(setsid|checkcookie|servicelogin|oauth|signin)/i.test(p)) {
+      return true;
+    }
+    return /(accounts\/setsid|action_handle_signin|oauth2?\/(authorize|callback))/i.test(
+      `${p}${u.search}`
+    );
+  } catch {
+    return false;
+  }
+}
+
+function renderHighlighted(text: string, rawQuery: string): React.ReactNode {
+  const tokens = rawQuery
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !t.startsWith('!') && !t.startsWith('@'));
+  if (tokens.length === 0 || !text) return text;
+  const escaped = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const regex = new RegExp(`(${escaped.join('|')})`, 'gi');
+  const parts = text.split(regex);
+  if (parts.length <= 1) return text;
+  const tokenSet = new Set(tokens);
+  return parts.map((part, i) =>
+    tokenSet.has(part.toLowerCase()) ? (
+      <strong key={i} className="font-semibold text-chrome">
+        {part}
+      </strong>
+    ) : (
+      part
+    )
+  );
+}
+
 const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPage }) => {
   const { settings } = useSettings();
   const { shieldStats } = useTelemetry();
@@ -122,6 +203,8 @@ export const Omnibox: React.FC = () => {
   const isDirtyRef = useRef(false);
   const lastSyncedUrlRef = useRef<string>('');
   const selectAllOnMouseUpRef = useRef(false);
+  const suppressInlineRef = useRef(false);
+  const hasManualSelectionRef = useRef(false);
 
   const focusInputReliably = useCallback((selectAll = true) => {
     const focusOnce = (allowSelect: boolean) => {
@@ -184,7 +267,7 @@ export const Omnibox: React.FC = () => {
       } catch {
         setRemoteSuggestions([]);
       }
-    }, 80);
+    }, 35);
     return () => window.clearTimeout(timer);
   }, [api, inputValue, omniboxDropdownOpen]);
 
@@ -227,7 +310,7 @@ export const Omnibox: React.FC = () => {
           title: `= ${calcResult}`,
           subtitle: `${q.replace(/^=\s*/, '')}`,
           url: calcResult,
-          score: 1000,
+          score: 1500,
         });
       }
     }
@@ -247,7 +330,7 @@ export const Omnibox: React.FC = () => {
           title: queryText ? `${ce.name}: "${queryText}"` : `@${ce.keyword} — ${ce.name}`,
           subtitle: `@${ce.keyword}`,
           url: targetUrl,
-          score: 950,
+          score: 1420,
         });
       }
     }
@@ -267,15 +350,23 @@ export const Omnibox: React.FC = () => {
           title: queryText ? `${b.name}: "${queryText}"` : `${b.bang} — ${b.name}`,
           subtitle: b.bang,
           url: targetUrl,
-          score: 900,
+          score: 1400,
         });
       }
     }
 
     for (const tab of tabs) {
-      if (tab.id === activeTabId) continue;
-      const score = Math.max(fuzzyMatch(q, tab.title), fuzzyMatch(q, tab.url));
-      if (score >= 20) {
+      if (tab.id === activeTabId || tab.isPrivate || isTransientAuthUrl(tab.url)) continue;
+      const hostAndPath = (() => {
+        try {
+          const u = new URL(tab.url);
+          return `${u.hostname}${u.pathname}`;
+        } catch {
+          return tab.url;
+        }
+      })();
+      const score = Math.max(fuzzyMatch(q, tab.title), fuzzyMatch(q, hostAndPath));
+      if (score >= 25) {
         list.push({
           type: 'tab',
           title: tab.title || tab.url,
@@ -283,30 +374,30 @@ export const Omnibox: React.FC = () => {
           url: tab.url,
           favicon: tab.favicon,
           tabId: tab.id,
-          score: 200 + score,
+          score: 480 + score * 2,
         });
       }
     }
 
     for (const bm of bookmarks) {
-      const score = Math.max(fuzzyMatch(q, bm.title), fuzzyMatch(q, bm.url));
-      if (score >= 20) {
+      const hostAndPath = (() => {
+        try {
+          const u = new URL(bm.url);
+          return `${u.hostname}${u.pathname}`;
+        } catch {
+          return bm.url;
+        }
+      })();
+      const score = Math.max(fuzzyMatch(q, bm.title), fuzzyMatch(q, hostAndPath));
+      if (score >= 25) {
         list.push({
           type: 'bookmark',
           title: bm.title,
           subtitle: bm.url,
           url: bm.url,
           favicon: bm.favicon,
-          score: 150 + score,
+          score: 500 + score * 2,
         });
-      }
-    }
-
-    const seenUrls = new Set(list.map((s) => s.url));
-    for (const r of remoteSuggestions) {
-      if (!seenUrls.has(r.url)) {
-        seenUrls.add(r.url);
-        list.push(r);
       }
     }
 
@@ -316,13 +407,36 @@ export const Omnibox: React.FC = () => {
       SEARCH_ENGINES[0];
     const looksLikeUrl =
       /^(https?:\/\/|aether:\/\/|localhost(:\d+)?|\d{1,3}(\.\d{1,3}){3}|[\w-]+\.[a-z]{2,})/i.test(q);
-    if (!q.startsWith('!') && !q.startsWith('@')) {
+
+    const seenKeys = new Set(list.map((s) => normalizeUrlKey(s.url)));
+    let hasFallbackSearchOrDirectUrl = false;
+    for (const r of remoteSuggestions) {
+      if (r.type === 'search') {
+        hasFallbackSearchOrDirectUrl = true;
+        list.push({
+          ...r,
+          title: `${defaultEngine.name}: "${q}"`,
+          subtitle: defaultEngine.name,
+        });
+        continue;
+      }
+      if (r.type === 'url' && r.subtitle === 'Navigate to URL') {
+        hasFallbackSearchOrDirectUrl = true;
+      }
+      const key = normalizeUrlKey(r.url);
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        list.push(r);
+      }
+    }
+
+    if (!hasFallbackSearchOrDirectUrl && !q.startsWith('!') && !q.startsWith('@')) {
       list.push({
         type: looksLikeUrl ? 'url' : 'search',
         title: looksLikeUrl ? q : `${defaultEngine.name}: "${q}"`,
         subtitle: looksLikeUrl ? q : defaultEngine.name,
         url: q,
-        score: 10,
+        score: looksLikeUrl ? 1360 : 280,
       });
     }
 
@@ -337,8 +451,36 @@ export const Omnibox: React.FC = () => {
     settings.customSearchEngines,
   ]);
 
+  const inlineAutofill = useMemo(() => {
+    const q = inputValue.trim();
+    if (
+      !isEditing ||
+      suppressInlineRef.current ||
+      q.length < 2 ||
+      /\s/.test(q) ||
+      q.startsWith('!') ||
+      q.startsWith('@') ||
+      q.includes('://')
+    ) {
+      return null;
+    }
+    const top = suggestions[0];
+    if (!top || (top.type !== 'url' && top.type !== 'history' && top.type !== 'bookmark')) {
+      return null;
+    }
+    const cleanHost = extractCleanHost(top.url);
+    if (!cleanHost || !cleanHost.startsWith(q.toLowerCase()) || cleanHost.length <= q.length) {
+      return null;
+    }
+    return {
+      host: cleanHost,
+      url: top.url,
+    };
+  }, [inputValue, isEditing, suggestions]);
+
   useEffect(() => {
     setSelectedIndex(0);
+    hasManualSelectionRef.current = false;
   }, [suggestions.length, inputValue]);
 
   const executeSuggestion = useCallback(
@@ -375,6 +517,22 @@ export const Omnibox: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const chosen = suggestions[selectedIndex];
+    if (hasManualSelectionRef.current && chosen) {
+      await executeSuggestion(chosen);
+      return;
+    }
+    if (inlineAutofill) {
+      isDirtyRef.current = false;
+      if (activeTabId) {
+        await api.tabs.navigate(activeTabId, inlineAutofill.url);
+      } else {
+        await api.tabs.create({ url: inlineAutofill.url, activate: true });
+      }
+      setOmniboxDropdownOpen(false);
+      setIsEditing(false);
+      inputRef.current?.blur();
+      return;
+    }
     if (
       chosen &&
       (chosen.type === 'calculator' || chosen.type === 'bang' || chosen.type === 'tab')
@@ -396,12 +554,34 @@ export const Omnibox: React.FC = () => {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      suppressInlineRef.current = true;
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      suppressInlineRef.current = false;
+    }
+
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      hasManualSelectionRef.current = true;
       setSelectedIndex((i) => Math.min(i + 1, Math.max(0, suggestions.length - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      hasManualSelectionRef.current = true;
       setSelectedIndex((i) => Math.max(i - 1, 0));
+    } else if (
+      e.key === 'ArrowRight' &&
+      inlineAutofill &&
+      inputRef.current &&
+      inputRef.current.selectionStart === inputValue.length &&
+      inputRef.current.selectionEnd === inputValue.length
+    ) {
+      e.preventDefault();
+      isDirtyRef.current = true;
+      setInputValue(inlineAutofill.host);
+    } else if (e.key === 'Tab' && inlineAutofill) {
+      e.preventDefault();
+      isDirtyRef.current = true;
+      setInputValue(inlineAutofill.host);
     } else if (e.key === 'Tab' && omniboxDropdownOpen && suggestions[selectedIndex]) {
       e.preventDefault();
       const s = suggestions[selectedIndex];
@@ -410,6 +590,8 @@ export const Omnibox: React.FC = () => {
     } else if (e.key === 'Escape') {
       e.preventDefault();
       isDirtyRef.current = false;
+      suppressInlineRef.current = false;
+      hasManualSelectionRef.current = false;
       const url = activeTab?.url ?? '';
       lastSyncedUrlRef.current = url;
       setInputValue(url === 'aether://newtab' ? '' : url);
@@ -568,6 +750,22 @@ export const Omnibox: React.FC = () => {
             spellCheck={false}
             autoComplete="off"
           />
+          {inlineAutofill && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                isDirtyRef.current = true;
+                setInputValue(inlineAutofill.host);
+                inputRef.current?.focus();
+              }}
+              className="hidden sm:inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-medium shrink-0 hover:opacity-90"
+            >
+              <span className="truncate max-w-[160px]">→ {inlineAutofill.host}</span>
+              <span className="text-[9px] opacity-75 font-mono">↵</span>
+            </button>
+          )}
         </div>
 
         {/* Inline Right Action Cluster */}
@@ -712,18 +910,38 @@ export const Omnibox: React.FC = () => {
                 e.preventDefault();
                 executeSuggestion(item);
               }}
-              onMouseEnter={() => setSelectedIndex(idx)}
+              onMouseEnter={() => {
+                hasManualSelectionRef.current = true;
+                setSelectedIndex(idx);
+              }}
               className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-left transition-colors ${
                 idx === selectedIndex
                   ? 'bg-accent-soft text-chrome'
                   : 'hover:bg-chrome-hover text-chrome'
               }`}
             >
-              <span className="shrink-0">{renderSuggestionIcon(item.type)}</span>
+              <span className="shrink-0 w-4 h-4 flex items-center justify-center">
+                {item.favicon && (item.type === 'history' || item.type === 'bookmark' || item.type === 'url' || item.type === 'tab') ? (
+                  <img
+                    src={item.favicon}
+                    alt=""
+                    className="w-4 h-4 rounded-sm object-contain"
+                    onError={(e) => {
+                      e.currentTarget.style.display = 'none';
+                    }}
+                  />
+                ) : (
+                  renderSuggestionIcon(item.type)
+                )}
+              </span>
               <div className="flex-1 min-w-0">
-                <div className="text-[13px] font-medium truncate">{item.title}</div>
+                <div className="text-[13px] text-chrome/90 truncate">
+                  {renderHighlighted(item.title, inputValue)}
+                </div>
                 {item.subtitle && (
-                  <div className="text-[11px] text-chrome-muted truncate">{item.subtitle}</div>
+                  <div className="text-[11px] text-chrome-muted truncate">
+                    {renderHighlighted(formatDisplaySubtitle(item.subtitle), inputValue)}
+                  </div>
                 )}
               </div>
               {item.type === 'calculator' && (

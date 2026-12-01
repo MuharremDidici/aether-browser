@@ -3920,7 +3920,7 @@ impl BrowserEngine {
                 let q = arg_str(0);
                 let settings = self.storage.settings();
                 let bookmarks = self.storage.list_bookmarks();
-                let history = self.storage.query_history(&q, 6);
+                let history = self.storage.all_history();
                 let active_is_private = self
                     .active_tab_id
                     .as_deref()
@@ -3933,7 +3933,7 @@ impl BrowserEngine {
                     &settings.custom_search_engines,
                     &self.tabs,
                     &bookmarks,
-                    &history,
+                    history,
                     !active_is_private,
                 );
                 Ok(json!(out))

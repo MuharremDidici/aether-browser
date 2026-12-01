@@ -17,6 +17,65 @@ const MAX_HISTORY_ENTRIES: usize = 5000;
 const WRITE_DEBOUNCE: Duration = Duration::from_millis(250);
 const SENTINEL_FILENAME: &str = "session.active";
 
+/// Returns true for transient OAuth, SSO, cookie-sync, consent, and anti-bot bounce URLs
+/// that should not pollute browser history or omnibox autocomplete.
+pub fn is_transient_auth_or_redirect_url(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let path_low = parsed.path().to_ascii_lowercase();
+    let full_pq = match parsed.query() {
+        Some(q) => format!("{path_low}?{}", q.to_ascii_lowercase()),
+        None => path_low.clone(),
+    };
+
+    if host == "gds.google.com"
+        || host == "consent.google.com"
+        || host == "consent.youtube.com"
+        || host == "accounts.youtube.com"
+    {
+        return true;
+    }
+
+    if host.starts_with("accounts.google.")
+        && (path_low.contains("/setsid")
+            || path_low.contains("/checkcookie")
+            || path_low.contains("/servicelogin")
+            || path_low.contains("/passivelogin")
+            || path_low.contains("/mergesession")
+            || path_low.contains("/rotatecookies")
+            || path_low.contains("/v3/signin")
+            || path_low.contains("/o/oauth")
+            || path_low.contains("/signin/"))
+    {
+        return true;
+    }
+
+    if host == "login.live.com" && path_low.contains("/ppsecure") {
+        return true;
+    }
+    if host == "login.microsoftonline.com" && path_low.contains("/oauth2") {
+        return true;
+    }
+    if host == "appleid.apple.com" && path_low.contains("/auth/authorize") {
+        return true;
+    }
+
+    full_pq.contains("/accounts/setsid")
+        || full_pq.contains("/accounts/checkcookie")
+        || full_pq.contains("action_handle_signin")
+        || full_pq.contains("/oauth/authorize")
+        || full_pq.contains("/oauth2/authorize")
+        || full_pq.contains("/oauth/callback")
+        || full_pq.contains("/oauth2/callback")
+        || full_pq.contains("/auth/callback")
+        || full_pq.contains("/sso/callback")
+        || full_pq.contains("/saml/acs")
+        || full_pq.contains("/cdn-cgi/challenge")
+        || full_pq.contains("/cdn-cgi/l/chk_")
+}
+
 enum WriteCmd {
     Enqueue { path: PathBuf, payload: String },
     Flush(Sender<()>),
@@ -400,7 +459,11 @@ impl StorageManager {
         favicon: Option<String>,
         workspace_id: Option<String>,
     ) {
-        if url.is_empty() || url.starts_with(INTERNAL_PROTOCOL) || url.starts_with("about:") {
+        if url.is_empty()
+            || url.starts_with(INTERNAL_PROTOCOL)
+            || url.starts_with("about:")
+            || is_transient_auth_or_redirect_url(url)
+        {
             return;
         }
         let now = now_millis();
@@ -441,15 +504,25 @@ impl StorageManager {
             .schedule(self.data_dir.join("history.json"), &self.history, false);
     }
 
+    pub fn all_history(&self) -> &[HistoryEntry] {
+        &self.history
+    }
+
     pub fn query_history(&self, search: &str, limit: usize) -> Vec<HistoryEntry> {
         let q = search.trim().to_ascii_lowercase();
+        let tokens: Vec<&str> = q.split_whitespace().collect();
         let cap = limit.max(1);
         self.history
             .iter()
             .filter(|h| {
-                q.is_empty()
-                    || h.title.to_ascii_lowercase().contains(&q)
-                    || h.url.to_ascii_lowercase().contains(&q)
+                if tokens.is_empty() {
+                    return true;
+                }
+                let title_low = h.title.to_ascii_lowercase();
+                let url_low = h.url.to_ascii_lowercase();
+                tokens
+                    .iter()
+                    .all(|tok| title_low.contains(tok) || url_low.contains(tok))
             })
             .take(cap)
             .cloned()
