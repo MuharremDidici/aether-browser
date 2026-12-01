@@ -307,23 +307,60 @@ export const Titlebar: React.FC = () => {
     t,
   ]);
 
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
   const handleTitlebarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, input, a, [role="tab"], .app-no-drag')) return;
-    startWindowDrag();
-  };
 
-  const handleTitlebarDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, a, [role="tab"], .app-no-drag')) return;
-    api.window.toggleMaximize();
+    if (e.detail >= 2) {
+      e.preventDefault();
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+      api.window.toggleMaximize();
+      return;
+    }
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    dragCleanupRef.current?.();
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onMouseMove = (ev: MouseEvent) => {
+      if ((ev.buttons & 1) !== 1) {
+        cleanup();
+        return;
+      }
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+        cleanup();
+        startWindowDrag();
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
   };
 
   return (
     <header
       onMouseDown={handleTitlebarMouseDown}
-      onDoubleClick={handleTitlebarDoubleClick}
       className="aether-titlebar app-drag flex items-center h-[38px] pl-2 pr-0 bg-chrome-bg border-b border-chrome select-none shrink-0 gap-1.5"
     >
       {/* Workspace / Container Switcher Pill */}

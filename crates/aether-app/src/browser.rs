@@ -3085,6 +3085,7 @@ impl BrowserEngine {
             }
             "window:maximize-toggle" | "window:maximize" => {
                 window.set_maximized(!window.is_maximized());
+                self.layout_webviews(window);
                 let st = self.window_state(window);
                 self.emit("event:window-state-updated", json!(st));
                 Ok(json!(st))

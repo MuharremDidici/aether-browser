@@ -762,7 +762,39 @@ const BrowserShell: React.FC = () => {
       {/* True Edge-to-Edge Fullscreen hides ALL chrome; Zen Mode shows 28px strip; Normal shows full chrome */}
       {!hideChrome &&
         (zenMode ? (
-          <div className="app-drag flex items-center justify-between h-7 px-3 bg-chrome-bg border-b border-chrome text-[11px] shrink-0 select-none">
+          <div
+            onMouseDown={(e) => {
+              if (e.button !== 0) return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('button, .app-no-drag')) return;
+              if (e.detail >= 2) {
+                e.preventDefault();
+                api.window.toggleMaximize();
+                return;
+              }
+              const startX = e.clientX;
+              const startY = e.clientY;
+              const cleanup = () => {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', cleanup);
+                window.removeEventListener('blur', cleanup);
+              };
+              const onMove = (ev: MouseEvent) => {
+                if ((ev.buttons & 1) !== 1) {
+                  cleanup();
+                  return;
+                }
+                if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+                  cleanup();
+                  api.window.startDrag();
+                }
+              };
+              window.addEventListener('mousemove', onMove);
+              window.addEventListener('mouseup', cleanup);
+              window.addEventListener('blur', cleanup);
+            }}
+            className="app-drag flex items-center justify-between h-7 px-3 bg-chrome-bg border-b border-chrome text-[11px] shrink-0 select-none"
+          >
             <span className="truncate text-chrome-muted max-w-[60vw]">
               {activeTab?.title || activeTab?.url || 'Aether'}
             </span>
