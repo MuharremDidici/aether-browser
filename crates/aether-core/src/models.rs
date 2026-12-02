@@ -500,6 +500,8 @@ pub struct ShieldConfig {
     pub doh_custom_url: String,
     #[serde(default)]
     pub site_overrides: HashMap<String, SiteShieldOverride>,
+    #[serde(default)]
+    pub forgetful_domains: Vec<String>,
 }
 
 impl Default for ShieldConfig {
@@ -524,6 +526,7 @@ impl Default for ShieldConfig {
             doh_provider: default_doh_provider(),
             doh_custom_url: String::new(),
             site_overrides: HashMap::new(),
+            forgetful_domains: Vec::new(),
         }
     }
 }
@@ -1166,6 +1169,7 @@ mod tests {
         assert!(cfg.block_popups);
         assert!(cfg.doh_enabled);
         assert_eq!(cfg.doh_provider, "cloudflare");
+        assert!(cfg.forgetful_domains.is_empty());
 
         let workspaces = default_workspaces();
         assert_eq!(workspaces.len(), 4);
@@ -1193,6 +1197,26 @@ mod tests {
         assert!(parsed.block_annoyances);
         assert!(parsed.doh_enabled);
         assert_eq!(parsed.doh_provider, "cloudflare");
+        assert!(parsed.forgetful_domains.is_empty());
+
+        let with_forgetful = r#"{
+            "enabled": true,
+            "blockAds": true,
+            "blockTrackers": true,
+            "blockCryptominers": true,
+            "blockMalware": true,
+            "httpsOnly": true,
+            "blockThirdPartyCookies": true,
+            "stripTrackingParams": true,
+            "customWhitelist": [],
+            "customBlocklist": [],
+            "forgetfulDomains": ["bank.example", "news.example"]
+        }"#;
+        let parsed_forgetful: ShieldConfig = serde_json::from_str(with_forgetful).unwrap();
+        assert_eq!(
+            parsed_forgetful.forgetful_domains,
+            vec!["bank.example".to_string(), "news.example".to_string()]
+        );
     }
 
     #[test]
