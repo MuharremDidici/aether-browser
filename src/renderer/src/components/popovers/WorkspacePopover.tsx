@@ -122,7 +122,7 @@ export const WorkspacePopover: React.FC = () => {
         aria-label={t('workspace.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-11 left-2 w-[336px] max-h-[82vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-3.5 space-y-3"
+        className="surface-popover fixed top-[calc(var(--aether-tab-h)+8px)] left-2 w-[336px] max-w-[calc(100vw-16px)] max-h-[82vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-3.5 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-1">
@@ -160,7 +160,7 @@ export const WorkspacePopover: React.FC = () => {
                         key={c}
                         type="button"
                         onClick={() => setEditColor(c)}
-                        className={`w-4 h-4 rounded-full ${editColor === c ? 'ring-2 ring-white scale-110' : ''}`}
+                        className={`w-4 h-4 rounded-full ${editColor === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : ''}`}
                         style={{ backgroundColor: TAB_GROUP_COLORS[c].hex }}
                       />
                     ))}
@@ -222,12 +222,21 @@ export const WorkspacePopover: React.FC = () => {
             return (
               <div
                 key={ws.id}
+                role="button"
+                tabIndex={0}
                 className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl cursor-pointer transition-colors ${
                   active ? 'bg-accent-soft text-chrome' : 'hover:bg-chrome-hover text-chrome'
                 }`}
                 onClick={async () => {
                   await api.workspaces.switch(ws.id);
                   setActivePopover('none');
+                }}
+                onKeyDown={async (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    await api.workspaces.switch(ws.id);
+                    setActivePopover('none');
+                  }
                 }}
               >
                 <span
@@ -240,11 +249,11 @@ export const WorkspacePopover: React.FC = () => {
                   <div className="text-[13px] font-medium truncate flex items-center gap-1.5">
                     <span className="truncate">{ws.name}</span>
                     {ws.isPrivate ? (
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 shrink-0">
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0">
                         {t('containers.ephemeralBadge')}
                       </span>
                     ) : ws.strictIsolation ? (
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-amber-500/30 shrink-0">
                         {t('containers.strictBadge')}
                       </span>
                     ) : (
@@ -265,7 +274,7 @@ export const WorkspacePopover: React.FC = () => {
                     e.stopPropagation();
                     startEdit(ws);
                   }}
-                  className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome"
+                  className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome"
                 >
                   <Pencil className="w-3.5 h-3.5" />
                 </button>
@@ -277,7 +286,7 @@ export const WorkspacePopover: React.FC = () => {
                       e.stopPropagation();
                       api.workspaces.delete(ws.id);
                     }}
-                    className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400"
+                    className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -314,7 +323,7 @@ export const WorkspacePopover: React.FC = () => {
                   key={c}
                   type="button"
                   onClick={() => setColor(c)}
-                  className={`w-4 h-4 rounded-full ${color === c ? 'ring-2 ring-white scale-110' : ''}`}
+                  className={`w-4 h-4 rounded-full ${color === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : ''}`}
                   style={{ backgroundColor: TAB_GROUP_COLORS[c].hex }}
                 />
               ))}

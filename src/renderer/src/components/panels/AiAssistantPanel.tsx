@@ -145,7 +145,7 @@ export const AiAssistantPanel: React.FC = () => {
         </div>
 
         <div className="flex items-center justify-between gap-2 text-[10px]">
-          <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 font-medium truncate">
+          <span className="px-2 py-0.5 rounded-md bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] font-medium truncate">
             {providerLabel} · {model}
           </span>
           <button
@@ -163,7 +163,7 @@ export const AiAssistantPanel: React.FC = () => {
           <button
             type="button"
             onClick={() => openInternalPage('settings')}
-            className="w-full text-left px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 hover:bg-amber-500/15"
+            className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--aether-warning-bg)] border border-amber-500/30 text-[11px] text-[var(--aether-warning-fg)] hover:opacity-90"
           >
             {t('ai.apiKey')} → {t('settings.title')}
           </button>
@@ -214,6 +214,7 @@ export const AiAssistantPanel: React.FC = () => {
               type="checkbox"
               checked={includeContext}
               onChange={(e) => setIncludeContext(e.target.checked)}
+              className="accent-[var(--aether-accent)]"
             />
             <FileText className="w-3 h-3" />
             <span className="truncate">{t('ai.includeContext')}</span>

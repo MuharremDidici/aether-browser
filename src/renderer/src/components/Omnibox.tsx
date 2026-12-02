@@ -10,6 +10,8 @@ import {
   KeyRound,
   Languages,
   Lock,
+  Minus,
+  Plus,
   QrCode,
   Search,
   Shield,
@@ -18,7 +20,13 @@ import {
   Star,
   Zap,
 } from 'lucide-react';
-import { BANG_DEFINITIONS, SEARCH_ENGINES, TAB_GROUP_COLORS } from '@shared/constants';
+import {
+  BANG_DEFINITIONS,
+  MAX_ZOOM_FACTOR,
+  MIN_ZOOM_FACTOR,
+  SEARCH_ENGINES,
+  TAB_GROUP_COLORS,
+} from '@shared/constants';
 import type { OmniboxSuggestion } from '@shared/types';
 import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
 import { isBoostActive } from '../services/aetherClient';
@@ -278,7 +286,7 @@ export const Omnibox: React.FC = () => {
       } catch {
         setRemoteSuggestions([]);
       }
-    }, 35);
+    }, 100);
     return () => window.clearTimeout(timer);
   }, [api, inputValue, omniboxDropdownOpen, activeWorkspaceId, activeWorkspace?.strictIsolation]);
 
@@ -611,6 +619,7 @@ export const Omnibox: React.FC = () => {
       setInputValue(s.type === 'calculator' ? s.url : s.url || s.title);
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       isDirtyRef.current = false;
       suppressInlineRef.current = false;
       hasManualSelectionRef.current = false;
@@ -817,17 +826,49 @@ export const Omnibox: React.FC = () => {
             </button>
           )}
           {activeTab && Math.abs(activeTab.zoomFactor - 1) > 0.01 && (
-            <button
-              type="button"
-              onClick={async () => {
-                await api.tabs.setZoom(activeTab.id, 1);
-                showToast(`${t('menu.zoom')} 100%`, 'info');
-              }}
-              title={`${t('menu.zoom')} 100%`}
-              className="px-1.5 py-0.5 rounded-md bg-chrome-elevated border border-chrome text-[10px] font-mono tabular-nums text-chrome-muted hover:text-chrome hover:border-accent"
-            >
-              {Math.round(activeTab.zoomFactor * 100)}%
-            </button>
+            <div className="inline-flex items-center rounded-md bg-chrome-elevated border border-chrome text-[10px] font-mono tabular-nums shrink-0 overflow-hidden">
+              <button
+                type="button"
+                aria-label={`${t('menu.zoom')} -`}
+                title={`${t('menu.zoom')} -`}
+                onClick={async () => {
+                  const next = Math.max(
+                    MIN_ZOOM_FACTOR,
+                    Number((activeTab.zoomFactor - 0.1).toFixed(2))
+                  );
+                  await api.tabs.setZoom(activeTab.id, next);
+                }}
+                className="px-1 py-0.5 text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+              >
+                <Minus className="w-2.5 h-2.5" />
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await api.tabs.setZoom(activeTab.id, 1);
+                  showToast(`${t('menu.zoom')} 100%`, 'info');
+                }}
+                title={`${t('menu.zoom')} 100%`}
+                className="px-1.5 py-0.5 text-chrome-muted hover:text-chrome hover:bg-chrome-hover border-x border-chrome"
+              >
+                {Math.round(activeTab.zoomFactor * 100)}%
+              </button>
+              <button
+                type="button"
+                aria-label={`${t('menu.zoom')} +`}
+                title={`${t('menu.zoom')} +`}
+                onClick={async () => {
+                  const next = Math.min(
+                    MAX_ZOOM_FACTOR,
+                    Number((activeTab.zoomFactor + 0.1).toFixed(2))
+                  );
+                  await api.tabs.setZoom(activeTab.id, next);
+                }}
+                className="px-1 py-0.5 text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+              >
+                <Plus className="w-2.5 h-2.5" />
+              </button>
+            </div>
           )}
 
           {isWebPage && (
@@ -838,7 +879,7 @@ export const Omnibox: React.FC = () => {
               onClick={() =>
                 setActivePopover(activePopover === 'boost' ? 'none' : 'boost')
               }
-              className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors ${
+              className={`hidden md:flex items-center justify-center w-6 h-6 rounded-full transition-colors ${
                 activePopover === 'boost' || hasActiveBoost
                   ? 'bg-accent-soft text-accent'
                   : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
@@ -854,7 +895,7 @@ export const Omnibox: React.FC = () => {
               aria-label={t('qr.title')}
               title={t('qr.title')}
               onClick={() => setQrModalOpen(true)}
-              className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+              className="hidden md:flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
             >
               <QrCode className="w-3.5 h-3.5" />
             </button>
@@ -868,7 +909,7 @@ export const Omnibox: React.FC = () => {
               onClick={() =>
                 setActivePopover(activePopover === 'translate' ? 'none' : 'translate')
               }
-              className={`flex items-center justify-center w-6 h-6 rounded-lg transition-colors ${
+              className={`hidden md:flex items-center justify-center w-6 h-6 rounded-lg transition-colors ${
                 activePopover === 'translate' || isTranslated
                   ? 'bg-accent-soft text-accent'
                   : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'

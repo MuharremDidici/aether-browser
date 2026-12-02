@@ -50,6 +50,7 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { ACCENT_PRESETS } from '../../utils/theme';
+import { ToggleSwitch } from '../ToggleSwitch';
 
 export type SettingsSection =
   | 'appearance'
@@ -91,6 +92,12 @@ export const SettingsPage: React.FC<{
   const [filterStatus, setFilterStatus] = useState<FilterListsStatus | null>(null);
   const [updatingLists, setUpdatingLists] = useState(false);
 
+  // Download directory local buffer
+  const [downloadDirInput, setDownloadDirInput] = useState(settings.downloadDirectory ?? '');
+  useEffect(() => {
+    setDownloadDirInput(settings.downloadDirectory ?? '');
+  }, [settings.downloadDirectory]);
+
   // DoH custom URL local buffer
   const [dohCustomUrl, setDohCustomUrl] = useState(settings.shield.dohCustomUrl ?? '');
   useEffect(() => {
@@ -124,8 +131,6 @@ export const SettingsPage: React.FC<{
   const [detectingBrowsers, setDetectingBrowsers] = useState(false);
   const [importingBrowserId, setImportingBrowserId] = useState<string | null>(null);
   const [importBookmarks, setImportBookmarks] = useState(true);
-  const [importHistory, setImportHistory] = useState(true);
-  const [importPasswords, setImportPasswords] = useState(false);
   const [lastImportResult, setLastImportResult] = useState<ImportResult | null>(null);
 
   // Saved Sessions state
@@ -203,8 +208,8 @@ export const SettingsPage: React.FC<{
       const res = await api.importer.run({
         browserId: browser.id,
         bookmarks: importBookmarks,
-        history: importHistory && Boolean(browser.hasHistory),
-        passwords: importPasswords && Boolean(browser.hasPasswords),
+        history: false,
+        passwords: false,
       });
       setLastImportResult(res);
       await refreshBookmarks();
@@ -530,7 +535,7 @@ export const SettingsPage: React.FC<{
                         <span
                           className={`flex items-center justify-center w-8 h-8 rounded-full transition-transform ${
                             active
-                              ? 'ring-2 ring-offset-2 ring-offset-[var(--aether-surface)] ring-white scale-105'
+                              ? 'ring-2 ring-offset-2 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-105'
                               : 'hover:scale-105 opacity-85 hover:opacity-100'
                           }`}
                           style={{ backgroundColor: p.hex }}
@@ -562,46 +567,62 @@ export const SettingsPage: React.FC<{
                   </select>
                 </SettingRow>
                 <SettingRow label={t('settings.showBookmarksBar')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.showBookmarksBar}
                     onChange={(v) => api.settings.update({ showBookmarksBar: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('settings.compactMode')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.compactMode}
                     onChange={(v) => api.settings.update({ compactMode: v })}
                   />
+                </SettingRow>
+                <SettingRow label={t('settings.defaultZoom')}>
+                  <select
+                    aria-label={t('settings.defaultZoom')}
+                    value={Number((settings.defaultZoomFactor ?? 1).toFixed(2))}
+                    onChange={(e) =>
+                      api.settings.update({ defaultZoomFactor: Number(e.target.value) })
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px] tabular-nums"
+                  >
+                    {[0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5].map((zf) => (
+                      <option key={zf} value={zf}>
+                        {Math.round(zf * 100)}%
+                      </option>
+                    ))}
+                  </select>
                 </SettingRow>
               </SettingCard>
 
               <SettingCard title={t('tabs.newTab')}>
                 <SettingRow label={t('newtab.quickDials')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={ntpWidgets.showSpeedDial}
                     onChange={(v) => handleUpdateNtpWidgets({ showSpeedDial: v })}
                   />
                 </SettingRow>
-                <SettingRow label={t('timer.title')}>
-                  <LocalToggleSwitch
+                <SettingRow label={t('newtab.showClock')}>
+                  <ToggleSwitch
                     checked={ntpWidgets.showClock}
                     onChange={(v) => handleUpdateNtpWidgets({ showClock: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('newtab.activeEco')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={ntpWidgets.showEcoStats}
                     onChange={(v) => handleUpdateNtpWidgets({ showEcoStats: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('newtab.adsBlocked')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={ntpWidgets.showShieldStats}
                     onChange={(v) => handleUpdateNtpWidgets({ showShieldStats: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('notes.title')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={ntpWidgets.showNotes}
                     onChange={(v) => handleUpdateNtpWidgets({ showNotes: v })}
                   />
@@ -667,31 +688,37 @@ export const SettingsPage: React.FC<{
                   </select>
                 </SettingRow>
                 <SettingRow label={t('perf.throttleBg')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.eco.throttleBackgroundTabs}
                     onChange={(v) => api.performance.updateEcoPolicy({ throttleBackgroundTabs: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('perf.blockHeavyMedia')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.eco.blockHeavyMedia}
                     onChange={(v) => api.performance.updateEcoPolicy({ blockHeavyMedia: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('perf.aggressiveGc')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.eco.aggressiveGc}
                     onChange={(v) => api.performance.updateEcoPolicy({ aggressiveGc: v })}
                   />
                 </SettingRow>
-                <SettingRow label={t('settings.hwAccel')}>
-                  <LocalToggleSwitch
+                <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+                  <span className="flex items-center gap-2 flex-wrap">
+                    <span>{t('settings.hwAccel')}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10px] font-semibold">
+                      {t('settings.restartRequired')}
+                    </span>
+                  </span>
+                  <ToggleSwitch
                     checked={settings.eco.hardwareAcceleration}
                     onChange={(v) => api.performance.updateEcoPolicy({ hardwareAcceleration: v })}
                   />
-                </SettingRow>
+                </div>
                 <SettingRow label={t('settings.suspendMedia')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.eco.suspendAudiolessBackgroundMedia}
                     onChange={(v) =>
                       api.performance.updateEcoPolicy({ suspendAudiolessBackgroundMedia: v })
@@ -710,7 +737,7 @@ export const SettingsPage: React.FC<{
               <SettingCard title={t('doh.title')}>
                 <p className="text-[12px] text-chrome-muted -mt-1">{t('doh.desc')}</p>
                 <SettingRow label={t('doh.title')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={Boolean(settings.shield.dohEnabled)}
                     onChange={(v) => api.security.updateShieldConfig({ dohEnabled: v })}
                   />
@@ -762,73 +789,73 @@ export const SettingsPage: React.FC<{
               {/* Shield Pro Protections */}
               <SettingCard title={t('settings.shieldProtections')}>
                 <SettingRow label={t('settings.enableShield')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.shield.enabled}
                     onChange={(v) => api.security.updateShieldConfig({ enabled: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('settings.blockAds')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.shield.blockAds}
                     onChange={(v) => api.security.updateShieldConfig({ blockAds: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('settings.blockTrackers')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.shield.blockTrackers}
                     onChange={(v) => api.security.updateShieldConfig({ blockTrackers: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('shield.blockAnnoyances')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={Boolean(settings.shield.blockAnnoyances)}
                     onChange={(v) => api.security.updateShieldConfig({ blockAnnoyances: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('shield.blockCookieBanners')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={Boolean(settings.shield.blockCookieBanners)}
                     onChange={(v) => api.security.updateShieldConfig({ blockCookieBanners: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('shield.safeBrowsing')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={Boolean(settings.shield.safeBrowsing)}
                     onChange={(v) => api.security.updateShieldConfig({ safeBrowsing: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('shield.blockPopups')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={Boolean(settings.shield.blockPopups)}
                     onChange={(v) => api.security.updateShieldConfig({ blockPopups: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('shield.blockMiners')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.shield.blockCryptominers}
                     onChange={(v) => api.security.updateShieldConfig({ blockCryptominers: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('shield.httpsOnly')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.shield.httpsOnly}
                     onChange={(v) => api.security.updateShieldConfig({ httpsOnly: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('shield.antiFingerprint')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.shield.antiFingerprint}
                     onChange={(v) => api.security.updateShieldConfig({ antiFingerprint: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('shield.block3pCookies')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.shield.blockThirdPartyCookies}
                     onChange={(v) => api.security.updateShieldConfig({ blockThirdPartyCookies: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('settings.stripTracking')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.shield.stripTrackingParams}
                     onChange={(v) => api.security.updateShieldConfig({ stripTrackingParams: v })}
                   />
@@ -840,7 +867,7 @@ export const SettingsPage: React.FC<{
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {(
                     [
-                      { id: 'default', label: t('common.reset') },
+                      { id: 'default', label: t('settings.uaDefault') },
                       { id: 'chrome-win', label: 'Chrome Win' },
                       { id: 'chrome-mac', label: 'Chrome macOS' },
                       { id: 'mobile-ios', label: 'Mobile iOS' },
@@ -911,7 +938,7 @@ export const SettingsPage: React.FC<{
                     <button
                       type="button"
                       onClick={() => setPanicConfirm(true)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600/20 border border-rose-500/40 text-rose-300 hover:bg-rose-600/30 text-[12px] font-semibold"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] border border-rose-500/40 text-[var(--aether-danger-fg)] hover:bg-rose-600/30 text-[12px] font-semibold"
                     >
                       <Flame className="w-3.5 h-3.5" />
                       {t('panic.button')}
@@ -1013,7 +1040,16 @@ export const SettingsPage: React.FC<{
                     return (
                       <div
                         key={engine.id}
+                        role="button"
+                        tabIndex={0}
                         onClick={() => api.settings.update({ defaultSearchEngineId: engine.id })}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            if (e.target !== e.currentTarget) return;
+                            e.preventDefault();
+                            api.settings.update({ defaultSearchEngineId: engine.id });
+                          }
+                        }}
                         className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border text-left cursor-pointer ${
                           settings.defaultSearchEngineId === engine.id
                             ? 'border-accent bg-accent-soft'
@@ -1086,7 +1122,7 @@ export const SettingsPage: React.FC<{
 
           {section === 'ai' && (
             <>
-              <SectionTitle title={t('ai.title')} desc={t('sidebarApps.desc')} />
+              <SectionTitle title={t('ai.title')} desc={t('settings.aiSubtitle')} />
 
               <SettingCard title={t('ai.provider')}>
                 <form onSubmit={handleSaveAiConfig} className="space-y-3">
@@ -1194,7 +1230,7 @@ export const SettingsPage: React.FC<{
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         )}
-                        <LocalToggleSwitch
+                        <ToggleSwitch
                           checked={app.enabled}
                           onChange={(v) => handleToggleSidebarApp(app.id, v)}
                         />
@@ -1238,31 +1274,19 @@ export const SettingsPage: React.FC<{
 
               <SettingCard title={t('importer.title')}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-4 text-[12px]">
-                    <label className="flex items-center gap-1.5 cursor-pointer">
+                  <div className="space-y-1">
+                    <label className="flex items-center gap-1.5 text-[12px] cursor-pointer">
                       <input
                         type="checkbox"
                         checked={importBookmarks}
                         onChange={(e) => setImportBookmarks(e.target.checked)}
+                        className="accent-[var(--aether-accent)]"
                       />
-                      {t('bookmarks.title')}
+                      <span>{t('bookmarks.title')}</span>
                     </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={importHistory}
-                        onChange={(e) => setImportHistory(e.target.checked)}
-                      />
-                      {t('history.title')}
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={importPasswords}
-                        onChange={(e) => setImportPasswords(e.target.checked)}
-                      />
-                      {t('vault.password')}
-                    </label>
+                    <div className="text-[11px] text-chrome-muted">
+                      {t('importer.bookmarksOnlyNote')}
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1278,7 +1302,7 @@ export const SettingsPage: React.FC<{
                 </div>
 
                 {lastImportResult && (
-                  <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[12px]">
+                  <div className="p-3 rounded-xl bg-[var(--aether-success-bg)] border border-emerald-500/35 text-[var(--aether-success-fg)] text-[12px]">
                     {t('importer.successToast', {
                       count: lastImportResult.bookmarksImported,
                       skipped: lastImportResult.skippedDuplicates,
@@ -1332,23 +1356,54 @@ export const SettingsPage: React.FC<{
               <SectionTitle title={t('settings.startup')} desc={t('settings.startupDesc')} />
               <SettingCard title={t('settings.sessionBehavior')}>
                 <SettingRow label={t('settings.restoreSession')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.restoreSessionOnStartup}
                     onChange={(v) => api.settings.update({ restoreSessionOnStartup: v })}
                   />
                 </SettingRow>
                 <SettingRow label={t('settings.askDownload')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={settings.askWhereToSave}
                     onChange={(v) => api.settings.update({ askWhereToSave: v })}
                   />
                 </SettingRow>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    api.settings.update({ downloadDirectory: downloadDirInput.trim() });
+                    showToast(t('settings.downloadDirectory'), 'success');
+                  }}
+                  className="pt-1 space-y-1.5"
+                >
+                  <label className="block text-[12px] text-chrome-muted">
+                    {t('settings.downloadDirectory')}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      value={downloadDirInput}
+                      onChange={(e) => setDownloadDirInput(e.target.value)}
+                      onBlur={() => {
+                        if (downloadDirInput.trim() !== (settings.downloadDirectory ?? '')) {
+                          api.settings.update({ downloadDirectory: downloadDirInput.trim() });
+                        }
+                      }}
+                      placeholder={t('settings.downloadDirectoryPlaceholder')}
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 rounded-lg bg-accent text-white text-[12px] font-medium shrink-0"
+                    >
+                      {t('common.save')}
+                    </button>
+                  </div>
+                </form>
               </SettingCard>
 
               {/* Tab Islands & Mouse Gestures */}
               <SettingCard title={t('islands.title')}>
                 <SettingRow label={t('islands.autoGroup')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={Boolean(settings.autoTabIslands)}
                     onChange={(v) => api.settings.update({ autoTabIslands: v })}
                   />
@@ -1361,7 +1416,7 @@ export const SettingsPage: React.FC<{
 
               <SettingCard title={t('gestures.title')}>
                 <SettingRow label={t('gestures.enable')}>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={Boolean(settings.mouseGesturesEnabled)}
                     onChange={(v) => api.settings.update({ mouseGesturesEnabled: v })}
                   />
@@ -1466,6 +1521,7 @@ export const SettingsPage: React.FC<{
                       { label: t('settings.scJump18'), accelerator: 'Ctrl+1 .. Ctrl+8' },
                       { label: t('settings.scJump9'), accelerator: 'Ctrl+9' },
                       { label: t('settings.scTabSearch'), accelerator: 'Ctrl+Shift+A' },
+                      { label: t('settings.scVisualSwitcher'), accelerator: 'Ctrl+Shift+Y' },
                       { label: t('settings.scHibernate'), accelerator: 'Ctrl+Shift+E' },
                     ],
                   },
@@ -1492,6 +1548,7 @@ export const SettingsPage: React.FC<{
                       { label: t('settings.scBookmarksBar'), accelerator: 'Ctrl+Shift+B' },
                       { label: t('settings.scVerticalTabs'), accelerator: 'Ctrl+Shift+V' },
                       { label: t('settings.scReaderMode'), accelerator: 'Ctrl+Alt+R' },
+                      { label: t('settings.scZenMode'), accelerator: 'Alt+Z' },
                       { label: t('settings.scZoom'), accelerator: 'Ctrl+= / Ctrl+- / Ctrl+0' },
                       { label: t('settings.scFullscreen'), accelerator: 'F11' },
                     ],
@@ -1501,13 +1558,16 @@ export const SettingsPage: React.FC<{
                     items: [
                       { label: t('settings.scFind'), accelerator: 'Ctrl+F' },
                       { label: t('settings.scBookmark'), accelerator: 'Ctrl+D' },
+                      { label: t('settings.scCleanUrl'), accelerator: 'Ctrl+Shift+C' },
                       { label: t('settings.scHistory'), accelerator: 'Ctrl+H' },
                       { label: t('settings.scDownloads'), accelerator: 'Ctrl+J' },
                       { label: t('settings.scSettings'), accelerator: 'Ctrl+,' },
+                      { label: t('settings.scScreenshot'), accelerator: 'Ctrl+Shift+S' },
                       { label: t('settings.scPrint'), accelerator: 'Ctrl+P' },
                       { label: t('settings.scViewSource'), accelerator: 'Ctrl+U' },
                       { label: t('settings.scDevTools'), accelerator: 'F12 / Ctrl+Shift+I' },
                       { label: t('settings.scPrivateTab'), accelerator: 'Ctrl+Shift+N' },
+                      { label: t('settings.scShield'), accelerator: 'Ctrl+Shift+U' },
                       { label: t('settings.scClearData'), accelerator: 'Ctrl+Shift+Delete' },
                     ],
                   },
@@ -1567,25 +1627,4 @@ const SettingRow: React.FC<{ label: string; children: React.ReactNode }> = ({ la
     <span>{label}</span>
     {children}
   </div>
-);
-
-const LocalToggleSwitch: React.FC<{
-  checked: boolean;
-  onChange: (val: boolean) => void;
-}> = ({ checked, onChange }) => (
-  <button
-    type="button"
-    role="switch"
-    aria-checked={checked}
-    onClick={() => onChange(!checked)}
-    className={`relative inline-flex items-center w-10 h-6 rounded-full transition-colors shrink-0 active:scale-95 ${
-      checked ? 'bg-accent' : 'bg-chrome-elevated border border-chrome'
-    }`}
-  >
-    <span
-      className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
-        checked ? 'translate-x-[20px]' : 'translate-x-[3px]'
-      }`}
-    />
-  </button>
 );

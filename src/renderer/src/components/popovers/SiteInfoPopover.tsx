@@ -52,7 +52,7 @@ export const SiteInfoPopover: React.FC = () => {
     { type: 'geolocation', label: t('siteInfo.location') },
     { type: 'notifications', label: t('siteInfo.notifications') },
     { type: 'clipboard-read', label: t('siteInfo.clipboard') },
-    { type: 'openExternal', label: t('shield.blockPopups') },
+    { type: 'openExternal', label: t('siteInfo.externalApps') },
     { type: 'media', label: t('media.title') },
   ];
 
@@ -93,7 +93,7 @@ export const SiteInfoPopover: React.FC = () => {
         aria-label={t('siteInfo.permissions')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-[84px] left-1/2 -translate-x-1/2 sm:left-40 sm:translate-x-0 w-80 max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
+        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] left-1/2 -translate-x-1/2 sm:left-40 sm:translate-x-0 w-80 max-w-[calc(100vw-16px)] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start gap-2.5">

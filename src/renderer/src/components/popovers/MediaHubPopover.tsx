@@ -100,7 +100,7 @@ export const MediaHubPopover: React.FC = () => {
         aria-label={t('media.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-[84px] right-28 w-[340px] max-h-[75vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
+        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-28 w-[340px] max-w-[calc(100vw-16px)] max-h-[75vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2">

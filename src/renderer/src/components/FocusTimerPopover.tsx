@@ -30,7 +30,7 @@ export const FocusTimerPopover: React.FC = () => {
         aria-label={t('timer.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-[84px] right-12 w-72 rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4"
+        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-12 w-72 max-w-[calc(100vw-16px)] rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">

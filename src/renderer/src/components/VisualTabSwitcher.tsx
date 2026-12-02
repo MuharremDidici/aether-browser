@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Columns2, Globe, Layers, Moon, Volume2, X } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import { useOverlay, useSettings, useTabs } from '../store/useBrowserStore';
@@ -11,6 +11,22 @@ export const VisualTabSwitcher: React.FC = () => {
   const { visualSwitcherOpen, setVisualSwitcherOpen } = useOverlay();
   const { t } = useI18n();
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
+
+  const getGridCols = useCallback((): number => {
+    if (gridRef.current) {
+      const cols = getComputedStyle(gridRef.current)
+        .gridTemplateColumns.split(' ')
+        .filter((s) => s.trim().length > 0).length;
+      if (cols > 0) return cols;
+    }
+    if (typeof window !== 'undefined') {
+      if (window.innerWidth >= 768) return 3;
+      if (window.innerWidth >= 640) return 2;
+    }
+    return 1;
+  }, []);
 
   useEffect(() => {
     if (!visualSwitcherOpen) return;
@@ -20,11 +36,16 @@ export const VisualTabSwitcher: React.FC = () => {
 
   useEffect(() => {
     if (!visualSwitcherOpen) return;
+    cardRefs.current[selectedIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [visualSwitcherOpen, selectedIdx]);
+
+  useEffect(() => {
+    if (!visualSwitcherOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         setVisualSwitcherOpen(false);
-      } else if (e.key === 'ArrowRight' || e.key === 'Tab') {
+      } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         setSelectedIdx((i) => (i + 1) % Math.max(1, tabs.length));
       } else if (e.key === 'ArrowLeft') {
@@ -32,11 +53,15 @@ export const VisualTabSwitcher: React.FC = () => {
         setSelectedIdx((i) => (i - 1 + Math.max(1, tabs.length)) % Math.max(1, tabs.length));
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        setSelectedIdx((i) => Math.min(tabs.length - 1, i + 3));
+        const cols = getGridCols();
+        setSelectedIdx((i) => Math.min(Math.max(0, tabs.length - 1), i + cols));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        setSelectedIdx((i) => Math.max(0, i - 3));
+        const cols = getGridCols();
+        setSelectedIdx((i) => Math.max(0, i - cols));
       } else if (e.key === 'Enter' && tabs[selectedIdx]) {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag === 'BUTTON') return;
         e.preventDefault();
         api.tabs.activate(tabs[selectedIdx].id);
         setVisualSwitcherOpen(false);
@@ -44,7 +69,7 @@ export const VisualTabSwitcher: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [visualSwitcherOpen, tabs, selectedIdx, api, setVisualSwitcherOpen]);
+  }, [visualSwitcherOpen, tabs, selectedIdx, api, setVisualSwitcherOpen, getGridCols]);
 
   if (!visualSwitcherOpen) return null;
 
@@ -54,6 +79,8 @@ export const VisualTabSwitcher: React.FC = () => {
       onClick={() => setVisualSwitcherOpen(false)}
     >
       <div
+        role="dialog"
+        aria-label={t('switcher.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
         className="surface-popover w-full max-w-4xl max-h-[80vh] flex flex-col rounded-2xl bg-chrome-surface border border-chrome overflow-hidden"
@@ -71,6 +98,7 @@ export const VisualTabSwitcher: React.FC = () => {
             </span>
             <button
               type="button"
+              aria-label={t('common.close')}
               onClick={() => setVisualSwitcherOpen(false)}
               className="btn-ghost w-7 h-7"
             >
@@ -79,7 +107,10 @@ export const VisualTabSwitcher: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+        <div
+          ref={gridRef}
+          className="flex-1 overflow-y-auto p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3"
+        >
           {tabs.map((tab, idx) => {
             const ws = workspaces.find((w) => w.id === tab.workspaceId);
             const wsColor = ws ? TAB_GROUP_COLORS[ws.color].hex : '#6366f1';
@@ -89,10 +120,24 @@ export const VisualTabSwitcher: React.FC = () => {
             return (
               <div
                 key={tab.id}
+                ref={(el) => {
+                  cardRefs.current[idx] = el;
+                }}
+                role="button"
+                tabIndex={0}
+                onFocus={() => setSelectedIdx(idx)}
                 onMouseEnter={() => setSelectedIdx(idx)}
                 onClick={() => {
                   api.tabs.activate(tab.id);
                   setVisualSwitcherOpen(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    if (e.target !== e.currentTarget) return;
+                    e.preventDefault();
+                    api.tabs.activate(tab.id);
+                    setVisualSwitcherOpen(false);
+                  }
                 }}
                 className={`surface-specular group flex flex-col justify-between p-3.5 rounded-2xl border cursor-pointer transition-colors ${
                   selected
@@ -129,9 +174,10 @@ export const VisualTabSwitcher: React.FC = () => {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100">
+                  <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
                     <button
                       type="button"
+                      aria-label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                       title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -144,6 +190,7 @@ export const VisualTabSwitcher: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      aria-label={t('tabs.openSplit')}
                       title={t('tabs.openSplit')}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -157,12 +204,13 @@ export const VisualTabSwitcher: React.FC = () => {
                     {!tab.isPinned && (
                       <button
                         type="button"
+                        aria-label={t('tabs.closeTab')}
                         title={t('tabs.closeTab')}
                         onClick={(e) => {
                           e.stopPropagation();
                           api.tabs.close(tab.id);
                         }}
-                        className="p-1 rounded hover:bg-rose-500/20 text-rose-400"
+                        className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
                       >
                         <X className="w-3 h-3" />
                       </button>

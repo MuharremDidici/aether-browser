@@ -166,7 +166,7 @@ export const PasswordPopover: React.FC = () => {
         aria-label={t('vault.keyButtonTitle')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-[84px] right-28 w-[348px] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
+        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-28 w-[348px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         {passwordPrompt ? (
@@ -224,8 +224,8 @@ export const PasswordPopover: React.FC = () => {
               </div>
 
               {!passwordPrompt.vaultUnlocked && (
-                <div className="p-2.5 rounded-xl bg-chrome-bg border border-amber-500/35 space-y-2">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-amber-300">
+                <div className="p-2.5 rounded-xl bg-[var(--aether-warning-bg)] border border-amber-500/35 space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--aether-warning-fg)]">
                     <Lock className="w-3.5 h-3.5 shrink-0" />
                     <span>
                       {passwordPrompt.vaultInitialized

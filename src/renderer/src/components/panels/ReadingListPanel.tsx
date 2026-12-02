@@ -64,13 +64,23 @@ export const ReadingListPanel: React.FC = () => {
           items.map((item) => (
             <div
               key={item.id}
+              role="button"
+              tabIndex={0}
               onClick={() => openUrl(item.url)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  if (e.target !== e.currentTarget) return;
+                  e.preventDefault();
+                  openUrl(item.url);
+                }
+              }}
               className={`group flex items-start gap-2.5 p-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent/60 cursor-pointer ${
                 item.isRead ? 'opacity-65' : ''
               }`}
             >
               <button
                 type="button"
+                aria-label={item.isRead ? t('readingList.read') : t('readingList.unread')}
                 title={item.isRead ? t('readingList.read') : t('readingList.unread')}
                 onClick={async (e) => {
                   e.stopPropagation();
@@ -93,12 +103,13 @@ export const ReadingListPanel: React.FC = () => {
               </div>
               <button
                 type="button"
+                aria-label={t('common.delete')}
                 onClick={async (e) => {
                   e.stopPropagation();
                   await aetherExtras.readingList.delete(item.id);
                   await load();
                 }}
-                className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400 shrink-0"
+                className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>

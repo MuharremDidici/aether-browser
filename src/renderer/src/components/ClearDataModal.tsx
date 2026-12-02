@@ -21,8 +21,18 @@ export const ClearDataModal: React.FC = () => {
   useEffect(() => {
     if (!clearDataModalOpen) return;
     pushModalOverlay();
-    return () => popModalOverlay();
-  }, [clearDataModalOpen, pushModalOverlay, popModalOverlay]);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setClearDataModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      popModalOverlay();
+    };
+  }, [clearDataModalOpen, pushModalOverlay, popModalOverlay, setClearDataModalOpen]);
 
   if (!clearDataModalOpen) return null;
 
@@ -99,6 +109,7 @@ export const ClearDataModal: React.FC = () => {
               type="checkbox"
               checked={clearHistory}
               onChange={(e) => setClearHistory(e.target.checked)}
+              className="accent-[var(--aether-accent)]"
             />
             {t('menu.history')}
           </label>
@@ -107,6 +118,7 @@ export const ClearDataModal: React.FC = () => {
               type="checkbox"
               checked={clearCache}
               onChange={(e) => setClearCache(e.target.checked)}
+              className="accent-[var(--aether-accent)]"
             />
             {t('history.clearCache')}
           </label>
@@ -115,6 +127,7 @@ export const ClearDataModal: React.FC = () => {
               type="checkbox"
               checked={clearCookies}
               onChange={(e) => setClearCookies(e.target.checked)}
+              className="accent-[var(--aether-accent)]"
             />
             {t('history.clearCookies')}
           </label>
@@ -123,6 +136,7 @@ export const ClearDataModal: React.FC = () => {
               type="checkbox"
               checked={clearDownloads}
               onChange={(e) => setClearDownloads(e.target.checked)}
+              className="accent-[var(--aether-accent)]"
             />
             {t('menu.downloads')}
           </label>
@@ -131,6 +145,7 @@ export const ClearDataModal: React.FC = () => {
               type="checkbox"
               checked={clearClosedTabs}
               onChange={(e) => setClearClosedTabs(e.target.checked)}
+              className="accent-[var(--aether-accent)]"
             />
             {t('tabs.recentlyClosed')}
           </label>

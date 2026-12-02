@@ -8,7 +8,7 @@ import {
 } from '../store/useBrowserStore';
 import { DEFAULT_BOOST_CONFIG, type SiteBoostConfig } from '../services/aetherClient';
 import { useI18n } from '../i18n';
-import { ToggleSwitch } from './popovers/ShieldPopover';
+import { ToggleSwitch } from './ToggleSwitch';
 
 function getOriginSafe(url?: string): string {
   if (!url || url.startsWith('aether://')) return '';
@@ -44,7 +44,7 @@ export const BoostPopover: React.FC = () => {
         aria-label={t('boost.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-[84px] right-24 w-80 rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3.5"
+        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-24 w-80 max-w-[calc(100vw-16px)] rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3.5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">

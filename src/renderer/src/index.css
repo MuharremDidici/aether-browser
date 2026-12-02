@@ -20,6 +20,16 @@
   --aether-accent-hover: #4f46e5;
   --aether-accent-soft: rgba(99, 102, 241, 0.13);
   --aether-ambient: radial-gradient(ellipse 65% 42% at 50% -6%, rgba(99, 102, 241, 0.12), transparent 72%);
+  --aether-danger-fg: #b91c1c;
+  --aether-danger-bg: rgba(220, 38, 38, 0.1);
+  --aether-warning-fg: #92400e;
+  --aether-warning-bg: rgba(217, 119, 6, 0.12);
+  --aether-success-fg: #065f46;
+  --aether-success-bg: rgba(5, 150, 105, 0.1);
+  --aether-info-fg: #4338ca;
+  --aether-info-bg: rgba(79, 70, 229, 0.1);
+  --aether-chrome-top: 82px;
+  --aether-tab-h: 32px;
 }
 
 /* Deep Obsidian Dark Theme */
@@ -39,10 +49,19 @@
   --aether-accent-hover: #818cf8;
   --aether-accent-soft: rgba(99, 102, 241, 0.18);
   --aether-ambient: radial-gradient(ellipse 65% 42% at 50% -6%, rgba(99, 102, 241, 0.16), transparent 72%);
+  --aether-danger-fg: #fda4af;
+  --aether-danger-bg: rgba(244, 63, 94, 0.15);
+  --aether-warning-fg: #fcd34d;
+  --aether-warning-bg: rgba(245, 158, 11, 0.14);
+  --aether-success-fg: #6ee7b7;
+  --aether-success-bg: rgba(16, 185, 129, 0.14);
+  --aether-info-fg: #c4b5fd;
+  --aether-info-bg: rgba(139, 92, 246, 0.16);
 }
 
 /* Pure Midnight OLED Theme */
-.theme-midnight {
+.theme-midnight,
+.theme-oled {
   --aether-bg: #000000;
   --aether-surface: #0a0b0f;
   --aether-elevated: #12141c;
@@ -58,6 +77,14 @@
   --aether-accent-hover: #818cf8;
   --aether-accent-soft: rgba(99, 102, 241, 0.2);
   --aether-ambient: radial-gradient(ellipse 65% 42% at 50% -6%, rgba(99, 102, 241, 0.12), transparent 70%);
+  --aether-danger-fg: #fda4af;
+  --aether-danger-bg: rgba(244, 63, 94, 0.15);
+  --aether-warning-fg: #fcd34d;
+  --aether-warning-bg: rgba(245, 158, 11, 0.14);
+  --aether-success-fg: #6ee7b7;
+  --aether-success-bg: rgba(16, 185, 129, 0.14);
+  --aether-info-fg: #c4b5fd;
+  --aether-info-bg: rgba(139, 92, 246, 0.16);
 }
 
 * {
@@ -86,9 +113,18 @@ body,
   user-select: auto;
 }
 
+@layer base {
+  *:focus-visible {
+    outline: 2px solid var(--aether-accent);
+    outline-offset: 2px;
+  }
+}
+
 /* Compact Mode density class */
 .compact-mode {
   font-size: 12px;
+  --aether-chrome-top: 70px;
+  --aether-tab-h: 27px;
 }
 
 .compact-mode .aether-titlebar {
@@ -269,10 +305,30 @@ select {
   transition-duration: 150ms;
 }
 
+@keyframes aether-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
+.aether-loading-bar {
+  width: 30%;
+  will-change: transform;
+  animation: aether-indeterminate 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 /* Eco mode disables animations/transitions to keep GPU near 0% */
 .eco-reduced-motion *,
 .eco-reduced-motion *::before,
 .eco-reduced-motion *::after {
   animation-duration: 0.001ms !important;
   transition-duration: 0.001ms !important;
+}
+
+.eco-reduced-motion .aether-loading-bar {
+  animation: none !important;
+  transform: translateX(0%);
 }

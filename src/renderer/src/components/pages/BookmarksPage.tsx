@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark as BookmarkIcon,
   Copy,
@@ -23,6 +23,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
 
   const [search, setSearch] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
+  const [visibleCount, setVisibleCount] = useState(100);
   const [editing, setEditing] = useState<Bookmark | null>(null);
   const [adding, setAdding] = useState(false);
   const [formTitle, setFormTitle] = useState('');
@@ -46,6 +47,12 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       return b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q);
     });
   }, [bookmarks, search, selectedFolder]);
+
+  useEffect(() => {
+    setVisibleCount(100);
+  }, [search, selectedFolder]);
+
+  const visibleBookmarks = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
 
   const openBookmark = (url: string) => {
     if (activeTabId) api.tabs.navigate(activeTabId, url);
@@ -175,7 +182,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
 
         {/* Search & Folder Pills */}
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2 flex-1 min-w-[180px] h-9 px-3 rounded-xl bg-chrome-surface border border-chrome">
+          <div className="flex items-center gap-2 flex-1 min-w-[180px] h-9 px-3 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
             <Search className="w-4 h-4 text-chrome-muted" />
             <input
               value={search}
@@ -273,77 +280,114 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               {t('bookmarks.empty')}
             </div>
           ) : (
-            filtered.map((bm) => (
-              <div
-                key={bm.id}
-                className="group flex items-center gap-3 px-3 py-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent/60 cursor-pointer"
-                onClick={() => openBookmark(bm.url)}
-              >
-                <BookmarkIcon className="w-4 h-4 text-amber-400 shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <div className="text-[13px] font-medium truncate">{bm.title}</div>
-                  <div className="text-[11px] text-chrome-muted truncate">{bm.url}</div>
+            <>
+              {visibleBookmarks.map((bm) => (
+                <div
+                  key={bm.id}
+                  role="button"
+                  tabIndex={0}
+                  className="group flex items-center gap-3 px-3 py-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent/60 cursor-pointer"
+                  onClick={() => openBookmark(bm.url)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      if (e.target !== e.currentTarget) return;
+                      e.preventDefault();
+                      openBookmark(bm.url);
+                    }
+                  }}
+                >
+                  {bm.favicon ? (
+                    <img
+                      src={bm.favicon}
+                      alt=""
+                      className="w-4 h-4 rounded-sm shrink-0 object-contain"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  ) : (
+                    <BookmarkIcon className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[13px] font-medium truncate">{bm.title}</div>
+                    <div className="text-[11px] text-chrome-muted truncate">{bm.url}</div>
+                  </div>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted shrink-0">
+                    {bm.folder}
+                  </span>
+                  <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 shrink-0">
+                    <button
+                      type="button"
+                      aria-label={t('bookmarks.openNewTab')}
+                      title={t('bookmarks.openNewTab')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        api.tabs.create({ url: bm.url, activate: false });
+                      }}
+                      className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t('bookmarks.copyUrl')}
+                      title={t('bookmarks.copyUrl')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCopyUrl(bm.url);
+                      }}
+                      className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t('common.edit')}
+                      title={t('common.edit')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditing(bm);
+                        setAdding(false);
+                        setFormTitle(bm.title);
+                        setFormUrl(bm.url);
+                        setFormFolder(bm.folder);
+                      }}
+                      className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t('bookmarks.deleteBookmark')}
+                      title={t('bookmarks.deleteBookmark')}
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        try {
+                          await api.bookmarks.remove(bm.id);
+                          await refreshBookmarks();
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <span className="text-[10px] px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted shrink-0">
-                  {bm.folder}
-                </span>
-                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
+              ))}
+              {filtered.length > visibleCount && (
+                <div className="flex justify-center pt-2">
                   <button
                     type="button"
-                    title={t('bookmarks.openNewTab')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      api.tabs.create({ url: bm.url, activate: false });
-                    }}
-                    className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                    onClick={() => setVisibleCount((c) => c + 100)}
+                    className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
                   >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title={t('bookmarks.copyUrl')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleCopyUrl(bm.url);
-                    }}
-                    className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title={t('common.edit')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setEditing(bm);
-                      setAdding(false);
-                      setFormTitle(bm.title);
-                      setFormUrl(bm.url);
-                      setFormFolder(bm.folder);
-                    }}
-                    className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    title={t('bookmarks.deleteBookmark')}
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      try {
-                        await api.bookmarks.remove(bm.id);
-                        await refreshBookmarks();
-                      } catch {
-                        // ignore
-                      }
-                    }}
-                    className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {t('common.loadMore')} ({filtered.length - visibleCount})
                   </button>
                 </div>
-              </div>
-            ))
+              )}
+            </>
           )}
         </div>
       </div>

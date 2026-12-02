@@ -76,7 +76,7 @@ export const ScreenshotPopover: React.FC = () => {
         aria-label={t('screenshot.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-[84px] right-20 w-[336px] rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
+        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-20 w-[336px] max-w-[calc(100vw-16px)] rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2">

@@ -19,6 +19,9 @@ import { useOverlay, useSettings, useTabs, useTelemetry } from '../../store/useB
 import { aetherExtras, type FilterListsStatus } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
 import { formatBytes, getHostname } from '../../utils/format';
+import { ToggleSwitch } from '../ToggleSwitch';
+
+export { ToggleSwitch };
 
 export const ShieldPopover: React.FC = () => {
   const { api, settings } = useSettings();
@@ -116,7 +119,7 @@ export const ShieldPopover: React.FC = () => {
         aria-label={t('shield.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-[84px] right-24 w-[340px] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
+        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-24 w-[340px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header & Global Toggle */}
@@ -373,15 +376,15 @@ export const ShieldPopover: React.FC = () => {
             <button
               type="button"
               onClick={() => setConfirmBurn(true)}
-              className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-rose-500/15 border border-rose-500/40 hover:bg-rose-500/25 text-[11px] font-semibold text-rose-400"
+              className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-[var(--aether-danger-bg)] border border-rose-500/40 hover:bg-rose-500/25 text-[11px] font-semibold text-[var(--aether-danger-fg)]"
             >
               <Flame className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{t('panic.button')}</span>
             </button>
           </div>
         ) : (
-          <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/40 space-y-2">
-            <div className="text-[11px] text-rose-300 leading-snug">
+          <div className="p-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/40 space-y-2">
+            <div className="text-[11px] text-[var(--aether-danger-fg)] leading-snug">
               {t('panic.confirmDesc')}
             </div>
             <div className="flex gap-1.5">
@@ -424,6 +427,7 @@ const SiteOverrideRow: React.FC<{
       type="checkbox"
       checked={checked}
       onChange={(e) => onChange(e.target.checked)}
+      className="accent-[var(--aether-accent)]"
     />
   </label>
 );
@@ -437,25 +441,4 @@ const StatBox: React.FC<{ label: string; value: string | number; color: string }
     <div className={`text-[14px] font-bold tabular-nums ${color}`}>{value}</div>
     <div className="text-[10px] text-chrome-muted truncate">{label}</div>
   </div>
-);
-
-export const ToggleSwitch: React.FC<{ checked: boolean; onChange: (val: boolean) => void }> = ({
-  checked,
-  onChange,
-}) => (
-  <button
-    type="button"
-    role="switch"
-    aria-checked={checked}
-    onClick={() => onChange(!checked)}
-    className={`relative inline-flex items-center w-10 h-6 rounded-full transition-colors shrink-0 active:scale-95 ${
-      checked ? 'bg-accent' : 'bg-chrome-elevated border border-chrome'
-    }`}
-  >
-    <span
-      className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
-        checked ? 'translate-x-[20px]' : 'translate-x-[3px]'
-      }`}
-    />
-  </button>
 );
