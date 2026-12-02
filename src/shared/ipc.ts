@@ -37,8 +37,12 @@ import type {
 import type {
   BlockedRequestEvent,
   ClearBrowsingDataOptions,
+  FolderPickResult,
+  ForgetfulDomainToggleResult,
   PasswordGenOptions,
   PermissionDecision,
+  PermissionPromptPayload,
+  PermissionPromptResponsePayload,
   PermissionType,
   SecurityAuditSummary,
   ShieldConfig,
@@ -149,7 +153,7 @@ export const IPC_INVOKE = {
   HISTORY_DELETE: 'history:delete',
   HISTORY_CLEAR: 'history:clear',
 
-  // Downloads
+  // Downloads & Dialogs
   DOWNLOADS_LIST: 'downloads:list',
   DOWNLOADS_PAUSE: 'downloads:pause',
   DOWNLOADS_RESUME: 'downloads:resume',
@@ -157,6 +161,7 @@ export const IPC_INVOKE = {
   DOWNLOADS_OPEN: 'downloads:open',
   DOWNLOADS_SHOW_IN_FOLDER: 'downloads:show-in-folder',
   DOWNLOADS_CLEAR_COMPLETED: 'downloads:clear-completed',
+  DIALOG_PICK_FOLDER: 'dialog:pick-folder',
 
   // Settings, Performance, Eco & Resource Limiter
   SETTINGS_GET: 'settings:get',
@@ -173,11 +178,13 @@ export const IPC_INVOKE = {
   SECURITY_UPDATE_SHIELD_CONFIG: 'security:update-shield-config',
   SECURITY_SET_SITE_OVERRIDE: 'security:set-site-override',
   SECURITY_TOGGLE_WHITELIST: 'security:toggle-whitelist',
+  SECURITY_TOGGLE_FORGETFUL_DOMAIN: 'security:toggle-forgetful-domain',
   SECURITY_GET_SHIELD_STATS: 'security:get-shield-stats',
   SECURITY_RESET_SHIELD_STATS: 'security:reset-shield-stats',
   SECURITY_GET_SITE_INFO: 'security:get-site-info',
   SECURITY_GET_PERMISSIONS: 'security:get-permissions',
   SECURITY_SET_PERMISSION: 'security:set-permission',
+  SECURITY_RESPOND_PERMISSION_PROMPT: 'security:respond-permission-prompt',
   SECURITY_CLEAR_PERMISSIONS: 'security:clear-permissions',
   SECURITY_CLEAR_BROWSING_DATA: 'security:clear-browsing-data',
   PRIVACY_CLEAR_BROWSING_DATA: 'privacy:clear-browsing-data',
@@ -252,6 +259,7 @@ export const IPC_EVENTS = {
   PAGE_CONTEXT_MENU: 'event:page-context-menu',
   VAULT_PASSWORD_PROMPT: 'event:vault-password-prompt',
   VAULT_AUTOFILL_STATE: 'event:vault-autofill-state',
+  PERMISSION_PROMPT: 'event:permission-prompt',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -381,6 +389,9 @@ export interface AetherAPI {
     showInFolder(id: string): Promise<boolean>;
     clearCompleted(): Promise<void>;
   };
+  dialog: {
+    pickFolder(initialDir?: string): Promise<FolderPickResult>;
+  };
   settings: {
     get(): Promise<BrowserSettings>;
     update(patch: Partial<BrowserSettings>): Promise<BrowserSettings>;
@@ -398,6 +409,7 @@ export interface AetherAPI {
     updateShieldConfig(patch: Partial<ShieldConfig>): Promise<ShieldConfig>;
     setSiteOverride(host: string, override: Partial<SiteShieldOverride> | null): Promise<ShieldConfig>;
     toggleWhitelist(origin: string): Promise<boolean>;
+    toggleForgetfulDomain(domain: string): Promise<ForgetfulDomainToggleResult>;
     getShieldStats(): Promise<ShieldStats>;
     resetShieldStats(): Promise<void>;
     getSiteInfo(url: string, tabId?: string): Promise<SiteSecurityInfo>;
@@ -407,6 +419,7 @@ export interface AetherAPI {
       permission: PermissionType,
       decision: PermissionDecision
     ): Promise<void>;
+    respondPermissionPrompt(payload: PermissionPromptResponsePayload): Promise<{ ok: boolean }>;
     clearPermissions(origin?: string): Promise<void>;
     clearBrowsingData(options: ClearBrowsingDataOptions): Promise<void>;
     panicBurn(): Promise<{ ok: boolean }>;
@@ -499,5 +512,6 @@ export interface AetherAPI {
     pageContextMenu(cb: (payload: PageContextMenuPayload) => void): () => void;
     vaultPasswordPrompt(cb: (payload: VaultPasswordPromptPayload | null) => void): () => void;
     vaultAutofillState(cb: (payload: VaultAutofillStatePayload) => void): () => void;
+    permissionPrompt(cb: (payload: PermissionPromptPayload) => void): () => void;
   };
 }

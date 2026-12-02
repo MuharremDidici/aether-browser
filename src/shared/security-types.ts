@@ -66,7 +66,34 @@ export interface ShieldConfig {
   dohCustomUrl: string;
   customWhitelist: string[];
   customBlocklist: string[];
+  forgetfulDomains?: string[];
   siteOverrides: Record<string, SiteShieldOverride>;
+}
+
+export interface PermissionPromptPayload {
+  requestId: string;
+  tabId: string;
+  origin: string;
+  permission: PermissionType;
+}
+
+export interface PermissionPromptResponsePayload {
+  requestId: string;
+  origin: string;
+  permission: PermissionType;
+  decision: PermissionDecision;
+  remember: boolean;
+}
+
+export interface ForgetfulDomainToggleResult {
+  domain: string;
+  enabled: boolean;
+  forgetfulDomains: string[];
+}
+
+export interface FolderPickResult {
+  canceled: boolean;
+  path?: string;
 }
 
 export interface ShieldStats {

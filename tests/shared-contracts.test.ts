@@ -45,6 +45,7 @@ describe('Shared v2 Constants & Rust Model Parity', () => {
     expect(DEFAULT_SHIELD_CONFIG.blockPopups).toBe(true);
     expect(DEFAULT_SHIELD_CONFIG.dohEnabled).toBe(true);
     expect(DEFAULT_SHIELD_CONFIG.dohProvider).toBe('cloudflare');
+    expect(DEFAULT_SHIELD_CONFIG.forgetfulDomains).toEqual([]);
     expect(DEFAULT_SHIELD_CONFIG.siteOverrides).toEqual({});
   });
 
@@ -149,6 +150,9 @@ describe('IPC Channel Registry', () => {
       'tabs:close-to-right',
       'privacy:clear-browsing-data',
       'window:set-overlay-cutouts',
+      'dialog:pick-folder',
+      'security:toggle-forgetful-domain',
+      'security:respond-permission-prompt',
     ];
     for (const ch of requiredChannels) {
       expect(unique.has(ch as (typeof values)[number])).toBe(true);
@@ -159,6 +163,7 @@ describe('IPC Channel Registry', () => {
     const values = Object.values(IPC_EVENTS);
     expect(new Set(values).size).toBe(values.length);
     expect(IPC_EVENTS.DISMISS_OVERLAYS).toBe('event:dismiss-overlays');
+    expect(IPC_EVENTS.PERMISSION_PROMPT).toBe('event:permission-prompt');
     for (const ev of values) {
       expect(ev.startsWith('event:')).toBe(true);
     }
