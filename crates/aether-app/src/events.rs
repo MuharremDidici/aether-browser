@@ -56,7 +56,11 @@ pub enum UserEvent {
         active_match_ordinal: u32,
         matches: u32,
     },
-    DownloadUpdated(DownloadItem),
+    DownloadUpdated {
+        item: DownloadItem,
+        tab_id: String,
+        is_private: bool,
+    },
     StatusBarTextChanged(String),
     TranslateDomExtracted {
         tab_id: String,

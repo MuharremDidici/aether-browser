@@ -158,12 +158,14 @@ fn main() {
 
     let mut engine = BrowserEngine::new(proxy.clone());
     engine.restore_or_create_initial_tab(&window);
+    engine.refresh_chrome_process_pids(&chrome_webview);
 
     // Idle/minimized-aware background ticker:
-    // - Active: 250ms coalesced event flush, 3s targeted telemetry, 15s suspend/hibernation sweep
+    // - Active: 250ms coalesced event flush (only when dirty!), 3s targeted telemetry, 15s suspend/hibernation sweep
     // - Minimized: deep 1s sleep, skips UI flush & telemetry, keeps 30s hibernation sweep
     let is_minimized = Arc::new(AtomicBool::new(window.is_minimized()));
     let ticker_minimized = is_minimized.clone();
+    let coalesced_dirty = engine.coalesced_dirty_flag();
     let tick_proxy = proxy.clone();
     thread::spawn(move || {
         let mut active_ticks = 0u64;
@@ -182,7 +184,9 @@ fn main() {
             idle_secs = 0;
             thread::sleep(Duration::from_millis(250));
             active_ticks += 1;
-            if tick_proxy.send_event(UserEvent::FlushCoalesced).is_err() {
+            if coalesced_dirty.load(Ordering::Acquire)
+                && tick_proxy.send_event(UserEvent::FlushCoalesced).is_err()
+            {
                 break;
             }
             if active_ticks.is_multiple_of(12)
@@ -346,8 +350,12 @@ fn main() {
                 } => {
                     engine.on_find_result(tab_id, active_match_ordinal, matches);
                 }
-                UserEvent::DownloadUpdated(item) => {
-                    engine.on_download_updated(item);
+                UserEvent::DownloadUpdated {
+                    item,
+                    tab_id,
+                    is_private,
+                } => {
+                    engine.on_download_updated(item, &tab_id, is_private);
                 }
                 UserEvent::StatusBarTextChanged(text) => {
                     engine.on_status_bar_text(text);
@@ -435,6 +443,7 @@ fn main() {
                     engine.flush_coalesced();
                 }
                 UserEvent::TickTelemetry => {
+                    engine.refresh_chrome_process_pids(&chrome_webview);
                     engine.request_background_metrics(&window);
                 }
                 UserEvent::TickHibernation => {

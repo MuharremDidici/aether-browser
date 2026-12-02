@@ -578,9 +578,37 @@ pub struct SiteBoostConfig {
     #[serde(default = "default_font_scale")]
     pub font_scale: f32,
     #[serde(default)]
+    pub sepia_tint: bool,
+    #[serde(default)]
+    pub grayscale: bool,
+    #[serde(default)]
+    pub hide_images: bool,
+    #[serde(default)]
     pub reader_tint: String,
-    #[serde(default, alias = "css")]
+    #[serde(default)]
     pub custom_css: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css: Option<String>,
+}
+
+impl SiteBoostConfig {
+    /// Normalizes legacy `"css"`-only payloads into `custom_css` without clobbering
+    /// an explicitly supplied `customCss` field or compiled toggle snapshots.
+    pub fn normalize_legacy_css(&mut self, has_explicit_custom_css: bool) {
+        if self.custom_css.is_empty() && !has_explicit_custom_css {
+            if let Some(ref legacy) = self.css {
+                if !legacy.trim().is_empty()
+                    && !self.force_dark
+                    && !self.sepia_tint
+                    && !self.grayscale
+                    && !self.hide_images
+                    && self.reader_tint.is_empty()
+                {
+                    self.custom_css = legacy.clone();
+                }
+            }
+        }
+    }
 }
 
 impl Default for SiteBoostConfig {
@@ -590,8 +618,12 @@ impl Default for SiteBoostConfig {
             enabled: true,
             force_dark: false,
             font_scale: 1.0,
+            sepia_tint: false,
+            grayscale: false,
+            hide_images: false,
             reader_tint: String::new(),
             custom_css: String::new(),
+            css: None,
         }
     }
 }
@@ -1161,5 +1193,34 @@ mod tests {
         assert!(parsed.block_annoyances);
         assert!(parsed.doh_enabled);
         assert_eq!(parsed.doh_provider, "cloudflare");
+    }
+
+    #[test]
+    fn site_boost_config_supports_both_custom_css_and_css_without_duplicate_error() {
+        let dual_json = r#"{
+            "host": "https://news.ycombinator.com",
+            "enabled": true,
+            "forceDark": true,
+            "fontScale": 110,
+            "sepiaTint": true,
+            "grayscale": true,
+            "hideImages": true,
+            "readerTint": "sepia",
+            "customCss": "body { font-family: serif; }",
+            "css": "html { filter: invert(0.92); }"
+        }"#;
+        let mut cfg: SiteBoostConfig = serde_json::from_str(dual_json).unwrap();
+        cfg.normalize_legacy_css(true);
+        assert!(cfg.force_dark);
+        assert!(cfg.sepia_tint);
+        assert!(cfg.grayscale);
+        assert!(cfg.hide_images);
+        assert_eq!(cfg.custom_css, "body { font-family: serif; }");
+        assert_eq!(cfg.css.as_deref(), Some("html { filter: invert(0.92); }"));
+
+        let legacy_json = r#"{"css": "body { color: teal; }"}"#;
+        let mut legacy: SiteBoostConfig = serde_json::from_str(legacy_json).unwrap();
+        legacy.normalize_legacy_css(false);
+        assert_eq!(legacy.custom_css, "body { color: teal; }");
     }
 }
