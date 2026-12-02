@@ -1,0 +1,345 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// Shared per-origin permission store keyed by `(origin, permission_kind)` -> `"allow" | "deny" | "ask"`.
+pub type PermissionsStore = Arc<Mutex<HashMap<(String, String), String>>>;
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use super::PermissionsStore;
+    use crate::events::UserEvent;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use tao::event_loop::EventLoopProxy;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Deferral, ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_18,
+        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+        COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+        COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+        COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    };
+    use webview2_com::{
+        take_pwstr, LaunchingExternalUriSchemeEventHandler, PermissionRequestedEventHandler,
+    };
+    use windows::core::{Interface, PWSTR};
+    use wry::{WebView, WebViewExtWindows};
+
+    struct PendingPermission {
+        tab_id: String,
+        args: ICoreWebView2PermissionRequestedEventArgs,
+        deferral: ICoreWebView2Deferral,
+    }
+
+    // SAFETY: PendingPermission COM pointers belong to the WebView2 UI STA thread and are
+    // stored in a global Mutex registry resolved/cancelled from the main UI event loop.
+    unsafe impl Send for PendingPermission {}
+
+    #[derive(Clone)]
+    struct TabEventContext {
+        tab_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+    }
+
+    static PENDING_PERMISSIONS: OnceLock<Mutex<HashMap<String, PendingPermission>>> =
+        OnceLock::new();
+    static TAB_EVENT_CONTEXTS: OnceLock<Mutex<HashMap<usize, TabEventContext>>> = OnceLock::new();
+
+    fn pending_registry() -> &'static Mutex<HashMap<String, PendingPermission>> {
+        PENDING_PERMISSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn tab_context_registry() -> &'static Mutex<HashMap<usize, TabEventContext>> {
+        TAB_EVENT_CONTEXTS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    /// Associates a WebView2 `ICoreWebView2` raw pointer with its `(tab_id, proxy)` so
+    /// `attach_permission_handler` can emit interactive `PermissionPromptRequested` events
+    /// without changing its public 3-argument signature.
+    pub(in crate::webview2_hooks) fn register_tab_context(
+        core_ptr: usize,
+        tab_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        if let Ok(mut map) = tab_context_registry().lock() {
+            map.insert(core_ptr, TabEventContext { tab_id, proxy });
+        }
+    }
+
+    pub(in crate::webview2_hooks) fn unregister_tab_context(tab_id: &str) {
+        if let Ok(mut map) = tab_context_registry().lock() {
+            map.retain(|_, ctx| ctx.tab_id != tab_id);
+        }
+    }
+
+    /// Resolves a deferred `PermissionRequested` prompt by `request_id` (`allow == true` -> Allow,
+    /// `allow == false` -> Deny) and completes its COM deferral. Returns `false` if not found.
+    #[allow(dead_code)]
+    pub fn resolve_pending_permission(request_id: &str, allow: bool) -> bool {
+        let pending = pending_registry()
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(request_id));
+        let Some(entry) = pending else {
+            return false;
+        };
+        let state = if allow {
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW
+        } else {
+            COREWEBVIEW2_PERMISSION_STATE_DENY
+        };
+        unsafe {
+            let _ = entry.args.SetState(state);
+            let _ = entry.deferral.Complete();
+        }
+        true
+    }
+
+    /// Denies and completes all pending permission deferrals belonging to `tab_id` (e.g. on tab close).
+    pub fn cancel_pending_permissions_for_tab(tab_id: &str) {
+        let cancelled: Vec<PendingPermission> = pending_registry()
+            .lock()
+            .ok()
+            .map(|mut map| {
+                let matching_ids: Vec<String> = map
+                    .iter()
+                    .filter(|(_, entry)| entry.tab_id == tab_id)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                matching_ids
+                    .into_iter()
+                    .filter_map(|id| map.remove(&id))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for entry in cancelled {
+            unsafe {
+                let _ = entry.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                let _ = entry.deferral.Complete();
+            }
+        }
+    }
+
+    pub(in crate::webview2_hooks) fn permission_kind_to_str(
+        kind: COREWEBVIEW2_PERMISSION_KIND,
+    ) -> (&'static str, bool) {
+        // Returns (canonical_name, is_sensitive_in_private)
+        if kind == COREWEBVIEW2_PERMISSION_KIND_CAMERA {
+            ("camera", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE {
+            ("microphone", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION {
+            ("geolocation", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+            ("notifications", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+            ("clipboard-read", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS {
+            ("sensors", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY {
+            ("media", false)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS {
+            ("local-fonts", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE {
+            ("file-read-write", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES {
+            ("midi", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS {
+            ("multiple-downloads", true)
+        } else if kind == COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT {
+            ("window-management", true)
+        } else {
+            ("other", false)
+        }
+    }
+
+    /// Hooks `ICoreWebView2::add_PermissionRequested` and `ICoreWebView2_18::add_LaunchingExternalUriScheme`
+    /// for real per-origin permissions management, deferring `"ask"` prompts to the Chrome UI.
+    pub fn attach_permission_handler(
+        webview: &WebView,
+        permissions_store: PermissionsStore,
+        is_private: bool,
+    ) {
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return;
+            };
+            let core_ptr = core.as_raw() as usize;
+            let tab_ctx = tab_context_registry()
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&core_ptr).cloned());
+
+            let perms_req = permissions_store.clone();
+            let handler =
+                PermissionRequestedEventHandler::create(Box::new(move |_sender, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let mut uri_raw = PWSTR::null();
+                    let uri = if args.Uri(&mut uri_raw).is_ok() {
+                        take_pwstr(uri_raw)
+                    } else {
+                        String::new()
+                    };
+                    let mut kind = COREWEBVIEW2_PERMISSION_KIND_CAMERA;
+                    let _ = args.PermissionKind(&mut kind);
+                    let (perm_name, sensitive_in_private) = permission_kind_to_str(kind);
+
+                    let origin = url::Url::parse(&uri)
+                        .ok()
+                        .map(|u| u.origin().ascii_serialization())
+                        .unwrap_or_else(|| uri.clone());
+
+                    let decision = perms_req.lock().ok().and_then(|map| {
+                        map.get(&(origin.clone(), perm_name.to_string()))
+                            .cloned()
+                            .or_else(|| {
+                                let legacy = match perm_name {
+                                    "clipboard-read" => Some("clipboard"),
+                                    "media" => Some("autoplay"),
+                                    _ => None,
+                                }?;
+                                map.get(&(origin.clone(), legacy.to_string())).cloned()
+                            })
+                    });
+
+                    match decision.as_deref() {
+                        Some("allow") => {
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
+                        }
+                        Some("deny") => {
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        }
+                        _ if is_private && sensitive_in_private => {
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        }
+                        _ => {
+                            if let Some(ref ctx) = tab_ctx {
+                                if let Ok(deferral) = args.GetDeferral() {
+                                    let request_id = uuid::Uuid::new_v4().to_string();
+                                    let inserted = pending_registry()
+                                        .lock()
+                                        .map(|mut map| {
+                                            map.insert(
+                                                request_id.clone(),
+                                                PendingPermission {
+                                                    tab_id: ctx.tab_id.clone(),
+                                                    args: args.clone(),
+                                                    deferral,
+                                                },
+                                            );
+                                            true
+                                        })
+                                        .unwrap_or(false);
+                                    if inserted {
+                                        if ctx
+                                            .proxy
+                                            .send_event(UserEvent::PermissionPromptRequested {
+                                                request_id: request_id.clone(),
+                                                tab_id: ctx.tab_id.clone(),
+                                                origin,
+                                                permission: perm_name.to_string(),
+                                            })
+                                            .is_err()
+                                        {
+                                            let _ = resolve_pending_permission(&request_id, false);
+                                        }
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DEFAULT);
+                        }
+                    }
+                    Ok(())
+                }));
+            let mut token = 0i64;
+            let _ = core.add_PermissionRequested(&handler, &mut token);
+
+            if let Ok(core18) = core.cast::<ICoreWebView2_18>() {
+                let perms_ext = permissions_store;
+                let ext_handler = LaunchingExternalUriSchemeEventHandler::create(Box::new(
+                    move |_sender, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let mut init_raw = PWSTR::null();
+                        let initiating = if args.InitiatingOrigin(&mut init_raw).is_ok() {
+                            take_pwstr(init_raw)
+                        } else {
+                            String::new()
+                        };
+                        let mut uri_raw = PWSTR::null();
+                        let uri = if args.Uri(&mut uri_raw).is_ok() {
+                            take_pwstr(uri_raw)
+                        } else {
+                            String::new()
+                        };
+                        let origin_src = if !initiating.is_empty() {
+                            initiating
+                        } else {
+                            uri
+                        };
+                        let origin = url::Url::parse(&origin_src)
+                            .ok()
+                            .map(|u| u.origin().ascii_serialization())
+                            .unwrap_or(origin_src);
+
+                        let decision = perms_ext.lock().ok().and_then(|map| {
+                            map.get(&(origin, "openExternal".to_string())).cloned()
+                        });
+                        match decision.as_deref() {
+                            Some("allow") => {
+                                let _ = args.SetCancel(false);
+                            }
+                            Some("deny") => {
+                                let _ = args.SetCancel(true);
+                            }
+                            _ if is_private => {
+                                let _ = args.SetCancel(true);
+                            }
+                            _ => {}
+                        }
+                        Ok(())
+                    },
+                ));
+                let mut ext_token = 0i64;
+                let _ = core18.add_LaunchingExternalUriScheme(&ext_handler, &mut ext_token);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod imp {
+    use super::PermissionsStore;
+    use wry::WebView;
+
+    pub fn attach_permission_handler(
+        _webview: &WebView,
+        _permissions_store: PermissionsStore,
+        _is_private: bool,
+    ) {
+    }
+
+    #[allow(dead_code)]
+    pub fn resolve_pending_permission(_request_id: &str, _allow: bool) -> bool {
+        false
+    }
+
+    pub fn cancel_pending_permissions_for_tab(_tab_id: &str) {}
+}
+
+#[cfg(all(target_os = "windows", test))]
+pub(in crate::webview2_hooks) use imp::permission_kind_to_str;
+#[cfg(target_os = "windows")]
+pub(in crate::webview2_hooks) use imp::{register_tab_context, unregister_tab_context};
+pub use imp::{
+    attach_permission_handler, cancel_pending_permissions_for_tab, resolve_pending_permission,
+};

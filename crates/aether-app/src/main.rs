@@ -52,6 +52,10 @@ fn resolve_ipc_in_chrome(
     if id.is_empty() {
         return;
     }
+    let msg_json = webview2_hooks::format_ipc_response_json(id, ok, payload);
+    if webview2_hooks::post_chrome_json(chrome_webview, &msg_json) {
+        return;
+    }
     let id_json = serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into());
     let payload_json = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
     let js = format!(
@@ -477,6 +481,14 @@ fn main() {
                         page_text,
                         summarize_lang,
                     );
+                }
+                UserEvent::PermissionPromptRequested {
+                    request_id,
+                    tab_id,
+                    origin,
+                    permission,
+                } => {
+                    let _ = (request_id, tab_id, origin, permission);
                 }
             },
             _ => {}

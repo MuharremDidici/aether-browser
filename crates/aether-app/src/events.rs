@@ -136,4 +136,10 @@ pub enum UserEvent {
         page_text: String,
         summarize_lang: Option<String>,
     },
+    PermissionPromptRequested {
+        request_id: String,
+        tab_id: String,
+        origin: String,
+        permission: String,
+    },
 }

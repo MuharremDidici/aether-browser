@@ -1,0 +1,457 @@
+use crate::limiter;
+use std::path::{Path, PathBuf};
+
+/// Live download settings shared with `DownloadStarting` handlers so runtime changes to
+/// `downloadDirectory` and `askWhereToSave` take effect immediately on all existing tabs.
+#[derive(Debug, Clone)]
+pub struct DownloadSettings {
+    pub download_dir: PathBuf,
+    pub ask_where_to_save: bool,
+}
+
+const DANGEROUS_EXTENSIONS: &[&str] = &[
+    ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".scr",
+    ".pif", ".com", ".cpl", ".hta", ".jar", ".reg", ".dll", ".sys", ".iso", ".img", ".lnk", ".sh",
+];
+
+pub fn inspect_download_safety(filename: &str) -> (bool, Option<String>) {
+    let lower = filename.trim().to_ascii_lowercase();
+    for ext in DANGEROUS_EXTENSIONS {
+        if lower.ends_with(ext) {
+            let parts: Vec<&str> = lower.split('.').collect();
+            if parts.len() >= 3 {
+                return (true, Some(format!("Suspicious double extension ({ext})")));
+            }
+            return (true, Some(format!("Executable or script file type ({ext})")));
+        }
+    }
+    (false, None)
+}
+
+pub fn compute_file_sha256(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn resolve_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
+    let safe_name = limiter::sanitize_filename(filename);
+    let stem = Path::new(&safe_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download");
+    let ext = Path::new(&safe_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+
+    let mut candidate = dir.join(&safe_name);
+    let mut counter = 1u32;
+    while candidate.exists() {
+        candidate = dir.join(format!("{stem} ({counter}){ext}"));
+        counter += 1;
+    }
+    candidate
+}
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use super::*;
+    use crate::events::UserEvent;
+    use aether_core::models::{now_millis, DownloadItem};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use tao::event_loop::EventLoopProxy;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2DownloadOperation, ICoreWebView2_4,
+        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
+        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    };
+    use webview2_com::{
+        take_pwstr, BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
+        StateChangedEventHandler,
+    };
+    use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    thread_local! {
+        static DOWNLOAD_OPS: RefCell<HashMap<String, ICoreWebView2DownloadOperation>> = RefCell::new(HashMap::new());
+    }
+
+    pub fn pause_download(id: &str) -> bool {
+        DOWNLOAD_OPS.with(|map| {
+            if let Some(op) = map.borrow().get(id) {
+                unsafe { op.Pause().is_ok() }
+            } else {
+                false
+            }
+        })
+    }
+
+    pub fn resume_download(id: &str) -> bool {
+        DOWNLOAD_OPS.with(|map| {
+            if let Some(op) = map.borrow().get(id) {
+                unsafe { op.Resume().is_ok() }
+            } else {
+                false
+            }
+        })
+    }
+
+    pub fn cancel_download(id: &str) -> bool {
+        DOWNLOAD_OPS.with(|map| {
+            let mut guard = map.borrow_mut();
+            if let Some(op) = guard.remove(id) {
+                unsafe { op.Cancel().is_ok() }
+            } else {
+                false
+            }
+        })
+    }
+
+    /// Opens a native Win32 folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
+    #[allow(dead_code)]
+    pub fn pick_folder_dialog(initial_dir: Option<&str>) -> Option<String> {
+        unsafe {
+            let coinit_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let should_uninit = coinit_hr.is_ok();
+
+            let result = (|| -> Option<String> {
+                let dialog: IFileOpenDialog =
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+                let opts = dialog.GetOptions().ok()?;
+                dialog
+                    .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)
+                    .ok()?;
+                let _ = dialog.SetTitle(w!("Select Download Folder"));
+
+                if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
+                    let dir_h = HSTRING::from(dir);
+                    if let Ok(folder_item) =
+                        SHCreateItemFromParsingName::<_, _, IShellItem>(&dir_h, None)
+                    {
+                        let _ = dialog.SetFolder(&folder_item);
+                    }
+                }
+
+                let owner = GetActiveWindow();
+                let owner_opt = if owner.is_invalid() { None } else { Some(owner) };
+                dialog.Show(owner_opt).ok()?;
+
+                let item = dialog.GetResult().ok()?;
+                let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+                let path = if pwstr.is_null() {
+                    None
+                } else {
+                    pwstr.to_string().ok()
+                };
+                CoTaskMemFree(Some(pwstr.0 as *const core::ffi::c_void));
+                path.filter(|s| !s.trim().is_empty())
+            })();
+
+            if should_uninit {
+                CoUninitialize();
+            }
+            result
+        }
+    }
+
+    fn prompt_save_as_dialog(
+        hwnd_owner: HWND,
+        initial_dir: &Path,
+        suggested_filename: &str,
+    ) -> Option<PathBuf> {
+        let mut file_buf: Vec<u16> = suggested_filename.encode_utf16().collect();
+        file_buf.resize(4096, 0);
+
+        let dir_str = initial_dir.to_string_lossy();
+        let mut dir_wide: Vec<u16> = dir_str.encode_utf16().collect();
+        dir_wide.push(0);
+
+        let filter_wide: Vec<u16> = "All Files (*.*)\0*.*\0\0".encode_utf16().collect();
+
+        let mut ofn = OPENFILENAMEW::default();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = hwnd_owner;
+        ofn.lpstrFilter = PCWSTR(filter_wide.as_ptr());
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = PWSTR(file_buf.as_mut_ptr());
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrInitialDir = PCWSTR(dir_wide.as_ptr());
+        ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+
+        let ok = unsafe { GetSaveFileNameW(&mut ofn).as_bool() };
+        if !ok {
+            return None;
+        }
+        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let chosen = String::from_utf16_lossy(&file_buf[..end]);
+        if chosen.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(chosen))
+        }
+    }
+
+    pub(in crate::webview2_hooks) unsafe fn attach_download_handler(
+        core: &ICoreWebView2,
+        owner_hwnd: HWND,
+        tab_id: String,
+        is_private: bool,
+        download_settings: Arc<Mutex<DownloadSettings>>,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        if let Ok(core4) = core.cast::<ICoreWebView2_4>() {
+            let dl_handler =
+                DownloadStartingEventHandler::create(Box::new(move |_sender, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let Ok(op) = args.DownloadOperation() else {
+                        return Ok(());
+                    };
+
+                    let _ = args.SetHandled(true);
+
+                    let mut url_raw = PWSTR::null();
+                    let dl_url = if op.Uri(&mut url_raw).is_ok() {
+                        take_pwstr(url_raw)
+                    } else {
+                        String::new()
+                    };
+                    let mut mime_raw = PWSTR::null();
+                    let mime_type = if op.MimeType(&mut mime_raw).is_ok() {
+                        take_pwstr(mime_raw)
+                    } else {
+                        "application/octet-stream".into()
+                    };
+                    let mut default_path_raw = PWSTR::null();
+                    let default_path = if args.ResultFilePath(&mut default_path_raw).is_ok() {
+                        take_pwstr(default_path_raw)
+                    } else {
+                        String::new()
+                    };
+
+                    let raw_filename = Path::new(&default_path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("download.bin");
+                    let mut filename = limiter::sanitize_filename(raw_filename);
+
+                    let (live_dir, ask_where_to_save) = download_settings
+                        .lock()
+                        .map(|g| (g.download_dir.clone(), g.ask_where_to_save))
+                        .unwrap_or_else(|_| {
+                            (
+                                dirs::download_dir().unwrap_or_else(|| PathBuf::from(".")),
+                                false,
+                            )
+                        });
+
+                    let _ = std::fs::create_dir_all(&live_dir);
+                    let target_path = if ask_where_to_save {
+                        let Some(chosen) = prompt_save_as_dialog(owner_hwnd, &live_dir, &filename)
+                        else {
+                            let _ = args.SetCancel(true);
+                            return Ok(());
+                        };
+                        if let Some(parent) = chosen.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        if let Some(chosen_name) = chosen.file_name().and_then(|n| n.to_str()) {
+                            filename = limiter::sanitize_filename(chosen_name);
+                        }
+                        chosen
+                    } else {
+                        resolve_unique_download_path(&live_dir, &filename)
+                    };
+
+                    let target_h = HSTRING::from(target_path.to_string_lossy().as_ref());
+                    let _ = args.SetResultFilePath(&target_h);
+
+                    let mut total_bytes = 0i64;
+                    let _ = op.TotalBytesToReceive(&mut total_bytes);
+                    let (is_dangerous, danger_reason) = inspect_download_safety(&filename);
+
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let item = Arc::new(Mutex::new(DownloadItem {
+                        id: id.clone(),
+                        filename,
+                        url: dl_url,
+                        save_path: target_path.to_string_lossy().to_string(),
+                        mime_type,
+                        total_bytes: total_bytes.max(0) as u64,
+                        received_bytes: 0,
+                        speed_bytes_per_sec: 0,
+                        state: "progressing".into(),
+                        started_at: now_millis(),
+                        completed_at: None,
+                        sha256: None,
+                        is_dangerous,
+                        danger_reason,
+                    }));
+
+                    DOWNLOAD_OPS.with(|m| {
+                        m.borrow_mut().insert(id.clone(), op.clone());
+                    });
+                    if let Ok(g) = item.lock() {
+                        let _ = proxy.send_event(UserEvent::DownloadUpdated {
+                            item: g.clone(),
+                            tab_id: tab_id.clone(),
+                            is_private,
+                        });
+                    }
+
+                    let item_bytes = item.clone();
+                    let proxy_bytes = proxy.clone();
+                    let tab_id_bytes = tab_id.clone();
+                    let last_sample = Arc::new(Mutex::new((0u64, now_millis())));
+                    let bytes_handler =
+                        BytesReceivedChangedEventHandler::create(Box::new(move |op_opt, _| {
+                            if let Some(op) = op_opt {
+                                let mut rec = 0i64;
+                                let mut tot = 0i64;
+                                let _ = op.BytesReceived(&mut rec);
+                                let _ = op.TotalBytesToReceive(&mut tot);
+                                let now = now_millis();
+                                let rec_u = rec.max(0) as u64;
+                                let speed = last_sample
+                                    .lock()
+                                    .map(|mut s| {
+                                        let dt =
+                                            (now.saturating_sub(s.1)).max(100) as f64 / 1000.0;
+                                        let spd = (rec_u.saturating_sub(s.0) as f64 / dt) as u64;
+                                        *s = (rec_u, now);
+                                        spd
+                                    })
+                                    .unwrap_or(0);
+                                if let Ok(mut g) = item_bytes.lock() {
+                                    g.received_bytes = rec_u;
+                                    if tot > 0 {
+                                        g.total_bytes = tot as u64;
+                                    }
+                                    g.speed_bytes_per_sec = speed;
+                                    let _ = proxy_bytes.send_event(UserEvent::DownloadUpdated {
+                                        item: g.clone(),
+                                        tab_id: tab_id_bytes.clone(),
+                                        is_private,
+                                    });
+                                }
+                            }
+                            Ok(())
+                        }));
+                    let mut token = 0i64;
+                    let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut token);
+
+                    let item_state = item.clone();
+                    let proxy_state = proxy.clone();
+                    let id_state = id.clone();
+                    let tab_id_state = tab_id.clone();
+                    let state_handler =
+                        StateChangedEventHandler::create(Box::new(move |op_opt, _| {
+                            if let Some(op) = op_opt {
+                                let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                                let _ = op.State(&mut st);
+                                let mut rec = 0i64;
+                                let _ = op.BytesReceived(&mut rec);
+                                if let Ok(mut g) = item_state.lock() {
+                                    g.received_bytes = rec.max(0) as u64;
+                                    g.speed_bytes_per_sec = 0;
+                                    if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                                        g.state = "completed".into();
+                                        g.completed_at = Some(now_millis());
+                                        let path_for_hash = PathBuf::from(&g.save_path);
+                                        let url_for_motw = g.url.clone();
+                                        let snapshot = g.clone();
+                                        let proxy_hash = proxy_state.clone();
+                                        let tab_id_hash = tab_id_state.clone();
+                                        DOWNLOAD_OPS.with(|m| {
+                                            m.borrow_mut().remove(&id_state);
+                                        });
+                                        std::thread::spawn(move || {
+                                            limiter::write_motw(&path_for_hash, &url_for_motw);
+                                            let mut done_item = snapshot;
+                                            done_item.sha256 =
+                                                compute_file_sha256(&path_for_hash);
+                                            let _ = proxy_hash.send_event(
+                                                UserEvent::DownloadUpdated {
+                                                    item: done_item,
+                                                    tab_id: tab_id_hash,
+                                                    is_private,
+                                                },
+                                            );
+                                        });
+                                    } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                                        g.state = "interrupted".into();
+                                        g.completed_at = Some(now_millis());
+                                        DOWNLOAD_OPS.with(|m| {
+                                            m.borrow_mut().remove(&id_state);
+                                        });
+                                    }
+                                    let _ = proxy_state.send_event(UserEvent::DownloadUpdated {
+                                        item: g.clone(),
+                                        tab_id: tab_id_state.clone(),
+                                        is_private,
+                                    });
+                                }
+                            }
+                            Ok(())
+                        }));
+                    let mut token = 0i64;
+                    let _ = op.add_StateChanged(&state_handler, &mut token);
+
+                    Ok(())
+                }));
+            let mut token = 0i64;
+            let _ = core4.add_DownloadStarting(&dl_handler, &mut token);
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod imp {
+    pub fn pause_download(_id: &str) -> bool {
+        false
+    }
+    pub fn resume_download(_id: &str) -> bool {
+        false
+    }
+    pub fn cancel_download(_id: &str) -> bool {
+        false
+    }
+    #[allow(dead_code)]
+    pub fn pick_folder_dialog(_initial_dir: Option<&str>) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(super) use imp::attach_download_handler;
+pub use imp::{cancel_download, pause_download, pick_folder_dialog, resume_download};
