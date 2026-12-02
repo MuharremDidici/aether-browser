@@ -197,15 +197,17 @@ mod imp {
 
         let filter_wide: Vec<u16> = "All Files (*.*)\0*.*\0\0".encode_utf16().collect();
 
-        let mut ofn = OPENFILENAMEW::default();
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-        ofn.hwndOwner = hwnd_owner;
-        ofn.lpstrFilter = PCWSTR(filter_wide.as_ptr());
-        ofn.nFilterIndex = 1;
-        ofn.lpstrFile = PWSTR(file_buf.as_mut_ptr());
-        ofn.nMaxFile = file_buf.len() as u32;
-        ofn.lpstrInitialDir = PCWSTR(dir_wide.as_ptr());
-        ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: hwnd_owner,
+            lpstrFilter: PCWSTR(filter_wide.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrInitialDir: PCWSTR(dir_wide.as_ptr()),
+            Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
+            ..Default::default()
+        };
 
         let ok = unsafe { GetSaveFileNameW(&mut ofn).as_bool() };
         if !ok {
