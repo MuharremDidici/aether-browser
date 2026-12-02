@@ -102,6 +102,23 @@ describe('Shared v2 Constants & Rust Model Parity', () => {
     expect(DANGEROUS_DOWNLOAD_EXTENSIONS.has('.exe')).toBe(true);
     expect(DANGEROUS_DOWNLOAD_EXTENSIONS.has('.ps1')).toBe(true);
   });
+
+  it('keeps KEYBOARD_SHORTCUTS aligned with actual App.tsx & WebView2 accelerators', () => {
+    const byId = new Map(KEYBOARD_SHORTCUTS.map((s) => [s.id, s.accelerator]));
+    expect(byId.size).toBe(KEYBOARD_SHORTCUTS.length);
+    const accelerators = KEYBOARD_SHORTCUTS.map((s) => s.accelerator);
+    expect(new Set(accelerators).size).toBe(accelerators.length);
+
+    expect(byId.get('tab.hibernateAll')).toBe('Ctrl+Shift+E');
+    expect(byId.get('tab.visual-switcher')).toBe('Ctrl+Shift+Y');
+    expect(byId.get('tab.search')).toBe('Ctrl+Shift+A');
+    expect(byId.get('view.sidebar')).toBe('Ctrl+B');
+    expect(byId.get('view.bookmarksBar')).toBe('Ctrl+Shift+B');
+    expect(byId.get('ui.toggle-zen-mode')).toBe('Alt+Z');
+    expect(byId.get('nav.copy-clean-url')).toBe('Ctrl+Shift+C');
+    expect(byId.get('tools.screenshot')).toBe('Ctrl+Shift+S');
+    expect(byId.get('privacy.shieldPanel')).toBe('Ctrl+Shift+U');
+  });
 });
 
 describe('IPC Channel Registry', () => {
@@ -129,6 +146,7 @@ describe('IPC Channel Registry', () => {
       'ai:summarize-tab',
       'session:restore-crash',
       'boosts:save',
+      'tabs:close-to-right',
       'privacy:clear-browsing-data',
       'window:set-overlay-cutouts',
     ];

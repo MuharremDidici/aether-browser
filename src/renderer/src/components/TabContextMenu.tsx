@@ -20,15 +20,16 @@ import {
   useOverlay,
   useSettings,
   useTabs,
-  useTelemetry,
+  useToast,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const TabContextMenu: React.FC = () => {
   const { api } = useSettings();
-  const { tabs, workspaceTabs, tabGroups, workspaces, activeWorkspaceId } = useTabs();
+  const { tabs, workspaceTabs, tabGroups, workspaces, activeWorkspaceId, closeTabsToRight } =
+    useTabs();
   const { tabContextMenu, setTabContextMenu } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const [creatingGroup, setCreatingGroup] = useState(false);
@@ -50,6 +51,9 @@ export const TabContextMenu: React.FC = () => {
 
   const workspaceGroups = tabGroups.filter((g) => g.workspaceId === activeWorkspaceId);
   const otherWorkspaces = workspaces.filter((w) => w.id !== tab.workspaceId);
+  const tabIndex = workspaceTabs.findIndex((x) => x.id === tab.id);
+  const hasTabsToRight =
+    tabIndex !== -1 && workspaceTabs.slice(tabIndex + 1).some((x) => !x.isPinned);
 
   const close = () => setTabContextMenu(null);
 
@@ -61,6 +65,11 @@ export const TabContextMenu: React.FC = () => {
     for (const o of others) {
       await api.tabs.close(o.id);
     }
+    close();
+  };
+
+  const handleCloseToRight = async () => {
+    await closeTabsToRight(tab.id);
     close();
   };
 
@@ -267,7 +276,7 @@ export const TabContextMenu: React.FC = () => {
                   type="button"
                   onClick={() => setGroupColor(c)}
                   className={`w-4 h-4 rounded-full ${
-                    groupColor === c ? 'ring-2 ring-white scale-110' : ''
+                    groupColor === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : ''
                   }`}
                   style={{ backgroundColor: TAB_GROUP_COLORS[c].hex }}
                   title={TAB_GROUP_COLORS[c].label}
@@ -295,6 +304,12 @@ export const TabContextMenu: React.FC = () => {
         />
         <MenuItem
           icon={<X className="w-3.5 h-3.5" />}
+          label={t('tabs.closeToRight')}
+          disabled={!hasTabsToRight}
+          onClick={handleCloseToRight}
+        />
+        <MenuItem
+          icon={<X className="w-3.5 h-3.5" />}
           label={t('tabs.closeOthers')}
           onClick={handleCloseOthers}
         />
@@ -316,12 +331,16 @@ export const TabContextMenu: React.FC = () => {
 const MenuItem: React.FC<{
   icon: React.ReactNode;
   label: string;
+  disabled?: boolean;
   onClick: () => void;
-}> = ({ icon, label, onClick }) => (
+}> = ({ icon, label, disabled = false, onClick }) => (
   <button
     type="button"
+    disabled={disabled}
     onClick={onClick}
-    className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-chrome-hover text-left transition-colors"
+    className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-left transition-colors ${
+      disabled ? 'opacity-40 cursor-not-allowed' : 'hover:bg-chrome-hover'
+    }`}
   >
     <span className="text-chrome-muted shrink-0">{icon}</span>
     <span className="truncate">{label}</span>

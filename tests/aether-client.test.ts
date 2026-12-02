@@ -44,16 +44,30 @@ describe('aetherClient pure helpers', () => {
     expect(compileBoostCss({ ...DEFAULT_BOOST_CONFIG, enabled: false, forceDark: true })).toBe('');
   });
 
-  it('normalizes boost configs and detects active boosts', () => {
+  it('normalizes boost configs without duplicate css key and preserves flags', () => {
     expect(isBoostActive(DEFAULT_BOOST_CONFIG)).toBe(false);
     expect(isBoostActive({ ...DEFAULT_BOOST_CONFIG, forceDark: true })).toBe(true);
     const normalized = normalizeBoostConfig('https://example.com', {
       forceDark: true,
       sepiaTint: true,
+      grayscale: true,
+      hideImages: true,
+      customCss: 'body { line-height: 1.8; }',
     });
     expect(normalized.host).toBe('https://example.com');
     expect(normalized.readerTint).toBe('sepia');
-    expect(normalized.css).toContain('invert(0.92)');
+    expect(normalized.sepiaTint).toBe(true);
+    expect(normalized.grayscale).toBe(true);
+    expect(normalized.hideImages).toBe(true);
+    expect(normalized.customCss).toBe('body { line-height: 1.8; }');
+    expect('css' in normalized).toBe(false);
+
+    // Migrates legacy `css` property into canonical `customCss` without emitting `css`
+    const migrated = normalizeBoostConfig('https://legacy.example', {
+      css: 'main { max-width: 70ch; }',
+    });
+    expect(migrated.customCss).toBe('main { max-width: 70ch; }');
+    expect('css' in migrated).toBe(false);
   });
 
   it('normalizes Rust IPC return shapes for ok, pdf, context-action, and time ranges', () => {
@@ -137,13 +151,31 @@ describe('createNativeRustAPI JSON-RPC transport', () => {
     await api.boosts.save('https://example.com', {
       ...DEFAULT_BOOST_CONFIG,
       forceDark: true,
+      sepiaTint: true,
+      grayscale: false,
+      hideImages: true,
+      customCss: 'body { opacity: 0.98; }',
     });
     const boostCall = sent.find((m) => m.channel === IPC_INVOKE.BOOSTS_SAVE);
     expect(boostCall).toBeDefined();
-    const boostArg = boostCall!.args[0] as { origin: string; config: { css?: string; forceDark: boolean } };
+    const boostArg = boostCall!.args[0] as {
+      origin: string;
+      config: {
+        css?: string;
+        customCss: string;
+        forceDark: boolean;
+        sepiaTint: boolean;
+        grayscale: boolean;
+        hideImages: boolean;
+      };
+    };
     expect(boostArg.origin).toBe('https://example.com');
     expect(boostArg.config.forceDark).toBe(true);
-    expect(boostArg.config.css).toContain('invert(0.92)');
+    expect(boostArg.config.sepiaTint).toBe(true);
+    expect(boostArg.config.grayscale).toBe(false);
+    expect(boostArg.config.hideImages).toBe(true);
+    expect(boostArg.config.customCss).toBe('body { opacity: 0.98; }');
+    expect('css' in boostArg.config).toBe(false);
 
     await api.security.clearBrowsingData({ history: true, storage: true, range: 'day' });
     const clearCall = sent.find((m) => m.channel === IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA);
@@ -154,6 +186,25 @@ describe('createNativeRustAPI JSON-RPC transport', () => {
     });
 
     await expect(api.vault.unlock('wrong')).rejects.toThrow('Invalid master password');
+  });
+
+  it('surfaces native IPC errors on boosts.save/delete/apply instead of swallowing', async () => {
+    const win: MockNativeWindow = {};
+    const api = createNativeRustAPI(
+      {
+        postMessage(msg: string) {
+          const parsed = JSON.parse(msg) as { id: string };
+          queueMicrotask(() => win.__aetherResolve?.(parsed.id, false, 'Boost save failed'));
+        },
+      },
+      win
+    );
+
+    await expect(
+      api.boosts.save('https://example.com', { ...DEFAULT_BOOST_CONFIG, forceDark: true })
+    ).rejects.toThrow('Boost save failed');
+    await expect(api.boosts.delete('https://example.com')).rejects.toThrow('Boost save failed');
+    await expect(api.boosts.apply('tab-1', 'html {}')).rejects.toThrow('Boost save failed');
   });
 
   it('delivers push events via __aetherEmit and supports unsubscribing', () => {
@@ -230,5 +281,38 @@ describe('createPreviewFallbackAPI in-memory behavior', () => {
     expect(burned.ok).toBe(true);
     const afterBurn = await api.app.getSnapshot();
     expect(afterBurn.tabs.some((t) => t.isPrivate)).toBe(false);
+  });
+
+  it('closes only non-pinned tabs to the right in the same workspace via closeToRight', async () => {
+    const api = createPreviewFallbackAPI();
+    const anchor = await api.tabs.create({ url: 'https://anchor.example' });
+    const otherWs = await api.tabs.create({
+      url: 'https://work.example',
+      workspaceId: 'ws-work',
+      activate: false,
+    });
+    const right1 = await api.tabs.create({ url: 'https://right1.example' });
+    const rightPinned = await api.tabs.create({
+      url: 'https://pinned.example',
+      isPinned: true,
+      activate: false,
+    });
+    const right2 = await api.tabs.create({ url: 'https://right2.example', activate: true });
+
+    const closedCount = await api.tabs.closeToRight(anchor.id);
+    expect(closedCount).toBe(2);
+
+    const snap = await api.app.getSnapshot();
+    const remainingIds = snap.tabs.map((t) => t.id);
+    expect(remainingIds).toContain(anchor.id);
+    expect(remainingIds).toContain(otherWs.id);
+    expect(remainingIds).toContain(rightPinned.id);
+    expect(remainingIds).not.toContain(right1.id);
+    expect(remainingIds).not.toContain(right2.id);
+    expect(snap.activeTabId).toBe(anchor.id);
+
+    const closed = await api.tabs.getClosed();
+    expect(closed.map((c) => c.url)).toContain('https://right1.example');
+    expect(closed.map((c) => c.url)).toContain('https://right2.example');
   });
 });

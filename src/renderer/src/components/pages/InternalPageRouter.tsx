@@ -1,11 +1,21 @@
-import React from 'react';
-import { NewTabPage } from './NewTabPage';
-import { PerformancePage } from './PerformancePage';
-import { BookmarksPage } from './BookmarksPage';
-import { HistoryPage } from './HistoryPage';
-import { DownloadsPage } from './DownloadsPage';
-import { VaultPage } from './VaultPage';
-import { SettingsPage, type SettingsSection } from './SettingsPage';
+import React, { Suspense, lazy } from 'react';
+import type { SettingsSection } from './SettingsPage';
+
+const NewTabPage = lazy(() => import('./NewTabPage').then((m) => ({ default: m.NewTabPage })));
+const PerformancePage = lazy(() =>
+  import('./PerformancePage').then((m) => ({ default: m.PerformancePage }))
+);
+const BookmarksPage = lazy(() =>
+  import('./BookmarksPage').then((m) => ({ default: m.BookmarksPage }))
+);
+const HistoryPage = lazy(() => import('./HistoryPage').then((m) => ({ default: m.HistoryPage })));
+const DownloadsPage = lazy(() =>
+  import('./DownloadsPage').then((m) => ({ default: m.DownloadsPage }))
+);
+const VaultPage = lazy(() => import('./VaultPage').then((m) => ({ default: m.VaultPage })));
+const SettingsPage = lazy(() =>
+  import('./SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   'appearance',
@@ -27,26 +37,43 @@ function parseSettingsSection(url: string): SettingsSection | undefined {
   return undefined;
 }
 
+const PageFallback: React.FC = () => (
+  <div className="flex items-center justify-center w-full h-full bg-chrome-bg">
+    <div className="w-5 h-5 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin" />
+  </div>
+);
+
 export const InternalPageRouter: React.FC<{ url: string }> = ({ url }) => {
   const host = url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0].toLowerCase();
 
+  let content: React.ReactNode;
   switch (host) {
     case 'newtab':
     case '':
-      return <NewTabPage />;
+      content = <NewTabPage />;
+      break;
     case 'performance':
-      return <PerformancePage />;
+      content = <PerformancePage />;
+      break;
     case 'bookmarks':
-      return <BookmarksPage />;
+      content = <BookmarksPage />;
+      break;
     case 'history':
-      return <HistoryPage />;
+      content = <HistoryPage />;
+      break;
     case 'downloads':
-      return <DownloadsPage />;
+      content = <DownloadsPage />;
+      break;
     case 'vault':
-      return <VaultPage />;
+      content = <VaultPage />;
+      break;
     case 'settings':
-      return <SettingsPage initialSection={parseSettingsSection(url)} />;
+      content = <SettingsPage initialSection={parseSettingsSection(url)} />;
+      break;
     default:
-      return <NewTabPage />;
+      content = <NewTabPage />;
+      break;
   }
+
+  return <Suspense fallback={<PageFallback />}>{content}</Suspense>;
 };

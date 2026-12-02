@@ -14,7 +14,6 @@ import type {
   BrowserSettings,
   DownloadItem,
   FindInPageResult,
-  PageContextMenuPayload,
   ReaderModeContent,
   SidebarPanel,
   SiteBoostConfig,
@@ -114,22 +113,45 @@ const SettingsContext = createContext<SettingsContextValue | null>(null);
 const SettingsDispatchContext = createContext<SettingsInternalDispatch | null>(null);
 
 // ---------------------------------------------------------------------------
-// 2. Telemetry Context (high-frequency: metrics, shieldStats, statusBar, timer, toasts)
+// 2. Split Telemetry Contexts (metrics, shieldStats, statusBar, timer, toasts)
 // ---------------------------------------------------------------------------
 
-export interface TelemetryContextValue {
+export interface MetricsContextValue {
   metrics: SystemMetrics | null;
+}
+
+export interface ShieldStatsContextValue {
   shieldStats: ShieldStats;
   recentBlocked: BlockedRequestEvent[];
-  statusBarText: string;
+}
+
+export interface ToastActionsContextValue {
+  showToast: (msg: string, tone?: ToastTone) => void;
+  dismissToast: (id: number) => void;
+}
+
+export interface ToastListContextValue {
+  toasts: ToastItem[];
+}
+
+export interface FocusTimerContextValue {
   focusTimer: FocusTimerState;
   toggleFocusTimer: () => void;
   resetFocusTimer: () => void;
   setFocusTimerPreset: (minutes: number) => void;
-  toasts: ToastItem[];
-  showToast: (msg: string, tone?: ToastTone) => void;
-  dismissToast: (id: number) => void;
 }
+
+export interface StatusBarContextValue {
+  statusBarText: string;
+}
+
+export interface TelemetryContextValue
+  extends MetricsContextValue,
+    ShieldStatsContextValue,
+    StatusBarContextValue,
+    FocusTimerContextValue,
+    ToastListContextValue,
+    ToastActionsContextValue {}
 
 interface TelemetryInternalDispatch {
   setMetrics: React.Dispatch<React.SetStateAction<SystemMetrics | null>>;
@@ -137,7 +159,12 @@ interface TelemetryInternalDispatch {
   showToast: (msg: string, tone?: ToastTone) => void;
 }
 
-const TelemetryContext = createContext<TelemetryContextValue | null>(null);
+const MetricsContext = createContext<MetricsContextValue | null>(null);
+const ShieldStatsContext = createContext<ShieldStatsContextValue | null>(null);
+const ToastActionsContext = createContext<ToastActionsContextValue | null>(null);
+const ToastListContext = createContext<ToastListContextValue | null>(null);
+const FocusTimerContext = createContext<FocusTimerContextValue | null>(null);
+const StatusBarContext = createContext<StatusBarContextValue | null>(null);
 const TelemetryDispatchContext = createContext<TelemetryInternalDispatch | null>(null);
 
 // ---------------------------------------------------------------------------
@@ -168,13 +195,10 @@ export interface OverlayContextValue {
   setVisualSwitcherOpen: (open: boolean) => void;
   qrModalOpen: boolean;
   setQrModalOpen: (open: boolean) => void;
-  overlayBackdropUrl: string | null;
   readerContent: ReaderModeContent | null;
   setReaderContent: (content: ReaderModeContent | null) => void;
   tabContextMenu: TabContextMenuState | null;
   setTabContextMenu: (menu: TabContextMenuState | null) => void;
-  pageContextMenu: PageContextMenuPayload | null;
-  setPageContextMenu: (menu: PageContextMenuPayload | null) => void;
   modalOverlayCount: number;
   modalOverlayOpen: boolean;
   pushModalOverlay: () => void;
@@ -188,7 +212,16 @@ export interface OverlayContextValue {
   closeAllOverlays: (activeTabId?: string | null) => void;
 }
 
+interface OverlayInternalDispatch {
+  setActivePopover: React.Dispatch<React.SetStateAction<ActivePopover>>;
+  setCommandPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setReaderContent: React.Dispatch<React.SetStateAction<ReaderModeContent | null>>;
+  setAutofillState: React.Dispatch<React.SetStateAction<VaultAutofillStatePayload | null>>;
+  readerContentRef: React.RefObject<ReaderModeContent | null>;
+}
+
 const OverlayContext = createContext<OverlayContextValue | null>(null);
+const OverlayDispatchContext = createContext<OverlayInternalDispatch | null>(null);
 
 // ---------------------------------------------------------------------------
 // 4. Tabs Context (tabs, groups, workspaces, splitView, bookmarks, downloads, security)
@@ -217,6 +250,7 @@ export interface TabsContextValue {
   refreshSiteSecurity: () => Promise<void>;
   openInternalPage: (page: string) => Promise<void>;
   toggleReaderMode: () => Promise<void>;
+  closeTabsToRight: (tabId: string) => Promise<number>;
 }
 
 const TabsContext = createContext<TabsContextValue | null>(null);
@@ -243,7 +277,7 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> 
   }, [api]);
 
   useEffect(() => {
-    const ecoReduced = settings.eco.mode === 'ultra-eco';
+    const ecoReduced = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
     applyThemeToDocument(settings.theme, accentId, ecoReduced);
   }, [settings.theme, settings.eco.mode, accentId]);
 
@@ -389,38 +423,40 @@ const TelemetryProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }>
     [showToast]
   );
 
-  const value = useMemo<TelemetryContextValue>(
-    () => ({
-      metrics,
-      shieldStats,
-      recentBlocked,
-      statusBarText,
-      focusTimer,
-      toggleFocusTimer,
-      resetFocusTimer,
-      setFocusTimerPreset,
-      toasts,
-      showToast,
-      dismissToast,
-    }),
-    [
-      metrics,
-      shieldStats,
-      recentBlocked,
-      statusBarText,
-      focusTimer,
-      toggleFocusTimer,
-      resetFocusTimer,
-      setFocusTimerPreset,
-      toasts,
-      showToast,
-      dismissToast,
-    ]
+  const metricsValue = useMemo<MetricsContextValue>(() => ({ metrics }), [metrics]);
+  const shieldStatsValue = useMemo<ShieldStatsContextValue>(
+    () => ({ shieldStats, recentBlocked }),
+    [shieldStats, recentBlocked]
+  );
+  const toastActionsValue = useMemo<ToastActionsContextValue>(
+    () => ({ showToast, dismissToast }),
+    [showToast, dismissToast]
+  );
+  const toastListValue = useMemo<ToastListContextValue>(() => ({ toasts }), [toasts]);
+  const focusTimerValue = useMemo<FocusTimerContextValue>(
+    () => ({ focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset }),
+    [focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset]
+  );
+  const statusBarValue = useMemo<StatusBarContextValue>(
+    () => ({ statusBarText }),
+    [statusBarText]
   );
 
   return (
     <TelemetryDispatchContext.Provider value={dispatch}>
-      <TelemetryContext.Provider value={value}>{children}</TelemetryContext.Provider>
+      <ToastActionsContext.Provider value={toastActionsValue}>
+        <ToastListContext.Provider value={toastListValue}>
+          <StatusBarContext.Provider value={statusBarValue}>
+            <FocusTimerContext.Provider value={focusTimerValue}>
+              <MetricsContext.Provider value={metricsValue}>
+                <ShieldStatsContext.Provider value={shieldStatsValue}>
+                  {children}
+                </ShieldStatsContext.Provider>
+              </MetricsContext.Provider>
+            </FocusTimerContext.Provider>
+          </StatusBarContext.Provider>
+        </ToastListContext.Provider>
+      </ToastActionsContext.Provider>
     </TelemetryDispatchContext.Provider>
   );
 };
@@ -442,10 +478,12 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [readerContent, setReaderContent] = useState<ReaderModeContent | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
-  const [pageContextMenu, setPageContextMenu] = useState<PageContextMenuPayload | null>(null);
   const [modalOverlayCount, setModalOverlayCount] = useState(0);
   const [passwordPrompt, setPasswordPrompt] = useState<VaultPasswordPromptPayload | null>(null);
   const [autofillState, setAutofillState] = useState<VaultAutofillStatePayload | null>(null);
+
+  const readerContentRef = useRef<ReaderModeContent | null>(readerContent);
+  readerContentRef.current = readerContent;
 
   const pushModalOverlay = useCallback(() => {
     setModalOverlayCount((c) => c + 1);
@@ -474,7 +512,6 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
       setOmniboxDropdownOpen(false);
       setCommandPaletteOpen(false);
       setTabContextMenu(null);
-      setPageContextMenu(null);
       setReaderContent(null);
       setClearDataModalOpen(false);
       setVisualSwitcherOpen(false);
@@ -493,12 +530,6 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
   useEffect(() => {
     const unsubs = [
       api.on.dismissOverlays(() => closeAllOverlays()),
-      api.on.pageContextMenu((payload) => {
-        if (!payload) return;
-        setActivePopover('none');
-        setTabContextMenu(null);
-        setPageContextMenu(payload);
-      }),
       api.on.vaultPasswordPrompt((payload) => {
         setPasswordPrompt(payload);
         if (payload) {
@@ -527,7 +558,16 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
     api.window.setOverlayVisible(hasOverlay).catch(() => {});
   }, [api, hasOverlay]);
 
-  const overlayBackdropUrl: string | null = null;
+  const dispatch = useMemo<OverlayInternalDispatch>(
+    () => ({
+      setActivePopover,
+      setCommandPaletteOpen,
+      setReaderContent,
+      setAutofillState,
+      readerContentRef,
+    }),
+    []
+  );
 
   const value = useMemo<OverlayContextValue>(
     () => ({
@@ -554,13 +594,10 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
       setVisualSwitcherOpen,
       qrModalOpen,
       setQrModalOpen,
-      overlayBackdropUrl,
       readerContent,
       setReaderContent,
       tabContextMenu,
       setTabContextMenu,
-      pageContextMenu,
-      setPageContextMenu,
       modalOverlayCount,
       modalOverlayOpen,
       pushModalOverlay,
@@ -587,10 +624,8 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
       zenMode,
       visualSwitcherOpen,
       qrModalOpen,
-      overlayBackdropUrl,
       readerContent,
       tabContextMenu,
-      pageContextMenu,
       modalOverlayCount,
       modalOverlayOpen,
       pushModalOverlay,
@@ -603,7 +638,11 @@ const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> =
     ]
   );
 
-  return <OverlayContext.Provider value={value}>{children}</OverlayContext.Provider>;
+  return (
+    <OverlayDispatchContext.Provider value={dispatch}>
+      <OverlayContext.Provider value={value}>{children}</OverlayContext.Provider>
+    </OverlayDispatchContext.Provider>
+  );
 };
 
 const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
@@ -612,7 +651,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
 }) => {
   const settingsDispatch = useContext(SettingsDispatchContext)!;
   const telemetryDispatch = useContext(TelemetryDispatchContext)!;
-  const overlay = useContext(OverlayContext)!;
+  const overlayDispatch = useContext(OverlayDispatchContext)!;
 
   const [ready, setReady] = useState(false);
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -667,18 +706,26 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     [workspaces, activeWorkspaceId]
   );
 
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const workspaceTabsRef = useRef(workspaceTabs);
+  workspaceTabsRef.current = workspaceTabs;
+
+  const activeTabIdForSec = activeTab?.id ?? null;
+  const activeTabUrlForSec = activeTab?.url ?? null;
+
   const refreshSiteSecurity = useCallback(async () => {
-    if (!activeTab) {
+    if (!activeTabIdForSec || !activeTabUrlForSec) {
       setActiveSiteSecurity(null);
       return;
     }
     try {
-      const info = await api.security.getSiteInfo(activeTab.url, activeTab.id);
+      const info = await api.security.getSiteInfo(activeTabUrlForSec, activeTabIdForSec);
       setActiveSiteSecurity(info);
     } catch {
       // ignore
     }
-  }, [api, activeTab]);
+  }, [api, activeTabIdForSec, activeTabUrlForSec]);
 
   // Initial bootstrap & IPC subscriptions for core browser state
   useEffect(() => {
@@ -710,7 +757,9 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
         api.boosts
           .list()
           .then((b) => mounted && settingsDispatch.setBoosts(b))
-          .catch(() => {});
+          .catch((err) => {
+            console.warn('[useBrowserStore] Failed to load site boosts:', err);
+          });
       } finally {
         if (mounted) setReady(true);
       }
@@ -758,53 +807,59 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     );
   }, [activeWorkspace?.color]);
 
-  // Refresh site security info and vault autofill state when active tab or URL changes
+  // Refresh site security info and vault autofill state when active tab ID or URL changes
   useEffect(() => {
     refreshSiteSecurity();
-    if (!activeTab) {
-      overlay.setAutofillState(null);
+    if (!activeTabIdForSec) {
+      overlayDispatch.setAutofillState(null);
       return;
     }
     api.vault
-      .getAutofillState(activeTab.id)
-      .then((st) => overlay.setAutofillState(st))
+      .getAutofillState(activeTabIdForSec)
+      .then((st) => overlayDispatch.setAutofillState(st))
       .catch(() => {});
-  }, [activeTab?.id, activeTab?.url, activeTab?.blockedCount, refreshSiteSecurity, api, overlay.setAutofillState]);
+  }, [activeTabIdForSec, activeTabUrlForSec, refreshSiteSecurity, api, overlayDispatch]);
 
   const toggleReaderMode = useCallback(async () => {
-    if (overlay.readerContent) {
-      overlay.setReaderContent(null);
+    if (overlayDispatch.readerContentRef.current) {
+      overlayDispatch.setReaderContent(null);
       return;
     }
-    if (!activeTab || activeTab.url.startsWith('aether://')) {
+    const currentTab = activeTabRef.current;
+    if (!currentTab || currentTab.url.startsWith('aether://')) {
       telemetryDispatch.showToast('Reader Mode is available on web articles');
       return;
     }
     try {
-      const content = await api.tabs.getReaderContent(activeTab.id);
+      const content = await api.tabs.getReaderContent(currentTab.id);
       if (content) {
-        overlay.setReaderContent(content);
+        overlayDispatch.setReaderContent(content);
       } else {
         telemetryDispatch.showToast('Could not extract readable article from this page');
       }
     } catch {
       telemetryDispatch.showToast('Reader Mode unavailable for this page');
     }
-  }, [api, activeTab, overlay, telemetryDispatch]);
+  }, [api, overlayDispatch, telemetryDispatch]);
 
   const openInternalPage = useCallback(
     async (page: string) => {
       const targetUrl = page.startsWith('aether://') ? page : `aether://${page}`;
-      const existing = workspaceTabs.find((t) => t.url === targetUrl);
+      const existing = workspaceTabsRef.current.find((t) => t.url === targetUrl);
       if (existing) {
         await api.tabs.activate(existing.id);
       } else {
         await api.tabs.create({ url: targetUrl, activate: true });
       }
-      overlay.setActivePopover('none');
-      overlay.setCommandPaletteOpen(false);
+      overlayDispatch.setActivePopover('none');
+      overlayDispatch.setCommandPaletteOpen(false);
     },
-    [api, workspaceTabs, overlay]
+    [api, overlayDispatch]
+  );
+
+  const closeTabsToRight = useCallback(
+    async (tabId: string) => api.tabs.closeToRight(tabId),
+    [api]
   );
 
   const value = useMemo<TabsContextValue>(
@@ -831,6 +886,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       refreshSiteSecurity,
       openInternalPage,
       toggleReaderMode,
+      closeTabsToRight,
     }),
     [
       ready,
@@ -855,6 +911,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       refreshSiteSecurity,
       openInternalPage,
       toggleReaderMode,
+      closeTabsToRight,
     ]
   );
 
@@ -885,10 +942,78 @@ export function useSettings(): SettingsContextValue {
   return ctx;
 }
 
-export function useTelemetry(): TelemetryContextValue {
-  const ctx = useContext(TelemetryContext);
-  if (!ctx) throw new Error('useTelemetry must be used inside BrowserProvider');
+export function useMetrics(): MetricsContextValue {
+  const ctx = useContext(MetricsContext);
+  if (!ctx) throw new Error('useMetrics must be used inside BrowserProvider');
   return ctx;
+}
+
+export function useShieldStats(): ShieldStatsContextValue {
+  const ctx = useContext(ShieldStatsContext);
+  if (!ctx) throw new Error('useShieldStats must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useToast(): ToastActionsContextValue {
+  const ctx = useContext(ToastActionsContext);
+  if (!ctx) throw new Error('useToast must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useToastList(): ToastListContextValue {
+  const ctx = useContext(ToastListContext);
+  if (!ctx) throw new Error('useToastList must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useFocusTimer(): FocusTimerContextValue {
+  const ctx = useContext(FocusTimerContext);
+  if (!ctx) throw new Error('useFocusTimer must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useStatusBar(): StatusBarContextValue {
+  const ctx = useContext(StatusBarContext);
+  if (!ctx) throw new Error('useStatusBar must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useTelemetry(): TelemetryContextValue {
+  const { metrics } = useMetrics();
+  const { shieldStats, recentBlocked } = useShieldStats();
+  const { statusBarText } = useStatusBar();
+  const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useFocusTimer();
+  const { toasts } = useToastList();
+  const { showToast, dismissToast } = useToast();
+
+  return useMemo<TelemetryContextValue>(
+    () => ({
+      metrics,
+      shieldStats,
+      recentBlocked,
+      statusBarText,
+      focusTimer,
+      toggleFocusTimer,
+      resetFocusTimer,
+      setFocusTimerPreset,
+      toasts,
+      showToast,
+      dismissToast,
+    }),
+    [
+      metrics,
+      shieldStats,
+      recentBlocked,
+      statusBarText,
+      focusTimer,
+      toggleFocusTimer,
+      resetFocusTimer,
+      setFocusTimerPreset,
+      toasts,
+      showToast,
+      dismissToast,
+    ]
+  );
 }
 
 export function useOverlay(): OverlayContextValue {
