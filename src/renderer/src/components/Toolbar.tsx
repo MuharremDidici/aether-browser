@@ -15,13 +15,19 @@ import {
   Timer,
   X,
 } from 'lucide-react';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
+import {
+  useFocusTimer,
+  useMetrics,
+  useOverlay,
+  useSettings,
+  useTabs,
+} from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Omnibox } from './Omnibox';
 import { formatCountdown } from './FocusTimerPopover';
 
 const FocusTimerPill: React.FC = () => {
-  const { focusTimer } = useTelemetry();
+  const { focusTimer } = useFocusTimer();
   const { activePopover, setActivePopover } = useOverlay();
   const { t } = useI18n();
 
@@ -43,7 +49,7 @@ const FocusTimerPill: React.FC = () => {
 };
 
 const EcoStatusButton: React.FC = () => {
-  const { metrics } = useTelemetry();
+  const { metrics } = useMetrics();
   const { settings } = useSettings();
   const { activePopover, setActivePopover } = useOverlay();
   const { t } = useI18n();

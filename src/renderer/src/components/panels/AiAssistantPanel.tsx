@@ -12,14 +12,14 @@ import type { AiChatMessage } from '@shared/types';
 import {
   useSettings,
   useTabs,
-  useTelemetry,
+  useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
 
 export const AiAssistantPanel: React.FC = () => {
   const { api, settings } = useSettings();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { activeTab, activeTabId, openInternalPage } = useTabs();
   const { t, lang } = useI18n();
 

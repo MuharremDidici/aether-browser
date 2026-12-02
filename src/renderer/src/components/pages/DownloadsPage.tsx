@@ -14,14 +14,14 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
+import { useSettings, useTabs, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatBytes, formatSpeed } from '../../utils/format';
 
 export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api } = useSettings();
   const { downloads } = useTabs();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const copySha = async (sha: string) => {

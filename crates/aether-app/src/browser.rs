@@ -417,10 +417,11 @@ impl BrowserEngine {
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(2));
                     let res = aether_shield::update_filter_lists_sync(&bg_dir);
-                    if !res.extra_rules.is_empty() {
+                    if res.any_changed && !res.extra_rules.is_empty() {
                         let _ = bg_proxy.send_event(UserEvent::FilterListsUpdated {
                             rules: res.extra_rules,
                             statuses: res.statuses,
+                            any_changed: res.any_changed,
                             ipc_id: None,
                         });
                     }
@@ -1056,20 +1057,25 @@ impl BrowserEngine {
         &mut self,
         rules: Vec<String>,
         statuses: Vec<FilterListStatus>,
+        any_changed: bool,
         ipc_id: Option<String>,
     ) {
         let (total_rules, lists) = if let Ok(mut guard) = self.shield.lock() {
-            guard.apply_downloaded_rules(rules, statuses);
-            let cosmetic_js = guard.cosmetic_script("*");
-            for (tid, wv) in &self.tab_webviews {
-                webview2_hooks::refresh_tab_shield_script_with_js(wv, tid, &cosmetic_js);
+            if any_changed {
+                guard.apply_downloaded_rules(rules, statuses);
+                let cosmetic_js = guard.cosmetic_script("*");
+                for (tid, wv) in &self.tab_webviews {
+                    webview2_hooks::refresh_tab_shield_script_with_js(wv, tid, &cosmetic_js);
+                }
             }
             guard.filter_lists_status()
         } else {
             (0, Vec::new())
         };
-        self.save_shield_snapshot_bg();
-        self.emit_shield_stats_now();
+        if any_changed {
+            self.save_shield_snapshot_bg();
+            self.emit_shield_stats_now();
+        }
         if let Some(id) = ipc_id {
             let _ = self.proxy.send_event(UserEvent::ResolveIpc {
                 id,
@@ -1865,6 +1871,9 @@ impl BrowserEngine {
         let removed = self.tabs.remove(idx);
         self.password_form_tabs.remove(tab_id);
         self.remove_tab_webview(tab_id);
+        if let Ok(mut guard) = self.shield.lock() {
+            guard.prune_tab(tab_id);
+        }
 
         if removed.is_private {
             self.wipe_private_context_if_empty();
@@ -1934,6 +1943,12 @@ impl BrowserEngine {
         let mut closed_private = false;
         let mut split_broken = false;
         let now = now_millis();
+
+        if let Ok(mut guard) = self.shield.lock() {
+            for tab in &removed {
+                guard.prune_tab(&tab.id);
+            }
+        }
 
         for tab in removed {
             if self.active_tab_id.as_deref() == Some(tab.id.as_str()) {
@@ -3480,6 +3495,7 @@ impl BrowserEngine {
                     let _ = proxy.send_event(UserEvent::FilterListsUpdated {
                         rules: res.extra_rules,
                         statuses: res.statuses,
+                        any_changed: res.any_changed,
                         ipc_id: Some(ipc_id),
                     });
                 });

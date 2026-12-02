@@ -28,7 +28,13 @@ import {
   TAB_GROUP_COLORS,
 } from '@shared/constants';
 import type { OmniboxSuggestion } from '@shared/types';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
+import {
+  useOverlay,
+  useSettings,
+  useShieldStats,
+  useTabs,
+  useToast,
+} from '../store/useBrowserStore';
 import { isBoostActive } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { evaluateSafeMath, fuzzyMatch } from '../utils/format';
@@ -129,7 +135,7 @@ function renderHighlighted(text: string, rawQuery: string): React.ReactNode {
 
 const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPage }) => {
   const { settings } = useSettings();
-  const { shieldStats } = useTelemetry();
+  const { shieldStats } = useShieldStats();
   const { activePopover, setActivePopover } = useOverlay();
   const { t } = useI18n();
 
@@ -187,7 +193,7 @@ export const Omnibox: React.FC = () => {
     passwordPrompt,
     autofillState,
   } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
 
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);

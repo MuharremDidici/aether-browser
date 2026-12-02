@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
-import { useOverlay, useSettings, useTelemetry } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const ClearDataModal: React.FC = () => {
   const { api } = useSettings();
   const { clearDataModalOpen, setClearDataModalOpen, pushModalOverlay, popModalOverlay } =
     useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const [range, setRange] = useState<'hour' | 'day' | 'week' | 'all'>('day');

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, Lock, ShieldCheck, User, X } from 'lucide-react';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 export const PasswordPopover: React.FC = () => {
@@ -14,7 +14,7 @@ export const PasswordPopover: React.FC = () => {
     autofillState,
     setAutofillState,
   } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const [username, setUsername] = useState('');

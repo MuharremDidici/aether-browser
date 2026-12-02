@@ -15,7 +15,13 @@ import {
   ShieldOff,
 } from 'lucide-react';
 import type { SiteShieldOverride } from '@shared/security-types';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
+import {
+  useOverlay,
+  useSettings,
+  useShieldStats,
+  useTabs,
+  useToast,
+} from '../../store/useBrowserStore';
 import { aetherExtras, type FilterListsStatus } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
 import { formatBytes, getHostname } from '../../utils/format';
@@ -25,7 +31,8 @@ export { ToggleSwitch };
 
 export const ShieldPopover: React.FC = () => {
   const { api, settings } = useSettings();
-  const { shieldStats, recentBlocked, showToast } = useTelemetry();
+  const { shieldStats, recentBlocked } = useShieldStats();
+  const { showToast } = useToast();
   const { activePopover, setActivePopover } = useOverlay();
   const { activeTab, activeSiteSecurity, refreshSiteSecurity, openInternalPage } = useTabs();
   const { t } = useI18n();

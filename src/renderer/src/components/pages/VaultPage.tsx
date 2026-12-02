@@ -27,7 +27,7 @@ import type {
   VaultHealthReport,
   VaultStatus,
 } from '@shared/security-types';
-import { useSettings, useTelemetry } from '../../store/useBrowserStore';
+import { useSettings, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 const MIN_MASTER_PASSWORD_LENGTH = 10;
@@ -89,7 +89,7 @@ function formatTotpDisplay(code: string): string {
 
 export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api } = useSettings();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const [status, setStatus] = useState<VaultStatus | null>(null);

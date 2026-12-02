@@ -30,7 +30,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useToast } from '../../store/useBrowserStore';
 import { aetherExtras } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
@@ -50,7 +50,7 @@ export const BrowserMenuPopover: React.FC = () => {
     setVisualSwitcherOpen,
     setQrModalOpen,
   } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
 
   if (activePopover !== 'menu') return null;

@@ -34,7 +34,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { HistoryEntry, ThemeMode } from '@shared/types';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useToast } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { fuzzyMatch, isInternalUrl } from '../utils/format';
@@ -64,7 +64,7 @@ export const CommandPalette: React.FC = () => {
     setVisualSwitcherOpen,
     setQrModalOpen,
   } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t, lang } = useI18n();
 
   const [query, setQuery] = useState('');

@@ -46,7 +46,7 @@ import {
   useOverlay,
   useSettings,
   useTabs,
-  useTelemetry,
+  useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { ACCENT_PRESETS } from '../../utils/theme';
@@ -74,7 +74,7 @@ export const SettingsPage: React.FC<{
   initialSection?: SettingsSection;
 }> = ({ compact = false, initialSection }) => {
   const { api, settings, accentId, setAccentId } = useSettings();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { setClearDataModalOpen } = useOverlay();
   const { openInternalPage, refreshBookmarks, tabs } = useTabs();
   const { t, lang, setLang, languages } = useI18n();

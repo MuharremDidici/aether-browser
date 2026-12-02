@@ -6,7 +6,7 @@ import {
   useOverlay,
   useSettings,
   useTabs,
-  useTelemetry,
+  useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
@@ -14,7 +14,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   const { api } = useSettings();
   const { activeTabId, workspaces, activeWorkspaceId, activeWorkspace } = useTabs();
   const { clearDataModalOpen, setClearDataModalOpen } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const [entries, setEntries] = useState<HistoryEntry[]>([]);

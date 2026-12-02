@@ -5,13 +5,13 @@ import {
   useOverlay,
   useSettings,
   useTabs,
-  useTelemetry,
+  useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 export const ScreenshotPopover: React.FC = () => {
   const { api } = useSettings();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { activePopover, setActivePopover } = useOverlay();
   const { activeTabId } = useTabs();
   const { t } = useI18n();

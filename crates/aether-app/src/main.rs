@@ -399,9 +399,10 @@ fn main() {
                 UserEvent::FilterListsUpdated {
                     rules,
                     statuses,
+                    any_changed,
                     ipc_id,
                 } => {
-                    engine.on_filter_lists_updated(rules, statuses, ipc_id);
+                    engine.on_filter_lists_updated(rules, statuses, any_changed, ipc_id);
                 }
                 UserEvent::NativeContextAction {
                     tab_id,

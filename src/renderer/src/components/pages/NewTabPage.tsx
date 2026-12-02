@@ -17,10 +17,12 @@ import {
 import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
 import type { NtpWidgetConfig } from '@shared/types';
 import {
+  useMetrics,
   useOverlay,
   useSettings,
+  useShieldStats,
   useTabs,
-  useTelemetry,
+  useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatBytes, formatMB } from '../../utils/format';
@@ -109,7 +111,9 @@ function isDirectUrlOrBang(raw: string): boolean {
 
 export const NewTabPage: React.FC = () => {
   const { api, settings } = useSettings();
-  const { shieldStats, metrics, showToast } = useTelemetry();
+  const { shieldStats } = useShieldStats();
+  const { metrics } = useMetrics();
+  const { showToast } = useToast();
   const { setCommandPaletteOpen } = useOverlay();
   const { activeTab, activeTabId, activeWorkspace, bookmarks, openInternalPage } = useTabs();
   const { t } = useI18n();

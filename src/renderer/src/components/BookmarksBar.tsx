@@ -8,14 +8,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const BookmarksBar: React.FC = () => {
   const { api } = useSettings();
   const { activeTabId, bookmarks, openInternalPage, refreshBookmarks } = useTabs();
   const { pushModalOverlay, popModalOverlay } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
   const [ctxMenu, setCtxMenu] = useState<{ bm: Bookmark; x: number; y: number } | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);

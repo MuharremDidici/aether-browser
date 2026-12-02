@@ -12,7 +12,13 @@ import {
   Zap,
 } from 'lucide-react';
 import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
+import {
+  useMetrics,
+  useOverlay,
+  useSettings,
+  useTabs,
+  useToast,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatMB } from '../../utils/format';
 
@@ -52,7 +58,8 @@ const NET_PRESETS: { label: string; downKbps: number; upKbps: number }[] = [
 
 export const EcoPopover: React.FC = () => {
   const { api, settings } = useSettings();
-  const { metrics, showToast } = useTelemetry();
+  const { metrics } = useMetrics();
+  const { showToast } = useToast();
   const { activePopover, setActivePopover } = useOverlay();
   const { openInternalPage } = useTabs();
   const { t } = useI18n();

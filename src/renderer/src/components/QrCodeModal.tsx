@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Copy, QrCode, X } from 'lucide-react';
-import { useOverlay, useTabs, useTelemetry } from '../store/useBrowserStore';
+import { useOverlay, useTabs, useToast } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 
@@ -216,7 +216,7 @@ function generateQrMatrix(text: string): boolean[][] {
 export const QrCodeModal: React.FC = () => {
   const { activeTab, activeTabId } = useTabs();
   const { qrModalOpen, setQrModalOpen } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const url = activeTab?.url ?? 'https://aether.browser';

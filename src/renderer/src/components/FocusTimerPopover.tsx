@@ -1,6 +1,6 @@
 import React from 'react';
 import { Pause, Play, RotateCcw, Timer, X } from 'lucide-react';
-import { useOverlay, useTelemetry } from '../store/useBrowserStore';
+import { useFocusTimer, useOverlay } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export function formatCountdown(totalSeconds: number): string {
@@ -11,7 +11,7 @@ export function formatCountdown(totalSeconds: number): string {
 
 export const FocusTimerPopover: React.FC = () => {
   const { activePopover, setActivePopover } = useOverlay();
-  const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useTelemetry();
+  const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useFocusTimer();
   const { t } = useI18n();
 
   if (activePopover !== 'focus-timer') return null;

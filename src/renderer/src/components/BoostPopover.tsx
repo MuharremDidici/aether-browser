@@ -4,7 +4,7 @@ import {
   useOverlay,
   useSettings,
   useTabs,
-  useTelemetry,
+  useToast,
 } from '../store/useBrowserStore';
 import { DEFAULT_BOOST_CONFIG, type SiteBoostConfig } from '../services/aetherClient';
 import { useI18n } from '../i18n';
@@ -23,7 +23,7 @@ export const BoostPopover: React.FC = () => {
   const { boosts, updateSiteBoost, resetSiteBoost } = useSettings();
   const { activeTab, activeTabId } = useTabs();
   const { activePopover, setActivePopover } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   if (activePopover !== 'boost') return null;

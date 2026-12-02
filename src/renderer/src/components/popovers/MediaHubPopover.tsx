@@ -13,14 +13,14 @@ import {
   useOverlay,
   useSettings,
   useTabs,
-  useTelemetry,
+  useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { getHostname } from '../../utils/format';
 
 export const MediaHubPopover: React.FC = () => {
   const { api } = useSettings();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { activePopover, setActivePopover } = useOverlay();
   const { tabs, activeWorkspaceId } = useTabs();
   const { t } = useI18n();

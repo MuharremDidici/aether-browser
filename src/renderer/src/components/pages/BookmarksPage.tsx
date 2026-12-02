@@ -12,13 +12,13 @@ import {
   Upload,
 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
-import { useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
+import { useSettings, useTabs, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api } = useSettings();
   const { activeTabId, bookmarks, refreshBookmarks } = useTabs();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const [search, setSearch] = useState('');

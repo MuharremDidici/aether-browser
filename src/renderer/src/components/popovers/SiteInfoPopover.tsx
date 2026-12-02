@@ -13,14 +13,14 @@ import type {
   PermissionType,
   SitePermissionRecord,
 } from '@shared/security-types';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 export const SiteInfoPopover: React.FC = () => {
   const { api } = useSettings();
   const { activePopover, setActivePopover } = useOverlay();
   const { activeTab, activeSiteSecurity, refreshSiteSecurity } = useTabs();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const [sitePerms, setSitePerms] = useState<SitePermissionRecord[]>([]);

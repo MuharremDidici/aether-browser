@@ -86,6 +86,7 @@ pub enum UserEvent {
     FilterListsUpdated {
         rules: Vec<String>,
         statuses: Vec<FilterListStatus>,
+        any_changed: bool,
         ipc_id: Option<String>,
     },
     NativeContextAction {

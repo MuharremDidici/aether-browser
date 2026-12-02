@@ -17,14 +17,15 @@ import {
 } from 'lucide-react';
 import { DEFAULT_RESOURCE_LIMITER } from '@shared/constants';
 import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
-import { useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
+import { useMetrics, useSettings, useTabs, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatKB, formatMB } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
 
 export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api, settings } = useSettings();
-  const { metrics, showToast } = useTelemetry();
+  const { metrics } = useMetrics();
+  const { showToast } = useToast();
   const { tabs } = useTabs();
   const { t } = useI18n();
 

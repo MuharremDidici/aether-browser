@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroupColor, Workspace } from '@shared/types';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useToast } from '../../store/useBrowserStore';
 import { aetherExtras, type SessionSnapshot } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
 
@@ -24,7 +24,7 @@ export const WorkspacePopover: React.FC = () => {
   const { api } = useSettings();
   const { workspaces, activeWorkspaceId, workspaceTabs, tabs } = useTabs();
   const { activePopover, setActivePopover } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const [creating, setCreating] = useState(false);
