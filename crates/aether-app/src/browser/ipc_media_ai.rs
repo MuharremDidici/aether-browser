@@ -1,0 +1,525 @@
+use super::{arg_str, BrowserEngine, IpcMessage, IpcReply, PendingAiJob, AI_EXTRACT_PREFIX};
+use crate::events::UserEvent;
+use crate::translator;
+use crate::webview2_hooks;
+use aether_core::models::INTERNAL_PROTOCOL;
+use serde_json::{json, Value};
+use tao::window::Window;
+
+impl BrowserEngine {
+    pub fn on_selection_translation_ready(&self, tab_id: &str, translated: &str) {
+        if let Some(wv) = self.tab_webviews.get(tab_id) {
+            webview2_hooks::show_selection_translation(wv, translated);
+        }
+    }
+
+    pub fn on_translate_dom_extracted(
+        &mut self,
+        tab_id: String,
+        target_lang: String,
+        ipc_id: String,
+        texts: Vec<String>,
+    ) {
+        // Intercept AI Assistant DOM text extractions cleanly
+        if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
+            if let Some(job) = self.pending_ai_jobs.remove(&ipc_id) {
+                let page_text: String = texts.join("\n").chars().take(12_000).collect();
+                let _ = self.proxy.send_event(UserEvent::AiPageContextReady {
+                    ipc_id: job.ipc_id,
+                    messages: job.messages,
+                    page_title: job.page_title,
+                    page_url: job.page_url,
+                    page_text,
+                    summarize_lang: job.summarize_lang,
+                });
+            }
+            return;
+        }
+
+        let is_private = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.is_private)
+            .unwrap_or(false);
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let res = translator::translate_batch_scoped(texts, &target_lang, is_private);
+            let _ = proxy.send_event(UserEvent::TranslateBatchReady {
+                tab_id,
+                target_lang,
+                ipc_id,
+                translated: res,
+            });
+        });
+    }
+
+    pub fn on_ai_page_context_ready(
+        &self,
+        ipc_id: String,
+        mut messages: Vec<(String, String)>,
+        page_title: String,
+        page_url: String,
+        page_text: String,
+        summarize_lang: Option<String>,
+    ) {
+        let settings = self.storage.settings();
+        let provider = settings.ai_provider;
+        let endpoint = settings.ai_endpoint;
+        let model = settings.ai_model;
+        let api_key = settings.ai_api_key;
+        let proxy = self.proxy.clone();
+
+        let excerpt: String = page_text.chars().take(12_000).collect();
+        if let Some(lang) = summarize_lang {
+            let prompt = format!(
+                "Summarize the following webpage clearly in language '{lang}' with concise bullet points.\n\nTitle: {page_title}\nURL: {page_url}\n\nContent:\n{excerpt}"
+            );
+            messages = vec![
+                (
+                    "system".into(),
+                    "You are Aether Browser's privacy-first reading assistant. Be concise and accurate."
+                        .into(),
+                ),
+                ("user".into(), prompt),
+            ];
+        } else if !excerpt.trim().is_empty() {
+            messages.insert(
+                0,
+                (
+                    "system".into(),
+                    format!(
+                        "Context of the user's currently open tab:\nTitle: {page_title}\nURL: {page_url}\n\n{excerpt}"
+                    ),
+                ),
+            );
+        }
+
+        std::thread::spawn(move || {
+            let payload =
+                match translator::ai_chat_sync(&provider, &endpoint, &model, &api_key, &messages) {
+                    Ok(reply) => json!({
+                        "ok": true,
+                        "message": reply,
+                        "provider": provider,
+                        "model": model,
+                    }),
+                    Err(err) => json!({
+                        "ok": false,
+                        "message": "",
+                        "error": err,
+                        "provider": provider,
+                        "model": model,
+                    }),
+                };
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload,
+            });
+        });
+    }
+
+    pub fn on_translate_batch_ready(
+        &self,
+        tab_id: String,
+        target_lang: String,
+        ipc_id: String,
+        translated: Result<Vec<String>, String>,
+    ) {
+        match translated {
+            Ok(items) => {
+                let count = items.len();
+                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                    webview2_hooks::apply_translated_nodes(wv, &items);
+                }
+                self.emit(
+                    "event:translate-state",
+                    json!({
+                        "tabId": tab_id,
+                        "translated": true,
+                        "targetLang": target_lang,
+                        "count": count,
+                    }),
+                );
+                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: json!({ "ok": true, "count": count }),
+                });
+            }
+            Err(err) => {
+                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: json!({ "ok": false, "error": err }),
+                });
+            }
+        }
+    }
+
+    pub(super) fn handle_ipc_media_ai_deferred(&mut self, msg: &IpcMessage) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "tab:translate-in-place" => {
+                let (id, target_lang) =
+                    if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
+                        (
+                            obj.get("tabId")
+                                .and_then(|v| v.as_str())
+                                .map(String::from)
+                                .or_else(|| self.active_tab_id.clone())
+                                .unwrap_or_default(),
+                            obj.get("targetLang")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tr")
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            msg.args
+                                .first()
+                                .and_then(|v| v.as_str())
+                                .map(String::from)
+                                .or_else(|| self.active_tab_id.clone())
+                                .unwrap_or_default(),
+                            msg.args
+                                .get(1)
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tr")
+                                .to_string(),
+                        )
+                    };
+                if let Some(wv) = self.tab_webviews.get(&id) {
+                    webview2_hooks::extract_translatable_nodes_async(
+                        wv,
+                        id,
+                        target_lang,
+                        msg.id.clone(),
+                        self.proxy.clone(),
+                    );
+                    return Some(IpcReply::Deferred);
+                }
+                Some(IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    json!({ "ok": false, "count": 0 }),
+                ))
+            }
+            "translate:text" => {
+                let (text, target_lang) =
+                    if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
+                        (
+                            obj.get("text")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            obj.get("targetLang")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tr")
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            msg.args
+                                .first()
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            msg.args
+                                .get(1)
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tr")
+                                .to_string(),
+                        )
+                    };
+                let is_private = self
+                    .active_tab_id
+                    .as_deref()
+                    .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+                    .map(|t| t.is_private)
+                    .unwrap_or(false);
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let payload =
+                        match translator::translate_single_scoped(&text, &target_lang, is_private) {
+                            Ok(translated) => json!({ "ok": true, "translatedText": translated }),
+                            Err(e) => json!({ "ok": false, "error": e, "translatedText": text }),
+                        };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "ai:chat" => {
+                let obj = msg.args.first().cloned().unwrap_or(json!({}));
+                let messages: Vec<(String, String)> = obj
+                    .get("messages")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|m| {
+                                let role = m.get("role")?.as_str()?.to_string();
+                                let content = m.get("content")?.as_str()?.to_string();
+                                Some((role, content))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let include_ctx = obj
+                    .get("includePageContext")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let tab_id = obj
+                    .get("tabId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| self.active_tab_id.clone())
+                    .unwrap_or_default();
+                let (page_title, page_url) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| (t.title.clone(), t.url.clone()))
+                    .unwrap_or_default();
+
+                if include_ctx {
+                    if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                        let token = format!("{AI_EXTRACT_PREFIX}{}", msg.id);
+                        self.pending_ai_jobs.insert(
+                            token.clone(),
+                            PendingAiJob {
+                                ipc_id: msg.id.clone(),
+                                messages,
+                                page_title,
+                                page_url,
+                                summarize_lang: None,
+                            },
+                        );
+                        webview2_hooks::extract_translatable_nodes_async(
+                            wv,
+                            tab_id,
+                            String::new(),
+                            token,
+                            self.proxy.clone(),
+                        );
+                        return Some(IpcReply::Deferred);
+                    }
+                }
+
+                self.on_ai_page_context_ready(
+                    msg.id.clone(),
+                    messages,
+                    page_title,
+                    page_url,
+                    String::new(),
+                    None,
+                );
+                Some(IpcReply::Deferred)
+            }
+            "ai:summarize-tab" => {
+                let obj = msg.args.first().cloned().unwrap_or(json!({}));
+                let tab_id = obj
+                    .get("tabId")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| self.active_tab_id.clone())
+                    .unwrap_or_default();
+                let lang = obj
+                    .get("language")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| self.storage.settings().language);
+                let (page_title, page_url) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| (t.title.clone(), t.url.clone()))
+                    .unwrap_or_default();
+
+                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                    let token = format!("{AI_EXTRACT_PREFIX}{}", msg.id);
+                    self.pending_ai_jobs.insert(
+                        token.clone(),
+                        PendingAiJob {
+                            ipc_id: msg.id.clone(),
+                            messages: Vec::new(),
+                            page_title,
+                            page_url,
+                            summarize_lang: Some(lang.clone()),
+                        },
+                    );
+                    webview2_hooks::extract_translatable_nodes_async(
+                        wv,
+                        tab_id,
+                        lang,
+                        token,
+                        self.proxy.clone(),
+                    );
+                    return Some(IpcReply::Deferred);
+                }
+
+                Some(IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    json!({
+                        "ok": false,
+                        "message": "",
+                        "error": "No active web page to summarize",
+                    }),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn handle_ipc_media_ai(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+        window: &Window,
+    ) -> Option<Result<Value, String>> {
+        let res = match channel {
+            "tab:translate-restore" => {
+                let id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    obj.get("tabId")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                        .or_else(|| self.active_tab_id.clone())
+                        .unwrap_or_default()
+                } else {
+                    args.first()
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                        .or_else(|| self.active_tab_id.clone())
+                        .unwrap_or_default()
+                };
+                if let Some(wv) = self.tab_webviews.get(&id) {
+                    webview2_hooks::restore_translated_nodes(wv);
+                }
+                self.emit(
+                    "event:translate-state",
+                    json!({
+                        "tabId": id,
+                        "translated": false,
+                        "targetLang": "",
+                        "count": 0,
+                    }),
+                );
+                Ok(json!({ "ok": true }))
+            }
+            "tab:translate" => {
+                let (id, target_lang) =
+                    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                        (
+                            obj.get("tabId")
+                                .and_then(|v| v.as_str())
+                                .map(String::from)
+                                .or_else(|| self.active_tab_id.clone())
+                                .unwrap_or_default(),
+                            obj.get("targetLang")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tr")
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            arg_str(args, 0),
+                            args.get(1)
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("tr")
+                                .to_string(),
+                        )
+                    };
+                if let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() {
+                    if !tab.url.starts_with(INTERNAL_PROTOCOL) {
+                        let encoded: String =
+                            url::form_urlencoded::byte_serialize(tab.url.as_bytes()).collect();
+                        let translate_url = format!(
+                            "https://translate.google.com/translate?sl=auto&tl={target_lang}&u={encoded}"
+                        );
+                        self.navigate(&id, &translate_url, window);
+                        return Some(Ok(json!(true)));
+                    }
+                }
+                Ok(json!(false))
+            }
+            "media:list" => {
+                let sessions: Vec<Value> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.is_audible || t.is_muted || t.media_paused)
+                    .map(|t| {
+                        json!({
+                            "tabId": t.id,
+                            "title": t.title,
+                            "url": t.url,
+                            "favicon": t.favicon,
+                            "isAudible": t.is_audible,
+                            "isMuted": t.is_muted,
+                            "isPaused": t.media_paused,
+                            "workspaceId": t.workspace_id,
+                        })
+                    })
+                    .collect();
+                Ok(json!(sessions))
+            }
+            "media:control" => {
+                let (tab_id, action) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    (
+                        obj.get("tabId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        obj.get("action")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                } else {
+                    (arg_str(args, 0), arg_str(args, 1))
+                };
+                let ok = match action.as_str() {
+                    "mute" | "unmute" => {
+                        let muted = action == "mute";
+                        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            t.is_muted = muted;
+                        }
+                        if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                            webview2_hooks::set_webview_muted(wv, muted);
+                            self.emit_tabs_now();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    "pip" | "play" | "pause" | "toggle" => {
+                        if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                            webview2_hooks::control_tab_media(wv, &action);
+                            if action != "pip" {
+                                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                    t.media_paused = match action.as_str() {
+                                        "play" => false,
+                                        "pause" => true,
+                                        _ => !t.media_paused,
+                                    };
+                                }
+                                self.emit_tabs_now();
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                Ok(json!({ "ok": ok }))
+            }
+            _ => return None,
+        };
+        Some(res)
+    }
+}
