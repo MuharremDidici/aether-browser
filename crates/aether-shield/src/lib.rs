@@ -36,6 +36,8 @@ const MALWARE_PHISHING: &str = include_str!("../filters/malware_phishing.txt");
 const ANNOYANCES_COOKIES: &str = include_str!("../filters/annoyances_cookies.txt");
 
 const SNAPSHOT_MAGIC: &[u8; 8] = b"AETHSH02";
+const MAX_PER_ORIGIN_BLOCKED_ENTRIES: usize = 2_000;
+const PER_ORIGIN_EVICT_TARGET: usize = 1_500;
 
 const CRYPTOMINER_MARKERS: &[&str] = &[
     "coinhive",
@@ -250,6 +252,19 @@ struct EffectivePolicy {
     https_only: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct OriginBlockEntry {
+    count: u64,
+    last_seen: u64,
+}
+
+#[derive(Debug, Clone)]
+struct ParsedUrlParts {
+    scheme: String,
+    host: String,
+    path: String,
+}
+
 pub struct ShieldEngine {
     config: ShieldConfig,
     stats: ShieldStats,
@@ -261,7 +276,8 @@ pub struct ShieldEngine {
     site_overrides: HashMap<String, SiteShieldOverride>,
     generic_ad_selectors: Vec<String>,
     generic_annoyance_selectors: Vec<String>,
-    per_origin_blocked: HashMap<String, u64>,
+    per_origin_blocked: HashMap<String, OriginBlockEntry>,
+    origin_block_seq: u64,
     cached_lists: Vec<CategorizedRuleList>,
     filter_statuses: Vec<FilterListStatus>,
     total_rule_count: usize,
@@ -310,6 +326,7 @@ impl ShieldEngine {
             generic_ad_selectors,
             generic_annoyance_selectors,
             per_origin_blocked: HashMap::new(),
+            origin_block_seq: 0,
             cached_lists: Vec::new(),
             filter_statuses,
             total_rule_count: compiled.total_rules,
@@ -377,19 +394,20 @@ impl ShieldEngine {
     /// Returns whether HTTPS-Only upgrades should apply for the given URL.
     pub fn is_https_only_for(&self, url: &str) -> bool {
         let host = normalize_hostname(url);
-        if host.is_empty() || is_local_host(&host) || self.is_whitelisted(&host) {
+        if host.is_empty() || is_local_host(&host) || self.is_whitelisted_host(&host) {
             return false;
         }
-        let pol = self.effective_policy_for(url);
+        let pol = self.effective_policy_for_host(&host);
         pol.enabled && pol.https_only
     }
 
     /// Returns whether 3rd-party cookies should be blocked on the given top-level URL.
     pub fn should_block_third_party_cookies(&self, url: &str) -> bool {
-        if self.is_whitelisted(url) {
+        let host = normalize_hostname(url);
+        if self.is_whitelisted_host(&host) {
             return false;
         }
-        let pol = self.effective_policy_for(url);
+        let pol = self.effective_policy_for_host(&host);
         pol.enabled && pol.block_third_party_cookies
     }
 
@@ -432,11 +450,34 @@ impl ShieldEngine {
     }
 
     /// Backwards-compatible wrapper accepting untagged rule strings (inferred from `statuses` IDs).
+    /// When `extra_rules` is empty while `statuses` reports active cached rules (e.g. all-304
+    /// conditional refresh), refreshes `filter_statuses` without recompiling existing engines.
     pub fn apply_downloaded_rules(
         &mut self,
         extra_rules: Vec<String>,
         statuses: Vec<FilterListStatus>,
     ) {
+        if extra_rules.is_empty() && statuses.iter().any(|s| s.rule_count > 0) {
+            let embedded_count = count_embedded_rules(&self.config);
+            let community_count: usize = statuses.iter().map(|s| s.rule_count).sum();
+            let mut combined_statuses = Vec::with_capacity(statuses.len() + 1);
+            combined_statuses.push(FilterListStatus {
+                id: "aether-embedded".to_string(),
+                name: "Aether Built-in Core (Ads, Trackers, Malware, Cookies)".to_string(),
+                rule_count: embedded_count,
+                last_updated: 0,
+                enabled: true,
+                etag: None,
+                last_modified: None,
+            });
+            combined_statuses.extend(statuses);
+            self.filter_statuses = combined_statuses;
+            if self.total_rule_count < embedded_count + community_count {
+                self.total_rule_count = embedded_count + community_count;
+            }
+            return;
+        }
+
         let non_empty_ids: Vec<&FilterListStatus> =
             statuses.iter().filter(|s| s.rule_count > 0).collect();
 
@@ -570,6 +611,12 @@ impl ShieldEngine {
     pub fn reset_stats(&mut self) {
         self.stats = ShieldStats::default();
         self.per_origin_blocked.clear();
+        self.origin_block_seq = 0;
+    }
+
+    /// Removes a closed tab's blocked-request entry from `stats.per_tab_blocked`.
+    pub fn prune_tab(&mut self, tab_id: &str) {
+        self.stats.per_tab_blocked.remove(tab_id);
     }
 
     pub fn record_https_upgrade(&mut self) {
@@ -614,10 +661,14 @@ impl ShieldEngine {
 
     pub fn is_whitelisted(&self, origin_or_host: &str) -> bool {
         let host = normalize_hostname(origin_or_host);
+        self.is_whitelisted_host(&host)
+    }
+
+    fn is_whitelisted_host(&self, host: &str) -> bool {
         if host.is_empty() {
             return false;
         }
-        matches_domain_set(&host, &self.whitelist)
+        matches_domain_set(host, &self.whitelist)
     }
 
     /// Checks a top-level navigation URL for malware/phishing/badware threats AND
@@ -740,33 +791,48 @@ impl ShieldEngine {
             return allow_decision();
         }
 
-        let effective_source =
-            if source_url.starts_with("http://") || source_url.starts_with("https://") {
-                source_url
-            } else {
-                url
-            };
+        // Parse source_url once when HTTP(S); otherwise fall back to bare-host/non-HTTP(S) whitelist check.
+        let source_is_http =
+            source_url.starts_with("http://") || source_url.starts_with("https://");
+        let parsed_source_host: Option<String> = if source_is_http {
+            let src_host = parse_url_parts(source_url)
+                .map(|parts| parts.host)
+                .unwrap_or_else(|| normalize_hostname(source_url));
+            if self.is_whitelisted_host(&src_host) {
+                return allow_decision();
+            }
+            Some(src_host)
+        } else {
+            if !source_url.is_empty() && self.is_whitelisted(source_url) {
+                return allow_decision();
+            }
+            None
+        };
 
-        // Bypass if page source origin or request host is whitelisted
-        if !source_url.is_empty() && self.is_whitelisted(source_url) {
+        // Parse request URL once into scheme/host/path parts used across whitelist, exemption, and policy checks.
+        let Some(req_parts) = parse_url_parts(url) else {
             return allow_decision();
-        }
-
-        let req_host = normalize_hostname(url);
-        if req_host.is_empty()
-            || is_local_host(&req_host)
-            || matches_domain_set(&req_host, &self.whitelist)
+        };
+        if !matches!(req_parts.scheme.as_str(), "http" | "https" | "ws" | "wss")
+            || req_parts.host.is_empty()
+            || is_local_host(&req_parts.host)
+            || self.is_whitelisted_host(&req_parts.host)
         {
             return allow_decision();
         }
 
         // Strict path-only exemption for standard ACME/OIDC `.well-known` and WAF challenges
         // (NEVER substring match query params, and NEVER exempt `/cdn-cgi/rum` or `/cdn-cgi/beacon` telemetry!)
-        if is_exempt_infrastructure_path(url) {
+        if is_exempt_infrastructure_path_parts(&req_parts.host, &req_parts.path) {
             return allow_decision();
         }
 
-        let policy = self.effective_policy_for(effective_source);
+        let (effective_source, effective_source_host) = match parsed_source_host.as_deref() {
+            Some(src_host) => (source_url, src_host),
+            None => (url, req_parts.host.as_str()),
+        };
+
+        let policy = self.effective_policy_for_host(effective_source_host);
         if !policy.enabled {
             return allow_decision();
         }
@@ -778,7 +844,7 @@ impl ShieldEngine {
 
         // Per-site "Block All Scripts" override
         if !is_main_frame && normalized_type == "script" && policy.block_scripts {
-            self.record_block("ad", tab_id, effective_source, false);
+            self.record_block("ad", tab_id, effective_source_host, false);
             return BlockDecision {
                 blocked: true,
                 category: Some("script".to_string()),
@@ -809,7 +875,7 @@ impl ShieldEngine {
                     _ => policy.block_malware && self.config.safe_browsing,
                 };
                 if allowed_by_toggle && (!is_main_frame || cat == "malware") {
-                    self.record_block(cat, tab_id, effective_source, false);
+                    self.record_block(cat, tab_id, effective_source_host, false);
                     return build_block_decision(
                         cat,
                         matched_rule,
@@ -832,7 +898,7 @@ impl ShieldEngine {
             let res = self.ad_engine.check_network_request(&request);
             if res.should_block() {
                 let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
-                self.record_block("ad", tab_id, effective_source, false);
+                self.record_block("ad", tab_id, effective_source_host, false);
                 return build_block_decision(
                     "ad",
                     matched_rule,
@@ -849,7 +915,7 @@ impl ShieldEngine {
             let res = self.tracker_engine.check_network_request(&request);
             if res.should_block() {
                 let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
-                self.record_block("tracker", tab_id, effective_source, false);
+                self.record_block("tracker", tab_id, effective_source_host, false);
                 return build_block_decision(
                     "tracker",
                     matched_rule,
@@ -874,7 +940,7 @@ impl ShieldEngine {
                 };
                 if should_enforce {
                     let cat = if is_cookie_cmp { "cookie" } else { "annoyance" };
-                    self.record_block(cat, tab_id, effective_source, is_cookie_cmp);
+                    self.record_block(cat, tab_id, effective_source_host, is_cookie_cmp);
                     return build_block_decision(
                         cat,
                         matched_rule,
@@ -899,14 +965,14 @@ impl ShieldEngine {
             return String::new();
         }
         let is_wildcard = url.is_empty() || url == "*";
-        if !is_wildcard && self.is_whitelisted(url) {
-            return String::new();
-        }
-
         let policy = if is_wildcard {
             self.global_policy()
         } else {
-            self.effective_policy_for(url)
+            let host = normalize_hostname(url);
+            if self.is_whitelisted_host(&host) {
+                return String::new();
+            }
+            self.effective_policy_for_host(&host)
         };
         if !policy.enabled {
             return String::new();
@@ -1039,14 +1105,17 @@ impl ShieldEngine {
     /// Returns true if `Sec-GPC: 1` should be attached to top-level document navigations for `url`.
     /// Disabled on whitelisted sites and auth/SSO/challenge hosts where extra/GPC headers break login.
     pub fn should_send_gpc_for(&self, url: &str) -> bool {
-        if !self.config.enabled || self.is_whitelisted(url) {
-            return false;
-        }
-        let policy = self.effective_policy_for(url);
-        if !policy.enabled || !(policy.anti_fingerprint || policy.block_trackers) {
+        if !self.config.enabled {
             return false;
         }
         let host = normalize_hostname(url);
+        if self.is_whitelisted_host(&host) {
+            return false;
+        }
+        let policy = self.effective_policy_for_host(&host);
+        if !policy.enabled || !(policy.anti_fingerprint || policy.block_trackers) {
+            return false;
+        }
         !is_gpc_sensitive_auth_host(&host)
     }
 
@@ -1093,7 +1162,11 @@ impl ShieldEngine {
         let tab_blocked = tab_id
             .and_then(|id| self.stats.per_tab_blocked.get(id).copied())
             .unwrap_or(0);
-        let origin_blocked = self.per_origin_blocked.get(&host).copied().unwrap_or(0);
+        let origin_blocked = self
+            .per_origin_blocked
+            .get(&host)
+            .map(|e| e.count)
+            .unwrap_or(0);
         info.blocked_on_page = if tab_blocked > 0 {
             tab_blocked
         } else {
@@ -1201,8 +1274,11 @@ impl ShieldEngine {
             Err(_) => return ("about:blank".to_string(), 0),
         };
 
-        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-        let policy = self.effective_policy_for(&candidate);
+        let host = parsed
+            .host_str()
+            .map(normalize_host_str)
+            .unwrap_or_default();
+        let policy = self.effective_policy_for_host(&host);
 
         // HTTPS-Only upgrade (respects whitelist & per-site override)
         if policy.enabled
@@ -1273,13 +1349,18 @@ impl ShieldEngine {
         }
     }
 
+    #[allow(dead_code)]
     fn effective_policy_for(&self, url_or_host: &str) -> EffectivePolicy {
-        let mut pol = self.global_policy();
         let host = normalize_hostname(url_or_host);
+        self.effective_policy_for_host(&host)
+    }
+
+    fn effective_policy_for_host(&self, host: &str) -> EffectivePolicy {
+        let mut pol = self.global_policy();
         if host.is_empty() || self.site_overrides.is_empty() {
             return pol;
         }
-        if let Some(ov) = lookup_site_override(&host, &self.site_overrides) {
+        if let Some(ov) = lookup_site_override(host, &self.site_overrides) {
             pol.enabled = self.config.enabled && ov.enabled;
             pol.block_ads = ov.block_ads;
             pol.block_trackers = ov.block_trackers;
@@ -1295,7 +1376,7 @@ impl ShieldEngine {
         &mut self,
         category: &str,
         tab_id: Option<&str>,
-        source_url: &str,
+        origin_host: &str,
         is_cookie_banner: bool,
     ) {
         self.stats.total_blocked += 1;
@@ -1333,9 +1414,46 @@ impl ShieldEngine {
             *self.stats.per_tab_blocked.entry(id.to_string()).or_insert(0) += 1;
         }
 
-        let origin_host = normalize_hostname(source_url);
         if !origin_host.is_empty() {
-            *self.per_origin_blocked.entry(origin_host).or_insert(0) += 1;
+            self.origin_block_seq = self.origin_block_seq.wrapping_add(1);
+            let seq = self.origin_block_seq;
+            if let Some(entry) = self.per_origin_blocked.get_mut(origin_host) {
+                entry.count += 1;
+                entry.last_seen = seq;
+            } else {
+                if self.per_origin_blocked.len() >= MAX_PER_ORIGIN_BLOCKED_ENTRIES {
+                    self.evict_per_origin_blocked();
+                }
+                self.per_origin_blocked.insert(
+                    origin_host.to_string(),
+                    OriginBlockEntry {
+                        count: 1,
+                        last_seen: seq,
+                    },
+                );
+            }
+        }
+    }
+
+    fn evict_per_origin_blocked(&mut self) {
+        if self.per_origin_blocked.len() < MAX_PER_ORIGIN_BLOCKED_ENTRIES {
+            return;
+        }
+        let evict_count = self
+            .per_origin_blocked
+            .len()
+            .saturating_sub(PER_ORIGIN_EVICT_TARGET)
+            .max(1);
+        let mut ranked: Vec<(u64, u64, String)> = self
+            .per_origin_blocked
+            .iter()
+            .map(|(host, entry)| (entry.count, entry.last_seen, host.clone()))
+            .collect();
+        if evict_count < ranked.len() {
+            ranked.select_nth_unstable_by_key(evict_count, |item| (item.0, item.1));
+        }
+        for (_, _, host) in ranked.into_iter().take(evict_count) {
+            self.per_origin_blocked.remove(&host);
         }
     }
 }
@@ -1576,18 +1694,28 @@ fn is_gpc_sensitive_auth_host(host: &str) -> bool {
     !host.is_empty() && AUTH_HOSTS.iter().any(|d| host_matches_domain(host, d))
 }
 
-/// Strictly checks ONLY the parsed URL host and path (never query string or fragment) for
-/// standard ACME/OIDC `.well-known/`, WAF/CAPTCHA challenges, and critical SSO/onboarding paths.
-fn is_exempt_infrastructure_path(raw_url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(raw_url) else {
-        return false;
-    };
+fn parse_url_parts(raw_url: &str) -> Option<ParsedUrlParts> {
+    let parsed = url::Url::parse(raw_url).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
     let host = parsed
         .host_str()
-        .unwrap_or("")
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+        .map(normalize_host_str)
+        .unwrap_or_default();
     let path = parsed.path().to_ascii_lowercase();
+    Some(ParsedUrlParts { scheme, host, path })
+}
+
+/// Strictly checks ONLY the parsed URL host and path (never query string or fragment) for
+/// standard ACME/OIDC `.well-known/`, WAF/CAPTCHA challenges, and critical SSO/onboarding paths.
+#[allow(dead_code)]
+fn is_exempt_infrastructure_path(raw_url: &str) -> bool {
+    let Some(parts) = parse_url_parts(raw_url) else {
+        return false;
+    };
+    is_exempt_infrastructure_path_parts(&parts.host, &parts.path)
+}
+
+fn is_exempt_infrastructure_path_parts(host: &str, path: &str) -> bool {
     if path.starts_with("/.well-known/")
         || path.starts_with("/cdn-cgi/challenge-platform/")
         || path.starts_with("/cdn-cgi/turnstile/")
@@ -1604,7 +1732,7 @@ fn is_exempt_infrastructure_path(raw_url: &str) -> bool {
         "hcaptcha.com",
         "recaptcha.net",
     ];
-    if CHALLENGE_HOSTS.iter().any(|d| host_matches_domain(&host, d)) {
+    if CHALLENGE_HOSTS.iter().any(|d| host_matches_domain(host, d)) {
         return true;
     }
     if (host == "www.google.com" || host == "google.com") && path.starts_with("/recaptcha/") {
@@ -1623,15 +1751,15 @@ fn is_exempt_infrastructure_path(raw_url: &str) -> bool {
     {
         return true;
     }
-    if host_matches_domain(&host, "appleid.apple.com")
-        || host_matches_domain(&host, "appleid.cdn-apple.com")
-        || host_matches_domain(&host, "login.microsoftonline.com")
+    if host_matches_domain(host, "appleid.apple.com")
+        || host_matches_domain(host, "appleid.cdn-apple.com")
+        || host_matches_domain(host, "login.microsoftonline.com")
     {
         return true;
     }
 
     // X / Twitter auth, onboarding & guest-session endpoints (prevents EasyPrivacy breakages)
-    if host_matches_domain(&host, "x.com") || host_matches_domain(&host, "twitter.com") {
+    if host_matches_domain(host, "x.com") || host_matches_domain(host, "twitter.com") {
         const X_AUTH_PREFIXES: &[&str] = &[
             "/i/flow/",
             "/i/js_inst",
@@ -1726,6 +1854,10 @@ fn lookup_site_override<'a>(
     None
 }
 
+fn normalize_host_str(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
 fn normalize_hostname(input: &str) -> String {
     let trimmed = input.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
@@ -1738,7 +1870,7 @@ fn normalize_hostname(input: &str) -> String {
     };
     if let Ok(parsed) = url::Url::parse(&candidate) {
         if let Some(host) = parsed.host_str() {
-            return host.trim_end_matches('.').to_ascii_lowercase();
+            return normalize_host_str(host);
         }
     }
     trimmed
@@ -2527,5 +2659,128 @@ mod tests {
 
         let wildcard_script = shield.cosmetic_script("*");
         assert!(wildcard_script.contains("custom-bypass.example"));
+    }
+
+    #[test]
+    fn single_parse_helpers_match_full_url_checks_and_frame_logic() {
+        let mut cfg = ShieldConfig::default();
+        cfg.custom_whitelist.push("whitelisted.example".to_string());
+        let mut shield = ShieldEngine::new(cfg);
+
+        let mut relaxed = SiteShieldOverride::for_host("relaxed.example");
+        relaxed.block_ads = false;
+        shield.set_site_override(relaxed);
+
+        // Equivalent whitelist & policy evaluation via parsed host parts
+        let src_parts = parse_url_parts("HTTPS://Sub.Whitelisted.Example./article?a=1").unwrap();
+        assert_eq!(src_parts.scheme, "https");
+        assert_eq!(src_parts.host, "sub.whitelisted.example");
+        assert_eq!(src_parts.path, "/article");
+        assert_eq!(
+            src_parts.host,
+            normalize_hostname("HTTPS://Sub.Whitelisted.Example./article?a=1")
+        );
+        assert!(shield.is_whitelisted_host(&src_parts.host));
+        assert!(shield.is_whitelisted("HTTPS://Sub.Whitelisted.Example./article?a=1"));
+
+        // Whitelisted source allows ad subresource
+        assert!(
+            !shield
+                .check_request_with_frame(
+                    "https://doubleclick.net/ad.js",
+                    "script",
+                    "https://sub.whitelisted.example/page",
+                    Some("t1"),
+                    false,
+                )
+                .blocked
+        );
+
+        // Override on relaxed.example disables ads while keeping trackers
+        let pol_str = shield.effective_policy_for("https://relaxed.example/news");
+        let pol_host = shield.effective_policy_for_host("relaxed.example");
+        assert_eq!(pol_str.block_ads, pol_host.block_ads);
+        assert!(!pol_host.block_ads);
+        assert!(
+            !shield
+                .check_request_with_frame(
+                    "https://doubleclick.net/ad.js",
+                    "script",
+                    "https://relaxed.example/news",
+                    Some("t1"),
+                    false,
+                )
+                .blocked
+        );
+
+        // Exempt infrastructure path matches case-insensitively on path only
+        let exempt_url = "https://Accounts.Google.com/GSI/status";
+        let exempt_parts = parse_url_parts(exempt_url).unwrap();
+        assert_eq!(
+            is_exempt_infrastructure_path(exempt_url),
+            is_exempt_infrastructure_path_parts(&exempt_parts.host, &exempt_parts.path)
+        );
+        assert!(is_exempt_infrastructure_path_parts(
+            &exempt_parts.host,
+            &exempt_parts.path
+        ));
+
+        // Non-HTTP(S) source falls back to request host for policy & stats
+        let blocked_empty_src = shield.check_request_with_frame(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            "script",
+            "about:blank",
+            Some("t-fallback"),
+            false,
+        );
+        assert!(blocked_empty_src.blocked);
+        assert_eq!(
+            shield
+                .per_origin_blocked
+                .get("pagead2.googlesyndication.com")
+                .map(|e| e.count),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn prune_tab_removes_closed_tab_and_per_origin_blocked_is_bounded() {
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+
+        shield.record_block("ad", Some("tab-1"), "alpha.example", false);
+        shield.record_block("ad", Some("tab-2"), "beta.example", false);
+        assert_eq!(shield.stats().per_tab_blocked.get("tab-1"), Some(&1));
+        assert_eq!(shield.stats().per_tab_blocked.get("tab-2"), Some(&1));
+
+        shield.prune_tab("tab-1");
+        assert!(!shield.stats().per_tab_blocked.contains_key("tab-1"));
+        assert_eq!(shield.stats().per_tab_blocked.get("tab-2"), Some(&1));
+        // Pruning an already-absent tab is a no-op
+        shield.prune_tab("tab-missing");
+
+        // Record a hot origin with many hits, then exceed MAX_PER_ORIGIN_BLOCKED_ENTRIES
+        for _ in 0..25 {
+            shield.record_block("ad", None, "frequent.example", false);
+        }
+        for i in 0..(MAX_PER_ORIGIN_BLOCKED_ENTRIES + 450) {
+            let origin = format!("origin-{i}.example");
+            shield.record_block("tracker", None, &origin, false);
+        }
+
+        assert!(shield.per_origin_blocked.len() <= MAX_PER_ORIGIN_BLOCKED_ENTRIES);
+        assert_eq!(
+            shield
+                .per_origin_blocked
+                .get("frequent.example")
+                .map(|e| e.count),
+            Some(25),
+            "High-hit origin should be retained over 1-hit entries"
+        );
+        assert!(
+            shield
+                .per_origin_blocked
+                .contains_key(&format!("origin-{}.example", MAX_PER_ORIGIN_BLOCKED_ENTRIES + 449)),
+            "Most recent origin should be present"
+        );
     }
 }

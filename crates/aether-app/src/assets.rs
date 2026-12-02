@@ -29,6 +29,52 @@ pub fn is_allowed_chrome_uri(uri: &str) -> bool {
     }
 }
 
+/// Returns true for Vite content-hashed `/assets/*` filenames such as
+/// `assets/index-B6vSPn-W.js` or `assets/index-DGSTEyNb.css`.
+fn is_vite_hashed_asset(lookup: &str) -> bool {
+    let Some(file_name) = lookup.strip_prefix("assets/") else {
+        return false;
+    };
+    if file_name.is_empty() || file_name.contains('/') {
+        return false;
+    }
+    let stem = file_name
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(file_name);
+
+    // Vite/Rollup default base64url 8-char hash (`<name>-<8chars>`, where hash may include `-` or `_`)
+    if stem.len() >= 10 && stem.as_bytes()[stem.len() - 9] == b'-' {
+        let hash = &stem[stem.len() - 8..];
+        let valid_chars = hash
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        let looks_like_hash = hash
+            .bytes()
+            .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+            || hash.bytes().all(|b| b.is_ascii_hexdigit());
+        if valid_chars && looks_like_hash {
+            return true;
+        }
+    }
+
+    // Fallback for longer alphanumeric/hex hashes without embedded `-`
+    if let Some((prefix, suffix)) = stem.rsplit_once('-') {
+        if !prefix.is_empty()
+            && suffix.len() >= 8
+            && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && (suffix
+                .bytes()
+                .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+                || suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// Serves embedded React Chrome UI assets over the custom `aether://localhost/...` protocol.
 pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [u8]>> {
     if !is_allowed_chrome_uri(uri) {
@@ -49,25 +95,32 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
         raw_path
     };
 
-    let (asset, mime) = match RendererAssets::get(&lookup) {
+    let (asset, mime, found_in_bundle) = match RendererAssets::get(&lookup) {
         Some(file) => {
             let m = mime_guess::from_path(&lookup)
                 .first_or_octet_stream()
                 .essence_str()
                 .to_string();
-            (Some(file), m)
+            (Some(file), m, true)
         }
         None => (
             RendererAssets::get("index.html"),
             "text/html; charset=utf-8".to_string(),
+            false,
         ),
+    };
+
+    let cache_control = if found_in_bundle && is_vite_hashed_asset(&lookup) {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-store"
     };
 
     match asset {
         Some(file) => Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, mime)
-            .header(header::CACHE_CONTROL, "no-store")
+            .header(header::CACHE_CONTROL, cache_control)
             .header("X-Content-Type-Options", "nosniff")
             .header("Content-Security-Policy", CHROME_CSP)
             .body(file.data)
@@ -101,7 +154,8 @@ fn internal_error_response() -> Response<std::borrow::Cow<'static, [u8]>> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_allowed_chrome_uri;
+    use super::{handle_aether_protocol, is_allowed_chrome_uri, is_vite_hashed_asset, RendererAssets};
+    use wry::http::{header, StatusCode};
 
     #[test]
     fn allows_aether_and_wry_rewritten_chrome_origins() {
@@ -123,5 +177,63 @@ mod tests {
         assert!(!is_allowed_chrome_uri("http://localhost/index.html"));
         assert!(!is_allowed_chrome_uri("file:///C:/Windows/win.ini"));
         assert!(!is_allowed_chrome_uri("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn detects_vite_hashed_assets_and_sets_immutable_cache_control() {
+        assert!(is_vite_hashed_asset("assets/index-B6vSPn-W.js"));
+        assert!(is_vite_hashed_asset("assets/index-DGSTEyNb.css"));
+        assert!(is_vite_hashed_asset("assets/react-vendor-DxjxL5Y6.js"));
+        assert!(is_vite_hashed_asset("assets/chunk-deadbeef.js"));
+        assert!(!is_vite_hashed_asset("index.html"));
+        assert!(!is_vite_hashed_asset("assets/plain.js"));
+        assert!(!is_vite_hashed_asset("assets/react-vendor.js"));
+
+        let index_resp = handle_aether_protocol("aether://localhost/index.html");
+        assert_eq!(index_resp.status(), StatusCode::OK);
+        assert_eq!(
+            index_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        let spa_resp = handle_aether_protocol("aether://localhost/settings");
+        assert_eq!(spa_resp.status(), StatusCode::OK);
+        assert_eq!(
+            spa_resp
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        let missing_asset = handle_aether_protocol("aether://localhost/assets/missing-Abc12345.js");
+        assert_eq!(missing_asset.status(), StatusCode::OK);
+        assert_eq!(
+            missing_asset
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        let hashed_assets: Vec<String> = RendererAssets::iter()
+            .filter(|p| p.starts_with("assets/"))
+            .map(|p| p.into_owned())
+            .collect();
+        assert!(!hashed_assets.is_empty());
+        for asset in hashed_assets {
+            let resp = handle_aether_protocol(&format!("https://aether.localhost/{asset}"));
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert_eq!(
+                resp.headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("public, max-age=31536000, immutable"),
+                "Expected immutable Cache-Control for {asset}"
+            );
+        }
     }
 }

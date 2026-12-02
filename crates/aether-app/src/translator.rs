@@ -9,7 +9,7 @@ use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 const MAX_CACHE_ENTRIES: usize = 4000;
@@ -47,6 +47,42 @@ fn cache_put(lang: &str, text: &str, translated: String) {
     }
 }
 
+fn translate_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(6))
+            .timeout_read(Duration::from_secs(12))
+            .timeout_write(Duration::from_secs(6))
+            .timeout(Duration::from_secs(12))
+            .build()
+    })
+}
+
+fn image_download_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(20))
+            .timeout(Duration::from_secs(20))
+            .build()
+    })
+}
+
+fn ai_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(25))
+            .timeout_write(Duration::from_secs(8))
+            .timeout(Duration::from_secs(25))
+            .build()
+    })
+}
+
 /// Sends text via POST form body (avoids 414 URI Too Long and URL/proxy query logging).
 fn call_google_translate(text: &str, target_lang: &str) -> Result<String, String> {
     let encoded_tl: String = url::form_urlencoded::byte_serialize(target_lang.as_bytes()).collect();
@@ -54,12 +90,12 @@ fn call_google_translate(text: &str, target_lang: &str) -> Result<String, String
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={encoded_tl}&dt=t"
     );
 
-    let response = ureq::post(&endpoint)
+    let response = translate_agent()
+        .post(&endpoint)
         .set(
             "User-Agent",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         )
-        .timeout(Duration::from_secs(12))
         .send_form(&[("q", text)])
         .map_err(|e| format!("Translation request failed: {e}"))?;
 
@@ -310,10 +346,7 @@ pub fn download_image_to_dir(
     download_dir: &Path,
 ) -> Result<(PathBuf, u64), String> {
     const MAX_REDIRECTS: usize = 5;
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(Duration::from_secs(20))
-        .build();
+    let agent = image_download_agent();
 
     let mut current_url = validate_public_http_url(image_url)?;
     let mut final_resp = None;
@@ -441,9 +474,9 @@ pub fn ai_chat_sync(
                 .iter()
                 .map(|(r, c)| json!({ "role": r, "content": c }))
                 .collect();
-            let req = ureq::post(&target)
-                .set("Content-Type", "application/json")
-                .timeout(Duration::from_secs(25));
+            let req = ai_agent()
+                .post(&target)
+                .set("Content-Type", "application/json");
             let body = json!({
                 "model": if model.trim().is_empty() { "llama3.2" } else { model.trim() },
                 "messages": msg_json,
@@ -474,11 +507,11 @@ pub fn ai_chat_sync(
                     conv_msgs.push(json!({ "role": r, "content": c }));
                 }
             }
-            let req = ureq::post(&target)
+            let req = ai_agent()
+                .post(&target)
                 .set("Content-Type", "application/json")
                 .set("x-api-key", api_key.trim())
-                .set("anthropic-version", "2023-06-01")
-                .timeout(Duration::from_secs(25));
+                .set("anthropic-version", "2023-06-01");
             let mut body = json!({
                 "model": if model.trim().is_empty() { "claude-3-5-sonnet-latest" } else { model.trim() },
                 "max_tokens": 1024,
@@ -506,9 +539,9 @@ pub fn ai_chat_sync(
             if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_local) {
                 return Err("Remote AI endpoints must use https://".into());
             }
-            let mut req = ureq::post(&target)
-                .set("Content-Type", "application/json")
-                .timeout(Duration::from_secs(25));
+            let mut req = ai_agent()
+                .post(&target)
+                .set("Content-Type", "application/json");
             if !api_key.trim().is_empty() {
                 req = req.set("Authorization", &format!("Bearer {}", api_key.trim()));
             }
@@ -590,5 +623,12 @@ mod tests {
         assert!(validate_public_http_url("http://localhost:8080/a.png").is_err());
         assert!(validate_public_http_url("http://169.254.169.254/latest/meta-data/").is_err());
         assert!(validate_public_http_url("file:///C:/Windows/win.ini").is_err());
+    }
+
+    #[test]
+    fn reuses_persistent_ureq_agents_across_calls() {
+        assert!(std::ptr::eq(translate_agent(), translate_agent()));
+        assert!(std::ptr::eq(image_download_agent(), image_download_agent()));
+        assert!(std::ptr::eq(ai_agent(), ai_agent()));
     }
 }
