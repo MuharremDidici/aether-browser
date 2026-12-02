@@ -13,13 +13,17 @@ export const TabSearchPopover: React.FC = () => {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
+  const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
 
   useEffect(() => {
     if (activePopover !== 'tab-search') {
       setQuery('');
+      setSelectedIdx(0);
       return;
     }
+    setSelectedIdx(0);
     inputRef.current?.focus();
     aetherExtras
       .getClosedTabs()
@@ -54,14 +58,31 @@ export const TabSearchPopover: React.FC = () => {
       .slice(0, 12);
   }, [closedTabs, query]);
 
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (selectedIdx >= filteredOpen.length && filteredOpen.length > 0) {
+      setSelectedIdx(filteredOpen.length - 1);
+    }
+  }, [filteredOpen.length, selectedIdx]);
+
+  useEffect(() => {
+    if (activePopover !== 'tab-search') return;
+    itemRefs.current[selectedIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [activePopover, selectedIdx]);
+
   if (activePopover !== 'tab-search') return null;
 
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        role="dialog"
+        aria-label={t('tabs.searchTabs')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-11 right-28 w-96 max-w-[calc(100vw-24px)] rounded-2xl bg-chrome-surface border border-chrome overflow-hidden flex flex-col max-h-[75vh]"
+        className="surface-popover fixed top-[calc(var(--aether-tab-h)+8px)] right-2 sm:right-28 w-96 max-w-[calc(100vw-16px)] rounded-2xl bg-chrome-surface border border-chrome overflow-hidden flex flex-col max-h-[75vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input */}
@@ -75,9 +96,19 @@ export const TabSearchPopover: React.FC = () => {
               if (e.key === 'Escape') {
                 e.preventDefault();
                 setActivePopover('none');
-              } else if (e.key === 'Enter' && filteredOpen[0]) {
+              } else if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                api.tabs.activate(filteredOpen[0].id);
+                if (filteredOpen.length > 0) {
+                  setSelectedIdx((i) => (i + 1) % filteredOpen.length);
+                }
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                if (filteredOpen.length > 0) {
+                  setSelectedIdx((i) => (i - 1 + filteredOpen.length) % filteredOpen.length);
+                }
+              } else if (e.key === 'Enter' && filteredOpen[selectedIdx]) {
+                e.preventDefault();
+                api.tabs.activate(filteredOpen[selectedIdx].id);
                 setActivePopover('none');
               }
             }}
@@ -86,6 +117,7 @@ export const TabSearchPopover: React.FC = () => {
           />
           <button
             type="button"
+            aria-label={t('common.close')}
             onClick={() => setActivePopover('none')}
             className="p-1 rounded hover:bg-chrome-hover text-chrome-muted"
           >
@@ -104,45 +136,67 @@ export const TabSearchPopover: React.FC = () => {
                 {t('tabs.noMatchingTabs')}
               </div>
             ) : (
-              filteredOpen.map((tab) => (
-                <div
-                  key={tab.id}
-                  onClick={() => {
-                    api.tabs.activate(tab.id);
-                    setActivePopover('none');
-                  }}
-                  className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl cursor-pointer ${
-                    tab.id === activeTabId ? 'bg-accent-soft' : 'hover:bg-chrome-hover'
-                  }`}
-                >
-                  {tab.isHibernated ? (
-                    <Moon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  ) : (
-                    <Globe className="w-3.5 h-3.5 text-accent shrink-0" />
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[12px] font-medium truncate">{tab.title || tab.url}</div>
-                    <div className="text-[10px] text-chrome-muted truncate flex items-center gap-1.5">
-                      <span>{wsMap.get(tab.workspaceId) || 'Personal'}</span>
-                      <span>•</span>
-                      <span className="truncate">{tab.url}</span>
+              filteredOpen.map((tab, idx) => {
+                const isSelected = idx === selectedIdx;
+                const isActive = tab.id === activeTabId;
+                return (
+                  <div
+                    key={tab.id}
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
+                    role="button"
+                    tabIndex={0}
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    onClick={() => {
+                      api.tabs.activate(tab.id);
+                      setActivePopover('none');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        api.tabs.activate(tab.id);
+                        setActivePopover('none');
+                      }
+                    }}
+                    className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-accent-soft ring-1 ring-[var(--aether-accent)]'
+                        : isActive
+                          ? 'bg-accent-soft/60'
+                          : 'hover:bg-chrome-hover'
+                    }`}
+                  >
+                    {tab.isHibernated ? (
+                      <Moon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    ) : (
+                      <Globe className="w-3.5 h-3.5 text-accent shrink-0" />
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[12px] font-medium truncate">{tab.title || tab.url}</div>
+                      <div className="text-[10px] text-chrome-muted truncate flex items-center gap-1.5">
+                        <span>{wsMap.get(tab.workspaceId) || 'Personal'}</span>
+                        <span>•</span>
+                        <span className="truncate">{tab.url}</span>
+                      </div>
                     </div>
+                    {tab.isAudible && <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                    {!tab.isPinned && (
+                      <button
+                        type="button"
+                        aria-label={t('tabs.closeTab')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          api.tabs.close(tab.id);
+                        }}
+                        className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
-                  {tab.isAudible && <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                  {!tab.isPinned && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        api.tabs.close(tab.id);
-                      }}
-                      className="p-1 rounded opacity-0 group-hover:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 

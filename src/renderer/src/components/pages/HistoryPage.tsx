@@ -20,6 +20,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [search, setSearch] = useState('');
   const [selectedScope, setSelectedScope] = useState<string>(activeWorkspaceId);
+  const [visibleCount, setVisibleCount] = useState(100);
   const wasClearModalOpenRef = useRef(false);
 
   const isLockedToActive = Boolean(activeWorkspace?.strictIsolation || activeWorkspace?.isPrivate);
@@ -49,12 +50,16 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   const load = useCallback(async () => {
     try {
       const wsParam = effectiveScope === 'all' ? null : effectiveScope;
-      const list = await api.history.query(search.trim() || undefined, 200, wsParam);
+      const list = await api.history.query(search.trim() || undefined, 500, wsParam);
       setEntries(list);
     } catch {
       setEntries([]);
     }
   }, [api, search, effectiveScope]);
+
+  useEffect(() => {
+    setVisibleCount(100);
+  }, [search, effectiveScope]);
 
   useEffect(() => {
     const timer = window.setTimeout(load, 100);
@@ -69,6 +74,8 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
     wasClearModalOpenRef.current = clearDataModalOpen;
   }, [clearDataModalOpen, load]);
 
+  const visibleEntries = useMemo(() => entries.slice(0, visibleCount), [entries, visibleCount]);
+
   const grouped = useMemo(() => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -82,14 +89,14 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
       { label: t('history.older'), items: [] },
     ];
 
-    for (const item of entries) {
+    for (const item of visibleEntries) {
       if (item.lastVisitedAt >= startOfToday) groups[0].items.push(item);
       else if (item.lastVisitedAt >= startOfYesterday) groups[1].items.push(item);
       else if (item.lastVisitedAt >= startOfWeek) groups[2].items.push(item);
       else groups[3].items.push(item);
     }
     return groups.filter((g) => g.items.length > 0);
-  }, [entries, t]);
+  }, [visibleEntries, t]);
 
   const openUrl = (url: string) => {
     if (activeTabId) api.tabs.navigate(activeTabId, url);
@@ -141,7 +148,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
             <button
               type="button"
               onClick={() => setClearDataModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 text-[12px] font-medium"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] hover:bg-rose-500/25 text-[12px] font-medium"
             >
               <Trash2 className="w-3.5 h-3.5" />
               {t('history.clearData')}
@@ -151,7 +158,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
 
         {/* Workspace Hybrid Filter Pills / Strict Isolation Notice */}
         {isLockedToActive ? (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[12px] text-amber-300">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-amber-500/30 text-[12px] text-[var(--aether-warning-fg)]">
             <Lock className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">{t('history.strictIsolationNotice')}</span>
             {activeWorkspace && (
@@ -202,7 +209,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
           </div>
         )}
 
-        <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-chrome-surface border border-chrome">
+        <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
           <Search className="w-4 h-4 text-chrome-muted" />
           <input
             value={search}
@@ -218,88 +225,124 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
               {t('history.empty')}
             </div>
           ) : (
-            grouped.map((g) => (
-              <div key={g.label} className="space-y-1.5">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted px-1">
-                  {g.label}
-                </div>
-                {g.items.map((item) => (
-                  <div
-                    key={item.id}
-                    onClick={() => openUrl(item.url)}
-                    className="group flex items-center gap-3 px-3 py-2 rounded-xl bg-chrome-surface border border-chrome hover:border-accent/60 cursor-pointer"
-                  >
-                    <Globe className="w-4 h-4 text-chrome-muted shrink-0" />
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-medium truncate">
-                        {item.title || item.url}
-                      </div>
-                      <div className="text-[11px] text-chrome-muted truncate">{item.url}</div>
-                    </div>
-                    {effectiveScope === 'all' &&
-                      (() => {
-                        const ws = workspaceMap.get(item.workspaceId ?? 'ws-default');
-                        if (!ws) return null;
-                        return (
-                          <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-[10px] text-chrome-muted shrink-0">
-                            <span
-                              className="w-1.5 h-1.5 rounded-full shrink-0"
-                              style={{ backgroundColor: TAB_GROUP_COLORS[ws.color]?.hex ?? '#6366f1' }}
-                            />
-                            {ws.name}
-                          </span>
-                        );
-                      })()}
-                    <span className="text-[10px] text-chrome-muted tabular-nums shrink-0">
-                      {new Date(item.lastVisitedAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 shrink-0">
-                      <button
-                        type="button"
-                        title={t('bookmarks.openNewTab')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          api.tabs.create({ url: item.url, activate: false });
-                        }}
-                        className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title={t('bookmarks.copyUrl')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          copyUrl(item.url);
-                        }}
-                        className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title={t('common.delete')}
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          try {
-                            await api.history.delete(item.id);
-                            await load();
-                          } catch {
-                            // ignore
-                          }
-                        }}
-                        className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+            <>
+              {grouped.map((g) => (
+                <div key={g.label} className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted px-1">
+                    {g.label}
                   </div>
-                ))}
-              </div>
-            ))
+                  {g.items.map((item) => (
+                    <div
+                      key={item.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openUrl(item.url)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          if (e.target !== e.currentTarget) return;
+                          e.preventDefault();
+                          openUrl(item.url);
+                        }
+                      }}
+                      className="group flex items-center gap-3 px-3 py-2 rounded-xl bg-chrome-surface border border-chrome hover:border-accent/60 cursor-pointer"
+                    >
+                      {item.favicon ? (
+                        <img
+                          src={item.favicon}
+                          alt=""
+                          className="w-4 h-4 rounded-sm shrink-0 object-contain"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                        />
+                      ) : (
+                        <Globe className="w-4 h-4 text-chrome-muted shrink-0" />
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13px] font-medium truncate">
+                          {item.title || item.url}
+                        </div>
+                        <div className="text-[11px] text-chrome-muted truncate">{item.url}</div>
+                      </div>
+                      {effectiveScope === 'all' &&
+                        (() => {
+                          const ws = workspaceMap.get(item.workspaceId ?? 'ws-default');
+                          if (!ws) return null;
+                          return (
+                            <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-[10px] text-chrome-muted shrink-0">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: TAB_GROUP_COLORS[ws.color]?.hex ?? '#6366f1' }}
+                              />
+                              {ws.name}
+                            </span>
+                          );
+                        })()}
+                      <span className="text-[10px] text-chrome-muted tabular-nums shrink-0">
+                        {new Date(item.lastVisitedAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 shrink-0">
+                        <button
+                          type="button"
+                          aria-label={t('bookmarks.openNewTab')}
+                          title={t('bookmarks.openNewTab')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            api.tabs.create({ url: item.url, activate: false });
+                          }}
+                          className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('bookmarks.copyUrl')}
+                          title={t('bookmarks.copyUrl')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            copyUrl(item.url);
+                          }}
+                          className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('common.delete')}
+                          title={t('common.delete')}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              await api.history.delete(item.id);
+                              await load();
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))}
+              {entries.length > visibleCount && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((c) => c + 100)}
+                    className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
+                  >
+                    {t('common.loadMore')} ({entries.length - visibleCount})
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

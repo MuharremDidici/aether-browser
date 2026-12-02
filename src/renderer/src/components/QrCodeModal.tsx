@@ -247,6 +247,7 @@ export const QrCodeModal: React.FC = () => {
           </div>
           <button
             type="button"
+            aria-label={t('common.close')}
             onClick={() => setQrModalOpen(false)}
             className="btn-ghost w-7 h-7"
           >

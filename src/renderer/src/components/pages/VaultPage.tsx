@@ -31,6 +31,20 @@ import { useSettings, useTelemetry } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 const MIN_MASTER_PASSWORD_LENGTH = 10;
+const AUTO_LOCK_STORAGE_KEY = 'aether.vault.autoLockMinutes';
+const AUTO_LOCK_OPTIONS = [1, 5, 15, 30, 60] as const;
+
+function loadSavedAutoLockMinutes(fallback = 15): number {
+  try {
+    const raw = Number(localStorage.getItem(AUTO_LOCK_STORAGE_KEY));
+    if (AUTO_LOCK_OPTIONS.includes(raw as (typeof AUTO_LOCK_OPTIONS)[number])) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
 
 type VaultView = 'entries' | 'health';
 
@@ -93,6 +107,10 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [totpMap, setTotpMap] = useState<Record<string, TotpCode>>({});
   const [lockoutSecs, setLockoutSecs] = useState(0);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [autoLockMinutes, setAutoLockMinutes] = useState<number>(() =>
+    loadSavedAutoLockMinutes(15)
+  );
 
   // Add / Edit form state
   const [showForm, setShowForm] = useState(false);
@@ -432,6 +450,26 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     }
   };
 
+  useEffect(() => {
+    if (!status?.unlocked) return;
+    let timer = window.setTimeout(() => {
+      api.vault.lock().then(() => loadVault()).catch(() => {});
+    }, autoLockMinutes * 60_000);
+    const resetTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        api.vault.lock().then(() => loadVault()).catch(() => {});
+      }, autoLockMinutes * 60_000);
+    };
+    window.addEventListener('pointerdown', resetTimer);
+    window.addEventListener('keydown', resetTimer);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pointerdown', resetTimer);
+      window.removeEventListener('keydown', resetTimer);
+    };
+  }, [status?.unlocked, autoLockMinutes, api, loadVault]);
+
   const copySecret = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -530,8 +568,8 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
           </div>
 
           {lockoutSecs > 0 && (
-            <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[12px]">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+            <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/40 text-[var(--aether-danger-fg)] text-[12px]">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
               <span className="tabular-nums">{t('vault.lockedOut', { secs: lockoutSecs })}</span>
             </div>
           )}
@@ -600,8 +638,8 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
             )}
 
             {error && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-[12px] text-rose-300">
-                <ShieldAlert className="w-4 h-4 shrink-0 text-rose-400" />
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/30 text-[12px] text-[var(--aether-danger-fg)]">
+                <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
                 <span>{error}</span>
               </div>
             )}
@@ -643,8 +681,35 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
               <ShieldCheck className="w-5 h-5 text-emerald-400" />
               {t('vault.title')}
             </h1>
-            <div className="text-[11px] text-chrome-muted tabular-nums">
-              AES-256-GCM • {entries.length} • {status.autoLockMinutes} {t('common.min')}
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-chrome-muted tabular-nums">
+              <span>
+                AES-256-GCM • {entries.length}
+              </span>
+              <span>•</span>
+              <label className="inline-flex items-center gap-1.5">
+                <span>{t('vault.autoLock')}:</span>
+                <select
+                  aria-label={t('vault.autoLock')}
+                  value={autoLockMinutes}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setAutoLockMinutes(next);
+                    try {
+                      localStorage.setItem(AUTO_LOCK_STORAGE_KEY, String(next));
+                    } catch {
+                      // ignore
+                    }
+                    showToast(`${t('vault.autoLock')}: ${next} ${t('common.min')}`, 'info');
+                  }}
+                  className="px-1.5 py-0.5 rounded-md bg-chrome-surface border border-chrome text-[11px] text-chrome"
+                >
+                  {AUTO_LOCK_OPTIONS.map((m) => (
+                    <option key={m} value={m}>
+                      {m} {t('common.min')}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
           </div>
 
@@ -690,9 +755,9 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
 
         {/* Error banner */}
         {actionError && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[12px]">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/40 text-[var(--aether-danger-fg)] text-[12px]">
             <div className="flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-rose-400" />
+              <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
               <span>{actionError}</span>
             </div>
             <button
@@ -812,6 +877,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                   type="checkbox"
                   checked={genUpper}
                   onChange={(e) => setGenUpper(e.target.checked)}
+                  className="accent-[var(--aether-accent)]"
                 />
                 A–Z
               </label>
@@ -820,6 +886,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                   type="checkbox"
                   checked={genLower}
                   onChange={(e) => setGenLower(e.target.checked)}
+                  className="accent-[var(--aether-accent)]"
                 />
                 a–z
               </label>
@@ -828,6 +895,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                   type="checkbox"
                   checked={genNumbers}
                   onChange={(e) => setGenNumbers(e.target.checked)}
+                  className="accent-[var(--aether-accent)]"
                 />
                 {t('vault.numbers')} (0–9)
               </label>
@@ -836,6 +904,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                   type="checkbox"
                   checked={genSymbols}
                   onChange={(e) => setGenSymbols(e.target.checked)}
+                  className="accent-[var(--aether-accent)]"
                 />
                 {t('vault.symbols')} (!@#)
               </label>
@@ -907,7 +976,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
             </div>
 
             {healthIssueItems.length === 0 ? (
-              <div className="surface-specular rounded-2xl bg-chrome-surface border border-emerald-500/30 p-6 flex items-center gap-3 text-emerald-300">
+              <div className="surface-specular rounded-2xl bg-[var(--aether-success-bg)] border border-emerald-500/30 p-6 flex items-center gap-3 text-[var(--aether-success-fg)]">
                 <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
                 <div className="text-[13px] font-medium">{t('vault.healthClean')}</div>
               </div>
@@ -959,7 +1028,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         {view === 'entries' && (
           <>
             {/* Search */}
-            <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-chrome-surface border border-chrome">
+            <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
               <Search className="w-4 h-4 text-chrome-muted" />
               <input
                 value={search}
@@ -1171,14 +1240,37 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                               <Eye className="w-3.5 h-3.5" />
                             )}
                           </button>
-                          <button
-                            type="button"
-                            title={t('common.delete')}
-                            onClick={() => handleDeleteEntry(entry.id)}
-                            className="p-1.5 rounded-lg hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {confirmDeleteId === entry.id ? (
+                            <div className="inline-flex items-center gap-1 ml-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setConfirmDeleteId(null);
+                                  await handleDeleteEntry(entry.id);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-500 text-[11px] font-semibold"
+                              >
+                                {t('vault.confirmDelete')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="px-2 py-1 rounded-lg bg-chrome-elevated hover:bg-chrome-hover text-[11px]"
+                              >
+                                {t('common.cancel')}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={t('common.delete')}
+                              title={t('common.delete')}
+                              onClick={() => setConfirmDeleteId(entry.id)}
+                              className="p-1.5 rounded-lg hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 

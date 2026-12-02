@@ -147,6 +147,8 @@ export const NewTabPage: React.FC = () => {
   const [dials, setDials] = useState<QuickDial[]>(() => loadQuickDials());
   const [backdrop, setBackdrop] = useState<BackdropId>(() => loadBackdrop());
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [wallpaperInput, setWallpaperInput] = useState(widgets.customWallpaperUrl ?? '');
+  const customizerRef = useRef<HTMLDivElement>(null);
   const [addingDial, setAddingDial] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newUrl, setNewUrl] = useState('');
@@ -178,6 +180,31 @@ export const NewTabPage: React.FC = () => {
       }
     };
   }, []);
+
+  useEffect(() => {
+    setWallpaperInput(widgets.customWallpaperUrl ?? '');
+  }, [widgets.customWallpaperUrl]);
+
+  useEffect(() => {
+    if (!customizeOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setCustomizeOpen(false);
+      }
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      if (customizerRef.current && !customizerRef.current.contains(e.target as Node)) {
+        setCustomizeOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [customizeOpen]);
 
   // Low-frequency clock update (every 30s) ONLY when clock widget is visible
   useEffect(() => {
@@ -316,6 +343,27 @@ export const NewTabPage: React.FC = () => {
     'ultra-eco': t('eco.ultraEco'),
   };
 
+  const safeWallpaperUrl = useMemo(() => {
+    const raw = (widgets.customWallpaperUrl ?? '').trim();
+    if (!raw) return '';
+    if (/^(https?:\/\/|data:image\/)/i.test(raw)) return raw;
+    return '';
+  }, [widgets.customWallpaperUrl]);
+
+  const handleSaveWallpaper = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = wallpaperInput.trim();
+    if (trimmed && !/^(https?:\/\/|data:image\/)/i.test(trimmed)) {
+      return;
+    }
+    api.settings
+      .update({
+        newTabPage: trimmed ? 'custom' : settings.newTabPage === 'custom' ? 'aether' : settings.newTabPage,
+        ntpWidgets: { ...widgets, customWallpaperUrl: trimmed },
+      })
+      .catch(() => {});
+  };
+
   // Blank New Tab mode
   if (settings.newTabPage === 'blank') {
     return (
@@ -334,16 +382,34 @@ export const NewTabPage: React.FC = () => {
 
   return (
     <div
-      className={`relative h-full overflow-y-auto bg-chrome-bg ${activeBackdrop.className} text-chrome flex flex-col justify-between px-6 py-8`}
+      className={`relative h-full overflow-y-auto bg-chrome-bg ${
+        safeWallpaperUrl ? '' : activeBackdrop.className
+      } text-chrome flex flex-col justify-between px-6 py-8`}
+      style={
+        safeWallpaperUrl
+          ? {
+              backgroundImage: `url("${safeWallpaperUrl.replace(/"/g, '\\"')}")`,
+              backgroundSize: 'cover',
+              backgroundPosition: 'center',
+              backgroundAttachment: 'fixed',
+            }
+          : undefined
+      }
     >
-      <div className="max-w-3xl w-full mx-auto space-y-8 my-auto">
+      {safeWallpaperUrl && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 bg-chrome-bg opacity-75"
+        />
+      )}
+      <div className="relative z-10 max-w-3xl w-full mx-auto space-y-8 my-auto">
         {/* Private Mode Banner */}
         {isPrivateMode && (
-          <div className="max-w-xl mx-auto flex items-center gap-3 px-4 py-3 rounded-2xl bg-violet-500/15 border border-violet-500/40 text-violet-200">
-            <Shield className="w-5 h-5 text-violet-400 shrink-0" />
+          <div className="max-w-xl mx-auto flex items-center gap-3 px-4 py-3 rounded-2xl bg-[var(--aether-info-bg)] border border-violet-500/40 text-[var(--aether-info-fg)]">
+            <Shield className="w-5 h-5 text-[var(--aether-info-fg)] shrink-0" />
             <div className="min-w-0">
               <div className="text-[13px] font-semibold">{t('newtab.privateBannerTitle')}</div>
-              <div className="text-[11px] opacity-80">{t('newtab.privateBannerDesc')}</div>
+              <div className="text-[11px] opacity-90">{t('newtab.privateBannerDesc')}</div>
             </div>
           </div>
         )}
@@ -369,7 +435,7 @@ export const NewTabPage: React.FC = () => {
               aria-label={t('settings.defaultSearch')}
               value={activeEngine.id}
               onChange={(e) => setSelectedEngineId(e.target.value)}
-              className="px-2 py-1 rounded-xl bg-chrome-elevated border border-chrome text-[11px] font-medium text-chrome outline-none cursor-pointer max-w-[125px] truncate shrink-0"
+              className="px-2 py-1 rounded-xl bg-chrome-elevated border border-chrome text-[11px] font-medium text-chrome focus:border-accent cursor-pointer max-w-[125px] truncate shrink-0"
             >
               {allSearchEngines.map((eng) => (
                 <option key={eng.id} value={eng.id}>
@@ -547,8 +613,17 @@ export const NewTabPage: React.FC = () => {
               {dials.map((dial) => (
                 <div
                   key={dial.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => openUrl(dial.url)}
-                  className="group relative flex flex-col items-center gap-2 w-[72px] cursor-pointer"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      if (e.target !== e.currentTarget) return;
+                      e.preventDefault();
+                      openUrl(dial.url);
+                    }
+                  }}
+                  className="group relative flex flex-col items-center gap-2 w-[72px] cursor-pointer rounded-xl"
                 >
                   <div
                     className="surface-specular flex items-center justify-center w-14 h-14 rounded-2xl text-white font-semibold text-[15px] tracking-tight border border-white/10 group-hover:-translate-y-0.5 transition-transform"
@@ -568,7 +643,7 @@ export const NewTabPage: React.FC = () => {
                       e.stopPropagation();
                       handleRemoveDial(dial.id, dial.title);
                     }}
-                    className="absolute -top-1.5 right-0.5 w-5 h-5 rounded-full bg-chrome-surface border border-chrome flex items-center justify-center opacity-0 group-hover:opacity-100 hover:text-rose-400 transition-opacity"
+                    className="absolute -top-1.5 right-0.5 w-5 h-5 rounded-full bg-chrome-surface border border-chrome flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-[var(--aether-danger-fg)] transition-opacity"
                   >
                     <X className="w-3 h-3" />
                   </button>
@@ -614,7 +689,7 @@ export const NewTabPage: React.FC = () => {
       </div>
 
       {/* Bottom Floating Telemetry Pill + Modular Widget & Backdrop Customizer */}
-      <div className="max-w-4xl w-full mx-auto pt-8 pb-1 flex items-center justify-center relative">
+      <div className="relative z-10 max-w-4xl w-full mx-auto pt-8 pb-1 flex items-center justify-center">
         <div className="surface-specular inline-flex items-center gap-3 px-4 py-1.5 rounded-full bg-chrome-surface border border-chrome text-[11px] text-chrome-muted">
           <button
             type="button"
@@ -655,9 +730,13 @@ export const NewTabPage: React.FC = () => {
         </div>
 
         {/* Discreet Bottom-Right Modular Customizer & Backdrop Picker */}
-        <div className="fixed bottom-4 right-4 z-20">
+        <div ref={customizerRef} className="fixed bottom-4 right-4 z-20">
           {customizeOpen && (
-            <div className="surface-popover mb-2 p-3 rounded-2xl bg-chrome-surface border border-chrome space-y-3 w-60">
+            <div
+              role="dialog"
+              aria-label={t('settings.appearance')}
+              className="surface-popover mb-2 p-3 rounded-2xl bg-chrome-surface border border-chrome space-y-3 w-64 max-w-[calc(100vw-32px)]"
+            >
               {/* Widget Toggles */}
               <div className="space-y-1.5">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-chrome-muted px-1">
@@ -665,7 +744,7 @@ export const NewTabPage: React.FC = () => {
                 </div>
                 {(
                   [
-                    { key: 'showClock', label: t('newtab.greetingMorning') },
+                    { key: 'showClock', label: t('newtab.showClock') },
                     { key: 'showShieldStats', label: t('newtab.adsBlocked') },
                     { key: 'showEcoStats', label: t('newtab.ramSaved') },
                     { key: 'showSpeedDial', label: t('newtab.quickDials') },
@@ -681,6 +760,7 @@ export const NewTabPage: React.FC = () => {
                       type="checkbox"
                       checked={Boolean(widgets[item.key])}
                       onChange={(e) => updateWidgets({ [item.key]: e.target.checked })}
+                      className="accent-[var(--aether-accent)]"
                     />
                   </label>
                 ))}
@@ -697,10 +777,11 @@ export const NewTabPage: React.FC = () => {
                       key={b.id}
                       type="button"
                       title={b.label}
+                      aria-label={b.label}
                       onClick={() => handleSelectBackdrop(b.id)}
                       className={`w-6 h-6 rounded-full border transition-transform ${
-                        backdrop === b.id
-                          ? 'ring-2 ring-offset-2 ring-offset-[var(--aether-surface)] ring-white scale-105'
+                        backdrop === b.id && !safeWallpaperUrl
+                          ? 'ring-2 ring-offset-2 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-105'
                           : 'border-chrome opacity-80 hover:opacity-100'
                       }`}
                       style={{ backgroundColor: b.swatch }}
@@ -708,6 +789,28 @@ export const NewTabPage: React.FC = () => {
                   ))}
                 </div>
               </div>
+
+              {/* Custom Wallpaper URL */}
+              <form onSubmit={handleSaveWallpaper} className="space-y-1.5 pt-2 border-t border-chrome">
+                <label className="block text-[10px] font-semibold uppercase tracking-wider text-chrome-muted px-1">
+                  {t('newtab.wallpaperUrl')}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="url"
+                    value={wallpaperInput}
+                    onChange={(e) => setWallpaperInput(e.target.value)}
+                    placeholder={t('newtab.wallpaperPlaceholder')}
+                    className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] outline-none focus:border-accent"
+                  />
+                  <button
+                    type="submit"
+                    className="px-2 py-1 rounded-lg bg-accent text-white text-[11px] font-medium shrink-0"
+                  >
+                    {t('common.save')}
+                  </button>
+                </div>
+              </form>
             </div>
           )}
           <button

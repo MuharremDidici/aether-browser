@@ -101,7 +101,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                         {dl.isDangerous && (
                           <span
                             title={dl.dangerReason || t('downloads.execRisk')}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 text-[10px] font-semibold shrink-0"
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10px] font-semibold shrink-0"
                           >
                             <AlertTriangle className="w-3 h-3" />
                             {t('downloads.execRisk')}
@@ -111,15 +111,15 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                         )}
                         {isFailed && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 text-[10px] font-semibold shrink-0">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[10px] font-semibold shrink-0">
                             <ShieldAlert className="w-3 h-3" />
-                            {t('common.cancel')}
+                            {t('downloads.failed')}
                           </span>
                         )}
                       </div>
                       <div className="text-[11px] text-chrome-muted truncate">{dl.url}</div>
                       {dl.isDangerous && dl.dangerReason && (
-                        <div className="mt-1 text-[11px] text-amber-300/90">
+                        <div className="mt-1 text-[11px] text-[var(--aether-warning-fg)]">
                           {dl.dangerReason}
                         </div>
                       )}
@@ -234,7 +234,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                           type="button"
                           onClick={() => copySha(dl.sha256!)}
                           title={`${t('common.copy')} SHA-256: ${dl.sha256}`}
-                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 hover:border-accent font-mono text-[10px] text-emerald-300"
+                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-[var(--aether-success-bg)] border border-emerald-500/30 hover:border-accent font-mono text-[10px] text-[var(--aether-success-fg)]"
                         >
                           <ShieldCheck className="w-3 h-3 text-emerald-400" />
                           <span>SHA-256: {dl.sha256.slice(0, 14)}…</span>

@@ -20,6 +20,7 @@ import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
 import { useSettings, useTabs, useTelemetry } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatKB, formatMB } from '../../utils/format';
+import { ToggleSwitch } from '../ToggleSwitch';
 
 export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api, settings } = useSettings();
@@ -246,7 +247,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                   <Cpu className="w-3.5 h-3.5 text-accent" />
                   {t('limiter.cpuLimit')}
                 </span>
-                <LocalToggleSwitch
+                <ToggleSwitch
                   checked={limiter.cpuLimitEnabled}
                   onChange={(v) => commitLimiter({ cpuLimitEnabled: v })}
                 />
@@ -291,7 +292,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                   <MemoryStick className="w-3.5 h-3.5 text-cyan-400" />
                   {t('limiter.ramLimit')}
                 </span>
-                <LocalToggleSwitch
+                <ToggleSwitch
                   checked={limiter.ramLimitEnabled}
                   onChange={(v) => commitLimiter({ ramLimitEnabled: v })}
                 />
@@ -315,7 +316,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                 />
                 <label className="flex items-center justify-between gap-2 pt-1 text-[11px] text-chrome-muted">
                   <span className="leading-snug">{t('limiter.ramHardLimit')}</span>
-                  <LocalToggleSwitch
+                  <ToggleSwitch
                     checked={limiter.ramHardLimit}
                     disabled={!limiter.ramLimitEnabled}
                     onChange={(v) => commitLimiter({ ramHardLimit: v })}
@@ -337,7 +338,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                   <Network className="w-3.5 h-3.5 text-emerald-400" />
                   {t('limiter.networkLimit')}
                 </span>
-                <LocalToggleSwitch
+                <ToggleSwitch
                   checked={limiter.networkLimitEnabled}
                   onChange={(v) => commitLimiter({ networkLimitEnabled: v })}
                 />
@@ -453,28 +454,28 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
             </div>
             <div className="flex items-center justify-between gap-2">
               <span>{t('perf.throttleBg')}</span>
-              <LocalToggleSwitch
+              <ToggleSwitch
                 checked={settings.eco.throttleBackgroundTabs}
                 onChange={(v) => api.performance.updateEcoPolicy({ throttleBackgroundTabs: v })}
               />
             </div>
             <div className="flex items-center justify-between gap-2">
               <span>{t('perf.blockHeavyMedia')}</span>
-              <LocalToggleSwitch
+              <ToggleSwitch
                 checked={settings.eco.blockHeavyMedia}
                 onChange={(v) => api.performance.updateEcoPolicy({ blockHeavyMedia: v })}
               />
             </div>
             <div className="flex items-center justify-between gap-2">
               <span>{t('perf.aggressiveGc')}</span>
-              <LocalToggleSwitch
+              <ToggleSwitch
                 checked={settings.eco.aggressiveGc}
                 onChange={(v) => api.performance.updateEcoPolicy({ aggressiveGc: v })}
               />
             </div>
             <div className="flex items-center justify-between gap-2">
               <span>{t('settings.suspendMedia')}</span>
-              <LocalToggleSwitch
+              <ToggleSwitch
                 checked={settings.eco.suspendAudiolessBackgroundMedia}
                 onChange={(v) =>
                   api.performance.updateEcoPolicy({ suspendAudiolessBackgroundMedia: v })
@@ -654,27 +655,4 @@ const MetricCard: React.FC<{
     </div>
     <div className="text-[11px] text-chrome-muted truncate">{sub}</div>
   </div>
-);
-
-const LocalToggleSwitch: React.FC<{
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (val: boolean) => void;
-}> = ({ checked, disabled = false, onChange }) => (
-  <button
-    type="button"
-    role="switch"
-    aria-checked={checked}
-    disabled={disabled}
-    onClick={() => onChange(!checked)}
-    className={`relative inline-flex items-center w-10 h-6 rounded-full transition-colors shrink-0 active:scale-95 disabled:opacity-40 ${
-      checked ? 'bg-accent' : 'bg-chrome-elevated border border-chrome'
-    }`}
-  >
-    <span
-      className={`block w-4 h-4 rounded-full bg-white shadow-sm transition-transform ${
-        checked ? 'translate-x-[20px]' : 'translate-x-[3px]'
-      }`}
-    />
-  </button>
 );

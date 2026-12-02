@@ -117,7 +117,7 @@ export const Toolbar: React.FC = () => {
 
   return (
     <div
-      className={`aether-toolbar relative flex items-center h-[44px] px-2.5 gap-2 bg-chrome-surface border-b shrink-0 select-none ${
+      className={`aether-toolbar relative flex items-center h-[44px] px-1.5 sm:px-2.5 gap-1 sm:gap-2 bg-chrome-surface border-b shrink-0 select-none ${
         isPrivateMode ? 'border-violet-500/50' : 'border-chrome'
       }`}
     >
@@ -172,7 +172,7 @@ export const Toolbar: React.FC = () => {
       <Omnibox />
 
       {/* Right Utility Ghost Cluster */}
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
         <FocusTimerPill />
 
         {/* Global Media & PiP Hub */}
@@ -183,7 +183,7 @@ export const Toolbar: React.FC = () => {
           onClick={() =>
             setActivePopover(activePopover === 'media' ? 'none' : 'media')
           }
-          className={`btn-ghost relative w-8 h-8 ${
+          className={`hidden sm:inline-flex btn-ghost relative w-8 h-8 ${
             activePopover === 'media'
               ? 'bg-accent-soft text-accent'
               : mediaTabCount > 0
@@ -203,6 +203,7 @@ export const Toolbar: React.FC = () => {
         <NavButton
           label={`${t('screenshot.title')} (Ctrl+Shift+S)`}
           active={activePopover === 'screenshot'}
+          className="hidden md:inline-flex"
           onClick={() =>
             setActivePopover(activePopover === 'screenshot' ? 'none' : 'screenshot')
           }
@@ -217,6 +218,7 @@ export const Toolbar: React.FC = () => {
         <NavButton
           label={t('toolbar.splitView')}
           active={splitView.enabled}
+          className="hidden md:inline-flex"
           onClick={() => {
             if (splitView.enabled) api.splitView.disable();
             else api.splitView.enable();
@@ -291,10 +293,10 @@ export const Toolbar: React.FC = () => {
         </NavButton>
       </div>
 
-      {/* Hairline 2px Accent Loading Bar */}
+      {/* Hairline 2px Accent Loading Bar (GPU-friendly transform animation) */}
       {activeTab?.isLoading && (
-        <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-transparent overflow-hidden">
-          <div className="h-full w-2/5 bg-accent rounded-r-full" />
+        <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] bg-transparent overflow-hidden">
+          <div className="h-full bg-accent rounded-full aether-loading-bar" />
         </div>
       )}
     </div>
@@ -305,16 +307,17 @@ const NavButton: React.FC<{
   label: string;
   disabled?: boolean;
   active?: boolean;
+  className?: string;
   onClick: () => void;
   children: React.ReactNode;
-}> = ({ label, disabled, active, onClick, children }) => (
+}> = ({ label, disabled, active, className = '', onClick, children }) => (
   <button
     type="button"
     aria-label={label}
     title={label}
     disabled={disabled}
     onClick={onClick}
-    className={`btn-ghost w-8 h-8 ${
+    className={`btn-ghost w-8 h-8 ${className} ${
       disabled
         ? 'opacity-30 cursor-not-allowed'
         : active

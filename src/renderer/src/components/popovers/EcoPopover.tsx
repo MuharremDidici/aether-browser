@@ -45,9 +45,9 @@ const ECO_PROFILES: {
 
 const NET_PRESETS: { label: string; downKbps: number; upKbps: number }[] = [
   { label: '∞', downKbps: 0, upKbps: 0 },
-  { label: '10 Mbps', downKbps: 1250, upKbps: 625 },
-  { label: '2 Mbps', downKbps: 250, upKbps: 125 },
-  { label: '512 Kbps', downKbps: 64, upKbps: 32 },
+  { label: '10 MB/s', downKbps: 10240, upKbps: 5120 },
+  { label: '2 MB/s', downKbps: 2048, upKbps: 1024 },
+  { label: '512 KB/s', downKbps: 512, upKbps: 256 },
 ];
 
 export const EcoPopover: React.FC = () => {
@@ -97,7 +97,7 @@ export const EcoPopover: React.FC = () => {
         aria-label={t('eco.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed top-[84px] right-16 w-[340px] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
+        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-16 w-[340px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -166,7 +166,7 @@ export const EcoPopover: React.FC = () => {
               {t('limiter.title')}
             </span>
             {(limiter.cpuLimitEnabled || limiter.ramLimitEnabled || limiter.networkLimitEnabled) && (
-              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400">
+              <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]">
                 {t('limiter.activeBadge')}
               </span>
             )}
@@ -180,6 +180,7 @@ export const EcoPopover: React.FC = () => {
                   type="checkbox"
                   checked={limiter.cpuLimitEnabled}
                   onChange={(e) => updateLimiter({ cpuLimitEnabled: e.target.checked })}
+                  className="accent-[var(--aether-accent)]"
                 />
                 <Cpu className="w-3 h-3 text-indigo-400" />
                 <span>{t('limiter.cpuLimit')}</span>
@@ -209,20 +210,21 @@ export const EcoPopover: React.FC = () => {
                   type="checkbox"
                   checked={limiter.ramLimitEnabled}
                   onChange={(e) => updateLimiter({ ramLimitEnabled: e.target.checked })}
+                  className="accent-[var(--aether-accent)]"
                 />
                 <MemoryStick className="w-3 h-3 text-emerald-400" />
                 <span>{t('limiter.ramLimit')}</span>
               </label>
               <span className="font-mono text-chrome-muted tabular-nums">
-                {formatMB(limiter.ramLimitMb)}
+                {(limiter.ramLimitMb / 1024).toFixed(1)} GB
               </span>
             </div>
             <input
               type="range"
-              min={512}
-              max={8192}
+              min={256}
+              max={16384}
               step={256}
-              value={Math.min(8192, Math.max(512, limiter.ramLimitMb))}
+              value={Math.min(16384, Math.max(256, limiter.ramLimitMb))}
               onChange={(e) =>
                 updateLimiter({ ramLimitEnabled: true, ramLimitMb: Number(e.target.value) })
               }
