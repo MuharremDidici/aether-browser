@@ -155,6 +155,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
     forgetfulDomains: [],
     siteOverrides: {},
   },
+  autoCheckUpdates: true,
 };
 
 export const DEFAULT_WORKSPACES: Workspace[] = [

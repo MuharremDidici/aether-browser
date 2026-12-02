@@ -2,6 +2,7 @@ import { IPC_EVENTS, IPC_INVOKE, type AetherAPI, type CreateTabOptions } from '@
 import type {
   AiChatMessage,
   AiChatResponse,
+  AppUpdateState,
   Bookmark,
   BrowserSettings,
   BrowserSnapshot,
@@ -803,6 +804,13 @@ export function createNativeRustAPI(
       summarizeTab: (tabId: string, language?: string) =>
         invoke<AiChatResponse>(IPC_INVOKE.AI_SUMMARIZE_TAB, { tabId, language }),
     },
+    updater: {
+      getState: () => invoke<AppUpdateState>(IPC_INVOKE.UPDATER_GET_STATE),
+      check: () => invoke<AppUpdateState>(IPC_INVOKE.UPDATER_CHECK),
+      download: () => invoke<AppUpdateState>(IPC_INVOKE.UPDATER_DOWNLOAD),
+      installAndRestart: () =>
+        invoke<{ ok: boolean }>(IPC_INVOKE.UPDATER_INSTALL_AND_RESTART),
+    },
     on: {
       tabsUpdated: (cb) =>
         subscribe<{ tabs: Tab[]; activeTabId: string | null }>(IPC_EVENTS.TABS_UPDATED, cb),
@@ -834,6 +842,8 @@ export function createNativeRustAPI(
         subscribe<VaultAutofillStatePayload>(IPC_EVENTS.VAULT_AUTOFILL_STATE, cb),
       permissionPrompt: (cb) =>
         subscribe<PermissionPromptPayload>(IPC_EVENTS.PERMISSION_PROMPT, cb),
+      appUpdateState: (cb) =>
+        subscribe<AppUpdateState>(IPC_EVENTS.APP_UPDATE_STATE, cb),
     },
   };
 }

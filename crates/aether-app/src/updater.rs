@@ -1,0 +1,694 @@
+//! Native GitHub Releases version checker, SHA-256 verified binary downloader,
+//! and atomic Windows self-updater for Aether Browser.
+
+use aether_core::models::{now_millis, AppUpdateState};
+use aether_core::storage::StorageManager;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+pub const LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/MuharremDidici/aether-browser/releases/latest";
+pub const MAX_UPDATE_BYTES: u64 = 150 * 1024 * 1024;
+const MAX_API_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SHA_FILE_BYTES: u64 = 128 * 1024;
+
+fn metadata_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(6))
+            .timeout_read(Duration::from_secs(12))
+            .timeout(Duration::from_secs(15))
+            .build()
+    })
+}
+
+fn download_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(30))
+            .timeout(Duration::from_secs(240))
+            .build()
+    })
+}
+
+pub fn is_allowed_release_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    matches!(
+        host.as_str(),
+        "github.com"
+            | "api.github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+    ) || host.ends_with(".githubusercontent.com")
+}
+
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next()?.trim();
+    if core.is_empty() {
+        return None;
+    }
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn is_newer_version(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(cur), Some(lat)) => lat > cur,
+        _ => false,
+    }
+}
+
+pub fn parse_sha256_sums(body: &str, target_filename: &str) -> Option<String> {
+    let target_lower = target_filename.trim().to_ascii_lowercase();
+    if target_lower.is_empty() {
+        return None;
+    }
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let hash_raw = parts.next()?.trim();
+        let rest_raw = parts.next()?.trim();
+        let filename = rest_raw.trim_start_matches('*').trim();
+        let base_name = Path::new(filename)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(filename);
+        if hash_raw.len() == 64
+            && hash_raw.chars().all(|c| c.is_ascii_hexdigit())
+            && (filename.eq_ignore_ascii_case(&target_lower)
+                || base_name.eq_ignore_ascii_case(&target_lower))
+        {
+            return Some(hash_raw.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+pub fn parse_github_release_json(
+    current_version: &str,
+    body: &str,
+    now_ms: u64,
+) -> Result<AppUpdateState, String> {
+    let json: Value =
+        serde_json::from_str(body).map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
+
+    let is_draft = json.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+    let is_pre = json
+        .get("prerelease")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if is_draft || is_pre {
+        let mut state = AppUpdateState::idle(current_version);
+        state.status = "up-to-date".into();
+        state.checked_at = Some(now_ms);
+        return Ok(state);
+    }
+
+    let tag_name = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Release payload missing tag_name".to_string())?;
+    let latest_version = tag_name.trim_start_matches(['v', 'V']).to_string();
+    let release_name = json
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let release_notes = json
+        .get("body")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let release_url = json
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .filter(|u| is_allowed_release_url(u))
+        .map(String::from);
+    let published_at = json
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+
+    let mut chosen_exe: Option<(String, String, Option<u64>)> = None;
+    let mut sha256_url: Option<String> = None;
+
+    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
+        for asset in assets {
+            let name = asset
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let dl = asset
+                .get("browser_download_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let size = asset.get("size").and_then(|v| v.as_u64());
+            if name.is_empty() || !is_allowed_release_url(dl) {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("SHA256SUMS.txt") {
+                sha256_url = Some(dl.to_string());
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            let is_preferred = lower.starts_with("aether-browser-") && lower.ends_with("-windows-x64.exe");
+            let is_fallback_exe = lower.ends_with(".exe");
+            if is_preferred || (chosen_exe.is_none() && is_fallback_exe) {
+                chosen_exe = Some((name.to_string(), dl.to_string(), size));
+            }
+        }
+    }
+
+    let newer = is_newer_version(current_version, &latest_version);
+    let mut state = AppUpdateState::idle(current_version);
+    state.latest_version = Some(latest_version);
+    state.release_name = release_name;
+    state.release_notes = release_notes;
+    state.release_url = release_url;
+    state.published_at = published_at;
+    state.checked_at = Some(now_ms);
+
+    if let Some((asset_name, download_url, asset_size)) = chosen_exe {
+        state.asset_name = Some(asset_name);
+        state.download_url = Some(download_url);
+        state.asset_size = asset_size;
+        state.total_bytes = asset_size.unwrap_or(0);
+    }
+    state.sha256_url = sha256_url;
+
+    if newer && state.download_url.is_some() {
+        state.status = "available".into();
+    } else {
+        state.status = "up-to-date".into();
+    }
+    Ok(state)
+}
+
+pub fn check_for_updates(current_version: &str) -> AppUpdateState {
+    let now = now_millis();
+    let ua = format!("AetherBrowser/{current_version}");
+    let resp = metadata_agent()
+        .get(LATEST_RELEASE_API)
+        .set("Accept", "application/vnd.github+json")
+        .set("User-Agent", &ua)
+        .call();
+
+    match resp {
+        Ok(response) => {
+            let mut body = String::new();
+            if let Err(e) = response
+                .into_reader()
+                .take(MAX_API_RESPONSE_BYTES)
+                .read_to_string(&mut body)
+            {
+                let mut err = AppUpdateState::idle(current_version);
+                err.status = "error".into();
+                err.checked_at = Some(now);
+                err.error = Some(format!("Failed to read update metadata: {e}"));
+                return err;
+            }
+            match parse_github_release_json(current_version, &body, now) {
+                Ok(state) => state,
+                Err(e) => {
+                    let mut err = AppUpdateState::idle(current_version);
+                    err.status = "error".into();
+                    err.checked_at = Some(now);
+                    err.error = Some(e);
+                    err
+                }
+            }
+        }
+        Err(ureq::Error::Status(code, _)) => {
+            let mut err = AppUpdateState::idle(current_version);
+            err.status = "error".into();
+            err.checked_at = Some(now);
+            err.error = Some(format!("GitHub Releases API returned HTTP {code}"));
+            err
+        }
+        Err(e) => {
+            let mut err = AppUpdateState::idle(current_version);
+            err.status = "error".into();
+            err.checked_at = Some(now);
+            err.error = Some(format!("Update check failed: {e}"));
+            err
+        }
+    }
+}
+
+pub fn verify_staged_binary(path: &Path, expected_sha256: Option<&str>) -> Result<bool, String> {
+    let mut file = File::open(path).map_err(|e| format!("Failed to open downloaded file: {e}"))?;
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic)
+        .map_err(|_| "Downloaded update is not a valid Windows executable".to_string())?;
+    if &magic != b"MZ" {
+        return Err("Downloaded update failed Windows PE header verification".into());
+    }
+
+    let Some(expected) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+
+    let mut hasher = Sha256::new();
+    hasher.update(magic);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed hashing update binary: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(format!(
+            "SHA-256 verification failed (expected {expected}, got {actual})"
+        ));
+    }
+    Ok(true)
+}
+
+fn fetch_expected_sha256(
+    sha256_url: &str,
+    asset_name: &str,
+    ua: &str,
+) -> Result<String, String> {
+    if !is_allowed_release_url(sha256_url) {
+        return Err("Blocked untrusted SHA256SUMS URL".into());
+    }
+    let resp = download_agent()
+        .get(sha256_url)
+        .set("User-Agent", ua)
+        .call()
+        .map_err(|e| format!("Failed downloading SHA256SUMS.txt: {e}"))?;
+    let mut body = String::new();
+    resp.into_reader()
+        .take(MAX_SHA_FILE_BYTES)
+        .read_to_string(&mut body)
+        .map_err(|e| format!("Failed reading SHA256SUMS.txt: {e}"))?;
+    parse_sha256_sums(&body, asset_name)
+        .ok_or_else(|| format!("SHA256SUMS.txt does not contain checksum for {asset_name}"))
+}
+
+pub fn updates_dir() -> PathBuf {
+    StorageManager::default_data_dir().join("updates")
+}
+
+pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
+    state: &AppUpdateState,
+    mut on_progress: F,
+) -> Result<AppUpdateState, String> {
+    let download_url = state
+        .download_url
+        .as_deref()
+        .filter(|u| is_allowed_release_url(u))
+        .ok_or_else(|| "No trusted update download URL available".to_string())?;
+
+    let asset_name = state
+        .asset_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("aether-browser-windows-x64.exe");
+    let latest_ver = state
+        .latest_version
+        .as_deref()
+        .map(|v| {
+            v.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "latest".into());
+
+    let ua = format!("AetherBrowser/{}", state.current_version);
+    let expected_sha = match state.sha256_url.as_deref() {
+        Some(url) => Some(fetch_expected_sha256(url, asset_name, &ua)?),
+        None => None,
+    };
+
+    let dir = updates_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating updates directory: {e}"))?;
+
+    let part_path = dir.join(format!("aether-browser-{latest_ver}.exe.part"));
+    let final_path = dir.join(format!("aether-browser-{latest_ver}.exe"));
+    let _ = fs::remove_file(&part_path);
+
+    let response = download_agent()
+        .get(download_url)
+        .set("User-Agent", &ua)
+        .call()
+        .map_err(|e| format!("Failed downloading update binary: {e}"))?;
+
+    let header_len = response
+        .header("Content-Length")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let total_bytes = if header_len > 0 {
+        header_len
+    } else {
+        state.asset_size.unwrap_or(0)
+    };
+    if total_bytes > MAX_UPDATE_BYTES {
+        return Err("Update binary exceeds maximum allowed size (150 MB)".into());
+    }
+
+    let write_res = (|| -> Result<u64, String> {
+        let mut out = File::create(&part_path)
+            .map_err(|e| format!("Failed creating staged update file: {e}"))?;
+        let mut reader = response.into_reader().take(MAX_UPDATE_BYTES + 1);
+        let mut buf = [0u8; 64 * 1024];
+        let mut downloaded: u64 = 0;
+        let mut last_emit = Instant::now();
+        let mut last_pct: u8 = 0;
+
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("Network read error while downloading update: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            downloaded = downloaded.saturating_add(n as u64);
+            if downloaded > MAX_UPDATE_BYTES {
+                return Err("Update download exceeded maximum size limit (150 MB)".into());
+            }
+            out.write_all(&buf[..n])
+                .map_err(|e| format!("Disk write error while saving update: {e}"))?;
+
+            let pct = downloaded
+                .saturating_mul(100)
+                .checked_div(total_bytes)
+                .map(|v| v.min(99) as u8)
+                .unwrap_or(0);
+            if last_emit.elapsed() >= Duration::from_millis(200) || pct >= last_pct.saturating_add(2)
+            {
+                on_progress(downloaded, total_bytes, pct);
+                last_emit = Instant::now();
+                last_pct = pct;
+            }
+        }
+        out.flush()
+            .map_err(|e| format!("Failed flushing staged update: {e}"))?;
+        Ok(downloaded)
+    })();
+
+    let downloaded = match write_res {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = fs::remove_file(&part_path);
+            return Err(e);
+        }
+    };
+
+    let verified = match verify_staged_binary(&part_path, expected_sha.as_deref()) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_file(&part_path);
+            return Err(e);
+        }
+    };
+
+    if final_path.exists() {
+        let _ = fs::remove_file(&final_path);
+    }
+    fs::rename(&part_path, &final_path)
+        .map_err(|e| format!("Failed finalizing staged update binary: {e}"))?;
+
+    on_progress(downloaded, total_bytes.max(downloaded), 100);
+
+    let mut ready = state.clone();
+    ready.status = "ready".into();
+    ready.downloaded_bytes = downloaded;
+    ready.total_bytes = total_bytes.max(downloaded);
+    ready.percent = 100;
+    ready.sha256_verified = verified;
+    ready.staged_path = Some(final_path.to_string_lossy().into_owned());
+    ready.error = None;
+    Ok(ready)
+}
+
+pub fn cleanup_stale_update_artifacts() {
+    let dir = updates_dir();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if (name.starts_with("aether-updater-") && name.ends_with(".cmd"))
+                || name.ends_with(".part")
+            {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    if let Ok(cur_exe) = std::env::current_exe() {
+        let old_path = PathBuf::from(format!("{}.old", cur_exe.to_string_lossy()));
+        if old_path.exists() {
+            let _ = fs::remove_file(&old_path);
+        }
+    }
+}
+
+pub fn build_windows_updater_script(pid: u32, current_exe: &Path, staged_exe: &Path) -> String {
+    let cur = current_exe.to_string_lossy();
+    let old = format!("{cur}.old");
+    let stg = staged_exe.to_string_lossy();
+    format!(
+        "@echo off\r\n\
+setlocal enableextensions\r\n\
+set \"PID={pid}\"\r\n\
+set \"CUR={cur}\"\r\n\
+set \"OLD={old}\"\r\n\
+set \"STG={stg}\"\r\n\
+for /L %%I in (1,1,30) do (\r\n\
+  tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL\r\n\
+  if errorlevel 1 goto :replace\r\n\
+  ping -n 1 -w 500 127.0.0.1 >NUL\r\n\
+)\r\n\
+:replace\r\n\
+if exist \"%OLD%\" del /F /Q \"%OLD%\" >NUL 2>&1\r\n\
+move /Y \"%CUR%\" \"%OLD%\" >NUL 2>&1\r\n\
+if errorlevel 1 goto :fail\r\n\
+move /Y \"%STG%\" \"%CUR%\" >NUL 2>&1\r\n\
+if errorlevel 1 (\r\n\
+  move /Y \"%OLD%\" \"%CUR%\" >NUL 2>&1\r\n\
+  goto :fail\r\n\
+)\r\n\
+start \"\" \"%CUR%\"\r\n\
+del /F /Q \"%OLD%\" >NUL 2>&1\r\n\
+:fail\r\n\
+del /F /Q \"%~f0\" >NUL 2>&1\r\n"
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub fn spawn_windows_self_updater(staged_exe: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if !staged_exe.exists() {
+        return Err("Staged update executable no longer exists on disk".into());
+    }
+    let mut header = [0u8; 2];
+    File::open(staged_exe)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .map_err(|_| "Staged update executable is unreadable or invalid".to_string())?;
+    if &header != b"MZ" {
+        return Err("Staged update executable failed PE header check".into());
+    }
+
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Failed resolving current executable path: {e}"))?;
+    let exe_dir = current_exe
+        .parent()
+        .ok_or_else(|| "Current executable has no parent directory".to_string())?;
+
+    // Probe write permission before exiting so Program Files installs fail gracefully with a clear hint
+    let probe_path = exe_dir.join(format!(".aether-write-probe-{}", std::process::id()));
+    match File::create(&probe_path) {
+        Ok(f) => {
+            drop(f);
+            let _ = fs::remove_file(&probe_path);
+        }
+        Err(_) => {
+            return Err(format!(
+                "Install folder is read-only ({}). Run the downloaded update manually from: {}",
+                exe_dir.display(),
+                staged_exe.display()
+            ));
+        }
+    }
+
+    let dir = updates_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating updates folder: {e}"))?;
+    let script_path = dir.join(format!("aether-updater-{}.cmd", std::process::id()));
+    let script = build_windows_updater_script(std::process::id(), &current_exe, staged_exe);
+    fs::write(&script_path, script)
+        .map_err(|e| format!("Failed writing self-updater script: {e}"))?;
+
+    std::process::Command::new("cmd.exe")
+        .args(["/C", &script_path.to_string_lossy()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed launching self-updater process: {e}"))?;
+
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn spawn_windows_self_updater(_staged_exe: &Path) -> Result<(), String> {
+    Err("Self-update relaunch is only supported on Windows".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn semver_parsing_and_comparison_handle_prefixes_and_multidigit() {
+        assert_eq!(parse_semver("v2.1.0"), Some((2, 1, 0)));
+        assert_eq!(parse_semver("V2.10.3-rc.1"), Some((2, 10, 3)));
+        assert_eq!(parse_semver("invalid"), None);
+        assert!(is_newer_version("2.1.0", "v2.1.1"));
+        assert!(is_newer_version("2.1.9", "v2.1.10"));
+        assert!(is_newer_version("2.1.9", "2.2.0"));
+        assert!(!is_newer_version("2.1.0", "v2.1.0"));
+        assert!(!is_newer_version("2.2.0", "v2.1.9"));
+    }
+
+    #[test]
+    fn allowed_release_url_restricts_to_github_https() {
+        assert!(is_allowed_release_url(
+            "https://api.github.com/repos/MuharremDidici/aether-browser/releases/latest"
+        ));
+        assert!(is_allowed_release_url(
+            "https://github.com/MuharremDidici/aether-browser/releases/download/v2.1.1/aether-browser-v2.1.1-windows-x64.exe"
+        ));
+        assert!(is_allowed_release_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-123/test.exe"
+        ));
+        assert!(!is_allowed_release_url("http://github.com/test.exe"));
+        assert!(!is_allowed_release_url("https://evil.example.com/test.exe"));
+    }
+
+    #[test]
+    fn parse_sha256_sums_matches_standard_and_star_formats() {
+        let sample = "\
+            ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789  aether-browser-v2.1.1-windows-x64.exe\n\
+            1111111111111111111111111111111111111111111111111111111111111111 *other-file.zip\n";
+        assert_eq!(
+            parse_sha256_sums(sample, "aether-browser-v2.1.1-windows-x64.exe").as_deref(),
+            Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+        );
+        assert_eq!(
+            parse_sha256_sums(sample, "other-file.zip").as_deref(),
+            Some("1111111111111111111111111111111111111111111111111111111111111111")
+        );
+        assert_eq!(parse_sha256_sums(sample, "missing.exe"), None);
+    }
+
+    #[test]
+    fn parse_github_release_json_detects_available_and_ignores_drafts_or_equal() {
+        let release_json = r#"{
+            "tag_name": "v2.1.1",
+            "name": "Aether Browser v2.1.1",
+            "body": "- Auto updater support",
+            "html_url": "https://github.com/MuharremDidici/aether-browser/releases/tag/v2.1.1",
+            "published_at": "2026-12-02T12:00:00Z",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {
+                    "name": "aether-browser-v2.1.1-windows-x64.exe",
+                    "browser_download_url": "https://github.com/MuharremDidici/aether-browser/releases/download/v2.1.1/aether-browser-v2.1.1-windows-x64.exe",
+                    "size": 9956352
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://github.com/MuharremDidici/aether-browser/releases/download/v2.1.1/SHA256SUMS.txt",
+                    "size": 120
+                }
+            ]
+        }"#;
+
+        let available = parse_github_release_json("2.1.0", release_json, 1234).unwrap();
+        assert_eq!(available.status, "available");
+        assert_eq!(available.latest_version.as_deref(), Some("2.1.1"));
+        assert_eq!(
+            available.asset_name.as_deref(),
+            Some("aether-browser-v2.1.1-windows-x64.exe")
+        );
+        assert!(available.sha256_url.is_some());
+
+        let up_to_date = parse_github_release_json("2.1.1", release_json, 1234).unwrap();
+        assert_eq!(up_to_date.status, "up-to-date");
+
+        let draft_json = release_json.replace("\"draft\": false", "\"draft\": true");
+        let draft_state = parse_github_release_json("2.1.0", &draft_json, 1234).unwrap();
+        assert_eq!(draft_state.status, "up-to-date");
+    }
+
+    #[test]
+    fn verify_staged_binary_validates_mz_header_and_sha256() {
+        let tmp = std::env::temp_dir().join(format!("aether-upd-test-{}.exe", std::process::id()));
+        let content = b"MZ\x90\x00test-binary-payload";
+        fs::write(&tmp, content).unwrap();
+
+        let expected = format!("{:x}", Sha256::digest(content));
+        assert_eq!(verify_staged_binary(&tmp, Some(&expected)), Ok(true));
+        assert_eq!(verify_staged_binary(&tmp, None), Ok(false));
+        assert!(verify_staged_binary(&tmp, Some("0000000000000000000000000000000000000000000000000000000000000000")).is_err());
+
+        fs::write(&tmp, b"NOTMZ").unwrap();
+        assert!(verify_staged_binary(&tmp, None).is_err());
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn build_windows_updater_script_includes_pid_wait_and_rollback() {
+        let script = build_windows_updater_script(
+            4242,
+            Path::new(r"C:\Apps\aether-browser.exe"),
+            Path::new(r"C:\Data\updates\aether-browser-2.1.1.exe"),
+        );
+        assert!(script.contains("PID=4242"));
+        assert!(script.contains("move /Y \"%CUR%\" \"%OLD%\""));
+        assert!(script.contains("move /Y \"%STG%\" \"%CUR%\""));
+        assert!(script.contains("move /Y \"%OLD%\" \"%CUR%\""));
+        assert!(script.contains("start \"\" \"%CUR%\""));
+    }
+}

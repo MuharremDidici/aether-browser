@@ -8,8 +8,9 @@ import React, {
   useState,
 } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES, TAB_GROUP_COLORS } from '@shared/constants';
+import { APP_VERSION, DEFAULT_SETTINGS, DEFAULT_WORKSPACES, TAB_GROUP_COLORS } from '@shared/constants';
 import type {
+  AppUpdateState,
   Bookmark,
   BrowserSettings,
   DownloadItem,
@@ -271,6 +272,30 @@ export interface PermissionPromptContextValue {
 }
 
 export const PermissionPromptContext = createContext<PermissionPromptContextValue | null>(null);
+
+// ---------------------------------------------------------------------------
+// 6. App Auto-Updater Context (isolated: zero unrelated re-renders)
+// ---------------------------------------------------------------------------
+
+export interface AppUpdateContextValue {
+  updateState: AppUpdateState;
+  bannerDismissed: boolean;
+  dismissBanner: () => void;
+  checkForUpdates: () => Promise<AppUpdateState | null>;
+  downloadUpdate: () => Promise<AppUpdateState | null>;
+  installAndRestart: () => Promise<boolean>;
+}
+
+const DEFAULT_APP_UPDATE_STATE: AppUpdateState = {
+  status: 'idle',
+  currentVersion: APP_VERSION,
+  downloadedBytes: 0,
+  totalBytes: 0,
+  percent: 0,
+  sha256Verified: false,
+};
+
+const AppUpdateContext = createContext<AppUpdateContextValue | null>(null);
 
 // ---------------------------------------------------------------------------
 // Providers
@@ -1035,6 +1060,89 @@ const PermissionPromptProvider: React.FC<{ api: AetherAPI; children: React.React
   );
 };
 
+const AppUpdateProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
+  api,
+  children,
+}) => {
+  const [updateState, setUpdateState] = useState<AppUpdateState>(DEFAULT_APP_UPDATE_STATE);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api.updater
+      .getState()
+      .then((state) => {
+        if (active && state) setUpdateState(state);
+      })
+      .catch(() => {});
+
+    const unsub = api.on.appUpdateState((next) => {
+      setUpdateState(next);
+      if (next.status === 'available' || next.status === 'ready') {
+        setBannerDismissed(false);
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [api]);
+
+  const dismissBanner = useCallback(() => setBannerDismissed(true), []);
+
+  const checkForUpdates = useCallback(async () => {
+    setBannerDismissed(false);
+    try {
+      const next = await api.updater.check();
+      setUpdateState(next);
+      return next;
+    } catch {
+      return null;
+    }
+  }, [api]);
+
+  const downloadUpdate = useCallback(async () => {
+    setBannerDismissed(false);
+    try {
+      const next = await api.updater.download();
+      setUpdateState(next);
+      return next;
+    } catch {
+      return null;
+    }
+  }, [api]);
+
+  const installAndRestart = useCallback(async () => {
+    try {
+      const res = await api.updater.installAndRestart();
+      return Boolean(res?.ok);
+    } catch {
+      return false;
+    }
+  }, [api]);
+
+  const value = useMemo<AppUpdateContextValue>(
+    () => ({
+      updateState,
+      bannerDismissed,
+      dismissBanner,
+      checkForUpdates,
+      downloadUpdate,
+      installAndRestart,
+    }),
+    [
+      updateState,
+      bannerDismissed,
+      dismissBanner,
+      checkForUpdates,
+      downloadUpdate,
+      installAndRestart,
+    ]
+  );
+
+  return <AppUpdateContext.Provider value={value}>{children}</AppUpdateContext.Provider>;
+};
+
 export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const api = useMemo(() => getAetherAPI(), []);
 
@@ -1043,7 +1151,9 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
       <TelemetryProvider api={api}>
         <OverlayProvider api={api}>
           <PermissionPromptProvider api={api}>
-            <TabsProvider api={api}>{children}</TabsProvider>
+            <AppUpdateProvider api={api}>
+              <TabsProvider api={api}>{children}</TabsProvider>
+            </AppUpdateProvider>
           </PermissionPromptProvider>
         </OverlayProvider>
       </TelemetryProvider>
@@ -1150,6 +1260,12 @@ export function useTabs(): TabsContextValue {
 export function usePermissionPrompt(): PermissionPromptContextValue {
   const ctx = useContext(PermissionPromptContext);
   if (!ctx) throw new Error('usePermissionPrompt must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useAppUpdate(): AppUpdateContextValue {
+  const ctx = useContext(AppUpdateContext);
+  if (!ctx) throw new Error('useAppUpdate must be used inside BrowserProvider');
   return ctx;
 }
 

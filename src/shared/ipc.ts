@@ -1,6 +1,7 @@
 import type {
   AiChatMessage,
   AiChatResponse,
+  AppUpdateState,
   Bookmark,
   BrowserSettings,
   BrowserSnapshot,
@@ -237,6 +238,12 @@ export const IPC_INVOKE = {
   // Privacy-First AI Assistant
   AI_CHAT: 'ai:chat',
   AI_SUMMARIZE_TAB: 'ai:summarize-tab',
+
+  // Auto-Updater (GitHub Releases)
+  UPDATER_GET_STATE: 'updater:get-state',
+  UPDATER_CHECK: 'updater:check',
+  UPDATER_DOWNLOAD: 'updater:download',
+  UPDATER_INSTALL_AND_RESTART: 'updater:install-and-restart',
 } as const;
 
 export const IPC_EVENTS = {
@@ -260,6 +267,7 @@ export const IPC_EVENTS = {
   VAULT_PASSWORD_PROMPT: 'event:vault-password-prompt',
   VAULT_AUTOFILL_STATE: 'event:vault-autofill-state',
   PERMISSION_PROMPT: 'event:permission-prompt',
+  APP_UPDATE_STATE: 'event:app-update-state',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -490,6 +498,12 @@ export interface AetherAPI {
     chat(messages: AiChatMessage[], options?: { tabId?: string; includePageContext?: boolean }): Promise<AiChatResponse>;
     summarizeTab(tabId: string, language?: string): Promise<AiChatResponse>;
   };
+  updater: {
+    getState(): Promise<AppUpdateState>;
+    check(): Promise<AppUpdateState>;
+    download(): Promise<AppUpdateState>;
+    installAndRestart(): Promise<{ ok: boolean }>;
+  };
   on: {
     tabsUpdated(cb: (payload: { tabs: Tab[]; activeTabId: string | null }) => void): () => void;
     groupsUpdated(cb: (groups: TabGroup[]) => void): () => void;
@@ -513,5 +527,6 @@ export interface AetherAPI {
     vaultPasswordPrompt(cb: (payload: VaultPasswordPromptPayload | null) => void): () => void;
     vaultAutofillState(cb: (payload: VaultAutofillStatePayload) => void): () => void;
     permissionPrompt(cb: (payload: PermissionPromptPayload) => void): () => void;
+    appUpdateState(cb: (state: AppUpdateState) => void): () => void;
   };
 }

@@ -153,6 +153,10 @@ describe('IPC Channel Registry', () => {
       'dialog:pick-folder',
       'security:toggle-forgetful-domain',
       'security:respond-permission-prompt',
+      'updater:get-state',
+      'updater:check',
+      'updater:download',
+      'updater:install-and-restart',
     ];
     for (const ch of requiredChannels) {
       expect(unique.has(ch as (typeof values)[number])).toBe(true);
@@ -164,6 +168,8 @@ describe('IPC Channel Registry', () => {
     expect(new Set(values).size).toBe(values.length);
     expect(IPC_EVENTS.DISMISS_OVERLAYS).toBe('event:dismiss-overlays');
     expect(IPC_EVENTS.PERMISSION_PROMPT).toBe('event:permission-prompt');
+    expect(IPC_EVENTS.APP_UPDATE_STATE).toBe('event:app-update-state');
+    expect(DEFAULT_SETTINGS.autoCheckUpdates).toBe(true);
     for (const ev of values) {
       expect(ev.startsWith('event:')).toBe(true);
     }

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub const APP_NAME: &str = "Aether Browser";
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const INTERNAL_NEW_TAB_URL: &str = "aether://newtab";
 pub const INTERNAL_PROTOCOL: &str = "aether:";
 
@@ -1019,6 +1019,8 @@ pub struct BrowserSettings {
     pub ntp_widgets: NtpWidgetConfig,
     #[serde(default)]
     pub resource_limiter: ResourceLimiterConfig,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for BrowserSettings {
@@ -1049,6 +1051,55 @@ impl Default for BrowserSettings {
             sidebar_apps: default_sidebar_apps(),
             ntp_widgets: NtpWidgetConfig::default(),
             resource_limiter: ResourceLimiterConfig::default(),
+            auto_check_updates: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateState {
+    pub status: String,
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub release_name: Option<String>,
+    pub release_notes: Option<String>,
+    pub release_url: Option<String>,
+    pub published_at: Option<String>,
+    pub asset_name: Option<String>,
+    pub download_url: Option<String>,
+    pub sha256_url: Option<String>,
+    pub asset_size: Option<u64>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: u8,
+    pub sha256_verified: bool,
+    pub staged_path: Option<String>,
+    pub checked_at: Option<u64>,
+    pub error: Option<String>,
+}
+
+impl AppUpdateState {
+    pub fn idle(current_version: &str) -> Self {
+        Self {
+            status: "idle".into(),
+            current_version: current_version.to_string(),
+            latest_version: None,
+            release_name: None,
+            release_notes: None,
+            release_url: None,
+            published_at: None,
+            asset_name: None,
+            download_url: None,
+            sha256_url: None,
+            asset_size: None,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: 0,
+            sha256_verified: false,
+            staged_path: None,
+            checked_at: None,
+            error: None,
         }
     }
 }

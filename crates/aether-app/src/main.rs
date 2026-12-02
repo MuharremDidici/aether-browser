@@ -5,9 +5,10 @@ mod browser;
 mod events;
 mod limiter;
 mod translator;
+mod updater;
 mod webview2_hooks;
 
-use aether_core::models::BrowserSettings;
+use aether_core::models::{BrowserSettings, APP_VERSION};
 use aether_core::storage::StorageManager;
 use browser::{BrowserEngine, IpcReply};
 use events::UserEvent;
@@ -98,6 +99,9 @@ fn configure_webview2_browser_args() {
 }
 
 fn main() {
+    // Clean up any leftover self-update scripts / .old binaries from a prior update
+    updater::cleanup_stale_update_artifacts();
+
     // Sweep any stale ephemeral private profile dirs left behind by a prior crash
     let _ = limiter::sweep_orphan_private_profiles();
 
@@ -176,6 +180,17 @@ fn main() {
     let mut engine = BrowserEngine::new(proxy.clone());
     engine.restore_or_create_initial_tab(&window);
     engine.refresh_chrome_process_pids(&chrome_webview);
+
+    if engine.auto_check_updates_enabled() {
+        let upd_proxy = proxy.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(8));
+            let res = updater::check_for_updates(APP_VERSION);
+            if res.status == "available" {
+                let _ = upd_proxy.send_event(UserEvent::AppUpdateStateChanged(res));
+            }
+        });
+    }
 
     // Idle/minimized-aware background ticker:
     // - Active: 250ms coalesced event flush (only when dirty!), 3s targeted telemetry, 15s suspend/hibernation sweep
@@ -500,6 +515,13 @@ fn main() {
                         &origin,
                         &permission,
                     );
+                }
+                UserEvent::AppUpdateStateChanged(state) => {
+                    engine.on_app_update_state_changed(state);
+                }
+                UserEvent::QuitApp => {
+                    engine.shutdown_cleanly();
+                    *control_flow = ControlFlow::Exit;
                 }
             },
             _ => {}

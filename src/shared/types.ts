@@ -415,6 +415,37 @@ export interface BrowserSettings {
   resourceLimiter: ResourceLimiterConfig;
   eco: EcoPolicy;
   shield: ShieldConfig;
+  autoCheckUpdates?: boolean;
+}
+
+export type AppUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'up-to-date'
+  | 'error';
+
+export interface AppUpdateState {
+  status: AppUpdateStatus;
+  currentVersion: string;
+  latestVersion?: string | null;
+  releaseName?: string | null;
+  releaseNotes?: string | null;
+  releaseUrl?: string | null;
+  publishedAt?: string | null;
+  assetName?: string | null;
+  downloadUrl?: string | null;
+  sha256Url?: string | null;
+  assetSize?: number | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  sha256Verified: boolean;
+  stagedPath?: string | null;
+  checkedAt?: number | null;
+  error?: string | null;
 }
 
 export interface WindowState {

@@ -314,5 +314,11 @@ describe('createPreviewFallbackAPI in-memory behavior', () => {
     const closed = await api.tabs.getClosed();
     expect(closed.map((c) => c.url)).toContain('https://right1.example');
     expect(closed.map((c) => c.url)).toContain('https://right2.example');
+
+    const updIdle = await api.updater.getState();
+    expect(updIdle.status).toBe('idle');
+    const updChecked = await api.updater.check();
+    expect(updChecked.status).toBe('up-to-date');
+    expect(updChecked.latestVersion).toBe(updChecked.currentVersion);
   });
 });

@@ -3,11 +3,12 @@ use super::{
 };
 use crate::events::UserEvent;
 use crate::limiter;
+use crate::updater;
 use crate::webview2_hooks;
 use aether_core::importer;
 use aether_core::models::{
     now_millis, BrowserSettings, DownloadItem, EcoMode, EcoPolicy, HistoryEntry, ImportResult,
-    ResourceLimiterConfig, SavedTab, SiteBoostConfig, Tab, INTERNAL_PROTOCOL,
+    ResourceLimiterConfig, SavedTab, SiteBoostConfig, Tab, APP_VERSION, INTERNAL_PROTOCOL,
 };
 use aether_core::omnibox::{build_omnibox_suggestions_with_workspace, OmniboxWorkspaceContext};
 use serde_json::{json, Value};
@@ -448,6 +449,94 @@ impl BrowserEngine {
                         Ok(json!({ "canceled": false, "path": path }))
                     }
                     _ => Ok(json!({ "canceled": true })),
+                }
+            }
+
+            // App Auto-Updater (GitHub Releases)
+            "updater:get-state" => Ok(json!(self.update_state)),
+            "updater:check" => {
+                if !self.update_op_in_flight.swap(true, Ordering::AcqRel) {
+                    self.update_state.status = "checking".into();
+                    self.update_state.error = None;
+                    self.emit("event:app-update-state", json!(self.update_state));
+
+                    let proxy = self.proxy.clone();
+                    let in_flight = self.update_op_in_flight.clone();
+                    std::thread::spawn(move || {
+                        let next = updater::check_for_updates(APP_VERSION);
+                        in_flight.store(false, Ordering::Release);
+                        let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(next));
+                    });
+                }
+                Ok(json!(self.update_state))
+            }
+            "updater:download" => {
+                if self.update_state.download_url.is_none()
+                    || (self.update_state.status != "available"
+                        && self.update_state.status != "error")
+                {
+                    return Some(Err("No downloadable update is currently available".into()));
+                }
+                if !self.update_op_in_flight.swap(true, Ordering::AcqRel) {
+                    self.update_state.status = "downloading".into();
+                    self.update_state.downloaded_bytes = 0;
+                    self.update_state.percent = 0;
+                    self.update_state.sha256_verified = false;
+                    self.update_state.error = None;
+                    self.emit("event:app-update-state", json!(self.update_state));
+
+                    let snapshot = self.update_state.clone();
+                    let proxy = self.proxy.clone();
+                    let in_flight = self.update_op_in_flight.clone();
+                    std::thread::spawn(move || {
+                        let progress_base = snapshot.clone();
+                        let result = updater::download_and_verify_update(
+                            &snapshot,
+                            |downloaded, total, pct| {
+                                let mut progress_state = progress_base.clone();
+                                progress_state.status = "downloading".into();
+                                progress_state.downloaded_bytes = downloaded;
+                                progress_state.total_bytes = total;
+                                progress_state.percent = pct;
+                                progress_state.error = None;
+                                let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(
+                                    progress_state,
+                                ));
+                            },
+                        );
+                        in_flight.store(false, Ordering::Release);
+                        let final_state = match result {
+                            Ok(ready) => ready,
+                            Err(err) => {
+                                let mut failed = snapshot;
+                                failed.status = "error".into();
+                                failed.error = Some(err);
+                                failed
+                            }
+                        };
+                        let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(final_state));
+                    });
+                }
+                Ok(json!(self.update_state))
+            }
+            "updater:install-and-restart" => {
+                if self.update_state.status != "ready" {
+                    return Some(Err("Update package is not ready to install".into()));
+                }
+                let Some(staged_path) = self.update_state.staged_path.clone() else {
+                    return Some(Err("Staged update path is missing".into()));
+                };
+                self.shutdown_cleanly();
+                match updater::spawn_windows_self_updater(Path::new(&staged_path)) {
+                    Ok(()) => {
+                        let _ = self.proxy.send_event(UserEvent::QuitApp);
+                        Ok(json!({ "ok": true }))
+                    }
+                    Err(e) => {
+                        self.update_state.error = Some(e.clone());
+                        self.emit("event:app-update-state", json!(self.update_state));
+                        Err(e)
+                    }
                 }
             }
 

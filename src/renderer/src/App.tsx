@@ -3,6 +3,7 @@ import { AlertTriangle, Maximize2, RotateCcw, X } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import {
   BrowserProvider,
+  useAppUpdate,
   useOverlay,
   usePermissionPrompt,
   useSettings,
@@ -24,6 +25,7 @@ import { FocusTimerPopover } from './components/FocusTimerPopover';
 import { TabSearchPopover } from './components/TabSearchPopover';
 import { FindBar } from './components/FindBar';
 import { PermissionPromptBanner } from './components/PermissionPromptBanner';
+import { UpdateBanner } from './components/UpdateBanner';
 import { ReaderOverlay } from './components/ReaderOverlay';
 import { ToastContainer } from './components/ToastContainer';
 import { SiteInfoPopover } from './components/popovers/SiteInfoPopover';
@@ -105,6 +107,7 @@ const BrowserShell: React.FC = () => {
   } = useOverlay();
   const { showToast } = useToast();
   const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
+  const { updateState, bannerDismissed } = useAppUpdate();
   const { t } = useI18n();
 
   const lastAutofillStateRef = useRef<typeof autofillState>(null);
@@ -701,6 +704,10 @@ const BrowserShell: React.FC = () => {
     qrModalOpen ||
     tabContextMenu !== null ||
     currentPrompt !== null ||
+    (!bannerDismissed &&
+      (updateState.status === 'available' ||
+        updateState.status === 'downloading' ||
+        updateState.status === 'ready')) ||
     gestureHud !== null;
 
   useEffect(() => {
@@ -988,6 +995,9 @@ const BrowserShell: React.FC = () => {
 
         {/* Permission Prompt Card */}
         <PermissionPromptBanner />
+
+        {/* GitHub Releases Auto-Update Card */}
+        <UpdateBanner />
 
         {/* Mouse Gesture HUD */}
         {gestureHud && (

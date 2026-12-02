@@ -23,9 +23,9 @@ use aether_core::hibernation::{
 };
 use aether_core::layout::{compute_single_bounds, compute_split_bounds};
 use aether_core::models::{
-    now_millis, BrowserSnapshot, ChromeLayoutInsets, ClosedTabEntry, DownloadItem, EcoMode,
-    ResourceLimiterConfig, SavedTab, SessionData, SitePermissionRecord, SplitViewState,
-    SystemMetrics, Tab, TabGroup, WindowState, Workspace, INTERNAL_PROTOCOL,
+    now_millis, AppUpdateState, BrowserSnapshot, ChromeLayoutInsets, ClosedTabEntry, DownloadItem,
+    EcoMode, ResourceLimiterConfig, SavedTab, SessionData, SitePermissionRecord, SplitViewState,
+    SystemMetrics, Tab, TabGroup, WindowState, Workspace, APP_VERSION, INTERNAL_PROTOCOL,
 };
 use aether_core::storage::StorageManager;
 use aether_core::telemetry::{ProcessRole, TelemetryCollector};
@@ -336,6 +336,8 @@ pub struct BrowserEngine {
     pub(super) pending_ai_jobs: HashMap<String, PendingAiJob>,
     pub(super) pending_password_prompt: Option<PendingPasswordPrompt>,
     pub(super) password_form_tabs: HashSet<String>,
+    pub(super) update_state: AppUpdateState,
+    pub(super) update_op_in_flight: Arc<AtomicBool>,
 
     // Coalescing & rate-limiting state
     pub(super) last_shield_emit: Instant,
@@ -525,6 +527,8 @@ impl BrowserEngine {
             pending_ai_jobs: HashMap::new(),
             pending_password_prompt: None,
             password_form_tabs: HashSet::new(),
+            update_state: AppUpdateState::idle(APP_VERSION),
+            update_op_in_flight: Arc::new(AtomicBool::new(false)),
             last_shield_emit: past,
             shield_stats_dirty: false,
             last_blocked_emit: past,
@@ -645,6 +649,15 @@ impl BrowserEngine {
 
     pub(super) fn mark_coalesced_dirty(&self) {
         self.coalesced_dirty.store(true, Ordering::Release);
+    }
+
+    pub fn auto_check_updates_enabled(&self) -> bool {
+        self.storage.settings().auto_check_updates
+    }
+
+    pub fn on_app_update_state_changed(&mut self, state: AppUpdateState) {
+        self.update_state = state;
+        self.emit("event:app-update-state", json!(self.update_state));
     }
 
     pub fn refresh_chrome_process_pids(&mut self, chrome_webview: &WebView) {

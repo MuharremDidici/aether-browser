@@ -1,16 +1,20 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  ArrowDownToLine,
   Bot,
   Check,
+  CheckCircle2,
   Cpu,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Flame,
   FolderOpen,
   Globe,
   HardDriveDownload,
+  Info,
   Keyboard,
   Layers,
   MousePointerClick,
@@ -23,9 +27,11 @@ import {
   Search,
   Settings,
   Shield,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
+  APP_VERSION,
   DEFAULT_NTP_WIDGETS,
   DEFAULT_SIDEBAR_APPS,
   SEARCH_ENGINES,
@@ -44,6 +50,7 @@ import type {
   UserAgentPreset,
 } from '@shared/types';
 import {
+  useAppUpdate,
   useOverlay,
   usePermissionPrompt,
   useSettings,
@@ -52,6 +59,7 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { ACCENT_PRESETS } from '../../utils/theme';
+import { formatBytes } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
 
 export type SettingsSection =
@@ -62,7 +70,8 @@ export type SettingsSection =
   | 'ai'
   | 'import'
   | 'startup'
-  | 'shortcuts';
+  | 'shortcuts'
+  | 'about';
 
 const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> = {
   ollama: { endpoint: 'http://127.0.0.1:11434', model: 'llama3.2' },
@@ -97,6 +106,7 @@ export const SettingsPage: React.FC<{
   const { showToast } = useToast();
   const { setClearDataModalOpen } = useOverlay();
   const { toggleForgetfulDomain } = usePermissionPrompt();
+  const { updateState, checkForUpdates, downloadUpdate, installAndRestart } = useAppUpdate();
   const { openInternalPage, refreshBookmarks, tabs } = useTabs();
   const { t, lang, setLang, languages } = useI18n();
 
@@ -338,7 +348,10 @@ export const SettingsPage: React.FC<{
     { id: 'import', label: t('importer.title'), icon: <HardDriveDownload className="w-4 h-4" /> },
     { id: 'startup', label: t('settings.startup'), icon: <Power className="w-4 h-4" /> },
     { id: 'shortcuts', label: t('settings.shortcuts'), icon: <Keyboard className="w-4 h-4" /> },
+    { id: 'about', label: t('settings.about'), icon: <Info className="w-4 h-4" /> },
   ];
+  const hasPendingUpdate =
+    updateState.status === 'available' || updateState.status === 'ready';
 
   const ecoModeLabels: Record<EcoMode, string> = {
     performance: t('eco.performance'),
@@ -453,7 +466,10 @@ export const SettingsPage: React.FC<{
             }`}
           >
             {item.icon}
-            <span className="truncate">{item.label}</span>
+            <span className="truncate flex-1">{item.label}</span>
+            {item.id === 'about' && hasPendingUpdate && (
+              <span className="w-2 h-2 rounded-full bg-accent shrink-0" />
+            )}
           </button>
         ))}
       </nav>
@@ -1705,6 +1721,181 @@ export const SettingsPage: React.FC<{
                   </div>
                 </div>
               ))}
+            </>
+          )}
+
+          {section === 'about' && (
+            <>
+              <SectionTitle
+                title={t('settings.about')}
+                desc={t('updater.sectionDesc')}
+              />
+
+              <SettingCard title={t('updater.cardTitle')}>
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[15px] font-bold">
+                        Aether Browser v{updateState.currentVersion || APP_VERSION}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                          updateState.status === 'available' || updateState.status === 'ready'
+                            ? 'bg-accent-soft text-accent'
+                            : updateState.status === 'error'
+                              ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+                              : updateState.status === 'up-to-date'
+                                ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                                : 'bg-chrome-elevated text-chrome-muted'
+                        }`}
+                      >
+                        {updateState.status === 'checking'
+                          ? t('updater.statusChecking')
+                          : updateState.status === 'available'
+                            ? t('updater.availableTitle', {
+                                version: updateState.latestVersion ?? '',
+                              })
+                            : updateState.status === 'downloading'
+                              ? t('updater.downloadingTitle', {
+                                  version: updateState.latestVersion ?? '',
+                                })
+                              : updateState.status === 'ready'
+                                ? t('updater.readyTitle', {
+                                    version: updateState.latestVersion ?? '',
+                                  })
+                                : updateState.status === 'up-to-date'
+                                  ? t('updater.statusUpToDate')
+                                  : updateState.status === 'error'
+                                    ? t('updater.statusError')
+                                    : t('updater.statusIdle')}
+                      </span>
+                    </div>
+                    {updateState.checkedAt ? (
+                      <div className="text-[11px] text-chrome-muted">
+                        {t('updater.lastChecked', {
+                          time: new Date(updateState.checkedAt).toLocaleString(),
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        updateState.status === 'checking' ||
+                        updateState.status === 'downloading'
+                      }
+                      onClick={() => void checkForUpdates()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          updateState.status === 'checking' ? 'animate-spin' : ''
+                        }`}
+                      />
+                      {t('updater.checkNow')}
+                    </button>
+
+                    {(updateState.status === 'available' ||
+                      (updateState.status === 'error' && Boolean(updateState.downloadUrl))) && (
+                      <button
+                        type="button"
+                        onClick={() => void downloadUpdate()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-white text-[12px] font-semibold"
+                      >
+                        <ArrowDownToLine className="w-3.5 h-3.5" />
+                        {t('updater.downloadBtn')}
+                      </button>
+                    )}
+
+                    {updateState.status === 'ready' && (
+                      <button
+                        type="button"
+                        onClick={() => void installAndRestart()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-white text-[12px] font-semibold"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        {t('updater.restartBtn')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {updateState.status === 'downloading' && (
+                  <div className="space-y-1.5 pt-2">
+                    <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
+                      <span>
+                        {formatBytes(updateState.downloadedBytes)} /{' '}
+                        {updateState.totalBytes > 0 ? formatBytes(updateState.totalBytes) : '—'}
+                      </span>
+                      <span>{updateState.percent}%</span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-chrome-bg border border-chrome overflow-hidden">
+                      <div
+                        className="h-full bg-accent transition-[width] duration-200"
+                        style={{ width: `${Math.min(100, Math.max(4, updateState.percent))}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {updateState.status === 'ready' && updateState.sha256Verified && (
+                  <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[12px] font-medium">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{t('updater.shaVerified')}</span>
+                  </div>
+                )}
+
+                {updateState.status === 'error' && updateState.error && (
+                  <div className="px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[12px]">
+                    {updateState.error}
+                  </div>
+                )}
+
+                <SettingRow label={t('updater.autoCheckLabel')}>
+                  <ToggleSwitch
+                    checked={settings.autoCheckUpdates !== false}
+                    onChange={(v) => api.settings.update({ autoCheckUpdates: v })}
+                  />
+                </SettingRow>
+              </SettingCard>
+
+              {updateState.releaseNotes && (
+                <SettingCard
+                  title={
+                    updateState.releaseName ||
+                    `v${updateState.latestVersion ?? APP_VERSION}`
+                  }
+                >
+                  <pre className="whitespace-pre-wrap font-sans text-[12px] leading-relaxed text-chrome-muted max-h-60 overflow-y-auto">
+                    {updateState.releaseNotes}
+                  </pre>
+                </SettingCard>
+              )}
+
+              <SettingCard title={t('updater.linksTitle')}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-[12px] text-chrome-muted">
+                    github.com/MuharremDidici/aether-browser
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      api.tabs.create({
+                        url:
+                          updateState.releaseUrl ||
+                          'https://github.com/MuharremDidici/aether-browser/releases',
+                        activate: true,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    {t('updater.viewReleases')}
+                  </button>
+                </div>
+              </SettingCard>
             </>
           )}
         </div>

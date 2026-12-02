@@ -1,4 +1,4 @@
-use aether_core::models::{DownloadItem, SystemMetrics};
+use aether_core::models::{AppUpdateState, DownloadItem, SystemMetrics};
 use aether_shield::FilterListStatus;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -142,4 +142,6 @@ pub enum UserEvent {
         origin: String,
         permission: String,
     },
+    AppUpdateStateChanged(AppUpdateState),
+    QuitApp,
 }

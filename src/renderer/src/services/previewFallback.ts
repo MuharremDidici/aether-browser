@@ -1,5 +1,6 @@
 import type { AetherAPI, CreateTabOptions } from '@shared/ipc';
 import {
+  APP_VERSION,
   DEFAULT_SETTINGS,
   DEFAULT_SHIELD_CONFIG,
   DEFAULT_WORKSPACES,
@@ -7,6 +8,7 @@ import {
   INTERNAL_NEW_TAB_URL,
 } from '@shared/constants';
 import type {
+  AppUpdateState,
   Bookmark,
   BrowserSettings,
   BrowserSnapshot,
@@ -1217,6 +1219,44 @@ export function createPreviewFallbackAPI(): AetherAPI {
         };
       },
     },
+    updater: {
+      async getState(): Promise<AppUpdateState> {
+        return {
+          status: 'idle',
+          currentVersion: APP_VERSION,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          sha256Verified: false,
+        };
+      },
+      async check(): Promise<AppUpdateState> {
+        return {
+          status: 'up-to-date',
+          currentVersion: APP_VERSION,
+          latestVersion: APP_VERSION,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          sha256Verified: false,
+          checkedAt: Date.now(),
+        };
+      },
+      async download(): Promise<AppUpdateState> {
+        return {
+          status: 'error',
+          currentVersion: APP_VERSION,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          sha256Verified: false,
+          error: 'Self-update download is only available in the native Windows app.',
+        };
+      },
+      async installAndRestart() {
+        return { ok: false };
+      },
+    },
     on: {
       tabsUpdated(cb) {
         listeners.tabs.add(cb);
@@ -1265,6 +1305,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       vaultPasswordPrompt: noopUnsub,
       vaultAutofillState: noopUnsub,
       permissionPrompt: noopUnsub,
+      appUpdateState: noopUnsub,
     },
   };
 }
