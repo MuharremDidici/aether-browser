@@ -540,16 +540,103 @@ impl BrowserEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn should_burn_domain_on_leave(&self, host: &str, excluding_tab_id: &str) -> bool {
         let forgetful = self.storage.settings().shield.forgetful_domains;
         should_burn_domain_for_tabs(&self.tabs, &forgetful, host, excluding_tab_id)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn collect_origins_to_burn_on_close(&self, closing_tab_ids: &[String]) -> Vec<String> {
         let forgetful = self.storage.settings().shield.forgetful_domains;
         collect_origins_to_burn_for_tabs(&self.tabs, &forgetful, closing_tab_ids)
+    }
+
+    fn pick_webview_for_origin_burn(
+        &self,
+        preferred_tab_id: &str,
+        closing_set: &HashSet<&str>,
+    ) -> Option<&WebView> {
+        let preferred_ws = self
+            .tabs
+            .iter()
+            .find(|t| t.id == preferred_tab_id)
+            .map(|t| t.workspace_id.as_str());
+
+        if let Some(ws) = preferred_ws {
+            if let Some(wv) = self
+                .tabs
+                .iter()
+                .filter(|t| {
+                    !t.is_private
+                        && t.workspace_id == ws
+                        && !closing_set.contains(t.id.as_str())
+                })
+                .find_map(|t| self.tab_webviews.get(&t.id))
+            {
+                return Some(wv);
+            }
+        }
+
+        if let Some(wv) = self.tab_webviews.get(preferred_tab_id) {
+            return Some(wv);
+        }
+
+        self.active_tab_id
+            .as_deref()
+            .and_then(|id| self.tab_webviews.get(id))
+            .or_else(|| self.tab_webviews.values().next())
+    }
+
+    pub(crate) fn burn_forgetful_origins_for_closing_tabs(&self, closing_tab_ids: &[String]) {
+        let origins = self.collect_origins_to_burn_on_close(closing_tab_ids);
+        if origins.is_empty() {
+            return;
+        }
+        let closing_set: HashSet<&str> = closing_tab_ids.iter().map(String::as_str).collect();
+        for origin in origins {
+            let origin_host = extract_domain_host_from_url(&origin);
+            let preferred_tab_id = self
+                .tabs
+                .iter()
+                .find(|t| {
+                    !t.is_private
+                        && closing_set.contains(t.id.as_str())
+                        && extract_domain_host_from_url(&t.url) == origin_host
+                })
+                .map(|t| t.id.as_str())
+                .or_else(|| closing_tab_ids.first().map(String::as_str))
+                .unwrap_or("");
+            if let Some(wv) = self.pick_webview_for_origin_burn(preferred_tab_id, &closing_set) {
+                let _ = webview2_hooks::clear_origin_storage_cdp(wv, &origin);
+            }
+        }
+    }
+
+    pub(crate) fn maybe_burn_origin_on_leave(&self, tab_id: &str, old_url: &str, new_url: &str) {
+        let is_private = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.is_private)
+            .unwrap_or(false);
+        if is_private {
+            return;
+        }
+        let Some(old_host) = extract_domain_host_from_url(old_url) else {
+            return;
+        };
+        if extract_domain_host_from_url(new_url).as_deref() == Some(old_host.as_str()) {
+            return;
+        }
+        if !self.should_burn_domain_on_leave(&old_host, tab_id) {
+            return;
+        }
+        let Some(old_origin) = extract_origin_strict(old_url) else {
+            return;
+        };
+        let empty = HashSet::new();
+        if let Some(wv) = self.pick_webview_for_origin_burn(tab_id, &empty) {
+            let _ = webview2_hooks::clear_origin_storage_cdp(wv, &old_origin);
+        }
     }
 
     pub fn coalesced_dirty_flag(&self) -> Arc<AtomicBool> {
@@ -594,6 +681,8 @@ impl BrowserEngine {
 
     pub fn shutdown_cleanly(&mut self) {
         self.persist_session_now();
+        let all_tab_ids: Vec<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
+        self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
         self.vault.lock();
         self.cleanup_private_profile();
         self.storage.mark_session_clean_exit();
@@ -905,6 +994,49 @@ impl BrowserEngine {
                     low_memory: want_low,
                 });
             entry.low_memory = want_low;
+        }
+    }
+
+    pub(super) fn apply_eco_throttle_for_tab(&self, tab_id: &str) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        if tab.is_hibernated || tab.is_suspended || tab.url.starts_with(INTERNAL_PROTOCOL) {
+            return;
+        }
+        let Some(wv) = self.tab_webviews.get(tab_id) else {
+            return;
+        };
+        let policy = self.hibernation.policy();
+        let is_visible = self.visible_tab_ids().iter().any(|id| id == tab_id);
+        if is_visible {
+            webview2_hooks::apply_background_eco_throttle(
+                wv,
+                false,
+                false,
+                policy.background_frame_rate,
+            );
+            return;
+        }
+        let policy_throttles_bg = policy.mode != EcoMode::Performance
+            || policy.suspend_audioless_background_media
+            || (policy.background_frame_rate > 0 && policy.background_frame_rate < 60);
+        if policy_throttles_bg {
+            webview2_hooks::apply_background_eco_throttle(
+                wv,
+                true,
+                policy.suspend_audioless_background_media,
+                policy.background_frame_rate,
+            );
+        } else {
+            webview2_hooks::apply_background_eco_throttle(wv, false, false, 60);
+        }
+    }
+
+    pub(super) fn apply_eco_throttle_all(&self) {
+        let tab_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        for tid in tab_ids {
+            self.apply_eco_throttle_for_tab(&tid);
         }
     }
 

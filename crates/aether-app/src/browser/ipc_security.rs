@@ -26,8 +26,9 @@ pub fn parse_shield_config_update(
         .map_err(|e| format!("Invalid ShieldConfig payload: {e}"))
 }
 
-/// Wave 1 stub — Wave 2 wires this to `webview2_hooks::resolve_pending_permission(request_id, allow)`.
-pub(super) fn complete_permission_deferral(_request_id: &str, _allow: bool) {}
+pub(super) fn complete_permission_deferral(request_id: &str, allow: bool) {
+    let _ = webview2_hooks::resolve_pending_permission(request_id, allow);
+}
 
 /// Toggles a normalized domain in `list` and returns `(normalized_domain, enabled)`.
 pub(crate) fn toggle_forgetful_domain_in_list(
@@ -218,7 +219,6 @@ impl BrowserEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub fn on_permission_prompt_requested(
         &mut self,
         request_id: &str,

@@ -202,6 +202,7 @@ impl BrowserEngine {
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
+        let prev_active_id = self.active_tab_id.clone();
         let now = now_millis();
         stamp_outgoing_active_tab(
             &mut self.tabs,
@@ -224,6 +225,12 @@ impl BrowserEngine {
             self.ensure_tab_webview(tab_id, &url, window);
         }
         self.layout_webviews(window);
+        if let Some(ref prev_id) = prev_active_id {
+            if prev_id != tab_id {
+                self.apply_eco_throttle_for_tab(prev_id);
+            }
+        }
+        self.apply_eco_throttle_for_tab(tab_id);
         self.sync_window_title(window);
         self.emit_tabs_now();
         self.emit_autofill_state_for_active_tab(false);
@@ -240,6 +247,8 @@ impl BrowserEngine {
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
+        self.burn_forgetful_origins_for_closing_tabs(&[tab_id.to_string()]);
+        webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
         let removed = self.tabs.remove(idx);
         self.password_form_tabs.remove(tab_id);
         self.remove_tab_webview(tab_id);
@@ -306,6 +315,17 @@ impl BrowserEngine {
     }
 
     pub fn close_tabs_to_right(&mut self, anchor_tab_id: &str, window: &Window) -> usize {
+        if let Some(anchor_idx) = self.tabs.iter().position(|t| t.id == anchor_tab_id) {
+            let anchor_ws = &self.tabs[anchor_idx].workspace_id;
+            let closing_ids: Vec<String> = self.tabs[anchor_idx + 1..]
+                .iter()
+                .filter(|t| t.workspace_id == *anchor_ws && !t.is_pinned)
+                .map(|t| t.id.clone())
+                .collect();
+            if !closing_ids.is_empty() {
+                self.burn_forgetful_origins_for_closing_tabs(&closing_ids);
+            }
+        }
         let removed = close_tabs_to_right_in_list(&mut self.tabs, anchor_tab_id);
         if removed.is_empty() {
             return 0;
@@ -323,6 +343,7 @@ impl BrowserEngine {
         }
 
         for tab in removed {
+            webview2_hooks::cancel_pending_permissions_for_tab(&tab.id);
             if self.active_tab_id.as_deref() == Some(tab.id.as_str()) {
                 closed_active = true;
             }
@@ -386,6 +407,11 @@ impl BrowserEngine {
         let Some(target) = self.sanitize_and_validate_url(raw_target) else {
             return;
         };
+        let Some(old_url) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone())
+        else {
+            return;
+        };
+        self.maybe_burn_origin_on_leave(tab_id, &old_url, &target);
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
@@ -543,6 +569,9 @@ impl BrowserEngine {
 
     pub fn on_tab_navigated(&mut self, tab_id: &str, url: String) {
         self.password_form_tabs.remove(tab_id);
+        if let Some(old_url) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone()) {
+            self.maybe_burn_origin_on_leave(tab_id, &old_url, &url);
+        }
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.url = url.clone();
             if !tab.is_private {
@@ -1800,7 +1829,9 @@ impl BrowserEngine {
             .map(|a| doomed_ids.contains(a))
             .unwrap_or(false);
 
+        self.burn_forgetful_origins_for_closing_tabs(&doomed_ids);
         for tid in &doomed_ids {
+            webview2_hooks::cancel_pending_permissions_for_tab(tid);
             self.remove_tab_webview(tid);
         }
         if self.split_view.enabled

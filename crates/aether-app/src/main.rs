@@ -65,6 +65,19 @@ fn resolve_ipc_in_chrome(
     let _ = chrome_webview.evaluate_script(&js);
 }
 
+fn emit_to_chrome(chrome_webview: &wry::WebView, channel: &str, payload: &serde_json::Value) {
+    if webview2_hooks::post_chrome_event(chrome_webview, channel, payload) {
+        return;
+    }
+    let ch_json = serde_json::to_string(channel).unwrap_or_else(|_| "\"\"".into());
+    let payload_json = serde_json::to_string(payload).unwrap_or_else(|_| "null".into());
+    let js = format!(
+        "window.__aetherEmit && window.__aetherEmit({}, {});",
+        ch_json, payload_json
+    );
+    let _ = chrome_webview.evaluate_script(&js);
+}
+
 fn configure_webview2_browser_args() {
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some() {
         return;
@@ -225,11 +238,11 @@ fn main() {
                     }
                     engine.layout_webviews(&window);
                     let st = engine.window_state(&window);
-                    let js = format!(
-                        "window.__aetherEmit && window.__aetherEmit('event:window-state-updated', {});",
-                        serde_json::to_string(&st).unwrap_or_else(|_| "{}".into())
+                    emit_to_chrome(
+                        &chrome_webview,
+                        "event:window-state-updated",
+                        &serde_json::to_value(&st).unwrap_or_default(),
                     );
-                    let _ = chrome_webview.evaluate_script(&js);
                 }
                 WindowEvent::ScaleFactorChanged { new_inner_size, .. } => {
                     if new_inner_size.width > 0 && new_inner_size.height > 0 {
@@ -242,11 +255,11 @@ fn main() {
                     }
                     engine.layout_webviews(&window);
                     let st = engine.window_state(&window);
-                    let js = format!(
-                        "window.__aetherEmit && window.__aetherEmit('event:window-state-updated', {});",
-                        serde_json::to_string(&st).unwrap_or_else(|_| "{}".into())
+                    emit_to_chrome(
+                        &chrome_webview,
+                        "event:window-state-updated",
+                        &serde_json::to_value(&st).unwrap_or_default(),
                     );
-                    let _ = chrome_webview.evaluate_script(&js);
                 }
                 WindowEvent::Moved(_) => {
                     webview2_hooks::notify_parent_position_changed(&chrome_webview);
@@ -258,11 +271,11 @@ fn main() {
                         engine.on_window_focused();
                     }
                     let st = engine.window_state(&window);
-                    let js = format!(
-                        "window.__aetherEmit && window.__aetherEmit('event:window-state-updated', {});",
-                        serde_json::to_string(&st).unwrap_or_else(|_| "{}".into())
+                    emit_to_chrome(
+                        &chrome_webview,
+                        "event:window-state-updated",
+                        &serde_json::to_value(&st).unwrap_or_default(),
                     );
-                    let _ = chrome_webview.evaluate_script(&js);
                 }
                 WindowEvent::CloseRequested => {
                     engine.shutdown_cleanly();
@@ -301,14 +314,7 @@ fn main() {
                     resolve_ipc_in_chrome(&chrome_webview, &id, ok, &payload);
                 }
                 UserEvent::EmitEvent { channel, payload } => {
-                    let ch_json = serde_json::to_string(&channel).unwrap_or_else(|_| "\"\"".into());
-                    let payload_json =
-                        serde_json::to_string(&payload).unwrap_or_else(|_| "null".into());
-                    let js = format!(
-                        "window.__aetherEmit && window.__aetherEmit({}, {});",
-                        ch_json, payload_json
-                    );
-                    let _ = chrome_webview.evaluate_script(&js);
+                    emit_to_chrome(&chrome_webview, &channel, &payload);
                 }
                 UserEvent::FocusChromeUi => {
                     webview2_hooks::focus_webview(&chrome_webview);
@@ -488,7 +494,12 @@ fn main() {
                     origin,
                     permission,
                 } => {
-                    let _ = (request_id, tab_id, origin, permission);
+                    engine.on_permission_prompt_requested(
+                        &request_id,
+                        &tab_id,
+                        &origin,
+                        &permission,
+                    );
                 }
             },
             _ => {}

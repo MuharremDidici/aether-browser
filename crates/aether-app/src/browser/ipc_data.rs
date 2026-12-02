@@ -106,9 +106,8 @@ pub fn parse_limiter_update(
         .map_err(|e| format!("Invalid ResourceLimiterConfig payload: {e}"))
 }
 
-/// Wave 1 stub — Wave 2 wires this to `webview2_hooks::pick_folder_dialog(initial_dir)`.
-fn open_native_folder_picker(_initial_dir: Option<&str>) -> Option<String> {
-    None
+fn open_native_folder_picker(initial_dir: Option<&str>) -> Option<String> {
+    webview2_hooks::pick_folder_dialog(initial_dir)
 }
 
 impl BrowserEngine {
@@ -472,6 +471,7 @@ impl BrowserEngine {
                 let saved = self.storage.update_settings(s);
                 self.emit("event:settings-updated", json!(saved));
                 self.apply_memory_target_all();
+                self.apply_eco_throttle_all();
                 self.layout_webviews(window);
                 self.sweep_delayed_suspends();
                 Ok(json!(policy))
@@ -493,6 +493,7 @@ impl BrowserEngine {
                 let saved = self.storage.update_settings(s);
                 self.emit("event:settings-updated", json!(saved));
                 self.apply_memory_target_all();
+                self.apply_eco_throttle_all();
                 Ok(json!(policy))
             }
             "perf:update-limiter" => {
@@ -884,6 +885,7 @@ impl BrowserEngine {
         );
         self.apply_network_limiter_all(&next.resource_limiter);
         self.apply_memory_target_all();
+        self.apply_eco_throttle_all();
         if next.user_agent_preset != prev.user_agent_preset {
             for wv in self.tab_webviews.values() {
                 webview2_hooks::apply_user_agent_preset(wv, &next.user_agent_preset);
