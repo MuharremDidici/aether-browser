@@ -12,13 +12,13 @@ import {
   Settings,
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
-import { useOverlay, useSettings, useTabs, useTelemetry } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabs, useToast } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { TabItem } from './TabItem';
 
 export const VerticalTabBar: React.FC = () => {
-  const { api } = useSettings();
+  const { api, settings } = useSettings();
   const {
     workspaceTabs,
     activeTabId,
@@ -36,13 +36,36 @@ export const VerticalTabBar: React.FC = () => {
     focusOmnibox,
     closeAllOverlays,
   } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
 
   const { t } = useI18n();
   const listRef = useRef<HTMLDivElement>(null);
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const userToggledRef = useRef(false);
+  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
   const [filter, setFilter] = useState('');
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 899px)');
+    const sync = (matches: boolean) => {
+      if (matches) {
+        setVerticalTabsCollapsed(true);
+      } else if (!userToggledRef.current) {
+        setVerticalTabsCollapsed(false);
+      }
+    };
+    sync(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => {
+      userToggledRef.current = false;
+      sync(e.matches);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [setVerticalTabsCollapsed]);
 
   const handleDropOnTab = useCallback(
     async (targetId: string) => {
@@ -77,10 +100,10 @@ export const VerticalTabBar: React.FC = () => {
 
   const handleActivate = useCallback(
     (id: string) => {
-      closeAllOverlays(activeTabId);
+      closeAllOverlays(activeTabIdRef.current);
       api.tabs.activate(id);
     },
-    [api, activeTabId, closeAllOverlays]
+    [api, closeAllOverlays]
   );
 
   useEffect(() => {
@@ -147,7 +170,10 @@ export const VerticalTabBar: React.FC = () => {
         <button
           type="button"
           aria-label={verticalTabsCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          onClick={() => setVerticalTabsCollapsed(!verticalTabsCollapsed)}
+          onClick={() => {
+            userToggledRef.current = true;
+            setVerticalTabsCollapsed(!verticalTabsCollapsed);
+          }}
           className="btn-ghost w-8 h-8 shrink-0 mx-auto"
         >
           {verticalTabsCollapsed ? (
@@ -195,6 +221,7 @@ export const VerticalTabBar: React.FC = () => {
                 variant="vertical"
                 collapsed={verticalTabsCollapsed}
                 favoriteTile={!verticalTabsCollapsed}
+                reducedMotion={ecoReducedMotion}
                 onActivate={handleActivate}
                 onClose={handleClose}
                 onToggleMute={handleToggleMute}
@@ -244,6 +271,7 @@ export const VerticalTabBar: React.FC = () => {
                     }
                     variant="vertical"
                     collapsed={verticalTabsCollapsed}
+                    reducedMotion={ecoReducedMotion}
                     groupColorHex={hex}
                     onActivate={handleActivate}
                     onClose={handleClose}
@@ -274,6 +302,7 @@ export const VerticalTabBar: React.FC = () => {
               }
               variant="vertical"
               collapsed={verticalTabsCollapsed}
+              reducedMotion={ecoReducedMotion}
               onActivate={handleActivate}
               onClose={handleClose}
               onToggleMute={handleToggleMute}

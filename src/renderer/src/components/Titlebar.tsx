@@ -45,7 +45,10 @@ export const Titlebar: React.FC = () => {
 
   const { t } = useI18n();
   const tabStripRef = useRef<HTMLDivElement>(null);
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
   const isHorizontal = settings.tabLayout === 'horizontal';
+  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
   const [collapsedIslands, setCollapsedIslands] = useState<Record<string, boolean>>({});
@@ -83,10 +86,10 @@ export const Titlebar: React.FC = () => {
 
   const handleActivate = useCallback(
     (id: string) => {
-      closeAllOverlays(activeTabId);
+      closeAllOverlays(activeTabIdRef.current);
       api.tabs.activate(id);
     },
-    [api, activeTabId, closeAllOverlays]
+    [api, closeAllOverlays]
   );
 
   // Smoothly keep the active tab scrolled into view inside the horizontal strip
@@ -159,6 +162,7 @@ export const Titlebar: React.FC = () => {
                 (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
               }
               variant="horizontal"
+              reducedMotion={ecoReducedMotion}
               groupColorHex={hex}
               workspaceColorHex={workspaceColorHex}
               onActivate={handleActivate}
@@ -206,9 +210,14 @@ export const Titlebar: React.FC = () => {
           nodes.push(
             <div
               key={islandId}
-              className="flex items-end gap-0.5 px-1 rounded-t-xl border-b-2 shrink-0"
-              style={{ borderColor: colorHex }}
+              className="relative flex items-end gap-0.5 px-1 rounded-t-xl shrink-0"
+              style={{ backgroundColor: `${colorHex}0d` }}
             >
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-2 right-2 h-[2px] rounded-full opacity-85"
+                style={{ backgroundColor: colorHex }}
+              />
               <button
                 type="button"
                 title={`${t('islands.title')}: ${islandKey} (${islandTabs.length})`}
@@ -241,6 +250,7 @@ export const Titlebar: React.FC = () => {
                       (splitView.leftTabId === it.id || splitView.rightTabId === it.id)
                     }
                     variant="horizontal"
+                    reducedMotion={ecoReducedMotion}
                     islandColorHex={colorHex}
                     workspaceColorHex={workspaceColorHex}
                     onActivate={handleActivate}
@@ -271,6 +281,7 @@ export const Titlebar: React.FC = () => {
             (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
           }
           variant="horizontal"
+          reducedMotion={ecoReducedMotion}
           workspaceColorHex={workspaceColorHex}
           onActivate={handleActivate}
           onClose={handleClose}
@@ -288,6 +299,7 @@ export const Titlebar: React.FC = () => {
     return nodes;
   }, [
     isHorizontal,
+    ecoReducedMotion,
     unpinnedTabs,
     groupMap,
     activeTabId,
@@ -424,6 +436,7 @@ export const Titlebar: React.FC = () => {
                   (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
                 }
                 variant="horizontal"
+                reducedMotion={ecoReducedMotion}
                 workspaceColorHex={workspaceColorHex}
                 onActivate={handleActivate}
                 onClose={handleClose}

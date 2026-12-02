@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   Activity,
   Bookmark,
@@ -26,15 +26,38 @@ import {
   type ExtendedSidebarPanel,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
-import { BookmarksPage } from './pages/BookmarksPage';
-import { HistoryPage } from './pages/HistoryPage';
-import { DownloadsPage } from './pages/DownloadsPage';
-import { PerformancePage } from './pages/PerformancePage';
-import { VaultPage } from './pages/VaultPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { ReadingListPanel } from './panels/ReadingListPanel';
-import { QuickNotesPanel } from './panels/QuickNotesPanel';
-import { AiAssistantPanel } from './panels/AiAssistantPanel';
+
+const BookmarksPage = lazy(() =>
+  import('./pages/BookmarksPage').then((m) => ({ default: m.BookmarksPage }))
+);
+const HistoryPage = lazy(() =>
+  import('./pages/HistoryPage').then((m) => ({ default: m.HistoryPage }))
+);
+const DownloadsPage = lazy(() =>
+  import('./pages/DownloadsPage').then((m) => ({ default: m.DownloadsPage }))
+);
+const PerformancePage = lazy(() =>
+  import('./pages/PerformancePage').then((m) => ({ default: m.PerformancePage }))
+);
+const VaultPage = lazy(() => import('./pages/VaultPage').then((m) => ({ default: m.VaultPage })));
+const SettingsPage = lazy(() =>
+  import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const ReadingListPanel = lazy(() =>
+  import('./panels/ReadingListPanel').then((m) => ({ default: m.ReadingListPanel }))
+);
+const QuickNotesPanel = lazy(() =>
+  import('./panels/QuickNotesPanel').then((m) => ({ default: m.QuickNotesPanel }))
+);
+const AiAssistantPanel = lazy(() =>
+  import('./panels/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel }))
+);
+
+const SidebarFallback: React.FC = () => (
+  <div className="flex items-center justify-center w-full h-full">
+    <div className="w-4 h-4 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin" />
+  </div>
+);
 
 function renderAppIcon(icon: string): React.ReactNode {
   switch (icon) {
@@ -98,7 +121,7 @@ export const Sidebar: React.FC = () => {
     <div className="flex h-full shrink-0">
       {/* Expanded Right Panel */}
       {sidebarPanel !== 'none' && (
-        <aside className="w-[360px] flex flex-col bg-chrome-surface border-l border-chrome shrink-0 overflow-hidden">
+        <aside className="w-[min(360px,85vw)] flex flex-col bg-chrome-surface border-l border-chrome shrink-0 overflow-hidden">
           <div className="flex items-center justify-between px-2 h-10 border-b border-chrome shrink-0">
             <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar">
               {panelTabs.map((pt) => (
@@ -129,15 +152,17 @@ export const Sidebar: React.FC = () => {
           </div>
 
           <div className="flex-1 overflow-hidden">
-            {sidebarPanel === 'ai' && <AiAssistantPanel />}
-            {sidebarPanel === 'bookmarks' && <BookmarksPage compact />}
-            {sidebarPanel === 'reading-list' && <ReadingListPanel />}
-            {sidebarPanel === 'notes' && <QuickNotesPanel />}
-            {sidebarPanel === 'history' && <HistoryPage compact />}
-            {sidebarPanel === 'downloads' && <DownloadsPage compact />}
-            {sidebarPanel === 'performance' && <PerformancePage compact />}
-            {sidebarPanel === 'vault' && <VaultPage compact />}
-            {sidebarPanel === 'settings' && <SettingsPage compact />}
+            <Suspense fallback={<SidebarFallback />}>
+              {sidebarPanel === 'ai' && <AiAssistantPanel />}
+              {sidebarPanel === 'bookmarks' && <BookmarksPage compact />}
+              {sidebarPanel === 'reading-list' && <ReadingListPanel />}
+              {sidebarPanel === 'notes' && <QuickNotesPanel />}
+              {sidebarPanel === 'history' && <HistoryPage compact />}
+              {sidebarPanel === 'downloads' && <DownloadsPage compact />}
+              {sidebarPanel === 'performance' && <PerformancePage compact />}
+              {sidebarPanel === 'vault' && <VaultPage compact />}
+              {sidebarPanel === 'settings' && <SettingsPage compact />}
+            </Suspense>
           </div>
         </aside>
       )}

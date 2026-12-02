@@ -1,12 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Maximize2, RotateCcw, X } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import {
   BrowserProvider,
   useOverlay,
   useSettings,
+  useStatusBar,
   useTabs,
-  useTelemetry,
+  useToast,
 } from './store/useBrowserStore';
 import { I18nProvider, useI18n } from './i18n';
 import { Titlebar } from './components/Titlebar';
@@ -16,16 +17,11 @@ import { SplitViewBar } from './components/SplitViewBar';
 import { VerticalTabBar } from './components/VerticalTabBar';
 import { Sidebar } from './components/Sidebar';
 import { TabContextMenu } from './components/TabContextMenu';
-import { PageContextMenu } from './components/PageContextMenu';
 import { TranslatePopover } from './components/TranslatePopover';
 import { BoostPopover } from './components/BoostPopover';
 import { FocusTimerPopover } from './components/FocusTimerPopover';
-import { QrCodeModal } from './components/QrCodeModal';
-import { VisualTabSwitcher } from './components/VisualTabSwitcher';
 import { TabSearchPopover } from './components/TabSearchPopover';
-import { ClearDataModal } from './components/ClearDataModal';
 import { FindBar } from './components/FindBar';
-import { CommandPalette } from './components/CommandPalette';
 import { ReaderOverlay } from './components/ReaderOverlay';
 import { ToastContainer } from './components/ToastContainer';
 import { SiteInfoPopover } from './components/popovers/SiteInfoPopover';
@@ -39,9 +35,22 @@ import { ScreenshotPopover } from './components/popovers/ScreenshotPopover';
 import { InternalPageRouter } from './components/pages/InternalPageRouter';
 import { isInternalUrl } from './utils/format';
 
+const QrCodeModal = lazy(() =>
+  import('./components/QrCodeModal').then((m) => ({ default: m.QrCodeModal }))
+);
+const VisualTabSwitcher = lazy(() =>
+  import('./components/VisualTabSwitcher').then((m) => ({ default: m.VisualTabSwitcher }))
+);
+const ClearDataModal = lazy(() =>
+  import('./components/ClearDataModal').then((m) => ({ default: m.ClearDataModal }))
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+
 /** Isolated StatusBar pill so link-hover updates never re-render the browser shell. */
 const StatusBarPill: React.FC = () => {
-  const { statusBarText } = useTelemetry();
+  const { statusBarText } = useStatusBar();
   if (!statusBarText) return null;
   return (
     <div
@@ -83,7 +92,6 @@ const BrowserShell: React.FC = () => {
     qrModalOpen,
     readerContent,
     tabContextMenu,
-    pageContextMenu,
     focusOmnibox,
     setActivePopover,
     setCommandPaletteOpen,
@@ -93,7 +101,7 @@ const BrowserShell: React.FC = () => {
     closeAllOverlays,
     autofillState,
   } = useOverlay();
-  const { showToast } = useTelemetry();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const lastAutofillStateRef = useRef<typeof autofillState>(null);
@@ -107,6 +115,10 @@ const BrowserShell: React.FC = () => {
   }, [autofillState, showToast, t]);
 
   const viewportRef = useRef<HTMLDivElement>(null);
+  const overlayRegionRef = useRef<HTMLDivElement>(null);
+  const toolbarRegionRef = useRef<HTMLDivElement>(null);
+  const bookmarksRegionRef = useRef<HTMLDivElement>(null);
+  const radiusCacheRef = useRef(new WeakMap<HTMLElement, number>());
   const [gestureHud, setGestureHud] = useState<string | null>(null);
   const gestureRef = useRef<{
     active: boolean;
@@ -162,8 +174,7 @@ const BrowserShell: React.FC = () => {
     visualSwitcherOpen ||
     qrModalOpen ||
     readerContent !== null ||
-    tabContextMenu !== null ||
-    pageContextMenu !== null;
+    tabContextMenu !== null;
 
   // Execute named shortcut actions (from either DOM keydown or native Rust IPC)
   const runShortcut = useCallback(
@@ -671,42 +682,94 @@ const BrowserShell: React.FC = () => {
   const hideChrome = isFullScreen;
   const edgeToEdge = isFullScreen || zenMode;
 
-  // Live zero-freeze WebView2 cutout sync: carves Win32 SetWindowRgn holes only around visible
-  // floating elements so videos, animations, and WebGL pages stay alive at 60 FPS behind overlays.
+  // Live zero-freeze WebView2 cutout sync: scoped to overlay/toast/status/bookmarks regions
+  // (never observing document.body) and caches borderRadius per element to avoid style recalcs.
   const lastCutoutSigRef = useRef<string>('');
+  const hasActiveFloatingUi =
+    activePopover !== 'none' ||
+    omniboxDropdownOpen ||
+    commandPaletteOpen ||
+    clearDataModalOpen ||
+    visualSwitcherOpen ||
+    qrModalOpen ||
+    tabContextMenu !== null ||
+    gestureHud !== null;
+
   useEffect(() => {
+    if (showInternalPage || readerContent !== null) {
+      if (lastCutoutSigRef.current !== 'empty') {
+        lastCutoutSigRef.current = 'empty';
+        api.window.setOverlayCutouts([], false).catch(() => {});
+      }
+      return;
+    }
+
     let rafId = 0;
+    const observedCutouts = new Set<HTMLElement>();
+    const ro =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync()) : null;
+
+    const collectCutoutNodes = (): HTMLElement[] => {
+      const nodes: HTMLElement[] = [];
+      const regions: Array<HTMLDivElement | null> = [
+        overlayRegionRef.current,
+        settings.showBookmarksBar ? bookmarksRegionRef.current : null,
+        omniboxDropdownOpen ? toolbarRegionRef.current : null,
+      ];
+      for (const region of regions) {
+        if (!region) continue;
+        region.querySelectorAll<HTMLElement>('[data-aether-cutout="true"]').forEach((el) => {
+          nodes.push(el);
+        });
+      }
+      return nodes;
+    };
 
     const syncCutouts = () => {
       rafId = 0;
-      if (showInternalPage || readerContent !== null) {
-        if (lastCutoutSigRef.current !== 'empty') {
-          lastCutoutSigRef.current = 'empty';
-          api.window.setOverlayCutouts([], false).catch(() => {});
+      const nodes = collectCutoutNodes();
+      const activeSet = new Set<HTMLElement>(nodes);
+
+      if (ro) {
+        for (const prevEl of observedCutouts) {
+          if (!activeSet.has(prevEl)) {
+            ro.unobserve(prevEl);
+            observedCutouts.delete(prevEl);
+          }
         }
-        return;
+        for (const el of nodes) {
+          if (!observedCutouts.has(el)) {
+            ro.observe(el);
+            observedCutouts.add(el);
+          }
+        }
       }
 
-      const nodes = document.querySelectorAll<HTMLElement>('[data-aether-cutout="true"]');
       const rects: Array<{ x: number; y: number; width: number; height: number; radius: number }> =
         [];
       let interactive = false;
 
-      nodes.forEach((el) => {
+      for (const el of nodes) {
         const r = el.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) return;
-        const radius = parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '0') || 0;
+        if (r.width <= 0 || r.height <= 0) continue;
+        let radius = radiusCacheRef.current.get(el);
+        if (radius === undefined) {
+          radius = Math.round(
+            parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '0') || 0
+          );
+          radiusCacheRef.current.set(el, radius);
+        }
         rects.push({
           x: Math.round(r.left),
           y: Math.round(r.top),
           width: Math.round(r.width),
           height: Math.round(r.height),
-          radius: Math.round(radius),
+          radius,
         });
         if (el.dataset.cutoutInteractive === 'true') {
           interactive = true;
         }
-      });
+      }
 
       const sig =
         rects.length === 0
@@ -719,28 +782,36 @@ const BrowserShell: React.FC = () => {
       }
     };
 
-    const scheduleSync = () => {
+    function scheduleSync() {
       if (!rafId) {
         rafId = window.requestAnimationFrame(syncCutouts);
       }
-    };
+    }
 
     scheduleSync();
 
     const mo = new MutationObserver(scheduleSync);
-    mo.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['style', 'class', 'data-aether-cutout', 'data-cutout-interactive'],
-    });
-
-    const ro =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleSync) : null;
-    if (ro) {
-      document
-        .querySelectorAll<HTMLElement>('[data-aether-cutout="true"]')
-        .forEach((el) => ro.observe(el));
+    if (overlayRegionRef.current) {
+      mo.observe(
+        overlayRegionRef.current,
+        hasActiveFloatingUi
+          ? {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ['style', 'class', 'data-aether-cutout', 'data-cutout-interactive'],
+            }
+          : {
+              childList: true,
+              subtree: true,
+            }
+      );
+    }
+    if (settings.showBookmarksBar && bookmarksRegionRef.current) {
+      mo.observe(bookmarksRegionRef.current, { childList: true, subtree: true });
+    }
+    if (omniboxDropdownOpen && toolbarRegionRef.current) {
+      mo.observe(toolbarRegionRef.current, { childList: true, subtree: true });
     }
 
     window.addEventListener('resize', scheduleSync);
@@ -748,21 +819,16 @@ const BrowserShell: React.FC = () => {
       if (rafId) window.cancelAnimationFrame(rafId);
       mo.disconnect();
       ro?.disconnect();
+      observedCutouts.clear();
       window.removeEventListener('resize', scheduleSync);
     };
   }, [
     api,
     showInternalPage,
     readerContent,
-    activePopover,
+    hasActiveFloatingUi,
     omniboxDropdownOpen,
-    commandPaletteOpen,
-    clearDataModalOpen,
-    visualSwitcherOpen,
-    qrModalOpen,
-    tabContextMenu,
-    pageContextMenu,
-    gestureHud,
+    settings.showBookmarksBar,
   ]);
 
   return (
@@ -822,8 +888,14 @@ const BrowserShell: React.FC = () => {
         ) : (
           <>
             <Titlebar />
-            <Toolbar />
-            {settings.showBookmarksBar && <BookmarksBar />}
+            <div ref={toolbarRegionRef} className="contents">
+              <Toolbar />
+            </div>
+            {settings.showBookmarksBar && (
+              <div ref={bookmarksRegionRef} className="contents">
+                <BookmarksBar />
+              </div>
+            )}
             <SplitViewBar />
             <FindBar />
           </>
@@ -831,10 +903,10 @@ const BrowserShell: React.FC = () => {
 
       {/* Non-Intrusive Crash Recovery Banner */}
       {!edgeToEdge && uncleanShutdown && (
-        <div className="flex items-center justify-between gap-3 px-3 py-1.5 bg-amber-500/15 border-b border-amber-500/35 text-[12px] shrink-0">
+        <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-b border-amber-500/35 text-[12px] shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-            <span className="font-semibold text-amber-200 truncate">{t('crash.title')}</span>
+            <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+            <span className="font-semibold text-[var(--aether-warning-fg)] truncate">{t('crash.title')}</span>
             <span className="hidden md:inline text-chrome-muted truncate">{t('crash.desc')}</span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -885,40 +957,43 @@ const BrowserShell: React.FC = () => {
       </div>
 
       {/* Conditionally Mounted Overlays, Popovers & Modals (Zero wasted mounts!) */}
-      {activePopover === 'site-info' && <SiteInfoPopover />}
-      {activePopover === 'shield' && <ShieldPopover />}
-      {activePopover === 'eco' && <EcoPopover />}
-      {activePopover === 'workspace' && <WorkspacePopover />}
-      {activePopover === 'menu' && <BrowserMenuPopover />}
-      {activePopover === 'tab-search' && <TabSearchPopover />}
-      {activePopover === 'translate' && <TranslatePopover />}
-      {activePopover === 'boost' && <BoostPopover />}
-      {activePopover === 'focus-timer' && <FocusTimerPopover />}
-      {activePopover === 'media' && <MediaHubPopover />}
-      {activePopover === 'screenshot' && <ScreenshotPopover />}
-      {activePopover === 'password' && <PasswordPopover />}
-      {qrModalOpen && <QrCodeModal />}
-      {visualSwitcherOpen && <VisualTabSwitcher />}
-      {tabContextMenu && <TabContextMenu />}
-      {pageContextMenu && <PageContextMenu />}
-      {clearDataModalOpen && <ClearDataModal />}
-      {commandPaletteOpen && <CommandPalette />}
+      <div ref={overlayRegionRef} className="contents">
+        {activePopover === 'site-info' && <SiteInfoPopover />}
+        {activePopover === 'shield' && <ShieldPopover />}
+        {activePopover === 'eco' && <EcoPopover />}
+        {activePopover === 'workspace' && <WorkspacePopover />}
+        {activePopover === 'menu' && <BrowserMenuPopover />}
+        {activePopover === 'tab-search' && <TabSearchPopover />}
+        {activePopover === 'translate' && <TranslatePopover />}
+        {activePopover === 'boost' && <BoostPopover />}
+        {activePopover === 'focus-timer' && <FocusTimerPopover />}
+        {activePopover === 'media' && <MediaHubPopover />}
+        {activePopover === 'screenshot' && <ScreenshotPopover />}
+        {activePopover === 'password' && <PasswordPopover />}
+        <Suspense fallback={null}>
+          {qrModalOpen && <QrCodeModal />}
+          {visualSwitcherOpen && <VisualTabSwitcher />}
+          {clearDataModalOpen && <ClearDataModal />}
+          {commandPaletteOpen && <CommandPalette />}
+        </Suspense>
+        {tabContextMenu && <TabContextMenu />}
 
-      {/* Mouse Gesture HUD */}
-      {gestureHud && (
-        <div
-          data-aether-cutout="true"
-          className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none"
-        >
-          {gestureHud}
-        </div>
-      )}
+        {/* Mouse Gesture HUD */}
+        {gestureHud && (
+          <div
+            data-aether-cutout="true"
+            className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none"
+          >
+            {gestureHud}
+          </div>
+        )}
 
-      {/* Isolated Bottom-Left Link Hover Status Pill */}
-      <StatusBarPill />
+        {/* Isolated Bottom-Left Link Hover Status Pill */}
+        <StatusBarPill />
 
-      {/* Lightweight Bottom-Right Toast Stack */}
-      <ToastContainer />
+        {/* Lightweight Bottom-Right Toast Stack */}
+        <ToastContainer />
+      </div>
     </div>
   );
 };

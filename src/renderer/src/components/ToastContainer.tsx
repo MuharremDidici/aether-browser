@@ -1,9 +1,10 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Info, Shield, X } from 'lucide-react';
-import { useTelemetry, type ToastTone } from '../store/useBrowserStore';
+import { useToast, useToastList, type ToastTone } from '../store/useBrowserStore';
 
 export const ToastContainer: React.FC = () => {
-  const { toasts, dismissToast } = useTelemetry();
+  const { toasts } = useToastList();
+  const { dismissToast } = useToast();
 
   if (toasts.length === 0) return null;
 

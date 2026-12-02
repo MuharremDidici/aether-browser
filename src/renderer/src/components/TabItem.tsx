@@ -10,6 +10,7 @@ interface TabItemProps {
   variant: 'horizontal' | 'vertical';
   collapsed?: boolean;
   favoriteTile?: boolean;
+  reducedMotion?: boolean;
   groupColorHex?: string;
   islandColorHex?: string;
   workspaceColorHex?: string;
@@ -55,6 +56,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     variant,
     collapsed = false,
     favoriteTile = false,
+    reducedMotion = false,
     groupColorHex,
     islandColorHex,
     workspaceColorHex,
@@ -99,9 +101,21 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       }
     };
 
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        onActivate(tab.id);
+      }
+    };
+
     const renderIcon = () => {
       if (tab.isLoading) {
-        return <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />;
+        return (
+          <Loader2
+            className={`w-3.5 h-3.5 text-accent ${reducedMotion ? '' : 'animate-spin'}`}
+          />
+        );
       }
       if (tab.isHibernated) {
         return <Moon className="w-3.5 h-3.5 text-amber-400" />;
@@ -135,10 +149,12 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       return (
         <div
           role="tab"
+          tabIndex={0}
           aria-selected={isActive}
           draggable
           title={hibernateTooltip}
           onClick={() => onActivate(tab.id)}
+          onKeyDown={handleKeyDown}
           onMouseDown={handleMouseDown}
           onAuxClick={handleAuxClick}
           onContextMenu={(e) => onContextMenu(e, tab.id)}
@@ -161,8 +177,8 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             tab.isPinned ? 'w-9 justify-center px-0' : 'min-w-[120px] max-w-[224px] flex-1'
           } ${
             isActive
-              ? 'tab-active-connected h-[32px] rounded-t-xl text-chrome'
-              : 'h-[28px] mb-[4px] rounded-lg text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
+              ? 'tab-active-connected h-[var(--aether-tab-h,32px)] rounded-t-xl text-chrome'
+              : 'h-[calc(var(--aether-tab-h,32px)-4px)] mb-[4px] rounded-lg text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
           } ${isSleeping ? 'opacity-65' : ''} ${
             isDragOver ? 'ring-2 ring-inset ring-[var(--aether-accent)]' : ''
           }`}
@@ -210,7 +226,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                 e.stopPropagation();
                 onToggleMute(tab.id);
               }}
-              className="p-0.5 rounded hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
+              className="p-0.5 rounded hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0 opacity-100 group-focus-within:opacity-100 focus:opacity-100"
             >
               {tab.isMuted ? (
                 <VolumeX className="w-3 h-3 text-rose-400" />
@@ -230,7 +246,9 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                 onClose(tab.id);
               }}
               className={`p-0.5 rounded hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0 ${
-                isActive ? 'opacity-80 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
+                isActive
+                  ? 'opacity-80 hover:opacity-100 focus:opacity-100'
+                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100'
               }`}
             >
               <X className="w-3 h-3" />
@@ -245,10 +263,12 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       return (
         <div
           role="tab"
+          tabIndex={0}
           aria-selected={isActive}
           draggable
           title={hibernateTooltip}
           onClick={() => onActivate(tab.id)}
+          onKeyDown={handleKeyDown}
           onMouseDown={handleMouseDown}
           onAuxClick={handleAuxClick}
           onContextMenu={(e) => onContextMenu(e, tab.id)}
@@ -286,10 +306,12 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     return (
       <div
         role="tab"
+        tabIndex={0}
         aria-selected={isActive}
         draggable
         title={hibernateTooltip}
         onClick={() => onActivate(tab.id)}
+        onKeyDown={handleKeyDown}
         onMouseDown={handleMouseDown}
         onAuxClick={handleAuxClick}
         onContextMenu={(e) => onContextMenu(e, tab.id)}
@@ -349,7 +371,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   e.stopPropagation();
                   onToggleMute(tab.id);
                 }}
-                className="p-0.5 rounded hover:bg-chrome-bg shrink-0"
+                className="p-0.5 rounded hover:bg-chrome-bg shrink-0 opacity-100 group-focus-within:opacity-100 focus:opacity-100"
               >
                 {tab.isMuted ? (
                   <VolumeX className="w-3 h-3 text-rose-400" />
@@ -367,7 +389,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                   e.stopPropagation();
                   onClose(tab.id);
                 }}
-                className="p-0.5 rounded hover:bg-chrome-bg opacity-0 group-hover:opacity-100 shrink-0"
+                className="p-0.5 rounded hover:bg-chrome-bg opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 shrink-0"
               >
                 <X className="w-3 h-3" />
               </button>

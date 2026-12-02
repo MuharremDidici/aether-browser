@@ -75,6 +75,7 @@ export const IPC_INVOKE = {
   // Tabs
   TAB_CREATE: 'tab:create',
   TAB_CLOSE: 'tab:close',
+  TABS_CLOSE_TO_RIGHT: 'tabs:close-to-right',
   TAB_ACTIVATE: 'tab:activate',
   TAB_REOPEN_CLOSED: 'tab:reopen-closed',
   TABS_GET_CLOSED: 'tabs:get-closed',
@@ -283,6 +284,7 @@ export interface AetherAPI {
   tabs: {
     create(options?: CreateTabOptions): Promise<Tab>;
     close(tabId: string): Promise<void>;
+    closeToRight(tabId: string): Promise<number>;
     activate(tabId: string): Promise<void>;
     reopenClosed(): Promise<Tab | null>;
     getClosed(): Promise<ClosedTabEntry[]>;

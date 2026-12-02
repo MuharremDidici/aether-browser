@@ -147,17 +147,29 @@ export function normalizeBoostConfig(
   origin: string,
   raw?: Partial<SiteBoostConfig> | null
 ): SiteBoostConfig {
-  const merged: SiteBoostConfig = {
+  const { css: legacyCss, ...rest } = raw ?? {};
+  const customCss =
+    typeof rest.customCss === 'string' && rest.customCss.length > 0
+      ? rest.customCss
+      : typeof legacyCss === 'string'
+        ? legacyCss
+        : '';
+  const sepiaTint = Boolean(rest.sepiaTint ?? rest.readerTint === 'sepia');
+  const grayscale = Boolean(rest.grayscale ?? rest.readerTint === 'grayscale');
+  const readerTint =
+    rest.readerTint ?? (sepiaTint ? 'sepia' : grayscale ? 'grayscale' : 'none');
+
+  return {
     ...DEFAULT_BOOST_CONFIG,
-    ...(raw ?? {}),
-    host: raw?.host || origin,
-    enabled: raw?.enabled ?? true,
-    readerTint:
-      raw?.readerTint ??
-      (raw?.sepiaTint ? 'sepia' : raw?.grayscale ? 'grayscale' : 'none'),
+    ...rest,
+    host: rest.host || origin,
+    enabled: rest.enabled ?? true,
+    sepiaTint,
+    grayscale,
+    hideImages: Boolean(rest.hideImages),
+    readerTint,
+    customCss,
   };
-  merged.css = compileBoostCss(merged);
-  return merged;
 }
 
 export function rangeToMs(range?: 'hour' | 'day' | 'week' | 'all'): number | null {
@@ -379,6 +391,13 @@ export function createNativeRustAPI(
     tabs: {
       create: (options?: CreateTabOptions) => invoke<Tab>(IPC_INVOKE.TAB_CREATE, options),
       close: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_CLOSE, tabId),
+      closeToRight: async (tabId: string) => {
+        const res = await invoke<number | null | undefined>(
+          IPC_INVOKE.TABS_CLOSE_TO_RIGHT,
+          tabId
+        );
+        return typeof res === 'number' ? res : 0;
+      },
       activate: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_ACTIVATE, tabId),
       reopenClosed: () => invoke<Tab | null>(IPC_INVOKE.TAB_REOPEN_CLOSED),
       getClosed: async () => {
@@ -663,8 +682,8 @@ export function createNativeRustAPI(
             }
             return out;
           }
-        } catch {
-          // fallback
+        } catch (err) {
+          console.warn('[aetherClient] boosts.list failed, falling back to local cache:', err);
         }
         return readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
       },
@@ -673,16 +692,31 @@ export function createNativeRustAPI(
         const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
         local[origin] = normalized;
         writeStorageJson(BOOSTS_STORAGE_KEY, local);
-        await invoke<void>(IPC_INVOKE.BOOSTS_SAVE, { origin, config: normalized }).catch(() => {});
+        try {
+          await invoke<void>(IPC_INVOKE.BOOSTS_SAVE, { origin, config: normalized });
+        } catch (err) {
+          console.error('[aetherClient] boosts.save failed:', err);
+          throw err;
+        }
       },
       delete: async (origin: string) => {
         const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
         delete local[origin];
         writeStorageJson(BOOSTS_STORAGE_KEY, local);
-        await invoke<void>(IPC_INVOKE.BOOSTS_DELETE, origin).catch(() => {});
+        try {
+          await invoke<void>(IPC_INVOKE.BOOSTS_DELETE, origin);
+        } catch (err) {
+          console.error('[aetherClient] boosts.delete failed:', err);
+          throw err;
+        }
       },
       apply: async (tabId: string, css: string) => {
-        await invoke<void>(IPC_INVOKE.TAB_APPLY_BOOST, { tabId, css }).catch(() => {});
+        try {
+          await invoke<void>(IPC_INVOKE.TAB_APPLY_BOOST, { tabId, css });
+        } catch (err) {
+          console.error('[aetherClient] boosts.apply failed:', err);
+          throw err;
+        }
       },
     },
     readingList: {
@@ -1027,6 +1061,42 @@ export function createPreviewFallbackAPI(): AetherAPI {
         tabs = tabs.filter((t) => t.id !== tabId);
         if (activeTabId === tabId) activeTabId = tabs[tabs.length - 1]?.id ?? null;
         emitTabs();
+      },
+      async closeToRight(tabId: string) {
+        const idx = tabs.findIndex((t) => t.id === tabId);
+        if (idx === -1) return 0;
+        const targetWorkspaceId = tabs[idx].workspaceId;
+        const toCloseIds = new Set<string>();
+        const newlyClosed: ClosedTabEntry[] = [];
+
+        for (let i = idx + 1; i < tabs.length; i++) {
+          const candidate = tabs[i];
+          if (candidate.workspaceId === targetWorkspaceId && !candidate.isPinned) {
+            toCloseIds.add(candidate.id);
+            if (!candidate.isPrivate) {
+              newlyClosed.push({
+                url: candidate.url,
+                title: candidate.title,
+                favicon: candidate.favicon,
+                workspaceId: candidate.workspaceId,
+                groupId: candidate.groupId,
+                isPinned: candidate.isPinned,
+                closedAt: Date.now(),
+              });
+            }
+          }
+        }
+
+        if (toCloseIds.size === 0) return 0;
+        if (newlyClosed.length > 0) {
+          closedTabs = [...newlyClosed.reverse(), ...closedTabs].slice(0, 30);
+        }
+        tabs = tabs.filter((t) => !toCloseIds.has(t.id));
+        if (activeTabId && toCloseIds.has(activeTabId)) {
+          activeTabId = tabId;
+        }
+        emitTabs();
+        return toCloseIds.size;
       },
       async activate(tabId: string) {
         tabs = tabs.map((t) =>
