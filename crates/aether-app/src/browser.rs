@@ -1,7 +1,7 @@
 use crate::events::UserEvent;
 use crate::limiter::{self, CpuLimiter};
 use crate::translator;
-use crate::webview2_hooks::{self, PermissionsStore};
+use crate::webview2_hooks::{self, DownloadSettings, PermissionsStore};
 use aether_core::hibernation::{
     select_tabs_for_ram_limit, select_tabs_to_suspend, HibernationEngine,
 };
@@ -27,6 +27,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +39,7 @@ use wry::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use wry::{Rect, WebContext, WebView, WebViewBuilder};
 
 const COALESCE_WINDOW: Duration = Duration::from_millis(250);
+const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
 const SELECTION_OPEN_COOLDOWN: Duration = Duration::from_millis(450);
 const MAX_SELECTION_TEXT_LEN: usize = 8192;
 const SHIELD_SNAPSHOT_FILE: &str = "shield.snapshot";
@@ -100,18 +102,21 @@ pub fn compile_boost_css(cfg: &SiteBoostConfig, raw_extra: Option<&Value>) -> St
     let mut rules: Vec<String> = Vec::new();
     let mut filters: Vec<&str> = Vec::new();
 
-    let sepia_extra = raw_extra
-        .and_then(|v| v.get("sepiaTint"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let grayscale_extra = raw_extra
-        .and_then(|v| v.get("grayscale"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let hide_images = raw_extra
-        .and_then(|v| v.get("hideImages"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let sepia_extra = cfg.sepia_tint
+        || raw_extra
+            .and_then(|v| v.get("sepiaTint"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    let grayscale_extra = cfg.grayscale
+        || raw_extra
+            .and_then(|v| v.get("grayscale"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+    let hide_images = cfg.hide_images
+        || raw_extra
+            .and_then(|v| v.get("hideImages"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
     if cfg.force_dark {
         filters.push("invert(0.92) hue-rotate(180deg)");
@@ -280,6 +285,12 @@ pub fn should_auto_show_autofill_picker(
     focused && !is_private && vault_unlocked && matching_entries > 1
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WebViewVisualState {
+    visible: bool,
+    low_memory: bool,
+}
+
 pub struct BrowserEngine {
     pub storage: StorageManager,
     pub hibernation: HibernationEngine,
@@ -305,8 +316,11 @@ pub struct BrowserEngine {
     crash_session_tabs: Vec<SavedTab>,
 
     tab_webviews: HashMap<String, WebView>,
+    tab_visual_state: HashMap<String, WebViewVisualState>,
     boost_css_map: Arc<Mutex<HashMap<String, String>>>,
     permissions_map: PermissionsStore,
+    download_settings: Arc<Mutex<DownloadSettings>>,
+    block_heavy_media: Arc<AtomicBool>,
     workspace_contexts: HashMap<String, WebContext>,
     private_web_context: Option<WebContext>,
     private_profile_dir: Option<PathBuf>,
@@ -317,6 +331,7 @@ pub struct BrowserEngine {
     telemetry_tx: Sender<TelemetryJob>,
     latest_metrics: SystemMetrics,
     tracked_pids: Vec<u32>,
+    chrome_process_pids: Vec<(u32, String)>,
     pending_ai_jobs: HashMap<String, PendingAiJob>,
     pending_password_prompt: Option<PendingPasswordPrompt>,
     password_form_tabs: HashSet<String>,
@@ -329,6 +344,9 @@ pub struct BrowserEngine {
     tabs_dirty: bool,
     last_downloads_emit: Instant,
     downloads_dirty: bool,
+    last_session_persist: Instant,
+    session_dirty: bool,
+    coalesced_dirty: Arc<AtomicBool>,
     last_selection_open: Instant,
     last_ram_enforce: Instant,
 }
@@ -454,6 +472,17 @@ impl BrowserEngine {
             processes: Vec::new(),
         };
 
+        let initial_download_dir = if !settings.download_directory.trim().is_empty() {
+            PathBuf::from(&settings.download_directory)
+        } else {
+            dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
+        };
+        let download_settings = Arc::new(Mutex::new(DownloadSettings {
+            download_dir: initial_download_dir,
+            ask_where_to_save: settings.ask_where_to_save,
+        }));
+        let block_heavy_media = Arc::new(AtomicBool::new(settings.eco.block_heavy_media));
+
         Self {
             storage,
             hibernation,
@@ -477,8 +506,11 @@ impl BrowserEngine {
             unclean_shutdown,
             crash_session_tabs,
             tab_webviews: HashMap::new(),
+            tab_visual_state: HashMap::new(),
             boost_css_map,
             permissions_map,
+            download_settings,
+            block_heavy_media,
             workspace_contexts: HashMap::new(),
             private_web_context: None,
             private_profile_dir: None,
@@ -487,6 +519,7 @@ impl BrowserEngine {
             telemetry_tx,
             latest_metrics,
             tracked_pids: vec![std::process::id()],
+            chrome_process_pids: Vec::new(),
             pending_ai_jobs: HashMap::new(),
             pending_password_prompt: None,
             password_form_tabs: HashSet::new(),
@@ -497,8 +530,32 @@ impl BrowserEngine {
             tabs_dirty: false,
             last_downloads_emit: past,
             downloads_dirty: false,
+            last_session_persist: past,
+            session_dirty: false,
+            coalesced_dirty: Arc::new(AtomicBool::new(false)),
             last_selection_open: past,
             last_ram_enforce: past,
+        }
+    }
+
+    pub fn coalesced_dirty_flag(&self) -> Arc<AtomicBool> {
+        self.coalesced_dirty.clone()
+    }
+
+    fn mark_coalesced_dirty(&self) {
+        self.coalesced_dirty.store(true, Ordering::Release);
+    }
+
+    pub fn refresh_chrome_process_pids(&mut self, chrome_webview: &WebView) {
+        self.chrome_process_pids = webview2_hooks::get_webview_process_pids(chrome_webview);
+    }
+
+    fn sync_download_settings(&self) {
+        let settings = self.storage.settings();
+        let dir = self.resolve_download_dir();
+        if let Ok(mut g) = self.download_settings.lock() {
+            g.download_dir = dir;
+            g.ask_where_to_save = settings.ask_where_to_save;
         }
     }
 
@@ -522,7 +579,7 @@ impl BrowserEngine {
     }
 
     pub fn shutdown_cleanly(&mut self) {
-        self.persist_session();
+        self.persist_session_now();
         self.vault.lock();
         self.cleanup_private_profile();
         self.storage.mark_session_clean_exit();
@@ -791,6 +848,7 @@ impl BrowserEngine {
     }
 
     fn remove_tab_webview(&mut self, tab_id: &str) {
+        self.tab_visual_state.remove(tab_id);
         if self.tab_webviews.remove(tab_id).is_some() {
             webview2_hooks::cleanup_tab_hooks(tab_id);
         }
@@ -799,9 +857,10 @@ impl BrowserEngine {
     fn refresh_all_tab_shields(&self) {
         if let Ok(guard) = self.shield.lock() {
             let block_3p = guard.config().enabled && guard.config().block_third_party_cookies;
+            let cosmetic_js = guard.cosmetic_script("*");
             for (tid, wv) in &self.tab_webviews {
                 webview2_hooks::update_tracking_prevention(wv, block_3p);
-                webview2_hooks::refresh_tab_shield_scripts(wv, tid, &guard);
+                webview2_hooks::refresh_tab_shield_script_with_js(wv, tid, &cosmetic_js);
             }
         }
     }
@@ -817,12 +876,18 @@ impl BrowserEngine {
         }
     }
 
-    fn apply_memory_target_all(&self) {
+    fn apply_memory_target_all(&mut self) {
         let low_bg = self.hibernation.policy().memory_usage_target_low;
         let visible = self.visible_tab_ids();
         for (tid, wv) in &self.tab_webviews {
             let is_vis = visible.contains(tid);
-            let _ = webview2_hooks::set_memory_usage_target_low(wv, low_bg && !is_vis);
+            let want_low = low_bg && !is_vis;
+            let _ = webview2_hooks::set_memory_usage_target_low(wv, want_low);
+            let entry = self.tab_visual_state.entry(tid.clone()).or_insert(WebViewVisualState {
+                visible: is_vis,
+                low_memory: want_low,
+            });
+            entry.low_memory = want_low;
         }
     }
 
@@ -831,14 +896,51 @@ impl BrowserEngine {
         let mut tab_map: HashMap<u32, (String, String)> = HashMap::new();
         roles.insert(std::process::id(), ProcessRole::Browser);
 
+        // Include Chrome UI WebView2 processes (browser, GPU, renderer, utility) so telemetry
+        // and CpuLimiter cover the browser shell even when only aether:// tabs are open.
+        for (pid, kind) in &self.chrome_process_pids {
+            if *pid == 0 {
+                continue;
+            }
+            roles.entry(*pid).or_insert_with(|| map_kind_to_role(kind));
+        }
+
+        let tab_lookup: HashMap<&str, (&str, &str)> = self
+            .tabs
+            .iter()
+            .map(|t| (t.id.as_str(), (t.title.as_str(), t.workspace_id.as_str())))
+            .collect();
+
+        // Deduplicate GetProcessInfos() COM calls strictly to 1 per unique WebView2 environment.
+        let mut seen_envs: HashSet<usize> = HashSet::new();
+        let mut seen_partitions: HashSet<String> = HashSet::new();
+        let mut env_procs: Vec<(String, Vec<(u32, String)>)> = Vec::new();
+
         for (tid, wv) in &self.tab_webviews {
-            let tab_title = self
-                .tabs
-                .iter()
-                .find(|t| &t.id == tid)
-                .map(|t| t.title.clone())
+            let ws_part = tab_lookup
+                .get(tid.as_str())
+                .map(|(_, ws)| self.workspace_partition(ws))
                 .unwrap_or_default();
-            for (pid, kind) in webview2_hooks::get_webview_process_pids(wv) {
+            let already_queried = if let Some(env_key) = webview2_hooks::get_webview_env_key(wv) {
+                !seen_envs.insert(env_key)
+            } else if !ws_part.is_empty() {
+                !seen_partitions.insert(ws_part)
+            } else {
+                false
+            };
+            if already_queried {
+                continue;
+            }
+            let pids = webview2_hooks::get_webview_process_pids(wv);
+            env_procs.push((tid.clone(), pids));
+        }
+
+        for (tid, pids) in env_procs {
+            let tab_title = tab_lookup
+                .get(tid.as_str())
+                .map(|(title, _)| (*title).to_string())
+                .unwrap_or_default();
+            for (pid, kind) in pids {
                 if pid == 0 {
                     continue;
                 }
@@ -900,6 +1002,7 @@ impl BrowserEngine {
             self.emit_tabs_now();
         } else {
             self.tabs_dirty = true;
+            self.mark_coalesced_dirty();
         }
     }
 
@@ -910,6 +1013,7 @@ impl BrowserEngine {
             self.emit("event:downloads-updated", json!(self.downloads));
         } else {
             self.downloads_dirty = true;
+            self.mark_coalesced_dirty();
         }
     }
 
@@ -918,6 +1022,7 @@ impl BrowserEngine {
             self.emit_shield_stats_now();
         } else {
             self.shield_stats_dirty = true;
+            self.mark_coalesced_dirty();
         }
     }
 
@@ -955,8 +1060,9 @@ impl BrowserEngine {
     ) {
         let (total_rules, lists) = if let Ok(mut guard) = self.shield.lock() {
             guard.apply_downloaded_rules(rules, statuses);
+            let cosmetic_js = guard.cosmetic_script("*");
             for (tid, wv) in &self.tab_webviews {
-                webview2_hooks::refresh_tab_shield_scripts(wv, tid, &guard);
+                webview2_hooks::refresh_tab_shield_script_with_js(wv, tid, &cosmetic_js);
             }
             guard.filter_lists_status()
         } else {
@@ -989,6 +1095,14 @@ impl BrowserEngine {
             self.last_downloads_emit = Instant::now();
             self.emit("event:downloads-updated", json!(self.downloads));
         }
+        if self.session_dirty && self.last_session_persist.elapsed() >= SESSION_SAVE_DEBOUNCE {
+            self.persist_session_now();
+        }
+        let still_dirty = self.shield_stats_dirty
+            || self.tabs_dirty
+            || self.downloads_dirty
+            || self.session_dirty;
+        self.coalesced_dirty.store(still_dirty, Ordering::Release);
     }
 
     /// Triggers non-blocking background telemetry collection (zero `sysinfo` on UI thread).
@@ -1191,16 +1305,14 @@ impl BrowserEngine {
         let data_dir = self.storage.data_dir().to_path_buf();
 
         let web_ctx: &mut WebContext = if is_private {
-            if self.private_web_context.is_none() {
+            let profile_dir_slot = &mut self.private_profile_dir;
+            self.private_web_context.get_or_insert_with(|| {
                 let dir = std::env::temp_dir()
                     .join(format!("AetherBrowserPrivate-{}", Uuid::new_v4()));
                 let _ = std::fs::create_dir_all(&dir);
-                self.private_web_context = Some(WebContext::new(Some(dir.clone())));
-                self.private_profile_dir = Some(dir);
-            }
-            self.private_web_context
-                .as_mut()
-                .expect("private context initialized")
+                *profile_dir_slot = Some(dir.clone());
+                WebContext::new(Some(dir))
+            })
         } else {
             self.workspace_contexts
                 .entry(partition.clone())
@@ -1258,9 +1370,11 @@ impl BrowserEngine {
             webview2_hooks::attach_tab_hooks(
                 &wv,
                 tab_id.to_string(),
+                is_private,
                 self.shield.clone(),
                 self.boost_css_map.clone(),
-                self.resolve_download_dir(),
+                self.download_settings.clone(),
+                self.block_heavy_media.clone(),
                 self.proxy.clone(),
             );
             webview2_hooks::attach_permission_handler(
@@ -1309,8 +1423,7 @@ impl BrowserEngine {
 
         let low_bg_target = self.hibernation.policy().memory_usage_target_low;
 
-        // Hide non-visible background WebViews cleanly (delayed TrySuspend is handled on tick,
-        // never spamming COM or killing background audio/pinned tabs on resize!)
+        // Hide non-visible background WebViews cleanly, skipping redundant COM calls when unchanged.
         for (id, wv) in &self.tab_webviews {
             let is_internal = self
                 .tabs
@@ -1319,10 +1432,24 @@ impl BrowserEngine {
                 .map(|t| t.url.starts_with(INTERNAL_PROTOCOL))
                 .unwrap_or(true);
             if !visible_ids.contains(id) || is_internal {
-                let _ = wv.set_visible(false);
-                if low_bg_target && !self.overlay_visible && !is_internal {
-                    let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
+                let prev = self.tab_visual_state.get(id).copied();
+                if prev.map(|s| s.visible) != Some(false) {
+                    let _ = wv.set_visible(false);
                 }
+                let want_low = low_bg_target && !self.overlay_visible && !is_internal;
+                let next_low = if want_low && prev.map(|s| s.low_memory) != Some(true) {
+                    let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
+                    true
+                } else {
+                    prev.map(|s| s.low_memory).unwrap_or(false)
+                };
+                self.tab_visual_state.insert(
+                    id.clone(),
+                    WebViewVisualState {
+                        visible: false,
+                        low_memory: next_low,
+                    },
+                );
             }
         }
 
@@ -1342,7 +1469,10 @@ impl BrowserEngine {
                                 webview2_hooks::resume_webview(wv);
                                 tab.is_suspended = false;
                             }
-                            let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
+                            let prev = self.tab_visual_state.get(&active_id).copied();
+                            if prev.map(|s| s.low_memory) != Some(false) {
+                                let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
+                            }
                             let _ = wv.set_bounds(Rect {
                                 position: PhysicalPosition::new(0, 0).into(),
                                 size: PhysicalSize::new(phys.width.max(1), phys.height.max(1))
@@ -1357,7 +1487,16 @@ impl BrowserEngine {
                                 scale,
                                 &self.overlay_cutouts,
                             );
-                            let _ = wv.set_visible(true);
+                            if prev.map(|s| s.visible) != Some(true) {
+                                let _ = wv.set_visible(true);
+                            }
+                            self.tab_visual_state.insert(
+                                active_id,
+                                WebViewVisualState {
+                                    visible: true,
+                                    low_memory: false,
+                                },
+                            );
                         }
                     }
                 }
@@ -1398,7 +1537,10 @@ impl BrowserEngine {
                 webview2_hooks::resume_webview(wv);
                 tab.is_suspended = false;
             }
-            let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
+            let prev = self.tab_visual_state.get(tab_id).copied();
+            if prev.map(|s| s.low_memory) != Some(false) {
+                let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
+            }
             let _ = wv.set_bounds(Rect {
                 position: LogicalPosition::new(rect.x, rect.y).into(),
                 size: LogicalSize::new(rect.width.max(1), rect.height.max(1)).into(),
@@ -1412,7 +1554,16 @@ impl BrowserEngine {
                 scale,
                 &self.overlay_cutouts,
             );
-            let _ = wv.set_visible(true);
+            if prev.map(|s| s.visible) != Some(true) {
+                let _ = wv.set_visible(true);
+            }
+            self.tab_visual_state.insert(
+                tab_id.to_string(),
+                WebViewVisualState {
+                    visible: true,
+                    low_memory: false,
+                },
+            );
         }
     }
 
@@ -1615,11 +1766,18 @@ impl BrowserEngine {
         };
 
         let id = tab.id.clone();
+        let now = now_millis();
         self.tabs.push(tab.clone());
         if !resolved_url.starts_with(INTERNAL_PROTOCOL) {
             self.ensure_tab_webview(&id, &resolved_url, window);
         }
         if activate {
+            stamp_outgoing_active_tab(
+                &mut self.tabs,
+                self.active_tab_id.as_deref(),
+                &id,
+                now,
+            );
             self.exit_html_fullscreen_if_active(window);
             self.active_tab_id = Some(id.clone());
             self.active_workspace_id = ws_id;
@@ -1666,12 +1824,19 @@ impl BrowserEngine {
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
+        let now = now_millis();
+        stamp_outgoing_active_tab(
+            &mut self.tabs,
+            self.active_tab_id.as_deref(),
+            tab_id,
+            now,
+        );
         if self.active_tab_id.as_deref() != Some(tab_id) {
             self.exit_html_fullscreen_if_active(window);
         }
         self.active_tab_id = Some(tab_id.to_string());
         self.active_workspace_id = self.tabs[idx].workspace_id.clone();
-        self.tabs[idx].last_active_at = now_millis();
+        self.tabs[idx].last_active_at = now;
 
         let url = self.tabs[idx].url.clone();
         if self.tabs[idx].is_hibernated {
@@ -1757,6 +1922,67 @@ impl BrowserEngine {
         self.layout_webviews(window);
         self.emit_tabs_now();
         self.persist_session();
+    }
+
+    pub fn close_tabs_to_right(&mut self, anchor_tab_id: &str, window: &Window) -> usize {
+        let removed = close_tabs_to_right_in_list(&mut self.tabs, anchor_tab_id);
+        if removed.is_empty() {
+            return 0;
+        }
+        let closed_count = removed.len();
+        let mut closed_active = false;
+        let mut closed_private = false;
+        let mut split_broken = false;
+        let now = now_millis();
+
+        for tab in removed {
+            if self.active_tab_id.as_deref() == Some(tab.id.as_str()) {
+                closed_active = true;
+            }
+            if self.split_view.enabled
+                && (self.split_view.left_tab_id.as_deref() == Some(tab.id.as_str())
+                    || self.split_view.right_tab_id.as_deref() == Some(tab.id.as_str()))
+            {
+                split_broken = true;
+            }
+            self.password_form_tabs.remove(&tab.id);
+            self.remove_tab_webview(&tab.id);
+            if tab.is_private {
+                closed_private = true;
+            } else if !tab.url.starts_with(INTERNAL_PROTOCOL) {
+                self.closed_tabs.insert(
+                    0,
+                    ClosedTabEntry {
+                        url: tab.url,
+                        title: tab.title,
+                        favicon: tab.favicon,
+                        workspace_id: tab.workspace_id,
+                        group_id: tab.group_id,
+                        is_pinned: tab.is_pinned,
+                        closed_at: now,
+                    },
+                );
+            }
+        }
+        self.closed_tabs.truncate(30);
+
+        if closed_private {
+            self.wipe_private_context_if_empty();
+        }
+        if split_broken {
+            self.split_view.enabled = false;
+            self.split_view.left_tab_id = None;
+            self.split_view.right_tab_id = None;
+            self.emit("event:split-view-updated", json!(self.split_view));
+        }
+        if closed_active {
+            self.activate_tab(anchor_tab_id, window);
+        } else {
+            self.layout_webviews(window);
+            self.emit_tabs_now();
+            self.persist_session();
+        }
+        closed_count
     }
 
     pub fn navigate(&mut self, tab_id: &str, raw_input: &str, window: &Window) {
@@ -1910,7 +2136,7 @@ impl BrowserEngine {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.title = title.clone();
             if !tab.is_private {
-                self.storage.record_history(
+                self.storage.record_history_title_update(
                     &tab.url,
                     &title,
                     if tab.favicon.is_empty() {
@@ -2270,16 +2496,16 @@ impl BrowserEngine {
         }
     }
 
-    pub fn on_download_updated(&mut self, item: DownloadItem) {
+    pub fn on_download_updated(&mut self, item: DownloadItem, tab_id: &str, is_private: bool) {
         let is_terminal = item.state == "completed"
             || item.state == "interrupted"
             || item.state == "cancelled";
-        let active_is_private = self
-            .active_tab_id
-            .as_deref()
-            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+        let origin_is_private = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
             .map(|t| t.is_private)
-            .unwrap_or(false);
+            .unwrap_or(is_private);
 
         if item.state == "completed" && !item.save_path.is_empty() {
             limiter::write_motw(Path::new(&item.save_path), &item.url);
@@ -2290,7 +2516,7 @@ impl BrowserEngine {
         } else {
             self.downloads.insert(0, item.clone());
         }
-        if !active_is_private && (is_terminal || item.received_bytes == 0) {
+        if !origin_is_private && (is_terminal || item.received_bytes == 0) {
             self.storage.upsert_download(item);
         }
         if is_terminal {
@@ -2343,7 +2569,7 @@ impl BrowserEngine {
                         is_dangerous: false,
                         danger_reason: None,
                     };
-                    self.on_download_updated(item);
+                    self.on_download_updated(item, &tab_id, is_private);
                 }
                 if !ipc_id.is_empty() {
                     let _ = self.proxy.send_event(UserEvent::ResolveIpc {
@@ -2493,6 +2719,16 @@ impl BrowserEngine {
         window: &Window,
     ) {
         match action.as_str() {
+            "open-link-tab" => {
+                if !payload.is_empty() {
+                    self.open_new_tab_from_link(payload, &tab_id, window);
+                }
+            }
+            "copy-link" => {
+                if !payload.is_empty() {
+                    webview2_hooks::write_text_to_clipboard(&payload);
+                }
+            }
             "open-link-split" => {
                 if !payload.is_empty() {
                     let new_tab = self.create_tab(
@@ -2580,6 +2816,30 @@ impl BrowserEngine {
                         String::new(),
                         self.proxy.clone(),
                     );
+                }
+            }
+            "view-source" => {
+                if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() {
+                    if !tab.url.starts_with(INTERNAL_PROTOCOL)
+                        && !tab.url.starts_with("view-source:")
+                    {
+                        let vs = format!("view-source:{}", tab.url);
+                        self.create_tab(
+                            Some(vs),
+                            Some(tab.workspace_id),
+                            tab.group_id,
+                            true,
+                            false,
+                            Some(tab.is_private),
+                            Some(tab.id),
+                            window,
+                        );
+                    }
+                }
+            }
+            "inspect" => {
+                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                    webview2_hooks::open_devtools(wv);
                 }
             }
             _ => {}
@@ -2875,7 +3135,15 @@ impl BrowserEngine {
         }
     }
 
+    /// Marks session state dirty; flushed after `SESSION_SAVE_DEBOUNCE` (~2s) and on shutdown.
     pub fn persist_session(&mut self) {
+        self.session_dirty = true;
+        self.mark_coalesced_dirty();
+    }
+
+    pub fn persist_session_now(&mut self) {
+        self.session_dirty = false;
+        self.last_session_persist = Instant::now();
         let active_is_private = self
             .active_tab_id
             .as_deref()
@@ -3500,6 +3768,24 @@ impl BrowserEngine {
             "tab:close" => {
                 self.close_tab(&arg_str(0), window);
                 Ok(Value::Null)
+            }
+            "tabs:close-to-right" => {
+                let id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    obj.get("tabId")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                        .or_else(|| self.active_tab_id.clone())
+                        .unwrap_or_default()
+                } else {
+                    let s = arg_str(0);
+                    if s.is_empty() {
+                        self.active_tab_id.clone().unwrap_or_default()
+                    } else {
+                        s
+                    }
+                };
+                let closed = self.close_tabs_to_right(&id, window);
+                Ok(json!({ "ok": true, "closedCount": closed }))
             }
             "tab:activate" => {
                 self.activate_tab(&arg_str(0), window);
@@ -4443,38 +4729,32 @@ impl BrowserEngine {
             "settings:update" => {
                 let prev = self.storage.settings();
                 let mut current = serde_json::to_value(&prev).unwrap_or(json!({}));
-                if let (Some(dst), Some(src)) = (
-                    current.as_object_mut(),
-                    args.first().and_then(|v| v.as_object()),
-                ) {
-                    for (k, v) in src {
-                        dst.insert(k.clone(), v.clone());
+                merge_json_object_patch(&mut current, args.first(), "BrowserSettings")?;
+                let mut next = serde_json::from_value::<BrowserSettings>(current)
+                    .map_err(|e| format!("Invalid BrowserSettings payload: {e}"))?;
+                next.resource_limiter = next.resource_limiter.clamped();
+                self.hibernation.update_policy(next.eco.clone());
+                self.block_heavy_media
+                    .store(next.eco.block_heavy_media, Ordering::Relaxed);
+                if let Ok(mut sh) = self.shield.lock() {
+                    sh.update_config(next.shield.clone());
+                }
+                self.refresh_all_tab_shields();
+                self.cpu_limiter.set_limit(
+                    next.resource_limiter.cpu_limit_enabled,
+                    next.resource_limiter.cpu_limit_percent,
+                );
+                self.apply_network_limiter_all(&next.resource_limiter);
+                self.apply_memory_target_all();
+                if next.user_agent_preset != prev.user_agent_preset {
+                    for wv in self.tab_webviews.values() {
+                        webview2_hooks::apply_user_agent_preset(wv, &next.user_agent_preset);
                     }
                 }
-                if let Ok(mut next) = serde_json::from_value::<BrowserSettings>(current) {
-                    next.resource_limiter = next.resource_limiter.clamped();
-                    self.hibernation.update_policy(next.eco.clone());
-                    if let Ok(mut sh) = self.shield.lock() {
-                        sh.update_config(next.shield.clone());
-                    }
-                    self.refresh_all_tab_shields();
-                    self.cpu_limiter.set_limit(
-                        next.resource_limiter.cpu_limit_enabled,
-                        next.resource_limiter.cpu_limit_percent,
-                    );
-                    self.apply_network_limiter_all(&next.resource_limiter);
-                    self.apply_memory_target_all();
-                    if next.user_agent_preset != prev.user_agent_preset {
-                        for wv in self.tab_webviews.values() {
-                            webview2_hooks::apply_user_agent_preset(wv, &next.user_agent_preset);
-                        }
-                    }
-                    let saved = self.storage.update_settings(next);
-                    self.emit("event:settings-updated", json!(saved));
-                    Ok(json!(saved))
-                } else {
-                    Ok(json!(prev))
-                }
+                let saved = self.storage.update_settings(next);
+                self.sync_download_settings();
+                self.emit("event:settings-updated", json!(saved));
+                Ok(json!(saved))
             }
             "perf:get-metrics" => {
                 self.request_background_metrics(window);
@@ -4486,6 +4766,8 @@ impl BrowserEngine {
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or(EcoMode::Eco);
                 let policy = self.hibernation.set_eco_mode(mode);
+                self.block_heavy_media
+                    .store(policy.block_heavy_media, Ordering::Relaxed);
                 let mut s = self.storage.settings();
                 s.eco = policy.clone();
                 let saved = self.storage.update_settings(s);
@@ -4497,40 +4779,22 @@ impl BrowserEngine {
             }
             "perf:update-eco-policy" => {
                 let mut cur = serde_json::to_value(self.hibernation.policy()).unwrap_or(json!({}));
-                if let (Some(dst), Some(src)) = (
-                    cur.as_object_mut(),
-                    args.first().and_then(|v| v.as_object()),
-                ) {
-                    for (k, v) in src {
-                        dst.insert(k.clone(), v.clone());
-                    }
-                }
-                if let Ok(next) = serde_json::from_value::<EcoPolicy>(cur) {
-                    let policy = self.hibernation.update_policy(next);
-                    let mut s = self.storage.settings();
-                    s.eco = policy.clone();
-                    let saved = self.storage.update_settings(s);
-                    self.emit("event:settings-updated", json!(saved));
-                    self.apply_memory_target_all();
-                    Ok(json!(policy))
-                } else {
-                    Ok(json!(self.hibernation.policy()))
-                }
+                merge_json_object_patch(&mut cur, args.first(), "EcoPolicy")?;
+                let next = serde_json::from_value::<EcoPolicy>(cur)
+                    .map_err(|e| format!("Invalid EcoPolicy payload: {e}"))?;
+                let policy = self.hibernation.update_policy(next);
+                self.block_heavy_media
+                    .store(policy.block_heavy_media, Ordering::Relaxed);
+                let mut s = self.storage.settings();
+                s.eco = policy.clone();
+                let saved = self.storage.update_settings(s);
+                self.emit("event:settings-updated", json!(saved));
+                self.apply_memory_target_all();
+                Ok(json!(policy))
             }
             "perf:update-limiter" => {
-                let mut cur = serde_json::to_value(self.storage.settings().resource_limiter)
-                    .unwrap_or(json!({}));
-                if let (Some(dst), Some(src)) = (
-                    cur.as_object_mut(),
-                    args.first().and_then(|v| v.as_object()),
-                ) {
-                    for (k, v) in src {
-                        dst.insert(k.clone(), v.clone());
-                    }
-                }
-                let next = serde_json::from_value::<ResourceLimiterConfig>(cur)
-                    .unwrap_or_default()
-                    .clamped();
+                let current_lim = self.storage.settings().resource_limiter;
+                let next = parse_limiter_update(&current_lim, args.first())?;
                 self.cpu_limiter
                     .set_limit(next.cpu_limit_enabled, next.cpu_limit_percent);
                 self.apply_network_limiter_all(&next);
@@ -4554,6 +4818,14 @@ impl BrowserEngine {
                 for (tid, wv) in &self.tab_webviews {
                     if !visible.contains(tid) {
                         let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
+                        let entry = self
+                            .tab_visual_state
+                            .entry(tid.clone())
+                            .or_insert(WebViewVisualState {
+                                visible: false,
+                                low_memory: true,
+                            });
+                        entry.low_memory = true;
                     }
                 }
                 let trimmed_count = limiter::trim_process_memory(&self.tracked_pids);
@@ -4576,21 +4848,12 @@ impl BrowserEngine {
                 Ok(json!(cfg))
             }
             "security:update-shield-config" => {
-                let mut cur = self
+                let current_cfg = self
                     .shield
                     .lock()
-                    .ok()
-                    .and_then(|s| serde_json::to_value(s.config()).ok())
-                    .unwrap_or(json!({}));
-                if let (Some(dst), Some(src)) = (
-                    cur.as_object_mut(),
-                    args.first().and_then(|v| v.as_object()),
-                ) {
-                    for (k, v) in src {
-                        dst.insert(k.clone(), v.clone());
-                    }
-                }
-                let next: ShieldConfig = serde_json::from_value(cur).unwrap_or_default();
+                    .map(|s| s.config().clone())
+                    .map_err(|_| "Shield lock poisoned".to_string())?;
+                let next = parse_shield_config_update(&current_cfg, args.first())?;
                 let applied = self
                     .shield
                     .lock()
@@ -4737,15 +5000,22 @@ impl BrowserEngine {
                 if opts.cookies || opts.cache || opts.local_storage {
                     let mut cleared_partitions: HashSet<String> = HashSet::new();
                     for tab in &self.tabs {
+                        let Some(wv) = self.tab_webviews.get(&tab.id) else {
+                            continue;
+                        };
                         let part = if tab.is_private {
                             "private:ephemeral".to_string()
                         } else {
                             self.workspace_partition(&tab.workspace_id)
                         };
                         if cleared_partitions.insert(part) {
-                            if let Some(wv) = self.tab_webviews.get(&tab.id) {
-                                webview2_hooks::clear_webview2_browsing_data(wv);
-                            }
+                            webview2_hooks::clear_webview2_browsing_data_granular(
+                                wv,
+                                opts.cookies,
+                                opts.cache,
+                                opts.local_storage,
+                                opts.range_ms,
+                            );
                         }
                     }
                 }
@@ -4760,11 +5030,12 @@ impl BrowserEngine {
 
                 let mut cleared_partitions: HashSet<String> = HashSet::new();
                 for tab in &self.tabs {
+                    let Some(wv) = self.tab_webviews.get(&tab.id) else {
+                        continue;
+                    };
                     let part = self.workspace_partition(&tab.workspace_id);
                     if cleared_partitions.insert(part) {
-                        if let Some(wv) = self.tab_webviews.get(&tab.id) {
-                            webview2_hooks::clear_webview2_browsing_data(wv);
-                        }
+                        webview2_hooks::clear_webview2_browsing_data(wv);
                     }
                 }
 
@@ -4896,16 +5167,12 @@ impl BrowserEngine {
                         (arg_str(0), args.get(1).cloned().unwrap_or(json!({})))
                     };
                 if !origin.is_empty() {
-                    let mut cfg = serde_json::from_value::<SiteBoostConfig>(config_val.clone())
-                        .unwrap_or_default();
-                    if cfg.host.is_empty() {
-                        cfg.host = origin.clone();
-                    }
-                    let effective_css = config_val
-                        .get("css")
-                        .and_then(|v| v.as_str())
+                    let cfg = parse_site_boost_payload(&origin, &config_val)?;
+                    let effective_css = cfg
+                        .css
+                        .as_deref()
                         .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                        .filter(|s| !s.is_empty() && cfg.enabled)
                         .map(String::from)
                         .unwrap_or_else(|| compile_boost_css(&cfg, Some(&config_val)));
 
@@ -5512,6 +5779,96 @@ impl BrowserEngine {
     }
 }
 
+pub fn merge_json_object_patch(
+    cur: &mut Value,
+    patch: Option<&Value>,
+    label: &str,
+) -> Result<(), String> {
+    let Some(arg) = patch else {
+        return Ok(());
+    };
+    if arg.is_null() {
+        return Ok(());
+    }
+    let Some(src) = arg.as_object() else {
+        return Err(format!("Invalid {label} payload: expected JSON object"));
+    };
+    if let Some(dst) = cur.as_object_mut() {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+    Ok(())
+}
+
+pub fn parse_site_boost_payload(origin: &str, config_val: &Value) -> Result<SiteBoostConfig, String> {
+    if !config_val.is_object() {
+        return Err("Invalid SiteBoostConfig payload: expected JSON object".to_string());
+    }
+    let mut cfg = serde_json::from_value::<SiteBoostConfig>(config_val.clone())
+        .map_err(|e| format!("Invalid SiteBoostConfig payload: {e}"))?;
+    if cfg.host.is_empty() {
+        cfg.host = origin.to_string();
+    }
+    cfg.normalize_legacy_css(config_val.get("customCss").is_some());
+    Ok(cfg)
+}
+
+pub fn parse_limiter_update(
+    current: &ResourceLimiterConfig,
+    patch: Option<&Value>,
+) -> Result<ResourceLimiterConfig, String> {
+    let mut cur = serde_json::to_value(current).unwrap_or(json!({}));
+    merge_json_object_patch(&mut cur, patch, "ResourceLimiterConfig")?;
+    serde_json::from_value::<ResourceLimiterConfig>(cur)
+        .map(|c| c.clamped())
+        .map_err(|e| format!("Invalid ResourceLimiterConfig payload: {e}"))
+}
+
+pub fn parse_shield_config_update(
+    current: &ShieldConfig,
+    patch: Option<&Value>,
+) -> Result<ShieldConfig, String> {
+    let mut cur = serde_json::to_value(current).unwrap_or(json!({}));
+    merge_json_object_patch(&mut cur, patch, "ShieldConfig")?;
+    serde_json::from_value::<ShieldConfig>(cur)
+        .map_err(|e| format!("Invalid ShieldConfig payload: {e}"))
+}
+
+/// Updates `last_active_at` on the outgoing active tab before switching to `incoming_tab_id`.
+pub fn stamp_outgoing_active_tab(
+    tabs: &mut [Tab],
+    outgoing_tab_id: Option<&str>,
+    incoming_tab_id: &str,
+    now: u64,
+) {
+    if let Some(prev_id) = outgoing_tab_id {
+        if prev_id != incoming_tab_id {
+            if let Some(prev_tab) = tabs.iter_mut().find(|t| t.id == prev_id) {
+                prev_tab.last_active_at = now;
+            }
+        }
+    }
+}
+
+/// Removes all non-pinned tabs to the right of `anchor_tab_id` within the same workspace.
+pub fn close_tabs_to_right_in_list(tabs: &mut Vec<Tab>, anchor_tab_id: &str) -> Vec<Tab> {
+    let Some(anchor_idx) = tabs.iter().position(|t| t.id == anchor_tab_id) else {
+        return Vec::new();
+    };
+    let anchor_ws = tabs[anchor_idx].workspace_id.clone();
+    let mut removed = Vec::new();
+    let mut i = anchor_idx + 1;
+    while i < tabs.len() {
+        if tabs[i].workspace_id == anchor_ws && !tabs[i].is_pinned {
+            removed.push(tabs.remove(i));
+        } else {
+            i += 1;
+        }
+    }
+    removed
+}
+
 /// Computes a clamped physical `(x, y, width, height)` rectangle so a restored or newly created
 /// borderless window never overflows off-screen (keeping top-right window controls reachable).
 /// Returns `None` when the current rect already sits comfortably inside the work area and does
@@ -5636,9 +5993,13 @@ pub fn clamp_window_to_monitor(window: &Window, shrink_if_near_full: bool) {
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_password_prompt, compute_clamped_window_rect, extract_origin_strict,
-        should_auto_show_autofill_picker,
+        classify_password_prompt, close_tabs_to_right_in_list, compile_boost_css,
+        compute_clamped_window_rect, extract_origin_strict, parse_limiter_update,
+        parse_shield_config_update, parse_site_boost_payload, should_auto_show_autofill_picker,
+        stamp_outgoing_active_tab,
     };
+    use aether_core::models::{ResourceLimiterConfig, ShieldConfig, Tab};
+    use serde_json::json;
 
     #[test]
     fn preserves_window_cleanly_inside_large_monitor() {
@@ -5728,5 +6089,118 @@ mod tests {
         assert!(!should_auto_show_autofill_picker(true, true, true, 2));
         assert!(!should_auto_show_autofill_picker(false, false, true, 2));
         assert!(should_auto_show_autofill_picker(true, false, true, 2));
+    }
+
+    fn dummy_tab(id: &str, ws: &str, is_pinned: bool, last_active_at: u64) -> Tab {
+        Tab {
+            id: id.to_string(),
+            url: format!("https://{id}.example"),
+            title: id.to_string(),
+            favicon: String::new(),
+            is_loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            is_pinned,
+            is_muted: false,
+            is_audible: false,
+            is_hibernated: false,
+            group_id: None,
+            workspace_id: ws.to_string(),
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            last_active_at,
+            is_private: false,
+            zoom_factor: 1.0,
+            scroll_y: None,
+            blocked_count: None,
+            parent_tab_id: None,
+            island_id: None,
+            is_suspended: false,
+            media_paused: false,
+        }
+    }
+
+    #[test]
+    fn site_boost_dual_custom_css_and_css_preserves_all_fields() {
+        let payload = json!({
+            "forceDark": true,
+            "fontScale": 115,
+            "sepiaTint": true,
+            "grayscale": false,
+            "hideImages": true,
+            "customCss": "article { max-width: 72ch; }",
+            "css": "html { filter: invert(0.92); }\narticle { max-width: 72ch; }"
+        });
+        let cfg = parse_site_boost_payload("https://docs.example", &payload)
+            .expect("dual customCss + css payload must succeed");
+        assert_eq!(cfg.host, "https://docs.example");
+        assert!(cfg.force_dark);
+        assert!(cfg.sepia_tint);
+        assert!(!cfg.grayscale);
+        assert!(cfg.hide_images);
+        assert_eq!(cfg.custom_css, "article { max-width: 72ch; }");
+        assert!(cfg.css.is_some());
+
+        let compiled = compile_boost_css(&cfg, None);
+        assert!(compiled.contains("sepia(0.28)"));
+        assert!(compiled.contains("opacity: 0.04"));
+        assert!(compiled.contains("article { max-width: 72ch; }"));
+    }
+
+    #[test]
+    fn invalid_config_payloads_return_err_instead_of_silently_wiping() {
+        let bad_boost = json!({ "forceDark": "not-a-bool" });
+        assert!(parse_site_boost_payload("https://example.com", &bad_boost).is_err());
+        assert!(parse_site_boost_payload("https://example.com", &json!("bad")).is_err());
+
+        let cur_lim = ResourceLimiterConfig {
+            cpu_limit_enabled: true,
+            cpu_limit_percent: 40,
+            ..Default::default()
+        };
+        assert!(parse_limiter_update(&cur_lim, Some(&json!({ "cpuLimitPercent": "nope" }))).is_err());
+        assert!(parse_limiter_update(&cur_lim, Some(&json!(123))).is_err());
+
+        let cur_shield = ShieldConfig::default();
+        assert!(
+            parse_shield_config_update(&cur_shield, Some(&json!({ "blockAds": "invalid" })))
+                .is_err()
+        );
+        assert!(parse_shield_config_update(&cur_shield, Some(&json!(["bad"]))).is_err());
+    }
+
+    #[test]
+    fn outgoing_tab_last_active_at_is_stamped_on_tab_switch() {
+        let mut tabs = vec![
+            dummy_tab("t1", "ws-default", false, 1_000),
+            dummy_tab("t2", "ws-default", false, 2_000),
+        ];
+        stamp_outgoing_active_tab(&mut tabs, Some("t1"), "t2", 99_000);
+        assert_eq!(tabs[0].last_active_at, 99_000);
+        assert_eq!(tabs[1].last_active_at, 2_000);
+
+        // Switching to the already-active tab must not overwrite with a redundant change
+        stamp_outgoing_active_tab(&mut tabs, Some("t2"), "t2", 105_000);
+        assert_eq!(tabs[1].last_active_at, 2_000);
+    }
+
+    #[test]
+    fn close_tabs_to_right_respects_workspace_and_pinned_tabs() {
+        let mut tabs = vec![
+            dummy_tab("t1", "ws-default", false, 10),
+            dummy_tab("t2-anchor", "ws-default", false, 20),
+            dummy_tab("t3-pinned", "ws-default", true, 30),
+            dummy_tab("t4-work", "ws-work", false, 40),
+            dummy_tab("t5-close", "ws-default", false, 50),
+            dummy_tab("t6-close", "ws-default", false, 60),
+        ];
+        let removed = close_tabs_to_right_in_list(&mut tabs, "t2-anchor");
+        let removed_ids: Vec<&str> = removed.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(removed_ids, vec!["t5-close", "t6-close"]);
+        let remaining_ids: Vec<&str> = tabs.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            remaining_ids,
+            vec!["t1", "t2-anchor", "t3-pinned", "t4-work"]
+        );
     }
 }

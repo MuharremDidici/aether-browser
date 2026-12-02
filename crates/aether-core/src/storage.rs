@@ -76,8 +76,10 @@ pub fn is_transient_auth_or_redirect_url(raw_url: &str) -> bool {
         || full_pq.contains("/cdn-cgi/l/chk_")
 }
 
+type WriteJob = Box<dyn FnOnce() -> serde_json::Result<String> + Send>;
+
 enum WriteCmd {
-    Enqueue { path: PathBuf, payload: String },
+    Enqueue { path: PathBuf, job: WriteJob },
     Flush(Sender<()>),
     Shutdown,
 }
@@ -93,12 +95,14 @@ impl BackgroundWriter {
         let handle = thread::Builder::new()
             .name("aether-storage-writer".into())
             .spawn(move || {
-                let mut pending: HashMap<PathBuf, String> = HashMap::new();
+                let mut pending: HashMap<PathBuf, WriteJob> = HashMap::new();
                 let mut deadline: Option<Instant> = None;
 
-                let flush_all = |pending: &mut HashMap<PathBuf, String>| {
-                    for (path, payload) in pending.drain() {
-                        let _ = write_string_atomic(&path, &payload);
+                let flush_all = |pending: &mut HashMap<PathBuf, WriteJob>| {
+                    for (path, job) in pending.drain() {
+                        if let Ok(payload) = job() {
+                            let _ = write_string_atomic(&path, &payload);
+                        }
                     }
                 };
 
@@ -120,8 +124,8 @@ impl BackgroundWriter {
                     };
 
                     match msg {
-                        Some(WriteCmd::Enqueue { path, payload }) => {
-                            pending.insert(path, payload);
+                        Some(WriteCmd::Enqueue { path, job }) => {
+                            pending.insert(path, job);
                             if deadline.is_none() {
                                 deadline = Some(Instant::now() + WRITE_DEBOUNCE);
                             }
@@ -143,14 +147,27 @@ impl BackgroundWriter {
         Self { tx, handle }
     }
 
-    fn schedule<T: Serialize>(&self, path: PathBuf, data: &T, pretty: bool) {
-        let serialized = if pretty {
-            serde_json::to_string_pretty(data)
-        } else {
-            serde_json::to_string(data)
-        };
-        if let Ok(payload) = serialized {
-            if self.tx.send(WriteCmd::Enqueue { path: path.clone(), payload: payload.clone() }).is_err() {
+    fn schedule<T: Serialize + Clone + Send + 'static>(
+        &self,
+        path: PathBuf,
+        data: &T,
+        pretty: bool,
+    ) {
+        self.schedule_owned(path, data.clone(), pretty);
+    }
+
+    fn schedule_owned<T: Serialize + Send + 'static>(&self, path: PathBuf, data: T, pretty: bool) {
+        let job: WriteJob = Box::new(move || {
+            if pretty {
+                serde_json::to_string_pretty(&data)
+            } else {
+                serde_json::to_string(&data)
+            }
+        });
+        if let Err(mpsc::SendError(WriteCmd::Enqueue { path, job })) =
+            self.tx.send(WriteCmd::Enqueue { path, job })
+        {
+            if let Ok(payload) = job() {
                 let _ = write_string_atomic(&path, &payload);
             }
         }
@@ -514,6 +531,48 @@ impl StorageManager {
         }
         self.writer
             .schedule(self.data_dir.join("history.json"), &self.history, false);
+    }
+
+    /// Updates an existing history entry's title in-place without shifting the Vec or
+    /// inflating visit_count. Skips writing altogether if the title and favicon are unchanged.
+    /// Returns `true` when history was mutated/scheduled.
+    pub fn record_history_title_update(
+        &mut self,
+        url: &str,
+        title: &str,
+        favicon: Option<String>,
+        workspace_id: Option<String>,
+    ) -> bool {
+        if url.is_empty()
+            || url.starts_with(INTERNAL_PROTOCOL)
+            || url.starts_with("about:")
+            || is_transient_auth_or_redirect_url(url)
+        {
+            return false;
+        }
+        let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
+
+        if let Some(existing) = self.history.iter_mut().find(|h| {
+            h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
+        }) {
+            let title_changed = !title.is_empty() && existing.title != title;
+            let favicon_changed = favicon.is_some() && existing.favicon != favicon;
+            if !title_changed && !favicon_changed {
+                return false;
+            }
+            if title_changed {
+                existing.title = title.to_string();
+            }
+            if favicon_changed {
+                existing.favicon = favicon;
+            }
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            return true;
+        }
+
+        self.record_history(url, title, favicon, Some(normalized_ws));
+        true
     }
 
     pub fn all_history(&self) -> &[HistoryEntry] {
@@ -915,12 +974,7 @@ fn parse_boost_value(host: &str, val: &Value) -> SiteBoostConfig {
         if cfg.host.is_empty() {
             cfg.host = host.to_string();
         }
-        // Backwards-compat: if legacy `"css"` key was passed while `customCss` is empty
-        if cfg.custom_css.is_empty() {
-            if let Some(legacy_css) = val.get("css").and_then(|v| v.as_str()) {
-                cfg.custom_css = legacy_css.to_string();
-            }
-        }
+        cfg.normalize_legacy_css(val.get("customCss").is_some());
         cfg
     } else {
         let mut cfg = SiteBoostConfig {
@@ -1116,8 +1170,12 @@ mod tests {
                 enabled: true,
                 force_dark: true,
                 font_scale: 1.15,
+                sepia_tint: false,
+                grayscale: false,
+                hide_images: false,
                 reader_tint: "sepia".into(),
                 custom_css: "body { color: red; }".into(),
+                css: None,
             },
         );
 
@@ -1217,6 +1275,50 @@ mod tests {
                 .len(),
             1
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_history_title_update_deduplicates_and_updates_in_place_without_shifting() {
+        let dir = std::env::temp_dir().join(format!("aether-hist-dedup-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        store.record_history("https://first.example", "First", None, None);
+        store.record_history("https://second.example", "Second", None, None);
+
+        // Updating title on the older entry ("first.example" at index 1) updates in-place
+        // without shifting it to index 0 or incrementing visit_count.
+        assert!(store.record_history_title_update(
+            "https://first.example",
+            "First Updated",
+            None,
+            None
+        ));
+        let hist = store.all_history();
+        assert_eq!(hist[0].url, "https://second.example");
+        assert_eq!(hist[1].url, "https://first.example");
+        assert_eq!(hist[1].title, "First Updated");
+        assert_eq!(hist[1].visit_count, 1);
+
+        // Repeated identical title on latest entry is a no-op
+        assert!(!store.record_history_title_update(
+            "https://second.example",
+            "Second",
+            None,
+            None
+        ));
+        assert_eq!(store.all_history()[0].visit_count, 1);
+
+        // Changed title on latest entry updates in-place with visit_count unchanged
+        assert!(store.record_history_title_update(
+            "https://second.example",
+            "Second Live",
+            None,
+            None
+        ));
+        assert_eq!(store.all_history()[0].title, "Second Live");
+        assert_eq!(store.all_history()[0].visit_count, 1);
 
         let _ = fs::remove_dir_all(&dir);
     }
