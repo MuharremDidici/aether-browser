@@ -37,6 +37,7 @@ export const DEFAULT_SHIELD_CONFIG: ShieldConfig = {
   dohCustomUrl: '',
   customWhitelist: [],
   customBlocklist: [],
+  forgetfulDomains: [],
   siteOverrides: {},
 };
 
@@ -147,7 +148,13 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   ntpWidgets: { ...DEFAULT_NTP_WIDGETS },
   resourceLimiter: { ...DEFAULT_RESOURCE_LIMITER },
   eco: { ...ECO_MODE_PRESETS.eco },
-  shield: { ...DEFAULT_SHIELD_CONFIG, customWhitelist: [], customBlocklist: [], siteOverrides: {} },
+  shield: {
+    ...DEFAULT_SHIELD_CONFIG,
+    customWhitelist: [],
+    customBlocklist: [],
+    forgetfulDomains: [],
+    siteOverrides: {},
+  },
 };
 
 export const DEFAULT_WORKSPACES: Workspace[] = [

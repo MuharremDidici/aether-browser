@@ -1,0 +1,1270 @@
+import type { AetherAPI, CreateTabOptions } from '@shared/ipc';
+import {
+  DEFAULT_SETTINGS,
+  DEFAULT_SHIELD_CONFIG,
+  DEFAULT_WORKSPACES,
+  ECO_MODE_PRESETS,
+  INTERNAL_NEW_TAB_URL,
+} from '@shared/constants';
+import type {
+  Bookmark,
+  BrowserSettings,
+  BrowserSnapshot,
+  ClosedTabEntry,
+  DownloadItem,
+  EcoMode,
+  EcoPolicy,
+  FilterListsStatus,
+  HistoryEntry,
+  OmniboxSuggestion,
+  ReadingListItem,
+  ResourceLimiterConfig,
+  SessionSnapshot,
+  SiteBoostConfig,
+  SplitViewState,
+  SystemMetrics,
+  Tab,
+  TabGroup,
+  TabGroupColor,
+  WindowState,
+  Workspace,
+} from '@shared/types';
+import type {
+  ClearBrowsingDataOptions,
+  FolderPickResult,
+  ForgetfulDomainToggleResult,
+  PasswordGenOptions,
+  PermissionDecision,
+  PermissionPromptResponsePayload,
+  PermissionType,
+  ShieldConfig,
+  ShieldStats,
+  SitePermissionRecord,
+  SiteSecurityInfo,
+  SiteShieldOverride,
+  TotpCode,
+  VaultAutofillStatePayload,
+  VaultCommitPromptResult,
+  VaultEntry,
+  VaultEntrySummary,
+  VaultHealthReport,
+  VaultStatus,
+} from '@shared/security-types';
+import { normalizeBoostConfig } from './boostUtils';
+import {
+  BOOSTS_STORAGE_KEY,
+  NOTES_KEY,
+  READING_LIST_KEY,
+  SESSIONS_STORAGE_KEY,
+  readStorageJson,
+  stripTrackingParamsLocal,
+  writeStorageJson,
+} from './nativeTransport';
+
+function normalizeForgetfulDomain(input: string): string {
+  const trimmed = input.trim().toLowerCase();
+  if (!trimmed) return '';
+  try {
+    const candidate = trimmed.includes('://') ? trimmed : `https://${trimmed}`;
+    return new URL(candidate).hostname.toLowerCase();
+  } catch {
+    return trimmed.split('/')[0]?.split(':')[0] ?? '';
+  }
+}
+
+/**
+ * In-memory dev/test preview fallback used only when running outside the native Rust WebView2 host
+ * (e.g. `pnpm dev` in a standard browser or Vitest unit tests).
+ */
+export function createPreviewFallbackAPI(): AetherAPI {
+  let settings: BrowserSettings = structuredClone(DEFAULT_SETTINGS);
+  let workspaces: Workspace[] = structuredClone(DEFAULT_WORKSPACES);
+  let activeWorkspaceId = workspaces[0].id;
+  let tabGroups: TabGroup[] = [];
+  let closedTabs: ClosedTabEntry[] = [];
+  let tabs: Tab[] = [
+    {
+      id: 'tab-preview-1',
+      url: INTERNAL_NEW_TAB_URL,
+      title: 'New Tab',
+      favicon: '',
+      isLoading: false,
+      canGoBack: false,
+      canGoForward: false,
+      isPinned: false,
+      isMuted: false,
+      isAudible: false,
+      isHibernated: false,
+      groupId: null,
+      workspaceId: activeWorkspaceId,
+      memoryKB: 24576,
+      cpuPercent: 0.1,
+      lastActiveAt: Date.now(),
+      isPrivate: false,
+      zoomFactor: 1,
+      blockedCount: 0,
+    },
+  ];
+  let activeTabId: string | null = tabs[0].id;
+  let splitView: SplitViewState = {
+    enabled: false,
+    leftTabId: null,
+    rightTabId: null,
+    activePane: 'left',
+    ratio: 0.5,
+  };
+  let windowState: WindowState = {
+    isMaximized: false,
+    isFullScreen: false,
+    isFocused: true,
+    width: 1280,
+    height: 800,
+  };
+  let bookmarks: Bookmark[] = [
+    {
+      id: 'bm-1',
+      title: 'GitHub',
+      url: 'https://github.com',
+      folder: 'Bookmarks Bar',
+      createdAt: Date.now() - 86400000,
+    },
+    {
+      id: 'bm-2',
+      title: 'MDN Web Docs',
+      url: 'https://developer.mozilla.org',
+      folder: 'Bookmarks Bar',
+      createdAt: Date.now() - 43200000,
+    },
+  ];
+  let history: HistoryEntry[] = [
+    {
+      id: 'h-1',
+      url: 'https://github.com',
+      title: 'GitHub',
+      visitCount: 5,
+      lastVisitedAt: Date.now() - 300_000,
+    },
+  ];
+  let downloads: DownloadItem[] = [];
+  let shieldConfig: ShieldConfig = structuredClone(DEFAULT_SHIELD_CONFIG);
+  let shieldStats: ShieldStats = {
+    totalBlocked: 142,
+    adBlockCount: 84,
+    trackerBlockCount: 51,
+    cryptominerBlockCount: 5,
+    malwareBlockCount: 2,
+    httpsUpgrades: 19,
+    trackingParamsStripped: 27,
+    popupsBlocked: 4,
+    cookieBannersBlocked: 12,
+    estimatedBytesSaved: 18_400_000,
+    estimatedTimeSavedMs: 9200,
+    perTabBlocked: {},
+  };
+  let permissions: SitePermissionRecord[] = [];
+  let vaultInitialized = false;
+  let vaultUnlocked = false;
+  let vaultEntries: VaultEntry[] = [];
+  let boostsMap: Record<string, SiteBoostConfig> = readStorageJson(BOOSTS_STORAGE_KEY, {});
+  let readingList: ReadingListItem[] = readStorageJson(READING_LIST_KEY, []);
+  let notesText = (() => {
+    try {
+      return typeof localStorage !== 'undefined' ? localStorage.getItem(NOTES_KEY) ?? '' : '';
+    } catch {
+      return '';
+    }
+  })();
+  let sessions: SessionSnapshot[] = readStorageJson(SESSIONS_STORAGE_KEY, []);
+
+  const listeners = {
+    tabs: new Set<(p: { tabs: Tab[]; activeTabId: string | null }) => void>(),
+    groups: new Set<(g: TabGroup[]) => void>(),
+    workspaces: new Set<(p: { workspaces: Workspace[]; activeWorkspaceId: string }) => void>(),
+    split: new Set<(s: SplitViewState) => void>(),
+    window: new Set<(s: WindowState) => void>(),
+    settings: new Set<(s: BrowserSettings) => void>(),
+    metrics: new Set<(m: SystemMetrics) => void>(),
+    downloads: new Set<(d: DownloadItem[]) => void>(),
+    shieldStats: new Set<(s: ShieldStats) => void>(),
+  };
+
+  const emitTabs = () => listeners.tabs.forEach((cb) => cb({ tabs: [...tabs], activeTabId }));
+  const emitGroups = () => listeners.groups.forEach((cb) => cb([...tabGroups]));
+  const emitWorkspaces = () =>
+    listeners.workspaces.forEach((cb) => cb({ workspaces: [...workspaces], activeWorkspaceId }));
+  const emitSplit = () => listeners.split.forEach((cb) => cb({ ...splitView }));
+  const emitSettings = () => listeners.settings.forEach((cb) => cb({ ...settings }));
+
+  const getMetrics = (): SystemMetrics => ({
+    timestamp: Date.now(),
+    totalCpuPercent: 0.2,
+    totalMemoryMB: 48,
+    gpuMemoryMB: 8,
+    gpuCpuPercent: 0.1,
+    activeTabCount: tabs.filter((t) => !t.isHibernated).length,
+    hibernatedTabCount: tabs.filter((t) => t.isHibernated).length,
+    estimatedMemorySavedMB: tabs.filter((t) => t.isHibernated).length * 95,
+    estimatedCpuSavedPercent: tabs.filter((t) => t.isHibernated).length * 1.4,
+    ecoMode: settings.eco.mode,
+    processes: [
+      { pid: 1001, type: 'Browser', name: 'Aether Native Host (Rust)', cpuPercent: 0.1, memoryKB: 18000 },
+      { pid: 1002, type: 'GPU', name: 'WebView2 Compositor', cpuPercent: 0.1, memoryKB: 8400 },
+      ...tabs
+        .filter((t) => !t.isHibernated)
+        .map((t, i) => ({
+          pid: 2000 + i,
+          type: 'Tab',
+          name: t.title || t.url,
+          cpuPercent: t.cpuPercent,
+          memoryKB: t.memoryKB,
+          tabId: t.id,
+          tabTitle: t.title,
+        })),
+    ],
+  });
+
+  const noopUnsub = () => () => {};
+
+  return {
+    app: {
+      async getSnapshot(): Promise<BrowserSnapshot> {
+        return {
+          tabs: [...tabs],
+          activeTabId,
+          tabGroups: [...tabGroups],
+          workspaces: [...workspaces],
+          activeWorkspaceId,
+          splitView: { ...splitView },
+          settings: { ...settings },
+          windowState: { ...windowState },
+          shieldStats: { ...shieldStats },
+        };
+      },
+    },
+    window: {
+      startDrag() {},
+      async minimize() {},
+      async toggleMaximize() {
+        windowState = { ...windowState, isMaximized: !windowState.isMaximized };
+        listeners.window.forEach((cb) => cb({ ...windowState }));
+        return windowState;
+      },
+      async close() {},
+      async toggleFullScreen() {
+        windowState = { ...windowState, isFullScreen: !windowState.isFullScreen };
+        listeners.window.forEach((cb) => cb({ ...windowState }));
+        return windowState;
+      },
+      async setInsets() {},
+      async setOverlayVisible() {},
+      async setOverlayCutouts() {},
+    },
+    tabs: {
+      async create(options?: CreateTabOptions) {
+        const wsId = options?.workspaceId ?? activeWorkspaceId;
+        const ws = workspaces.find((w) => w.id === wsId);
+        const tab: Tab = {
+          id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          url: options?.url ?? INTERNAL_NEW_TAB_URL,
+          title: options?.url && !options.url.startsWith('aether://') ? options.url : 'New Tab',
+          favicon: '',
+          isLoading: false,
+          canGoBack: false,
+          canGoForward: false,
+          isPinned: options?.isPinned ?? false,
+          isMuted: false,
+          isAudible: false,
+          isHibernated: false,
+          groupId: options?.groupId ?? null,
+          workspaceId: wsId,
+          memoryKB: 24000,
+          cpuPercent: 0.1,
+          lastActiveAt: Date.now(),
+          isPrivate: options?.isPrivate ?? ws?.isPrivate ?? false,
+          zoomFactor: 1,
+          blockedCount: 0,
+          parentTabId: options?.parentTabId ?? null,
+        };
+        tabs = [...tabs, tab];
+        if (options?.activate !== false) activeTabId = tab.id;
+        emitTabs();
+        return tab;
+      },
+      async close(tabId: string) {
+        const target = tabs.find((t) => t.id === tabId);
+        if (target && !target.isPrivate) {
+          closedTabs = [
+            {
+              url: target.url,
+              title: target.title,
+              favicon: target.favicon,
+              workspaceId: target.workspaceId,
+              groupId: target.groupId,
+              isPinned: target.isPinned,
+              closedAt: Date.now(),
+            },
+            ...closedTabs,
+          ].slice(0, 30);
+        }
+        tabs = tabs.filter((t) => t.id !== tabId);
+        if (activeTabId === tabId) activeTabId = tabs[tabs.length - 1]?.id ?? null;
+        emitTabs();
+      },
+      async closeToRight(tabId: string) {
+        const idx = tabs.findIndex((t) => t.id === tabId);
+        if (idx === -1) return 0;
+        const targetWorkspaceId = tabs[idx].workspaceId;
+        const toCloseIds = new Set<string>();
+        const newlyClosed: ClosedTabEntry[] = [];
+
+        for (let i = idx + 1; i < tabs.length; i++) {
+          const candidate = tabs[i];
+          if (candidate.workspaceId === targetWorkspaceId && !candidate.isPinned) {
+            toCloseIds.add(candidate.id);
+            if (!candidate.isPrivate) {
+              newlyClosed.push({
+                url: candidate.url,
+                title: candidate.title,
+                favicon: candidate.favicon,
+                workspaceId: candidate.workspaceId,
+                groupId: candidate.groupId,
+                isPinned: candidate.isPinned,
+                closedAt: Date.now(),
+              });
+            }
+          }
+        }
+
+        if (toCloseIds.size === 0) return 0;
+        if (newlyClosed.length > 0) {
+          closedTabs = [...newlyClosed.reverse(), ...closedTabs].slice(0, 30);
+        }
+        tabs = tabs.filter((t) => !toCloseIds.has(t.id));
+        if (activeTabId && toCloseIds.has(activeTabId)) {
+          activeTabId = tabId;
+        }
+        emitTabs();
+        return toCloseIds.size;
+      },
+      async activate(tabId: string) {
+        tabs = tabs.map((t) =>
+          t.id === tabId ? { ...t, isHibernated: false, lastActiveAt: Date.now() } : t
+        );
+        activeTabId = tabId;
+        emitTabs();
+      },
+      async reopenClosed() {
+        const entry = closedTabs.shift();
+        if (!entry) return null;
+        const tab: Tab = {
+          id: `tab-${Date.now()}`,
+          url: entry.url,
+          title: entry.title,
+          favicon: entry.favicon,
+          isLoading: false,
+          canGoBack: false,
+          canGoForward: false,
+          isPinned: entry.isPinned,
+          isMuted: false,
+          isAudible: false,
+          isHibernated: false,
+          groupId: entry.groupId,
+          workspaceId: entry.workspaceId,
+          memoryKB: 24000,
+          cpuPercent: 0.1,
+          lastActiveAt: Date.now(),
+          isPrivate: false,
+          zoomFactor: 1,
+          blockedCount: 0,
+        };
+        tabs = [...tabs, tab];
+        activeTabId = tab.id;
+        emitTabs();
+        return tab;
+      },
+      async getClosed() {
+        return [...closedTabs];
+      },
+      async duplicate(tabId: string) {
+        const src = tabs.find((t) => t.id === tabId);
+        if (!src) return null;
+        const copy: Tab = { ...src, id: `tab-${Date.now()}`, lastActiveAt: Date.now() };
+        tabs = [...tabs, copy];
+        activeTabId = copy.id;
+        emitTabs();
+        return copy;
+      },
+      async togglePin(tabId: string) {
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, isPinned: !t.isPinned } : t));
+        emitTabs();
+        return tabs.find((t) => t.id === tabId) ?? null;
+      },
+      async toggleMute(tabId: string) {
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, isMuted: !t.isMuted } : t));
+        emitTabs();
+        return tabs.find((t) => t.id === tabId) ?? null;
+      },
+      async reorder(tabId: string, toIndexOrId: number | string) {
+        const fromIdx = tabs.findIndex((t) => t.id === tabId);
+        if (fromIdx === -1) return;
+        const toIdx =
+          typeof toIndexOrId === 'string'
+            ? tabs.findIndex((t) => t.id === toIndexOrId)
+            : toIndexOrId;
+        if (toIdx < 0 || toIdx >= tabs.length) return;
+        const next = [...tabs];
+        const [item] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, item);
+        tabs = next;
+        emitTabs();
+      },
+      async navigate(tabId: string, input: string) {
+        const url = input.includes('://') ? input : `https://${input}`;
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, url, title: url } : t));
+        emitTabs();
+      },
+      async goBack() {},
+      async goForward() {},
+      async reload() {},
+      async stop() {},
+      async setZoom(tabId: string, factor: number) {
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, zoomFactor: factor } : t));
+        emitTabs();
+        return factor;
+      },
+      async hibernate(tabId: string) {
+        tabs = tabs.map((t) =>
+          t.id === tabId ? { ...t, isHibernated: true, memoryKB: 2, cpuPercent: 0 } : t
+        );
+        emitTabs();
+        return true;
+      },
+      async wake(tabId: string) {
+        tabs = tabs.map((t) =>
+          t.id === tabId ? { ...t, isHibernated: false, memoryKB: 24000 } : t
+        );
+        emitTabs();
+        return true;
+      },
+      async hibernateInactive() {
+        let count = 0;
+        tabs = tabs.map((t) => {
+          if (t.id !== activeTabId && !t.isPinned && !t.isHibernated) {
+            count++;
+            return { ...t, isHibernated: true, memoryKB: 2, cpuPercent: 0 };
+          }
+          return t;
+        });
+        emitTabs();
+        return count;
+      },
+      async findInPage() {},
+      async stopFind() {},
+      async toggleDevTools() {},
+      async captureScreenshot() {
+        return null;
+      },
+      async print() {},
+      async printToPdf() {
+        return { ok: false, path: null };
+      },
+      async getReaderContent(tabId: string) {
+        const t = tabs.find((x) => x.id === tabId);
+        return {
+          tabId,
+          url: t?.url ?? '',
+          title: t?.title ?? 'Reader Mode Preview',
+          byline: 'Aether Reader Engine',
+          siteName: 'Aether Browser',
+          contentHtml:
+            '<p>Reader Mode extracts clean, distraction-free typography from web articles.</p>',
+          textContent:
+            'Reader Mode extracts clean, distraction-free typography from web articles.',
+          wordCount: 11,
+          readingTimeMinutes: 1,
+        };
+      },
+      async setGroup(tabId: string, groupId: string | null) {
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, groupId } : t));
+        emitTabs();
+      },
+      async moveToWorkspace(tabId: string, workspaceId: string) {
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, workspaceId } : t));
+        emitTabs();
+      },
+      async togglePip() {
+        return { ok: false };
+      },
+      async translateInPlace() {
+        return { ok: false, count: 0 };
+      },
+      async translateRestore() {
+        return { ok: true };
+      },
+      async copyCleanUrl(_tabId: string, fallbackUrl = '') {
+        return stripTrackingParamsLocal(fallbackUrl);
+      },
+    },
+    groups: {
+      async create(name: string, color: TabGroupColor, workspaceId?: string) {
+        const g: TabGroup = {
+          id: `grp-${Date.now()}`,
+          name,
+          color,
+          collapsed: false,
+          workspaceId: workspaceId ?? activeWorkspaceId,
+        };
+        tabGroups = [...tabGroups, g];
+        emitGroups();
+        return g;
+      },
+      async update(groupId: string, patch) {
+        tabGroups = tabGroups.map((g) => (g.id === groupId ? { ...g, ...patch } : g));
+        emitGroups();
+        return tabGroups.find((g) => g.id === groupId) ?? null;
+      },
+      async delete(groupId: string) {
+        tabGroups = tabGroups.filter((g) => g.id !== groupId);
+        tabs = tabs.map((t) => (t.groupId === groupId ? { ...t, groupId: null } : t));
+        emitGroups();
+        emitTabs();
+      },
+    },
+    workspaces: {
+      async create(
+        name: string,
+        icon: string,
+        color: TabGroupColor,
+        isPrivate = false,
+        strictIsolation = false
+      ) {
+        const id = `ws-${Date.now()}`;
+        const ws: Workspace = {
+          id,
+          name,
+          icon,
+          color,
+          partition: isPrivate ? `private:${id}` : `persist:${id}`,
+          isPrivate,
+          strictIsolation: isPrivate ? false : strictIsolation,
+        };
+        workspaces = [...workspaces, ws];
+        emitWorkspaces();
+        return ws;
+      },
+      async switch(workspaceId: string) {
+        activeWorkspaceId = workspaceId;
+        emitWorkspaces();
+      },
+      async update(workspaceId: string, patch) {
+        workspaces = workspaces.map((w) => (w.id === workspaceId ? { ...w, ...patch } : w));
+        emitWorkspaces();
+        return workspaces.find((w) => w.id === workspaceId) ?? null;
+      },
+      async delete(workspaceId: string) {
+        if (workspaces.length <= 1) return;
+        workspaces = workspaces.filter((w) => w.id !== workspaceId);
+        tabs = tabs.filter((t) => t.workspaceId !== workspaceId);
+        if (activeWorkspaceId === workspaceId) activeWorkspaceId = workspaces[0].id;
+        emitWorkspaces();
+        emitTabs();
+      },
+    },
+    splitView: {
+      async enable(leftTabId?: string, rightTabId?: string) {
+        splitView = {
+          enabled: true,
+          leftTabId: leftTabId ?? activeTabId,
+          rightTabId: rightTabId ?? tabs.find((t) => t.id !== activeTabId)?.id ?? activeTabId,
+          activePane: 'left',
+          ratio: 0.5,
+        };
+        emitSplit();
+        return splitView;
+      },
+      async disable() {
+        splitView = {
+          enabled: false,
+          leftTabId: null,
+          rightTabId: null,
+          activePane: 'left',
+          ratio: 0.5,
+        };
+        emitSplit();
+        return splitView;
+      },
+      async setRatio(ratio: number) {
+        splitView = { ...splitView, ratio: Math.max(0.2, Math.min(0.8, ratio)) };
+        emitSplit();
+        return splitView;
+      },
+      async swap() {
+        splitView = {
+          ...splitView,
+          leftTabId: splitView.rightTabId,
+          rightTabId: splitView.leftTabId,
+        };
+        emitSplit();
+        return splitView;
+      },
+      async setActivePane(pane: 'left' | 'right') {
+        splitView = { ...splitView, activePane: pane };
+        emitSplit();
+        return splitView;
+      },
+    },
+    omnibox: {
+      async suggest(): Promise<OmniboxSuggestion[]> {
+        return [];
+      },
+    },
+    bookmarks: {
+      async list() {
+        return [...bookmarks];
+      },
+      async add(b) {
+        const entry: Bookmark = { ...b, id: `bm-${Date.now()}`, createdAt: Date.now() };
+        bookmarks = [entry, ...bookmarks];
+        return entry;
+      },
+      async remove(id: string) {
+        bookmarks = bookmarks.filter((b) => b.id !== id);
+        return true;
+      },
+      async update(id: string, patch) {
+        bookmarks = bookmarks.map((b) => (b.id === id ? { ...b, ...patch } : b));
+        return bookmarks.find((b) => b.id === id) ?? null;
+      },
+      async isBookmarked(url: string) {
+        return bookmarks.some((b) => b.url === url);
+      },
+      async exportHtml() {
+        return `<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>${bookmarks
+          .map((b) => `<DT><A HREF="${b.url}">${b.title}</A>`)
+          .join('\n')}</DL><p>`;
+      },
+      async importHtml() {
+        return 0;
+      },
+    },
+    history: {
+      async query(search?: string, limit = 200, workspaceId?: string | null) {
+        const activeWs = workspaces.find((w) => w.id === activeWorkspaceId);
+        if (activeWs?.isPrivate) return [];
+        const isolatedIds = new Set(
+          workspaces.filter((w) => w.strictIsolation || w.isPrivate).map((w) => w.id)
+        );
+        const targetWs = activeWs?.strictIsolation
+          ? activeWorkspaceId
+          : workspaceId && workspaceId !== 'all'
+            ? isolatedIds.has(workspaceId) && workspaceId !== activeWorkspaceId
+              ? null
+              : workspaceId
+            : null;
+        const q = search?.trim().toLowerCase() ?? '';
+        return history
+          .filter((h) => {
+            const effWs = h.workspaceId ?? 'ws-default';
+            if (targetWs) {
+              if (effWs !== targetWs) return false;
+            } else if (isolatedIds.has(effWs)) {
+              return false;
+            }
+            if (!q) return true;
+            return h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q);
+          })
+          .slice(0, limit);
+      },
+      async delete(id: string) {
+        history = history.filter((h) => h.id !== id);
+        return true;
+      },
+      async clear(_range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null) {
+        if (workspaceId && workspaceId !== 'all') {
+          history = history.filter((h) => (h.workspaceId ?? 'ws-default') !== workspaceId);
+        } else {
+          history = [];
+        }
+      },
+    },
+    downloads: {
+      async list() {
+        return [...downloads];
+      },
+      async pause() {
+        return true;
+      },
+      async resume() {
+        return true;
+      },
+      async cancel() {
+        return true;
+      },
+      async open() {
+        return true;
+      },
+      async showInFolder() {
+        return true;
+      },
+      async clearCompleted() {
+        downloads = downloads.filter((d) => d.state === 'progressing' || d.state === 'paused');
+      },
+    },
+    dialog: {
+      async pickFolder(_initialDir?: string): Promise<FolderPickResult> {
+        return { canceled: true };
+      },
+    },
+    settings: {
+      async get() {
+        return { ...settings };
+      },
+      async update(patch: Partial<BrowserSettings>) {
+        settings = { ...settings, ...patch };
+        emitSettings();
+        return { ...settings };
+      },
+    },
+    performance: {
+      async getMetrics() {
+        return getMetrics();
+      },
+      async setEcoMode(mode: EcoMode) {
+        const policy: EcoPolicy = { ...ECO_MODE_PRESETS[mode] };
+        settings = { ...settings, eco: policy };
+        emitSettings();
+        return policy;
+      },
+      async updateEcoPolicy(patch: Partial<EcoPolicy>) {
+        settings = { ...settings, eco: { ...settings.eco, ...patch } };
+        emitSettings();
+        return settings.eco;
+      },
+      async updateLimiter(patch: Partial<ResourceLimiterConfig>) {
+        settings = {
+          ...settings,
+          resourceLimiter: { ...settings.resourceLimiter, ...patch },
+        };
+        emitSettings();
+        return settings.resourceLimiter;
+      },
+      async trimMemory() {
+        return { ok: true, freedMB: 42 };
+      },
+      async killTab(tabId: string) {
+        tabs = tabs.filter((t) => t.id !== tabId);
+        emitTabs();
+        return true;
+      },
+    },
+    security: {
+      async getShieldConfig() {
+        return { ...shieldConfig };
+      },
+      async updateShieldConfig(patch: Partial<ShieldConfig>) {
+        shieldConfig = { ...shieldConfig, ...patch };
+        settings = { ...settings, shield: shieldConfig };
+        emitSettings();
+        return { ...shieldConfig };
+      },
+      async setSiteOverride(host: string, override: Partial<SiteShieldOverride> | null) {
+        const nextOverrides = { ...shieldConfig.siteOverrides };
+        if (!override) {
+          delete nextOverrides[host];
+        } else {
+          nextOverrides[host] = {
+            host,
+            enabled: override.enabled ?? true,
+            blockAds: override.blockAds ?? shieldConfig.blockAds,
+            blockTrackers: override.blockTrackers ?? shieldConfig.blockTrackers,
+            blockScripts: override.blockScripts ?? false,
+            antiFingerprint: override.antiFingerprint ?? shieldConfig.antiFingerprint,
+            blockThirdPartyCookies:
+              override.blockThirdPartyCookies ?? shieldConfig.blockThirdPartyCookies,
+            httpsOnly: override.httpsOnly ?? shieldConfig.httpsOnly,
+          };
+        }
+        shieldConfig = { ...shieldConfig, siteOverrides: nextOverrides };
+        settings = { ...settings, shield: shieldConfig };
+        emitSettings();
+        return { ...shieldConfig };
+      },
+      async toggleWhitelist(origin: string) {
+        const exists = shieldConfig.customWhitelist.includes(origin);
+        shieldConfig = {
+          ...shieldConfig,
+          customWhitelist: exists
+            ? shieldConfig.customWhitelist.filter((o) => o !== origin)
+            : [...shieldConfig.customWhitelist, origin],
+        };
+        settings = { ...settings, shield: shieldConfig };
+        emitSettings();
+        return !exists;
+      },
+      async toggleForgetfulDomain(domain: string): Promise<ForgetfulDomainToggleResult> {
+        const normalized = normalizeForgetfulDomain(domain);
+        const current = shieldConfig.forgetfulDomains ?? [];
+        if (!normalized) {
+          return { domain: '', enabled: false, forgetfulDomains: [...current] };
+        }
+        const exists = current.includes(normalized);
+        const next = exists
+          ? current.filter((d) => d !== normalized)
+          : [...current, normalized];
+        shieldConfig = { ...shieldConfig, forgetfulDomains: next };
+        settings = { ...settings, shield: shieldConfig };
+        emitSettings();
+        return { domain: normalized, enabled: !exists, forgetfulDomains: [...next] };
+      },
+      async getShieldStats() {
+        return { ...shieldStats };
+      },
+      async resetShieldStats() {
+        shieldStats = {
+          ...shieldStats,
+          totalBlocked: 0,
+          adBlockCount: 0,
+          trackerBlockCount: 0,
+          cryptominerBlockCount: 0,
+          malwareBlockCount: 0,
+          popupsBlocked: 0,
+          cookieBannersBlocked: 0,
+        };
+      },
+      async getSiteInfo(url: string): Promise<SiteSecurityInfo> {
+        const isInternal = url.startsWith('aether://');
+        const isHttps = url.startsWith('https://');
+        let origin = url;
+        try {
+          origin = new URL(url).origin;
+        } catch {
+          // keep raw
+        }
+        return {
+          url,
+          origin,
+          state: isInternal ? 'internal' : isHttps ? 'secure' : 'insecure',
+          isHttps,
+          isWhitelisted: shieldConfig.customWhitelist.includes(origin),
+          blockedOnPage: 0,
+          permissions: permissions.filter((p) => p.origin === origin),
+          mixedContent: false,
+        };
+      },
+      async getPermissions(origin?: string) {
+        return origin ? permissions.filter((p) => p.origin === origin) : [...permissions];
+      },
+      async setPermission(
+        origin: string,
+        permission: PermissionType,
+        decision: PermissionDecision
+      ) {
+        permissions = [
+          ...permissions.filter((p) => !(p.origin === origin && p.permission === permission)),
+          { origin, permission, decision, updatedAt: Date.now() },
+        ];
+      },
+      async respondPermissionPrompt(payload: PermissionPromptResponsePayload) {
+        if (payload.remember) {
+          permissions = [
+            ...permissions.filter(
+              (p) => !(p.origin === payload.origin && p.permission === payload.permission)
+            ),
+            {
+              origin: payload.origin,
+              permission: payload.permission,
+              decision: payload.decision,
+              updatedAt: Date.now(),
+            },
+          ];
+        }
+        return { ok: true };
+      },
+      async clearPermissions(origin?: string) {
+        permissions = origin ? permissions.filter((p) => p.origin !== origin) : [];
+      },
+      async clearBrowsingData(options: ClearBrowsingDataOptions) {
+        if (options.history) history = [];
+        if (options.closedTabs) closedTabs = [];
+      },
+      async panicBurn() {
+        history = [];
+        closedTabs = [];
+        tabs = tabs.filter((t) => !t.isPrivate);
+        emitTabs();
+        return { ok: true };
+      },
+      async getAudit() {
+        return {
+          cspEnforced: true,
+          sandboxEnabled: true,
+          contextIsolation: true,
+          nodeIntegrationDisabled: true,
+          httpsOnly: shieldConfig.httpsOnly,
+          antiFingerprint: shieldConfig.antiFingerprint,
+          shieldEnabled: shieldConfig.enabled,
+          vaultStatus: {
+            initialized: vaultInitialized,
+            unlocked: vaultUnlocked,
+            entryCount: vaultEntries.length,
+            usesSafeStorage: false,
+            autoLockMinutes: 15,
+            failedAttempts: 0,
+            lockedUntil: null,
+          },
+        };
+      },
+      async getFilterLists(): Promise<FilterListsStatus> {
+        return {
+          totalRules: 6,
+          lists: [
+            { id: 'easylist', name: 'EasyList', ruleCount: 0 },
+            { id: 'easyprivacy', name: 'EasyPrivacy', ruleCount: 0 },
+            { id: 'ublock-filters', name: 'uBlock Filters', ruleCount: 0 },
+            { id: 'ublock-quick-fixes', name: 'uBlock Quick Fixes', ruleCount: 0 },
+            { id: 'adguard-turkish', name: 'AdGuard Turkish', ruleCount: 0 },
+            { id: 'peter-lowe', name: "Peter Lowe's List", ruleCount: 0 },
+          ],
+        };
+      },
+      async updateFilterLists() {
+        return { ok: true, totalRules: 0, lists: [] };
+      },
+    },
+    vault: {
+      async getStatus(): Promise<VaultStatus> {
+        return {
+          initialized: vaultInitialized,
+          unlocked: vaultUnlocked,
+          entryCount: vaultEntries.length,
+          usesSafeStorage: false,
+          autoLockMinutes: 15,
+        };
+      },
+      async setup() {
+        vaultInitialized = true;
+        vaultUnlocked = true;
+        return true;
+      },
+      async unlock() {
+        vaultUnlocked = true;
+        return true;
+      },
+      async lock() {
+        vaultUnlocked = false;
+      },
+      async list(): Promise<VaultEntrySummary[]> {
+        return vaultEntries.map(({ password: _p, totpSecret, ...rest }) => ({
+          ...rest,
+          hasTotp: Boolean(totpSecret),
+        }));
+      },
+      async get(id: string) {
+        return vaultEntries.find((e) => e.id === id) ?? null;
+      },
+      async save(entry) {
+        const now = Date.now();
+        if (entry.id) {
+          vaultEntries = vaultEntries.map((e) =>
+            e.id === entry.id ? { ...e, ...entry, updatedAt: now } : e
+          );
+          const updated = vaultEntries.find((e) => e.id === entry.id)!;
+          const { password: _p, totpSecret, ...summary } = updated;
+          return { ...summary, hasTotp: Boolean(totpSecret) };
+        }
+        const created: VaultEntry = {
+          ...entry,
+          id: `v-${now}`,
+          createdAt: now,
+          updatedAt: now,
+          passwordUpdatedAt: now,
+        };
+        vaultEntries = [created, ...vaultEntries];
+        const { password: _p, totpSecret, ...summary } = created;
+        return { ...summary, hasTotp: Boolean(totpSecret) };
+      },
+      async delete(id: string) {
+        vaultEntries = vaultEntries.filter((e) => e.id !== id);
+        return true;
+      },
+      async generatePassword(length = 20, options?: PasswordGenOptions) {
+        const lower = options?.lowercase === false ? '' : 'abcdefghijkmnopqrstuvwxyz';
+        const upper = options?.uppercase === false ? '' : 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+        const nums = options?.numbers === false ? '' : '23456789';
+        const syms = options?.symbols === false ? '' : '!@#$%^&*()-_=+[]{}';
+        const pool = lower + upper + nums + syms || 'abcdefghijkmnopqrstuvwxyz';
+        let out = '';
+        const arr = new Uint32Array(length);
+        crypto.getRandomValues(arr);
+        for (let i = 0; i < length; i++) {
+          out += pool[arr[i] % pool.length];
+        }
+        return out;
+      },
+      async getTotp(id: string): Promise<TotpCode | null> {
+        const found = vaultEntries.find((e) => e.id === id);
+        if (!found?.totpSecret) return null;
+        const period = 30;
+        const remainingSecs = period - (Math.floor(Date.now() / 1000) % period);
+        return { code: '000000', remainingSecs, period };
+      },
+      async commitPrompt(): Promise<VaultCommitPromptResult> {
+        return { ok: true, action: 'saved' };
+      },
+      async dismissPrompt() {},
+      async fillTab() {
+        return { ok: true };
+      },
+      async getAutofillState(tabId?: string): Promise<VaultAutofillStatePayload> {
+        const t = tabs.find((x) => x.id === (tabId ?? activeTabId));
+        return {
+          tabId: t?.id ?? null,
+          origin: null,
+          hasForm: false,
+          locked: !vaultUnlocked,
+          initialized: vaultInitialized,
+          hasAnyEntries: vaultEntries.length > 0,
+          entries: [],
+        };
+      },
+      async getHealth(): Promise<VaultHealthReport> {
+        const totpCount = vaultEntries.filter((e) => Boolean(e.totpSecret)).length;
+        return {
+          score: 100,
+          totalEntries: vaultEntries.length,
+          weakCount: 0,
+          shortCount: 0,
+          reusedCount: 0,
+          oldCount: 0,
+          missingTotpCount: Math.max(0, vaultEntries.length - totpCount),
+          weakIds: [],
+          reusedIds: [],
+          oldIds: [],
+          totpEnabledCount: totpCount,
+          issues: [],
+        };
+      },
+    },
+    boosts: {
+      async list() {
+        return { ...boostsMap };
+      },
+      async save(origin, config) {
+        boostsMap = { ...boostsMap, [origin]: normalizeBoostConfig(origin, config) };
+        writeStorageJson(BOOSTS_STORAGE_KEY, boostsMap);
+      },
+      async delete(origin) {
+        const next = { ...boostsMap };
+        delete next[origin];
+        boostsMap = next;
+        writeStorageJson(BOOSTS_STORAGE_KEY, boostsMap);
+      },
+      async apply() {},
+    },
+    readingList: {
+      async list() {
+        return [...readingList];
+      },
+      async add(item) {
+        const created: ReadingListItem = {
+          id: `rl-${Date.now()}`,
+          url: item.url,
+          title: item.title || item.url,
+          favicon: item.favicon,
+          addedAt: Date.now(),
+          isRead: false,
+        };
+        readingList = [created, ...readingList.filter((x) => x.url !== item.url)];
+        writeStorageJson(READING_LIST_KEY, readingList);
+        return created;
+      },
+      async toggleRead(id) {
+        readingList = readingList.map((x) => (x.id === id ? { ...x, isRead: !x.isRead } : x));
+        writeStorageJson(READING_LIST_KEY, readingList);
+      },
+      async delete(id) {
+        readingList = readingList.filter((x) => x.id !== id);
+        writeStorageJson(READING_LIST_KEY, readingList);
+      },
+    },
+    notes: {
+      async get() {
+        return notesText;
+      },
+      async save(text) {
+        notesText = text;
+        try {
+          if (typeof localStorage !== 'undefined') localStorage.setItem(NOTES_KEY, text);
+        } catch {
+          // ignore
+        }
+      },
+    },
+    sessions: {
+      async list() {
+        return [...sessions];
+      },
+      async save(name, fallbackTabs) {
+        const created: SessionSnapshot = {
+          id: `sess-${Date.now()}`,
+          name,
+          createdAt: Date.now(),
+          tabs:
+            fallbackTabs ??
+            tabs
+              .filter((t) => !t.isPrivate)
+              .map((t) => ({ url: t.url, title: t.title })),
+        };
+        sessions = [created, ...sessions];
+        writeStorageJson(SESSIONS_STORAGE_KEY, sessions);
+        return created;
+      },
+      async restore(id) {
+        const found = sessions.find((s) => s.id === id);
+        if (!found) return;
+        for (const t of found.tabs) {
+          tabs = [
+            ...tabs,
+            {
+              id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              url: t.url,
+              title: t.title,
+              favicon: '',
+              isLoading: false,
+              canGoBack: false,
+              canGoForward: false,
+              isPinned: false,
+              isMuted: false,
+              isAudible: false,
+              isHibernated: false,
+              groupId: null,
+              workspaceId: activeWorkspaceId,
+              memoryKB: 24000,
+              cpuPercent: 0.1,
+              lastActiveAt: Date.now(),
+              isPrivate: false,
+              zoomFactor: 1,
+              blockedCount: 0,
+            },
+          ];
+        }
+        emitTabs();
+      },
+      async delete(id) {
+        sessions = sessions.filter((s) => s.id !== id);
+        writeStorageJson(SESSIONS_STORAGE_KEY, sessions);
+      },
+      async restoreCrash() {
+        return { ok: true, restoredCount: 0 };
+      },
+    },
+    importer: {
+      async detect() {
+        return [];
+      },
+      async run(options) {
+        return {
+          browserId: options.browserId,
+          bookmarksImported: 0,
+          skippedDuplicates: 0,
+          historyImported: 0,
+          passwordsImported: 0,
+        };
+      },
+    },
+    media: {
+      async list() {
+        return tabs
+          .filter((t) => t.isAudible || t.isMuted)
+          .map((t) => ({
+            tabId: t.id,
+            title: t.title,
+            url: t.url,
+            favicon: t.favicon,
+            isAudible: t.isAudible,
+            isMuted: t.isMuted,
+            isPaused: Boolean(t.mediaPaused),
+            workspaceId: t.workspaceId,
+          }));
+      },
+      async control(tabId, action) {
+        if (action === 'mute' || action === 'unmute') {
+          tabs = tabs.map((t) =>
+            t.id === tabId ? { ...t, isMuted: action === 'mute' } : t
+          );
+          emitTabs();
+        }
+        return { ok: true };
+      },
+    },
+    ai: {
+      async chat(messages) {
+        const last = messages[messages.length - 1]?.content ?? '';
+        return {
+          ok: true,
+          message: `Preview AI response for: ${last.slice(0, 80)}`,
+          provider: settings.aiProvider,
+          model: settings.aiModel,
+        };
+      },
+      async summarizeTab(tabId) {
+        const t = tabs.find((x) => x.id === tabId);
+        return {
+          ok: true,
+          message: `Summary unavailable in standalone preview for "${t?.title ?? tabId}".`,
+          provider: settings.aiProvider,
+          model: settings.aiModel,
+        };
+      },
+    },
+    on: {
+      tabsUpdated(cb) {
+        listeners.tabs.add(cb);
+        return () => listeners.tabs.delete(cb);
+      },
+      groupsUpdated(cb) {
+        listeners.groups.add(cb);
+        return () => listeners.groups.delete(cb);
+      },
+      workspacesUpdated(cb) {
+        listeners.workspaces.add(cb);
+        return () => listeners.workspaces.delete(cb);
+      },
+      splitViewUpdated(cb) {
+        listeners.split.add(cb);
+        return () => listeners.split.delete(cb);
+      },
+      windowStateUpdated(cb) {
+        listeners.window.add(cb);
+        return () => listeners.window.delete(cb);
+      },
+      settingsUpdated(cb) {
+        listeners.settings.add(cb);
+        return () => listeners.settings.delete(cb);
+      },
+      metricsUpdated(cb) {
+        listeners.metrics.add(cb);
+        return () => listeners.metrics.delete(cb);
+      },
+      downloadsUpdated(cb) {
+        listeners.downloads.add(cb);
+        return () => listeners.downloads.delete(cb);
+      },
+      shieldStatsUpdated(cb) {
+        listeners.shieldStats.add(cb);
+        return () => listeners.shieldStats.delete(cb);
+      },
+      shieldBlockedRequest: noopUnsub,
+      findInPageResult: noopUnsub,
+      shortcutTriggered: noopUnsub,
+      statusBarText: noopUnsub,
+      overlayBackdrop: noopUnsub,
+      dismissOverlays: noopUnsub,
+      translateState: noopUnsub,
+      pageContextMenu: noopUnsub,
+      vaultPasswordPrompt: noopUnsub,
+      vaultAutofillState: noopUnsub,
+      permissionPrompt: noopUnsub,
+    },
+  };
+}

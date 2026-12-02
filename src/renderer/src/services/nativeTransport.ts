@@ -1,0 +1,839 @@
+import { IPC_EVENTS, IPC_INVOKE, type AetherAPI, type CreateTabOptions } from '@shared/ipc';
+import type {
+  AiChatMessage,
+  AiChatResponse,
+  Bookmark,
+  BrowserSettings,
+  BrowserSnapshot,
+  ChromeLayoutInsets,
+  ClosedTabEntry,
+  DetectedBrowser,
+  DownloadItem,
+  EcoMode,
+  EcoPolicy,
+  FilterListInfo,
+  FilterListsStatus,
+  FindInPageResult,
+  HistoryEntry,
+  ImportResult,
+  MediaSessionInfo,
+  OmniboxSuggestion,
+  OverlayCutoutRect,
+  PageContextMenuPayload,
+  ReaderModeContent,
+  ReadingListItem,
+  ResourceLimiterConfig,
+  ScreenshotResult,
+  SessionSnapshot,
+  SiteBoostConfig,
+  SplitViewState,
+  SystemMetrics,
+  Tab,
+  TabGroup,
+  TabGroupColor,
+  TranslateStatePayload,
+  WindowState,
+  Workspace,
+} from '@shared/types';
+import type {
+  BlockedRequestEvent,
+  ClearBrowsingDataOptions,
+  FolderPickResult,
+  ForgetfulDomainToggleResult,
+  PasswordGenOptions,
+  PermissionDecision,
+  PermissionPromptPayload,
+  PermissionPromptResponsePayload,
+  PermissionType,
+  SecurityAuditSummary,
+  ShieldConfig,
+  ShieldStats,
+  SitePermissionRecord,
+  SiteSecurityInfo,
+  SiteShieldOverride,
+  TotpCode,
+  VaultAutofillStatePayload,
+  VaultCommitPromptResult,
+  VaultEntry,
+  VaultEntrySummary,
+  VaultHealthReport,
+  VaultPasswordPromptPayload,
+  VaultStatus,
+} from '@shared/security-types';
+import { normalizeBoostConfig } from './boostUtils';
+
+export interface WebViewMessageListenerEvent {
+  data: unknown;
+}
+
+export interface WebViewHostBridge {
+  addEventListener?: (
+    type: 'message',
+    listener: (event: WebViewMessageListenerEvent) => void
+  ) => void;
+  removeEventListener?: (
+    type: 'message',
+    listener: (event: WebViewMessageListenerEvent) => void
+  ) => void;
+}
+
+export interface WebViewPostMessageEnvelope {
+  t?: 'res' | 'ev' | string;
+  id?: string;
+  ok?: boolean;
+  p?: unknown;
+  ch?: string;
+}
+
+export interface NativeIpcWindow {
+  ipc?: {
+    postMessage: (message: string) => void;
+  };
+  chrome?: {
+    webview?: WebViewHostBridge;
+  };
+  __aetherResolve?: (id: string, ok: boolean, payload: unknown) => void;
+  __aetherEmit?: (channel: string, payload: unknown) => void;
+}
+
+const RPC_TIMEOUT_MS = 30_000;
+
+export const BOOSTS_STORAGE_KEY = 'aether.siteBoosts';
+export const SESSIONS_STORAGE_KEY = 'aether.savedSessions';
+export const READING_LIST_KEY = 'aether.readingList';
+export const NOTES_KEY = 'aether.quickNotes';
+
+export function rangeToMs(range?: 'hour' | 'day' | 'week' | 'all'): number | null {
+  switch (range) {
+    case 'hour':
+      return 3_600_000;
+    case 'day':
+      return 86_400_000;
+    case 'week':
+      return 7 * 86_400_000;
+    default:
+      return null;
+  }
+}
+
+export function normalizeOkResult(raw: unknown): { ok: boolean } {
+  if (typeof raw === 'boolean') return { ok: raw };
+  if (raw && typeof raw === 'object' && 'ok' in raw) {
+    return { ok: Boolean((raw as { ok?: unknown }).ok) };
+  }
+  return { ok: Boolean(raw) };
+}
+
+export function normalizePdfResult(raw: unknown): { ok: boolean; path: string | null } {
+  if (typeof raw === 'string') {
+    return { ok: raw.length > 0, path: raw || null };
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { ok?: unknown; path?: unknown };
+    const path = typeof obj.path === 'string' ? obj.path : null;
+    return { ok: Boolean(obj.ok ?? path), path };
+  }
+  return { ok: false, path: null };
+}
+
+export function normalizeContextActionResult(
+  raw: unknown
+): { ok: boolean; path?: string } {
+  if (typeof raw === 'boolean') return { ok: raw };
+  if (raw && typeof raw === 'object') {
+    const obj = raw as { ok?: unknown; path?: unknown };
+    return {
+      ok: Boolean(obj.ok),
+      path: typeof obj.path === 'string' ? obj.path : undefined,
+    };
+  }
+  return { ok: false };
+}
+
+export function stripTrackingParamsLocal(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    const stripKeys = [
+      'utm_source',
+      'utm_medium',
+      'utm_campaign',
+      'utm_term',
+      'utm_content',
+      'fbclid',
+      'gclid',
+      'dclid',
+      'msclkid',
+      'mc_cid',
+      'mc_eid',
+      'igshid',
+      'si',
+      'ref_src',
+      'ref_url',
+    ];
+    for (const k of stripKeys) u.searchParams.delete(k);
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+export function readStorageJson<T>(key: string, fallback: T): T {
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeStorageJson(key: string, value: unknown): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+let nativeInvokeRef: (<T>(channel: string, ...args: unknown[]) => Promise<T>) | null = null;
+let nativeSubscribeRef: (<T>(channel: string, cb: (payload: T) => void) => () => void) | null = null;
+
+// Track attached WebView2 message listeners per window so re-initializing never leaks listeners.
+const attachedWebViewListeners = new WeakMap<
+  object,
+  { webview: WebViewHostBridge; listener: (event: WebViewMessageListenerEvent) => void }
+>();
+
+export function getNativeInvokeRef():
+  | (<T>(channel: string, ...args: unknown[]) => Promise<T>)
+  | null {
+  return nativeInvokeRef;
+}
+
+export function getNativeSubscribeRef():
+  | (<T>(channel: string, cb: (payload: T) => void) => () => void)
+  | null {
+  return nativeSubscribeRef;
+}
+
+export function resetNativeTransportRefs(): void {
+  nativeInvokeRef = null;
+  nativeSubscribeRef = null;
+}
+
+export function isNativeRustBridgeAvailable(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as unknown as NativeIpcWindow;
+  return typeof win.ipc?.postMessage === 'function';
+}
+
+/**
+ * Native Rust + WebView2 (wry) JSON-RPC bridge implementing the full `AetherAPI`.
+ * - Outgoing invokes: `window.ipc.postMessage(JSON.stringify({ id, channel, args }))`
+ * - Incoming `PostWebMessageAsJson` envelopes (`window.chrome.webview` `message` event):
+ *   - `{"t":"res","id":...,"ok":...,"p":...}`
+ *   - `{"t":"ev","ch":...,"p":...}`
+ * - Backwards-compatible fallbacks: `window.__aetherResolve(id, ok, payload)` and
+ *   `window.__aetherEmit(channel, payload)`.
+ */
+export function createNativeRustAPI(
+  ipc: { postMessage: (message: string) => void },
+  targetWindow: NativeIpcWindow = window as unknown as NativeIpcWindow
+): AetherAPI {
+  let reqSeq = 0;
+  const pending = new Map<
+    string,
+    {
+      resolve: (value: unknown) => void;
+      reject: (reason: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
+
+  const resolveResponse = (id: string, ok: boolean, payload: unknown) => {
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    clearTimeout(entry.timer);
+    if (ok) {
+      entry.resolve(payload);
+    } else {
+      const msg =
+        typeof payload === 'string'
+          ? payload
+          : payload && typeof payload === 'object' && 'message' in payload
+            ? String((payload as { message: unknown }).message)
+            : JSON.stringify(payload);
+      entry.reject(new Error(msg || 'Native IPC error'));
+    }
+  };
+
+  const emitEvent = (channel: string, payload: unknown) => {
+    const set = eventListeners.get(channel);
+    if (!set || set.size === 0) return;
+    for (const cb of set) {
+      try {
+        cb(payload);
+      } catch {
+        // isolate listener exceptions
+      }
+    }
+  };
+
+  targetWindow.__aetherResolve = resolveResponse;
+  targetWindow.__aetherEmit = emitEvent;
+
+  const webview = targetWindow.chrome?.webview;
+  if (webview && typeof webview.addEventListener === 'function') {
+    const prev = attachedWebViewListeners.get(targetWindow as object);
+    if (prev && typeof prev.webview.removeEventListener === 'function') {
+      prev.webview.removeEventListener('message', prev.listener);
+    }
+
+    const handleWebViewMessage = (event: WebViewMessageListenerEvent) => {
+      let rawData: unknown = event?.data;
+      if (typeof rawData === 'string') {
+        try {
+          rawData = JSON.parse(rawData);
+        } catch {
+          return;
+        }
+      }
+      if (!rawData || typeof rawData !== 'object') return;
+      const msg = rawData as WebViewPostMessageEnvelope;
+      if (msg.t === 'res' && typeof msg.id === 'string') {
+        resolveResponse(msg.id, Boolean(msg.ok), msg.p);
+      } else if (msg.t === 'ev' && typeof msg.ch === 'string') {
+        emitEvent(msg.ch, msg.p);
+      }
+    };
+
+    webview.addEventListener('message', handleWebViewMessage);
+    attachedWebViewListeners.set(targetWindow as object, {
+      webview,
+      listener: handleWebViewMessage,
+    });
+  }
+
+  function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+    const id = `rpc_${++reqSeq}`;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`IPC timeout on ${channel}`));
+      }, RPC_TIMEOUT_MS);
+
+      pending.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        timer,
+      });
+
+      try {
+        ipc.postMessage(JSON.stringify({ id, channel, args }));
+      } catch (err) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
+    let set = eventListeners.get(channel);
+    if (!set) {
+      set = new Set();
+      eventListeners.set(channel, set);
+    }
+    const wrapped = cb as (payload: unknown) => void;
+    set.add(wrapped);
+    return () => {
+      set?.delete(wrapped);
+    };
+  }
+
+  nativeInvokeRef = invoke;
+  nativeSubscribeRef = subscribe;
+
+  return {
+    app: {
+      getSnapshot: () => invoke<BrowserSnapshot>(IPC_INVOKE.APP_GET_SNAPSHOT),
+    },
+    window: {
+      startDrag: () => {
+        try {
+          ipc.postMessage(
+            JSON.stringify({ id: `drag_${Date.now()}`, channel: IPC_INVOKE.WINDOW_START_DRAG, args: [] })
+          );
+        } catch {
+          // ignore
+        }
+      },
+      minimize: () => invoke<void>(IPC_INVOKE.WINDOW_MINIMIZE),
+      toggleMaximize: () => invoke<WindowState>(IPC_INVOKE.WINDOW_MAXIMIZE_TOGGLE),
+      close: () => invoke<void>(IPC_INVOKE.WINDOW_CLOSE),
+      toggleFullScreen: () => invoke<WindowState>(IPC_INVOKE.WINDOW_FULLSCREEN_TOGGLE),
+      setInsets: (insets: ChromeLayoutInsets) => invoke<void>(IPC_INVOKE.WINDOW_SET_INSETS, insets),
+      setOverlayVisible: (visible: boolean) =>
+        invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_VISIBLE, visible),
+      setOverlayCutouts: (rects: OverlayCutoutRect[], interactive: boolean) =>
+        invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_CUTOUTS, { rects, interactive }),
+    },
+    tabs: {
+      create: (options?: CreateTabOptions) => invoke<Tab>(IPC_INVOKE.TAB_CREATE, options),
+      close: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_CLOSE, tabId),
+      closeToRight: async (tabId: string) => {
+        const res = await invoke<number | null | undefined>(
+          IPC_INVOKE.TABS_CLOSE_TO_RIGHT,
+          tabId
+        );
+        return typeof res === 'number' ? res : 0;
+      },
+      activate: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_ACTIVATE, tabId),
+      reopenClosed: () => invoke<Tab | null>(IPC_INVOKE.TAB_REOPEN_CLOSED),
+      getClosed: async () => {
+        try {
+          return await invoke<ClosedTabEntry[]>(IPC_INVOKE.TABS_GET_CLOSED);
+        } catch {
+          return [];
+        }
+      },
+      duplicate: (tabId: string) => invoke<Tab | null>(IPC_INVOKE.TAB_DUPLICATE, tabId),
+      togglePin: (tabId: string) => invoke<Tab | null>(IPC_INVOKE.TAB_PIN_TOGGLE, tabId),
+      toggleMute: (tabId: string) => invoke<Tab | null>(IPC_INVOKE.TAB_MUTE_TOGGLE, tabId),
+      reorder: (tabId: string, toIndexOrId: number | string) =>
+        invoke<void>(IPC_INVOKE.TAB_REORDER, tabId, toIndexOrId),
+      navigate: (tabId: string, input: string) =>
+        invoke<void>(IPC_INVOKE.TAB_NAVIGATE, tabId, input),
+      goBack: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_GO_BACK, tabId),
+      goForward: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_GO_FORWARD, tabId),
+      reload: (tabId: string, ignoreCache?: boolean) =>
+        invoke<void>(IPC_INVOKE.TAB_RELOAD, tabId, ignoreCache),
+      stop: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_STOP, tabId),
+      setZoom: (tabId: string, factor: number) =>
+        invoke<number>(IPC_INVOKE.TAB_SET_ZOOM, tabId, factor),
+      hibernate: (tabId: string) => invoke<boolean>(IPC_INVOKE.TAB_HIBERNATE, tabId),
+      wake: (tabId: string) => invoke<boolean>(IPC_INVOKE.TAB_WAKE, tabId),
+      hibernateInactive: () => invoke<number>(IPC_INVOKE.TAB_HIBERNATE_INACTIVE),
+      findInPage: (
+        tabId: string,
+        text: string,
+        options?: { forward?: boolean; matchCase?: boolean; findNext?: boolean }
+      ) => invoke<void>(IPC_INVOKE.TAB_FIND_IN_PAGE, tabId, text, options),
+      stopFind: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_STOP_FIND, tabId),
+      toggleDevTools: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_TOGGLE_DEVTOOLS, tabId),
+      captureScreenshot: async (tabId: string, mode?: 'visible' | 'full' | 'region') => {
+        const channel = mode ? IPC_INVOKE.SCREENSHOT_CAPTURE : IPC_INVOKE.TAB_CAPTURE_SCREENSHOT;
+        const raw = await invoke<Partial<ScreenshotResult> | null>(
+          channel,
+          mode ? { tabId, mode } : tabId
+        );
+        if (!raw || !raw.savedPath) return null;
+        return {
+          ok: raw.ok ?? true,
+          savedPath: raw.savedPath,
+          dataUrl: raw.dataUrl ?? '',
+          mode: raw.mode ?? mode ?? 'visible',
+          width: raw.width,
+          height: raw.height,
+        };
+      },
+      print: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_PRINT, tabId),
+      printToPdf: async (tabId: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_SAVE_PDF, tabId);
+        return normalizePdfResult(raw);
+      },
+      getReaderContent: (tabId: string) =>
+        invoke<ReaderModeContent | null>(IPC_INVOKE.TAB_GET_READER_CONTENT, tabId),
+      setGroup: (tabId: string, groupId: string | null) =>
+        invoke<void>(IPC_INVOKE.TAB_SET_GROUP, tabId, groupId),
+      moveToWorkspace: (tabId: string, workspaceId: string) =>
+        invoke<void>(IPC_INVOKE.TAB_MOVE_TO_WORKSPACE, tabId, workspaceId),
+      togglePip: async (tabId: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_PIP, tabId);
+        return normalizeOkResult(raw);
+      },
+      translateInPlace: async (tabId: string, targetLang: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_IN_PLACE, {
+          tabId,
+          targetLang,
+        });
+        if (raw && typeof raw === 'object') {
+          const obj = raw as { ok?: unknown; count?: unknown };
+          return {
+            ok: Boolean(obj.ok ?? true),
+            count: typeof obj.count === 'number' ? obj.count : undefined,
+          };
+        }
+        return normalizeOkResult(raw);
+      },
+      translateRestore: async (tabId: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_RESTORE, { tabId });
+        return normalizeOkResult(raw);
+      },
+      copyCleanUrl: async (tabId: string, fallbackUrl = '') => {
+        try {
+          const res = await invoke<string | { ok?: boolean; url?: string }>(
+            IPC_INVOKE.TAB_COPY_CLEAN_URL,
+            { tabId }
+          );
+          if (typeof res === 'string' && res) return res;
+          if (res && typeof res === 'object' && res.url) return res.url;
+        } catch {
+          // fallback below
+        }
+        const clean = stripTrackingParamsLocal(fallbackUrl);
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(clean).catch(() => {});
+        }
+        return clean;
+      },
+    },
+    groups: {
+      create: (name: string, color: TabGroupColor, workspaceId?: string) =>
+        invoke<TabGroup>(IPC_INVOKE.GROUP_CREATE, name, color, workspaceId),
+      update: (
+        groupId: string,
+        patch: Partial<Pick<TabGroup, 'name' | 'color' | 'collapsed'>>
+      ) => invoke<TabGroup | null>(IPC_INVOKE.GROUP_UPDATE, groupId, patch),
+      delete: (groupId: string) => invoke<void>(IPC_INVOKE.GROUP_DELETE, groupId),
+    },
+    workspaces: {
+      create: (
+        name: string,
+        icon: string,
+        color: TabGroupColor,
+        isPrivate?: boolean,
+        strictIsolation?: boolean
+      ) =>
+        invoke<Workspace>(
+          IPC_INVOKE.WORKSPACE_CREATE,
+          name,
+          icon,
+          color,
+          isPrivate,
+          strictIsolation
+        ),
+      switch: (workspaceId: string) => invoke<void>(IPC_INVOKE.WORKSPACE_SWITCH, workspaceId),
+      update: (
+        workspaceId: string,
+        patch: Partial<Pick<Workspace, 'name' | 'icon' | 'color' | 'strictIsolation'>>
+      ) => invoke<Workspace | null>(IPC_INVOKE.WORKSPACE_UPDATE, workspaceId, patch),
+      delete: (workspaceId: string) => invoke<void>(IPC_INVOKE.WORKSPACE_DELETE, workspaceId),
+    },
+    splitView: {
+      enable: (leftTabId?: string, rightTabId?: string) =>
+        invoke<SplitViewState>(IPC_INVOKE.SPLIT_ENABLE, leftTabId, rightTabId),
+      disable: () => invoke<SplitViewState>(IPC_INVOKE.SPLIT_DISABLE),
+      setRatio: (ratio: number) => invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_RATIO, ratio),
+      swap: () => invoke<SplitViewState>(IPC_INVOKE.SPLIT_SWAP),
+      setActivePane: (pane: 'left' | 'right') =>
+        invoke<SplitViewState>(IPC_INVOKE.SPLIT_SET_ACTIVE_PANE, pane),
+    },
+    omnibox: {
+      suggest: (query: string) => invoke<OmniboxSuggestion[]>(IPC_INVOKE.OMNIBOX_SUGGEST, query),
+    },
+    bookmarks: {
+      list: () => invoke<Bookmark[]>(IPC_INVOKE.BOOKMARKS_LIST),
+      add: (bookmark: Omit<Bookmark, 'id' | 'createdAt'>) =>
+        invoke<Bookmark>(IPC_INVOKE.BOOKMARKS_ADD, bookmark),
+      remove: (id: string) => invoke<boolean>(IPC_INVOKE.BOOKMARKS_REMOVE, id),
+      update: (id: string, patch: Partial<Pick<Bookmark, 'title' | 'url' | 'folder'>>) =>
+        invoke<Bookmark | null>(IPC_INVOKE.BOOKMARKS_UPDATE, id, patch),
+      isBookmarked: (url: string) => invoke<boolean>(IPC_INVOKE.BOOKMARKS_IS_BOOKMARKED, url),
+      exportHtml: () => invoke<string>(IPC_INVOKE.BOOKMARKS_EXPORT_HTML),
+      importHtml: (html: string) => invoke<number>(IPC_INVOKE.BOOKMARKS_IMPORT_HTML, html),
+    },
+    history: {
+      query: (search?: string, limit?: number, workspaceId?: string | null) =>
+        invoke<HistoryEntry[]>(IPC_INVOKE.HISTORY_QUERY, search, limit, workspaceId ?? undefined),
+      delete: (id: string) => invoke<boolean>(IPC_INVOKE.HISTORY_DELETE, id),
+      clear: (range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null) =>
+        invoke<void>(IPC_INVOKE.HISTORY_CLEAR, range, workspaceId ?? undefined),
+    },
+    downloads: {
+      list: () => invoke<DownloadItem[]>(IPC_INVOKE.DOWNLOADS_LIST),
+      pause: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_PAUSE, id),
+      resume: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_RESUME, id),
+      cancel: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_CANCEL, id),
+      open: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_OPEN, id),
+      showInFolder: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_SHOW_IN_FOLDER, id),
+      clearCompleted: () => invoke<void>(IPC_INVOKE.DOWNLOADS_CLEAR_COMPLETED),
+    },
+    dialog: {
+      pickFolder: async (initialDir?: string): Promise<FolderPickResult> => {
+        const raw = await invoke<{ canceled?: boolean; path?: string | null } | null>(
+          IPC_INVOKE.DIALOG_PICK_FOLDER,
+          { initialDir }
+        );
+        const path = typeof raw?.path === 'string' && raw.path.length > 0 ? raw.path : undefined;
+        return {
+          canceled: raw?.canceled ?? !path,
+          path,
+        };
+      },
+    },
+    settings: {
+      get: () => invoke<BrowserSettings>(IPC_INVOKE.SETTINGS_GET),
+      update: (patch: Partial<BrowserSettings>) =>
+        invoke<BrowserSettings>(IPC_INVOKE.SETTINGS_UPDATE, patch),
+    },
+    performance: {
+      getMetrics: () => invoke<SystemMetrics>(IPC_INVOKE.PERF_GET_METRICS),
+      setEcoMode: (mode: EcoMode) => invoke<EcoPolicy>(IPC_INVOKE.PERF_SET_ECO_MODE, mode),
+      updateEcoPolicy: (patch: Partial<EcoPolicy>) =>
+        invoke<EcoPolicy>(IPC_INVOKE.PERF_UPDATE_ECO_POLICY, patch),
+      updateLimiter: (patch: Partial<ResourceLimiterConfig>) =>
+        invoke<ResourceLimiterConfig>(IPC_INVOKE.PERF_UPDATE_LIMITER, patch),
+      trimMemory: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.PERF_TRIM_MEMORY);
+        if (raw && typeof raw === 'object') {
+          const obj = raw as { ok?: unknown; freedMB?: unknown };
+          return {
+            ok: Boolean(obj.ok ?? true),
+            freedMB: typeof obj.freedMB === 'number' ? obj.freedMB : undefined,
+          };
+        }
+        return normalizeOkResult(raw);
+      },
+      killTab: (tabId: string) => invoke<boolean>(IPC_INVOKE.PERF_KILL_TAB, tabId),
+    },
+    security: {
+      getShieldConfig: () => invoke<ShieldConfig>(IPC_INVOKE.SECURITY_GET_SHIELD_CONFIG),
+      updateShieldConfig: (patch: Partial<ShieldConfig>) =>
+        invoke<ShieldConfig>(IPC_INVOKE.SECURITY_UPDATE_SHIELD_CONFIG, patch),
+      setSiteOverride: (host: string, override: Partial<SiteShieldOverride> | null) =>
+        invoke<ShieldConfig>(IPC_INVOKE.SECURITY_SET_SITE_OVERRIDE, host, override),
+      toggleWhitelist: (origin: string) =>
+        invoke<boolean>(IPC_INVOKE.SECURITY_TOGGLE_WHITELIST, origin),
+      toggleForgetfulDomain: (domain: string) =>
+        invoke<ForgetfulDomainToggleResult>(IPC_INVOKE.SECURITY_TOGGLE_FORGETFUL_DOMAIN, domain),
+      getShieldStats: () => invoke<ShieldStats>(IPC_INVOKE.SECURITY_GET_SHIELD_STATS),
+      resetShieldStats: () => invoke<void>(IPC_INVOKE.SECURITY_RESET_SHIELD_STATS),
+      getSiteInfo: (url: string, tabId?: string) =>
+        invoke<SiteSecurityInfo>(IPC_INVOKE.SECURITY_GET_SITE_INFO, url, tabId),
+      getPermissions: (origin?: string) =>
+        invoke<SitePermissionRecord[]>(IPC_INVOKE.SECURITY_GET_PERMISSIONS, origin),
+      setPermission: (
+        origin: string,
+        permission: PermissionType,
+        decision: PermissionDecision
+      ) => invoke<void>(IPC_INVOKE.SECURITY_SET_PERMISSION, origin, permission, decision),
+      respondPermissionPrompt: async (payload: PermissionPromptResponsePayload) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.SECURITY_RESPOND_PERMISSION_PROMPT, payload);
+        return normalizeOkResult(raw);
+      },
+      clearPermissions: (origin?: string) =>
+        invoke<void>(IPC_INVOKE.SECURITY_CLEAR_PERMISSIONS, origin),
+      clearBrowsingData: async (options: ClearBrowsingDataOptions) => {
+        const normalized: ClearBrowsingDataOptions = {
+          ...options,
+          localStorage: options.localStorage ?? options.storage ?? false,
+          rangeMs: options.rangeMs !== undefined ? options.rangeMs : rangeToMs(options.range),
+        };
+        await invoke<unknown>(IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA, normalized);
+      },
+      panicBurn: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.SECURITY_PANIC_BURN);
+        return normalizeOkResult(raw);
+      },
+      getAudit: () => invoke<SecurityAuditSummary>(IPC_INVOKE.SECURITY_GET_AUDIT),
+      getFilterLists: async () => {
+        try {
+          const res = await invoke<FilterListsStatus>(IPC_INVOKE.SHIELD_GET_FILTER_LISTS);
+          if (res && Array.isArray(res.lists)) return res;
+        } catch {
+          // fallback
+        }
+        return { totalRules: 0, lists: [] };
+      },
+      updateFilterLists: () =>
+        invoke<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>(
+          IPC_INVOKE.SHIELD_UPDATE_FILTER_LISTS
+        ),
+    },
+    vault: {
+      getStatus: () => invoke<VaultStatus>(IPC_INVOKE.VAULT_GET_STATUS),
+      setup: (masterPassword: string) => invoke<boolean>(IPC_INVOKE.VAULT_SETUP, masterPassword),
+      unlock: (masterPassword: string) => invoke<boolean>(IPC_INVOKE.VAULT_UNLOCK, masterPassword),
+      lock: () => invoke<void>(IPC_INVOKE.VAULT_LOCK),
+      list: (origin?: string) => invoke<VaultEntrySummary[]>(IPC_INVOKE.VAULT_LIST, origin),
+      get: (id: string) => invoke<VaultEntry | null>(IPC_INVOKE.VAULT_GET, id),
+      save: (entry: Omit<VaultEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) =>
+        invoke<VaultEntrySummary>(IPC_INVOKE.VAULT_SAVE, entry),
+      delete: (id: string) => invoke<boolean>(IPC_INVOKE.VAULT_DELETE, id),
+      generatePassword: (length?: number, options?: PasswordGenOptions) =>
+        invoke<string>(IPC_INVOKE.VAULT_GENERATE_PASSWORD, length, options),
+      getTotp: (id: string) => invoke<TotpCode | null>(IPC_INVOKE.VAULT_TOTP, id),
+      getHealth: () => invoke<VaultHealthReport>(IPC_INVOKE.VAULT_HEALTH),
+      commitPrompt: (promptId: string, username?: string, title?: string) =>
+        invoke<VaultCommitPromptResult>(
+          IPC_INVOKE.VAULT_COMMIT_PROMPT,
+          promptId,
+          username,
+          title
+        ),
+      dismissPrompt: () => invoke<void>(IPC_INVOKE.VAULT_DISMISS_PROMPT),
+      fillTab: (tabId: string, entryId: string) =>
+        invoke<{ ok: boolean }>(IPC_INVOKE.VAULT_FILL_TAB, tabId, entryId),
+      getAutofillState: (tabId?: string) =>
+        invoke<VaultAutofillStatePayload>(IPC_INVOKE.VAULT_AUTOFILL_STATE, tabId),
+    },
+    boosts: {
+      list: async () => {
+        try {
+          const raw = await invoke<Record<string, Partial<SiteBoostConfig>>>(
+            IPC_INVOKE.BOOSTS_LIST
+          );
+          if (raw && typeof raw === 'object') {
+            const out: Record<string, SiteBoostConfig> = {};
+            for (const [origin, cfg] of Object.entries(raw)) {
+              out[origin] = normalizeBoostConfig(origin, cfg);
+            }
+            return out;
+          }
+        } catch (err) {
+          console.warn('[aetherClient] boosts.list failed, falling back to local cache:', err);
+        }
+        return readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
+      },
+      save: async (origin: string, config: SiteBoostConfig) => {
+        const normalized = normalizeBoostConfig(origin, config);
+        const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
+        local[origin] = normalized;
+        writeStorageJson(BOOSTS_STORAGE_KEY, local);
+        try {
+          await invoke<void>(IPC_INVOKE.BOOSTS_SAVE, { origin, config: normalized });
+        } catch (err) {
+          console.error('[aetherClient] boosts.save failed:', err);
+          throw err;
+        }
+      },
+      delete: async (origin: string) => {
+        const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
+        delete local[origin];
+        writeStorageJson(BOOSTS_STORAGE_KEY, local);
+        try {
+          await invoke<void>(IPC_INVOKE.BOOSTS_DELETE, origin);
+        } catch (err) {
+          console.error('[aetherClient] boosts.delete failed:', err);
+          throw err;
+        }
+      },
+      apply: async (tabId: string, css: string) => {
+        try {
+          await invoke<void>(IPC_INVOKE.TAB_APPLY_BOOST, { tabId, css });
+        } catch (err) {
+          console.error('[aetherClient] boosts.apply failed:', err);
+          throw err;
+        }
+      },
+    },
+    readingList: {
+      list: async () => {
+        try {
+          return await invoke<ReadingListItem[]>(IPC_INVOKE.READING_LIST_LIST);
+        } catch {
+          return readStorageJson<ReadingListItem[]>(READING_LIST_KEY, []);
+        }
+      },
+      add: async (item) => invoke<ReadingListItem>(IPC_INVOKE.READING_LIST_ADD, item),
+      toggleRead: async (id) => {
+        await invoke<void>(IPC_INVOKE.READING_LIST_TOGGLE_READ, id);
+      },
+      delete: async (id) => {
+        await invoke<void>(IPC_INVOKE.READING_LIST_DELETE, id);
+      },
+    },
+    notes: {
+      get: async () => {
+        const res = await invoke<string | { text?: string }>(IPC_INVOKE.NOTES_GET);
+        return typeof res === 'string' ? res : res?.text ?? '';
+      },
+      save: async (text) => {
+        await invoke<void>(IPC_INVOKE.NOTES_SAVE, text);
+      },
+    },
+    sessions: {
+      list: async () => {
+        try {
+          const res = await invoke<SessionSnapshot[]>(IPC_INVOKE.SESSIONS_LIST);
+          if (Array.isArray(res)) return res;
+        } catch {
+          // fallback
+        }
+        return readStorageJson<SessionSnapshot[]>(SESSIONS_STORAGE_KEY, []);
+      },
+      save: async (name) => invoke<SessionSnapshot | null>(IPC_INVOKE.SESSIONS_SAVE, name),
+      restore: async (id) => {
+        await invoke<void>(IPC_INVOKE.SESSIONS_RESTORE, id);
+      },
+      delete: async (id) => {
+        await invoke<void>(IPC_INVOKE.SESSIONS_DELETE, id);
+      },
+      restoreCrash: async () => {
+        const raw = await invoke<unknown>(IPC_INVOKE.SESSION_RESTORE_CRASH);
+        if (raw && typeof raw === 'object') {
+          const obj = raw as { ok?: unknown; restoredCount?: unknown };
+          return {
+            ok: Boolean(obj.ok),
+            restoredCount:
+              typeof obj.restoredCount === 'number' ? obj.restoredCount : undefined,
+          };
+        }
+        return normalizeOkResult(raw);
+      },
+    },
+    importer: {
+      detect: () => invoke<DetectedBrowser[]>(IPC_INVOKE.IMPORTER_DETECT),
+      run: (options) => invoke<ImportResult>(IPC_INVOKE.IMPORTER_RUN, options),
+    },
+    media: {
+      list: () => invoke<MediaSessionInfo[]>(IPC_INVOKE.MEDIA_LIST),
+      control: async (tabId, action) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.MEDIA_CONTROL, { tabId, action });
+        return normalizeOkResult(raw);
+      },
+    },
+    ai: {
+      chat: (messages: AiChatMessage[], options?: { tabId?: string; includePageContext?: boolean }) =>
+        invoke<AiChatResponse>(IPC_INVOKE.AI_CHAT, { messages, ...(options ?? {}) }),
+      summarizeTab: (tabId: string, language?: string) =>
+        invoke<AiChatResponse>(IPC_INVOKE.AI_SUMMARIZE_TAB, { tabId, language }),
+    },
+    on: {
+      tabsUpdated: (cb) =>
+        subscribe<{ tabs: Tab[]; activeTabId: string | null }>(IPC_EVENTS.TABS_UPDATED, cb),
+      groupsUpdated: (cb) => subscribe<TabGroup[]>(IPC_EVENTS.GROUPS_UPDATED, cb),
+      workspacesUpdated: (cb) =>
+        subscribe<{ workspaces: Workspace[]; activeWorkspaceId: string }>(
+          IPC_EVENTS.WORKSPACES_UPDATED,
+          cb
+        ),
+      splitViewUpdated: (cb) => subscribe<SplitViewState>(IPC_EVENTS.SPLIT_VIEW_UPDATED, cb),
+      windowStateUpdated: (cb) => subscribe<WindowState>(IPC_EVENTS.WINDOW_STATE_UPDATED, cb),
+      settingsUpdated: (cb) => subscribe<BrowserSettings>(IPC_EVENTS.SETTINGS_UPDATED, cb),
+      metricsUpdated: (cb) => subscribe<SystemMetrics>(IPC_EVENTS.METRICS_UPDATED, cb),
+      downloadsUpdated: (cb) => subscribe<DownloadItem[]>(IPC_EVENTS.DOWNLOADS_UPDATED, cb),
+      shieldStatsUpdated: (cb) => subscribe<ShieldStats>(IPC_EVENTS.SHIELD_STATS_UPDATED, cb),
+      shieldBlockedRequest: (cb) =>
+        subscribe<BlockedRequestEvent>(IPC_EVENTS.SHIELD_BLOCKED_REQUEST, cb),
+      findInPageResult: (cb) => subscribe<FindInPageResult>(IPC_EVENTS.FIND_IN_PAGE_RESULT, cb),
+      shortcutTriggered: (cb) => subscribe<string>(IPC_EVENTS.SHORTCUT_TRIGGERED, cb),
+      statusBarText: (cb) => subscribe<{ text: string }>(IPC_EVENTS.STATUS_BAR_TEXT, cb),
+      overlayBackdrop: (cb) =>
+        subscribe<{ dataUrl: string | null }>(IPC_EVENTS.OVERLAY_BACKDROP, cb),
+      dismissOverlays: (cb) => subscribe<void>(IPC_EVENTS.DISMISS_OVERLAYS, cb),
+      translateState: (cb) => subscribe<TranslateStatePayload>(IPC_EVENTS.TRANSLATE_STATE, cb),
+      pageContextMenu: (cb) => subscribe<PageContextMenuPayload>(IPC_EVENTS.PAGE_CONTEXT_MENU, cb),
+      vaultPasswordPrompt: (cb) =>
+        subscribe<VaultPasswordPromptPayload | null>(IPC_EVENTS.VAULT_PASSWORD_PROMPT, cb),
+      vaultAutofillState: (cb) =>
+        subscribe<VaultAutofillStatePayload>(IPC_EVENTS.VAULT_AUTOFILL_STATE, cb),
+      permissionPrompt: (cb) =>
+        subscribe<PermissionPromptPayload>(IPC_EVENTS.PERMISSION_PROMPT, cb),
+    },
+  };
+}

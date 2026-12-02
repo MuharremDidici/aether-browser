@@ -27,6 +27,9 @@ import type {
 } from '@shared/types';
 import type {
   BlockedRequestEvent,
+  ForgetfulDomainToggleResult,
+  PermissionDecision,
+  PermissionPromptPayload,
   ShieldStats,
   SiteSecurityInfo,
   VaultAutofillStatePayload,
@@ -254,6 +257,20 @@ export interface TabsContextValue {
 }
 
 const TabsContext = createContext<TabsContextValue | null>(null);
+
+// ---------------------------------------------------------------------------
+// 5. Permission Prompt & Forgetful Domain Context (isolated: zero unrelated re-renders)
+// ---------------------------------------------------------------------------
+
+export interface PermissionPromptContextValue {
+  currentPrompt: PermissionPromptPayload | null;
+  pendingCount: number;
+  respondPermissionPrompt: (decision: PermissionDecision, remember?: boolean) => Promise<void>;
+  dismissPermissionPrompt: () => void;
+  toggleForgetfulDomain: (domain: string) => Promise<ForgetfulDomainToggleResult>;
+}
+
+export const PermissionPromptContext = createContext<PermissionPromptContextValue | null>(null);
 
 // ---------------------------------------------------------------------------
 // Providers
@@ -918,6 +935,106 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   return <TabsContext.Provider value={value}>{children}</TabsContext.Provider>;
 };
 
+const PermissionPromptProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
+  api,
+  children,
+}) => {
+  const settingsDispatch = useContext(SettingsDispatchContext);
+  const [queue, setQueue] = useState<PermissionPromptPayload[]>([]);
+  const queueRef = useRef<PermissionPromptPayload[]>(queue);
+  queueRef.current = queue;
+
+  useEffect(() => {
+    return api.on.permissionPrompt((payload) => {
+      if (!payload?.requestId) return;
+      setQueue((prev) => {
+        if (prev.some((p) => p.requestId === payload.requestId)) return prev;
+        return [...prev, payload];
+      });
+    });
+  }, [api]);
+
+  const respondPermissionPrompt = useCallback(
+    async (decision: PermissionDecision, remember = false) => {
+      const prompt = queueRef.current[0];
+      if (!prompt) return;
+      queueRef.current = queueRef.current.slice(1);
+      setQueue((prev) => prev.filter((p) => p.requestId !== prompt.requestId));
+      try {
+        await api.security.respondPermissionPrompt({
+          requestId: prompt.requestId,
+          origin: prompt.origin,
+          permission: prompt.permission,
+          decision,
+          remember,
+        });
+      } catch (err) {
+        console.warn('[useBrowserStore] Failed to respond to permission prompt:', err);
+      }
+    },
+    [api]
+  );
+
+  const dismissPermissionPrompt = useCallback(() => {
+    const prompt = queueRef.current[0];
+    if (!prompt) return;
+    queueRef.current = queueRef.current.slice(1);
+    setQueue((prev) => prev.filter((p) => p.requestId !== prompt.requestId));
+    api.security
+      .respondPermissionPrompt({
+        requestId: prompt.requestId,
+        origin: prompt.origin,
+        permission: prompt.permission,
+        decision: 'deny',
+        remember: false,
+      })
+      .catch(() => {});
+  }, [api]);
+
+  const toggleForgetfulDomain = useCallback(
+    async (domain: string): Promise<ForgetfulDomainToggleResult> => {
+      const res = await api.security.toggleForgetfulDomain(domain);
+      if (settingsDispatch) {
+        settingsDispatch.setSettings((prev) => ({
+          ...prev,
+          shield: {
+            ...prev.shield,
+            forgetfulDomains: res.forgetfulDomains,
+          },
+        }));
+      }
+      return res;
+    },
+    [api, settingsDispatch]
+  );
+
+  const currentPrompt = queue[0] ?? null;
+  const pendingCount = queue.length;
+
+  const value = useMemo<PermissionPromptContextValue>(
+    () => ({
+      currentPrompt,
+      pendingCount,
+      respondPermissionPrompt,
+      dismissPermissionPrompt,
+      toggleForgetfulDomain,
+    }),
+    [
+      currentPrompt,
+      pendingCount,
+      respondPermissionPrompt,
+      dismissPermissionPrompt,
+      toggleForgetfulDomain,
+    ]
+  );
+
+  return (
+    <PermissionPromptContext.Provider value={value}>
+      {children}
+    </PermissionPromptContext.Provider>
+  );
+};
+
 export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const api = useMemo(() => getAetherAPI(), []);
 
@@ -925,7 +1042,9 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
     <SettingsProvider api={api}>
       <TelemetryProvider api={api}>
         <OverlayProvider api={api}>
-          <TabsProvider api={api}>{children}</TabsProvider>
+          <PermissionPromptProvider api={api}>
+            <TabsProvider api={api}>{children}</TabsProvider>
+          </PermissionPromptProvider>
         </OverlayProvider>
       </TelemetryProvider>
     </SettingsProvider>
@@ -1025,6 +1144,12 @@ export function useOverlay(): OverlayContextValue {
 export function useTabs(): TabsContextValue {
   const ctx = useContext(TabsContext);
   if (!ctx) throw new Error('useTabs must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function usePermissionPrompt(): PermissionPromptContextValue {
+  const ctx = useContext(PermissionPromptContext);
+  if (!ctx) throw new Error('usePermissionPrompt must be used inside BrowserProvider');
   return ctx;
 }
 
