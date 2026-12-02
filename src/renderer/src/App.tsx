@@ -4,6 +4,7 @@ import { INTERNAL_NEW_TAB_URL, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/
 import {
   BrowserProvider,
   useOverlay,
+  usePermissionPrompt,
   useSettings,
   useStatusBar,
   useTabs,
@@ -22,6 +23,7 @@ import { BoostPopover } from './components/BoostPopover';
 import { FocusTimerPopover } from './components/FocusTimerPopover';
 import { TabSearchPopover } from './components/TabSearchPopover';
 import { FindBar } from './components/FindBar';
+import { PermissionPromptBanner } from './components/PermissionPromptBanner';
 import { ReaderOverlay } from './components/ReaderOverlay';
 import { ToastContainer } from './components/ToastContainer';
 import { SiteInfoPopover } from './components/popovers/SiteInfoPopover';
@@ -102,6 +104,7 @@ const BrowserShell: React.FC = () => {
     autofillState,
   } = useOverlay();
   const { showToast } = useToast();
+  const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
   const { t } = useI18n();
 
   const lastAutofillStateRef = useRef<typeof autofillState>(null);
@@ -252,6 +255,8 @@ const BrowserShell: React.FC = () => {
         case 'nav.escape':
           if (hasAnyOverlay) {
             closeAllOverlays(activeTabId);
+          } else if (currentPrompt) {
+            await respondPermissionPrompt('deny', false);
           } else if (activeTab?.isLoading && activeTabId) {
             await api.tabs.stop(activeTabId);
           }
@@ -404,6 +409,8 @@ const BrowserShell: React.FC = () => {
       openInternalPage,
       refreshBookmarks,
       closeAllOverlays,
+      currentPrompt,
+      respondPermissionPrompt,
       showToast,
       t,
     ]
@@ -693,6 +700,7 @@ const BrowserShell: React.FC = () => {
     visualSwitcherOpen ||
     qrModalOpen ||
     tabContextMenu !== null ||
+    currentPrompt !== null ||
     gestureHud !== null;
 
   useEffect(() => {
@@ -977,6 +985,9 @@ const BrowserShell: React.FC = () => {
           {commandPaletteOpen && <CommandPalette />}
         </Suspense>
         {tabContextMenu && <TabContextMenu />}
+
+        {/* Permission Prompt Card */}
+        <PermissionPromptBanner />
 
         {/* Mouse Gesture HUD */}
         {gestureHud && (

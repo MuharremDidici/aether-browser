@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Flame,
+  FolderOpen,
   Globe,
   HardDriveDownload,
   Keyboard,
@@ -44,6 +45,7 @@ import type {
 } from '@shared/types';
 import {
   useOverlay,
+  usePermissionPrompt,
   useSettings,
   useTabs,
   useToast,
@@ -69,6 +71,24 @@ const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> 
   custom: { endpoint: '', model: '' },
 };
 
+function normalizeDomainInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    return new URL(withScheme).hostname.replace(/\.+$/, '').toLowerCase();
+  } catch {
+    return trimmed
+      .replace(/^https?:\/\//i, '')
+      .split('/')[0]
+      .split(':')[0]
+      .replace(/\.+$/, '')
+      .toLowerCase();
+  }
+}
+
 export const SettingsPage: React.FC<{
   compact?: boolean;
   initialSection?: SettingsSection;
@@ -76,6 +96,7 @@ export const SettingsPage: React.FC<{
   const { api, settings, accentId, setAccentId } = useSettings();
   const { showToast } = useToast();
   const { setClearDataModalOpen } = useOverlay();
+  const { toggleForgetfulDomain } = usePermissionPrompt();
   const { openInternalPage, refreshBookmarks, tabs } = useTabs();
   const { t, lang, setLang, languages } = useI18n();
 
@@ -83,9 +104,11 @@ export const SettingsPage: React.FC<{
   const userAgentPreset: UserAgentPreset = settings.userAgentPreset ?? 'default';
   const sidebarApps: SidebarApp[] = settings.sidebarApps ?? DEFAULT_SIDEBAR_APPS;
   const ntpWidgets: NtpWidgetConfig = settings.ntpWidgets ?? DEFAULT_NTP_WIDGETS;
+  const forgetfulDomains: string[] = settings.shield.forgetfulDomains ?? [];
 
   const [section, setSection] = useState<SettingsSection>(initialSection ?? 'appearance');
   const [customRule, setCustomRule] = useState('');
+  const [forgetfulInput, setForgetfulInput] = useState('');
   const [engName, setEngName] = useState('');
   const [engKeyword, setEngKeyword] = useState('');
   const [engUrl, setEngUrl] = useState('');
@@ -362,6 +385,38 @@ export const SettingsPage: React.FC<{
     });
     setCustomRule('');
     showToast(`${t('settings.addRule')}: ${rule}`, 'shield');
+  };
+
+  const handleAddForgetfulDomain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalized = normalizeDomainInput(forgetfulInput);
+    if (!normalized) return;
+    if (forgetfulDomains.some((d) => d.trim().replace(/\.+$/, '').toLowerCase() === normalized)) {
+      setForgetfulInput('');
+      return;
+    }
+    try {
+      const res = await toggleForgetfulDomain(normalized);
+      setForgetfulInput('');
+      if (res.enabled) {
+        showToast(`${t('privacy.forgetfulTitle')}: ${res.domain || normalized}`, 'shield');
+      }
+    } catch {
+      showToast(t('privacy.forgetfulTitle'), 'error');
+    }
+  };
+
+  const handleBrowseDownloadDir = async () => {
+    try {
+      const result = await api.dialog.pickFolder(downloadDirInput.trim() || undefined);
+      if (!result.canceled && result.path) {
+        setDownloadDirInput(result.path);
+        await api.settings.update({ downloadDirectory: result.path });
+        showToast(t('settings.downloadDirectory'), 'success');
+      }
+    } catch {
+      showToast(t('settings.downloadDirectory'), 'error');
+    }
   };
 
   const defaultSidebarIds = new Set(DEFAULT_SIDEBAR_APPS.map((a) => a.id));
@@ -985,6 +1040,53 @@ export const SettingsPage: React.FC<{
                 )}
               </SettingCard>
 
+              {/* Forgetful Browsing (Auto-Burn Domains) */}
+              <SettingCard title={t('privacy.forgetfulTitle')}>
+                <p className="text-[12px] text-chrome-muted -mt-1">
+                  {t('privacy.forgetfulDesc')}
+                </p>
+                <form onSubmit={handleAddForgetfulDomain} className="flex gap-2">
+                  <input
+                    value={forgetfulInput}
+                    onChange={(e) => setForgetfulInput(e.target.value)}
+                    placeholder={t('privacy.forgetfulPlaceholder')}
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent text-white text-[12px] font-medium shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {t('common.add')}
+                  </button>
+                </form>
+                {forgetfulDomains.length === 0 ? (
+                  <p className="text-[11px] text-chrome-muted pt-1">
+                    {t('privacy.forgetfulEmpty')}
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 pt-2">
+                    {forgetfulDomains.map((domain) => (
+                      <span
+                        key={domain}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] font-mono"
+                      >
+                        <Flame className="w-3 h-3 text-amber-400 shrink-0" />
+                        <span>{domain}</span>
+                        <button
+                          type="button"
+                          aria-label={`${t('common.delete')} ${domain}`}
+                          onClick={() => void toggleForgetfulDomain(domain)}
+                          className="text-chrome-muted hover:text-rose-400 ml-0.5"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </SettingCard>
+
               {/* Custom Blocklist */}
               <SettingCard title={t('settings.customBlocklist')}>
                 <form onSubmit={handleAddBlockRule} className="flex gap-2">
@@ -1390,6 +1492,14 @@ export const SettingsPage: React.FC<{
                       placeholder={t('settings.downloadDirectoryPlaceholder')}
                       className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
                     />
+                    <button
+                      type="button"
+                      onClick={() => void handleBrowseDownloadDir()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium shrink-0"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      {t('settings.browseFolder')}
+                    </button>
                     <button
                       type="submit"
                       className="px-3 py-1.5 rounded-lg bg-accent text-white text-[12px] font-medium shrink-0"

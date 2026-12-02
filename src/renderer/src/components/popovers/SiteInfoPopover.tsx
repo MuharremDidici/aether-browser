@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Flame,
   Lock,
   Shield,
   ShieldAlert,
@@ -13,20 +14,43 @@ import type {
   PermissionType,
   SitePermissionRecord,
 } from '@shared/security-types';
-import { useOverlay, useSettings, useTabs, useToast } from '../../store/useBrowserStore';
+import {
+  useOverlay,
+  usePermissionPrompt,
+  useSettings,
+  useTabs,
+  useToast,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { getHostname } from '../../utils/format';
+import { ToggleSwitch } from '../ToggleSwitch';
 
 export const SiteInfoPopover: React.FC = () => {
-  const { api } = useSettings();
+  const { api, settings } = useSettings();
   const { activePopover, setActivePopover } = useOverlay();
   const { activeTab, activeSiteSecurity, refreshSiteSecurity } = useTabs();
+  const { toggleForgetfulDomain } = usePermissionPrompt();
   const { showToast } = useToast();
   const { t } = useI18n();
 
   const [sitePerms, setSitePerms] = useState<SitePermissionRecord[]>([]);
+  const [togglingForgetful, setTogglingForgetful] = useState(false);
 
   const isInternal = !activeTab || activeTab.url.startsWith('aether://');
   const origin = activeSiteSecurity?.origin || activeTab?.url || '';
+  const domain = isInternal
+    ? ''
+    : getHostname(origin || activeTab?.url || '')
+        .trim()
+        .replace(/\.+$/, '')
+        .toLowerCase();
+  const forgetfulList = (settings.shield.forgetfulDomains ?? []).map((d) =>
+    d.trim().replace(/\.+$/, '').toLowerCase()
+  );
+  const matchedForgetfulDomain =
+    forgetfulList.find((d) => d === domain) ??
+    forgetfulList.find((d) => Boolean(d) && domain.endsWith(`.${d}`));
+  const isForgetful = Boolean(domain && matchedForgetfulDomain);
 
   useEffect(() => {
     if (activePopover !== 'site-info' || isInternal || !origin) return;
@@ -80,6 +104,23 @@ export const SiteInfoPopover: React.FC = () => {
       await refreshSiteSecurity();
     } catch {
       showToast(t('siteInfo.permissions'), 'error');
+    }
+  };
+
+  const handleToggleForgetful = async () => {
+    if (isInternal || !domain || togglingForgetful) return;
+    const targetDomain = matchedForgetfulDomain || domain;
+    setTogglingForgetful(true);
+    try {
+      const res = await toggleForgetfulDomain(targetDomain);
+      showToast(
+        `${t('siteInfo.forgetfulLabel')}: ${res.domain || targetDomain}`,
+        res.enabled ? 'shield' : 'info'
+      );
+    } catch {
+      showToast(t('siteInfo.forgetfulLabel'), 'error');
+    } finally {
+      setTogglingForgetful(false);
     }
   };
 
@@ -168,6 +209,35 @@ export const SiteInfoPopover: React.FC = () => {
             <span className="font-semibold text-emerald-400 tabular-nums">
               {info?.blockedOnPage ?? activeTab.blockedCount ?? 0}
             </span>
+          </div>
+        )}
+
+        {/* Per-Domain Forgetful Browsing (Auto-Burn on Leave) */}
+        {!isInternal && domain && (
+          <div
+            className="rounded-xl bg-chrome-bg border border-chrome p-2.5 space-y-1"
+            title={t('siteInfo.forgetfulDesc')}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[12px] font-medium text-chrome min-w-0">
+                <Flame
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isForgetful ? 'text-amber-400' : 'text-chrome-muted'
+                  }`}
+                />
+                <span className="truncate">{t('siteInfo.forgetfulLabel')}</span>
+              </span>
+              <ToggleSwitch
+                size="sm"
+                checked={isForgetful}
+                disabled={togglingForgetful}
+                ariaLabel={t('siteInfo.forgetfulLabel')}
+                onChange={() => void handleToggleForgetful()}
+              />
+            </div>
+            <p className="text-[11px] text-chrome-muted leading-snug">
+              {t('siteInfo.forgetfulDesc')}
+            </p>
           </div>
         )}
 
