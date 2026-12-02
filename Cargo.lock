@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "aether-app"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aether-core",
  "aether-shield",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "aether-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "dirs",
  "serde",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "aether-shield"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "adblock",
  "aether-core",
@@ -120,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "aether-vault"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes-gcm",
  "aether-core",
