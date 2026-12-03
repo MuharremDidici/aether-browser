@@ -434,4 +434,56 @@ describe('Wave 2 aetherClient & previewFallback API methods', () => {
     const list = await api.vault.list();
     expect(list.some((e) => e.origin === 'https://example.org')).toBe(true);
   });
+
+  it('falls back to event.code in eventToKeyCombo for Alt+Shift+E / Dead keys', () => {
+    expect(
+      eventToKeyCombo({
+        key: 'Dead',
+        code: 'KeyE',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: true,
+        shiftKey: true,
+      } as unknown as KeyboardEvent)
+    ).toBe('Alt+Shift+E');
+
+    expect(
+      eventToKeyCombo({
+        key: '€',
+        code: 'KeyE',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: true,
+        shiftKey: false,
+      } as unknown as KeyboardEvent)
+    ).toBe('Ctrl+Alt+E');
+  });
+
+  it('auto-creates a New Tab when switching to an empty previewFallback workspace and computes real vault health', async () => {
+    const api = createPreviewFallbackAPI();
+
+    // Workspace switch into newly created empty workspace should auto-create aether://newtab
+    const createdWs = await api.workspaces.create('QA Workspace', 'briefcase', 'blue');
+    expect(createdWs.id).toBeTruthy();
+    await api.workspaces.switch(createdWs.id);
+    const snap = await api.app.getSnapshot();
+    expect(snap.activeWorkspaceId).toBe(createdWs.id);
+    const tabsInNewWs = snap.tabs.filter((t) => t.workspaceId === createdWs.id);
+    expect(tabsInNewWs.length).toBeGreaterThanOrEqual(1);
+    expect(tabsInNewWs[0].url).toBe('aether://newtab');
+    expect(snap.activeTabId).toBe(tabsInNewWs[0].id);
+
+    // Vault health should score weak/short passwords below 100
+    await api.vault.setup('MasterPass!23');
+    await api.vault.save({
+      title: 'Weak Entry',
+      origin: 'https://weak.example',
+      username: 'alice',
+      password: 'password123',
+    });
+    const health = await api.vault.getHealth();
+    expect(health.totalEntries).toBe(1);
+    expect(health.weakCount).toBeGreaterThanOrEqual(1);
+    expect(health.score).toBeLessThan(100);
+  });
 });

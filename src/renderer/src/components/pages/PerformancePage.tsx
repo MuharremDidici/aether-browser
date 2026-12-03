@@ -503,7 +503,8 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
           <div className="px-4 py-3 border-b border-chrome flex items-center justify-between gap-2">
             <h2 className="text-[13px] font-semibold">{t('perf.tasksTitle')}</h2>
             <span className="text-[11px] text-chrome-muted tabular-nums">
-              {metrics?.processes.length ?? 0} • {t('workspace.tabsCount', { count: tabs.length })}
+              {metrics?.processes.length ?? 0} {t('perf.processesUnit')} •{' '}
+              {t('workspace.tabsCount', { count: tabs.length })}
             </span>
           </div>
           <div className="overflow-x-auto">

@@ -17,17 +17,38 @@ import {
 import { useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
 
+const AI_CHAT_STORAGE_KEY = 'aether.ai.chatHistory';
+
+function loadSavedMessages(): AiChatMessage[] {
+  try {
+    const raw = sessionStorage.getItem(AI_CHAT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(-50) : [];
+  } catch {
+    return [];
+  }
+}
+
 export const AiAssistantPanel: React.FC = () => {
   const { api, settings } = useSettings();
   const { showToast } = useToast();
   const { activeTab, activeTabId, openInternalPage } = useTabsCore();
   const { t, lang } = useI18n();
 
-  const [messages, setMessages] = useState<AiChatMessage[]>([]);
+  const [messages, setMessages] = useState<AiChatMessage[]>(() => loadSavedMessages());
   const [input, setInput] = useState('');
   const [includeContext, setIncludeContext] = useState(true);
   const [loading, setLoading] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-50)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [messages]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -153,6 +174,7 @@ export const AiAssistantPanel: React.FC = () => {
           <button
             type="button"
             disabled={!isWebPage || loading}
+            title={isWebPage ? t('ai.summarizePage') : t('ai.placeholder')}
             onClick={handleSummarize}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] font-semibold hover:opacity-90 disabled:opacity-40 shrink-0"
           >

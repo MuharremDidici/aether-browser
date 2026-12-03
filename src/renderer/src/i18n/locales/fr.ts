@@ -817,6 +817,11 @@ const fr: TranslationDictionary = {
   "media.pipActive": "Incrustation vidéo active",
   "media.pipEnter": "Activer l’incrustation vidéo",
   "media.pipExit": "Quitter l’incrustation vidéo",
+  "bookmarks.savedToast": "Favori enregistré",
+  "readingList.savedToast": "Ajouté à la liste de lecture",
+  "settings.savedToast": "Paramètre enregistré",
+  "vault.entriesUnit": "entrées",
+  "perf.processesUnit": "processus",
 };
 
 export default fr;

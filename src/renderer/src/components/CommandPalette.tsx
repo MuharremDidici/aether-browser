@@ -6,7 +6,6 @@ import {
   BookOpen,
   Camera,
   Columns2,
-  Command,
   Contrast,
   Download,
   FileDown,
@@ -580,8 +579,8 @@ export const CommandPalette: React.FC = () => {
             placeholder={t('palette.placeholder')}
             className="flex-1 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
           />
-          <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-chrome-elevated text-[10px] font-mono text-chrome-muted">
-            <Command className="w-3 h-3" />K
+          <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-chrome-elevated text-[10px] font-mono text-chrome-muted shrink-0">
+            {typeof navigator !== 'undefined' && /mac/i.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}
           </span>
         </div>
 

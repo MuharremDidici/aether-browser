@@ -346,7 +346,15 @@ const TelemetryProvider: React.FC<{
 
   const showToast = useCallback((msg: string, tone: ToastTone = 'info') => {
     const id = ++toastSeqRef.current;
-    setToasts((prev) => [...prev.slice(-2), { id, message: msg, tone }]);
+    let added = false;
+    setToasts((prev) => {
+      if (prev.some((item) => item.message === msg && item.tone === tone)) {
+        return prev;
+      }
+      added = true;
+      return [...prev.slice(-2), { id, message: msg, tone }];
+    });
+    if (!added) return;
     const timer = setTimeout(() => {
       toastTimersRef.current.delete(id);
       setToasts((prev) => prev.filter((t) => t.id !== id));

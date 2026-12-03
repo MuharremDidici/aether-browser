@@ -105,7 +105,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
             <div className="text-[11px] text-chrome-muted">
               {health && health.score >= 95 && healthIssueItems.length === 0
                 ? t('vault.healthClean')
-                : `${entries.length} · ${health?.totpEnabledCount ?? entries.filter((e) => e.hasTotp).length} ${t('vault.totpBadge')}`}
+                : `${entries.length} ${t('vault.entriesUnit')} · ${health?.totpEnabledCount ?? entries.filter((e) => e.hasTotp).length} ${t('vault.totpBadge')}`}
             </div>
           </div>
         </div>

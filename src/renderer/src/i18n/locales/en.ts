@@ -817,6 +817,11 @@ const en: TranslationDictionary = {
   "media.pipActive": "Picture-in-Picture active",
   "media.pipEnter": "Enter Picture-in-Picture",
   "media.pipExit": "Exit Picture-in-Picture",
+  "bookmarks.savedToast": "Bookmark saved",
+  "readingList.savedToast": "Saved to Reading List",
+  "settings.savedToast": "Setting saved",
+  "vault.entriesUnit": "entries",
+  "perf.processesUnit": "processes",
 };
 
 export default en;

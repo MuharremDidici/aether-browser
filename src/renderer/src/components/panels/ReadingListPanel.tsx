@@ -58,7 +58,7 @@ export const ReadingListPanel: React.FC = () => {
       favicon: activeTab.favicon,
     });
     await load();
-    showToast(t('toolbar.saveReadingList'), 'success');
+    showToast(t('readingList.savedToast'), 'success');
   };
 
   const openUrl = (url: string) => {

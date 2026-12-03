@@ -522,6 +522,7 @@ export const QuickNotesPanel: React.FC = () => {
       {/* Note Title */}
       {activeNote && (
         <input
+          type="text"
           value={activeNote.title}
           onChange={(e) => handleUpdateActive({ title: e.target.value })}
           placeholder={t('notes.untitled')}

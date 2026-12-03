@@ -516,7 +516,9 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
               {t('vault.title')}
             </h1>
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-chrome-muted tabular-nums">
-              <span>AES-256-GCM • {entries.length}</span>
+              <span>
+                AES-256-GCM • {entries.length} {t('vault.entriesUnit')}
+              </span>
               <span>•</span>
               <label
                 className="inline-flex items-center gap-1.5"

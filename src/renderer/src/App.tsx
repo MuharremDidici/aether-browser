@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Maximize2, Minimize2, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, Maximize2, RotateCcw, X } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import {
   eventToKeyCombo,
@@ -355,7 +355,6 @@ const BrowserShell: React.FC = () => {
   const bookmarksRegionRef = useRef<HTMLDivElement>(null);
   const radiusCacheRef = useRef(new WeakMap<HTMLElement, number>());
   const [gestureHud, setGestureHud] = useState<string | null>(null);
-  const [showFullscreenHint, setShowFullscreenHint] = useState(false);
   const gestureRef = useRef<{
     active: boolean;
     startX: number;
@@ -886,18 +885,6 @@ const BrowserShell: React.FC = () => {
   const hideChrome = isFullScreen;
   const edgeToEdge = isFullScreen || zenMode;
 
-  useEffect(() => {
-    if (!isFullScreen) {
-      setShowFullscreenHint(false);
-      return;
-    }
-    setShowFullscreenHint(true);
-    const timer = window.setTimeout(() => {
-      setShowFullscreenHint(false);
-    }, 3500);
-    return () => window.clearTimeout(timer);
-  }, [isFullScreen]);
-
   // Reset cached border-radius values when theme or density mode changes
   useEffect(() => {
     radiusCacheRef.current = new WeakMap<HTMLElement, number>();
@@ -920,8 +907,7 @@ const BrowserShell: React.FC = () => {
     tabContextMenu !== null ||
     currentPrompt !== null ||
     showUpdateBanner ||
-    gestureHud !== null ||
-    showFullscreenHint;
+    gestureHud !== null;
 
   return (
     <div
@@ -1102,26 +1088,6 @@ const BrowserShell: React.FC = () => {
           >
             {gestureHud}
           </div>
-        )}
-
-        {/* Fullscreen Exit Hint Pill (auto-hides after 3.5s, clickable to exit) */}
-        {isFullScreen && showFullscreenHint && (
-          <button
-            type="button"
-            data-aether-cutout="true"
-            data-cutout-interactive="true"
-            onClick={() => {
-              setShowFullscreenHint(false);
-              api.window.toggleFullScreen().catch(() => {
-                showToast(t('common.actionFailed'), 'error');
-              });
-            }}
-            aria-label={t('fullscreen.exitHint')}
-            className="surface-popover fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome cursor-pointer"
-          >
-            <Minimize2 className="w-3.5 h-3.5 text-accent shrink-0" />
-            <span>{t('fullscreen.exitHint')}</span>
-          </button>
         )}
 
         {/* Isolated Bottom-Left Link Hover Status Pill */}

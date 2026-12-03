@@ -817,6 +817,11 @@ const tr: TranslationDictionary = {
   "media.pipActive": "Pencere İçinde Pencere aktif",
   "media.pipEnter": "Pencere İçinde Pencereye Geç",
   "media.pipExit": "Pencere İçinde Pencereden Çık",
+  "bookmarks.savedToast": "Yer imi kaydedildi",
+  "readingList.savedToast": "Okuma listesine eklendi",
+  "settings.savedToast": "Ayar kaydedildi",
+  "vault.entriesUnit": "kayıt",
+  "perf.processesUnit": "süreç",
 };
 
 export default tr;

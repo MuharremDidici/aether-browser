@@ -235,7 +235,7 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
     expect(html).toContain('data-ws="ws-default"');
   });
 
-  it('updates activeTabId cleanly to null when switching to an empty workspace in previewFallback', async () => {
+  it('auto-creates a New Tab and never leaks stale activeTabId when switching to an empty workspace in previewFallback', async () => {
     const api = createPreviewFallbackAPI();
     const emittedTabs: Array<{ activeTabId: string | null }> = [];
     const emittedWorkspaces: string[] = [];
@@ -246,12 +246,16 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
     expect(initial.activeWorkspaceId).toBe('ws-default');
     expect(initial.activeTabId).toBe('tab-preview-1');
 
-    // Switch to empty 'ws-work' workspace -> activeTabId must become null (never stale ws-default tab)
+    // Switch to empty 'ws-work' workspace -> auto-creates aether://newtab (never stale ws-default tab)
     await api.workspaces.switch('ws-work');
     const workSnap = await api.app.getSnapshot();
     expect(workSnap.activeWorkspaceId).toBe('ws-work');
-    expect(workSnap.activeTabId).toBeNull();
-    expect(emittedTabs[emittedTabs.length - 1]?.activeTabId).toBeNull();
+    expect(workSnap.activeTabId).not.toBeNull();
+    expect(workSnap.activeTabId).not.toBe('tab-preview-1');
+    const activeWorkTab = workSnap.tabs.find((t) => t.id === workSnap.activeTabId);
+    expect(activeWorkTab?.workspaceId).toBe('ws-work');
+    expect(activeWorkTab?.url).toBe('aether://newtab');
+    expect(emittedTabs[emittedTabs.length - 1]?.activeTabId).toBe(workSnap.activeTabId);
     expect(emittedWorkspaces[emittedWorkspaces.length - 1]).toBe('ws-work');
 
     // Create a tab in ws-work, switch back to ws-default, then back to ws-work

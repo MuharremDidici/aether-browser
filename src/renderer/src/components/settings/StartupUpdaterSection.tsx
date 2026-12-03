@@ -72,7 +72,7 @@ export const StartupSection: React.FC = () => {
       if (!result.canceled && result.path) {
         setDownloadDirInput(result.path);
         await api.settings.update({ downloadDirectory: result.path });
-        showToast(t('settings.downloadDirectory'), 'success');
+        showToast(t('settings.savedToast'), 'success');
       }
     } catch {
       showToast(t('settings.downloadDirectory'), 'error');
@@ -102,7 +102,7 @@ export const StartupSection: React.FC = () => {
     if (nextUrl === (settings.homepageUrl ?? INTERNAL_NEW_TAB_URL)) return;
     await runSettingUpdate(async () => {
       await api.settings.update({ homepageUrl: nextUrl });
-      showToast(t('settings.homepageUrl'), 'success');
+      showToast(t('settings.savedToast'), 'success');
     });
   };
 
@@ -180,7 +180,7 @@ export const StartupSection: React.FC = () => {
             e.preventDefault();
             void runSettingUpdate(async () => {
               await api.settings.update({ downloadDirectory: downloadDirInput.trim() });
-              showToast(t('settings.downloadDirectory'), 'success');
+              showToast(t('settings.savedToast'), 'success');
             });
           }}
           className="pt-1 space-y-1.5"

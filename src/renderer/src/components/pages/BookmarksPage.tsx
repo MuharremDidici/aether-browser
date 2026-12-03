@@ -71,7 +71,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
           url: formUrl.trim(),
           folder: formFolder.trim() || 'Bookmarks Bar',
         });
-        showToast(t('bookmarks.edit'), 'success');
+        showToast(t('bookmarks.savedToast'), 'success');
       } else {
         await api.bookmarks.add({
           title: formTitle.trim(),
@@ -288,34 +288,30 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               {visibleBookmarks.map((bm) => (
                 <div
                   key={bm.id}
-                  role="button"
-                  tabIndex={0}
-                  className="group flex items-center gap-3 px-3 py-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent/60 cursor-pointer"
-                  onClick={() => openBookmark(bm.url)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      if (e.target !== e.currentTarget) return;
-                      e.preventDefault();
-                      openBookmark(bm.url);
-                    }
-                  }}
+                  className="group flex items-center gap-3 px-3 py-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent/60"
                 >
-                  {bm.favicon ? (
-                    <img
-                      src={bm.favicon}
-                      alt=""
-                      className="w-4 h-4 rounded-sm shrink-0 object-contain"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                    />
-                  ) : (
-                    <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[13px] font-medium truncate">{bm.title}</div>
-                    <div className="text-[11px] text-chrome-muted truncate">{bm.url}</div>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openBookmark(bm.url)}
+                    className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
+                  >
+                    {bm.favicon ? (
+                      <img
+                        src={bm.favicon}
+                        alt=""
+                        className="w-4 h-4 rounded-sm shrink-0 object-contain"
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                      />
+                    ) : (
+                      <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[13px] font-medium truncate">{bm.title}</div>
+                      <div className="text-[11px] text-chrome-muted truncate">{bm.url}</div>
+                    </div>
+                  </button>
                   <span className="text-[10px] px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted shrink-0">
                     {bm.folder}
                   </span>

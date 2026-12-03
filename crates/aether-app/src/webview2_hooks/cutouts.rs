@@ -9,9 +9,21 @@ pub struct OverlayCutoutRect {
     pub radius: f64,
 }
 
+/// Clamps a CSS border-radius (in logical pixels) scaled to physical pixels against half of the
+/// minimum cutout dimension so `rounded-full` (`9999px`) pills never produce oversized Win32
+/// `CreateRoundRectRgn` ellipses that clip pill text.
+pub fn clamp_cutout_radius(radius: f64, scale_factor: f64, rect_w: i32, rect_h: i32) -> i32 {
+    if !radius.is_finite() || !scale_factor.is_finite() || scale_factor <= 0.0 {
+        return 0;
+    }
+    let max_rad = rect_w.min(rect_h).max(0) / 2;
+    let raw = (radius * scale_factor).round().max(0.0) as i32;
+    raw.min(max_rad)
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::OverlayCutoutRect;
+    use super::{clamp_cutout_radius, OverlayCutoutRect};
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
         CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF,
@@ -70,7 +82,7 @@ mod imp {
                     continue;
                 }
 
-                let rad = (rect.radius * scale_factor).round().max(0.0) as i32;
+                let rad = clamp_cutout_radius(rect.radius, scale_factor, r - l, b - t);
                 let hole = if rad > 0 {
                     CreateRoundRectRgn(l, t, r + 1, b + 1, rad * 2, rad * 2)
                 } else {
@@ -146,3 +158,17 @@ mod imp {
 }
 
 pub use imp::{apply_webview_cutouts, notify_parent_position_changed, sync_webview_to_client_rect};
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_cutout_radius;
+
+    #[test]
+    fn clamp_cutout_radius_caps_rounded_full_to_half_min_dimension() {
+        // 300x32 pill with Tailwind rounded-full (9999px) must clamp to 16, not 19998
+        assert_eq!(clamp_cutout_radius(9999.0, 1.0, 300, 32), 16);
+        assert_eq!(clamp_cutout_radius(9999.0, 1.5, 450, 48), 24);
+        assert_eq!(clamp_cutout_radius(12.0, 1.0, 200, 100), 12);
+        assert_eq!(clamp_cutout_radius(-5.0, 1.0, 200, 100), 0);
+    }
+}

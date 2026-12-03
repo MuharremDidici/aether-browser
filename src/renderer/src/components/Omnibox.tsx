@@ -316,8 +316,7 @@ export const Omnibox: React.FC = () => {
     [api, activeTabId, finishNavigationUi, showToast, t]
   );
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitCurrentInput = useCallback(async () => {
     const chosen = suggestions[selectedIndex];
     if (hasManualSelectionRef.current && chosen) {
       await executeSuggestion(chosen);
@@ -350,6 +349,20 @@ export const Omnibox: React.FC = () => {
     } else {
       await api.tabs.create({ url: raw, activate: true });
     }
+  }, [
+    suggestions,
+    selectedIndex,
+    executeSuggestion,
+    inlineAutofill,
+    finishNavigationUi,
+    activeTabId,
+    api,
+    inputValue,
+  ]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitCurrentInput();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -359,7 +372,10 @@ export const Omnibox: React.FC = () => {
       suppressInlineRef.current = false;
     }
 
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void submitCurrentInput();
+    } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       hasManualSelectionRef.current = true;
       setSelectedIndex((i) => Math.min(i + 1, Math.max(0, suggestions.length - 1)));
@@ -455,7 +471,7 @@ export const Omnibox: React.FC = () => {
     });
     await refreshBookmarks();
     setBookmarkPopoverOpen(false);
-    showToast(t('bookmarks.editBookmark'), 'success');
+    showToast(t('bookmarks.savedToast'), 'success');
   };
 
   const handleRemoveBookmarkPopover = async () => {
@@ -590,7 +606,7 @@ export const Omnibox: React.FC = () => {
             onKeyDown={handleKeyDown}
             placeholder={t('omnibox.placeholder')}
             className={`w-full bg-transparent text-[13px] outline-none placeholder:text-chrome-muted ${
-              displayParts ? 'opacity-0' : 'text-chrome opacity-100'
+              displayParts ? 'text-transparent caret-transparent' : 'text-chrome'
             }`}
             spellCheck={false}
             autoComplete="off"

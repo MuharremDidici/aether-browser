@@ -160,7 +160,7 @@ export const Sidebar: React.FC = React.memo(() => {
             </button>
           </div>
 
-          <div className="flex-1 overflow-hidden">
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             <Suspense fallback={<SidebarFallback />}>
               {sidebarPanel === 'ai' && <AiAssistantPanel />}
               {sidebarPanel === 'bookmarks' && <BookmarksPage compact />}

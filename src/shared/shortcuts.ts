@@ -208,10 +208,44 @@ export function normalizeKeyCombo(combo: string): string {
  * Converts a DOM KeyboardEvent (or compatible key descriptor) into a normalized shortcut combo,
  * or returns `null` when only modifier keys were pressed.
  */
+function fallbackMainKeyFromCode(code?: string): string {
+  if (!code) return '';
+  if (/^Key([A-Z])$/.test(code)) return code.slice(3);
+  if (/^Digit([0-9])$/.test(code)) return code.slice(5);
+  if (/^F([1-9]|1[0-2])$/.test(code)) return code;
+  if (code === 'Comma') return ',';
+  if (code === 'Period') return '.';
+  if (code === 'Minus') return '-';
+  if (code === 'Equal') return '=';
+  if (code === 'Backslash') return '\\';
+  if (code === 'Slash') return '/';
+  if (code === 'BracketLeft') return '[';
+  if (code === 'BracketRight') return ']';
+  return '';
+}
+
 export function eventToKeyCombo(
-  event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>
+  event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'> & {
+    code?: string;
+  }
 ): string | null {
-  const mainKey = normalizeMainKey(event.key);
+  let mainKey = normalizeMainKey(event.key);
+  const isNonAsciiSingleChar = mainKey.length === 1 && !/^[\x20-\x7E]$/.test(mainKey);
+  if (!mainKey || (event.altKey && isNonAsciiSingleChar)) {
+    const rawLow = (event.key ?? '').trim().toLowerCase();
+    const isModifierOnly =
+      rawLow === 'control' ||
+      rawLow === 'ctrl' ||
+      rawLow === 'shift' ||
+      rawLow === 'alt' ||
+      rawLow === 'meta' ||
+      rawLow === 'os' ||
+      rawLow === 'altgraph';
+    if (!isModifierOnly) {
+      const codeFallback = fallbackMainKeyFromCode(event.code);
+      if (codeFallback) mainKey = codeFallback;
+    }
+  }
   if (!mainKey) return null;
 
   const out: string[] = [];

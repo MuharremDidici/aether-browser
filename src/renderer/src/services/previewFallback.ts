@@ -687,8 +687,36 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async switch(workspaceId: string) {
         if (!workspaces.some((w) => w.id === workspaceId)) return;
         activeWorkspaceId = workspaceId;
-        const firstTab = tabs.find((t) => t.workspaceId === workspaceId);
-        activeTabId = firstTab?.id ?? null;
+        const wsTabs = tabs.filter((t) => t.workspaceId === workspaceId);
+        let targetTab =
+          wsTabs.length > 0
+            ? wsTabs.reduce((best, cur) => (cur.lastActiveAt >= best.lastActiveAt ? cur : best))
+            : undefined;
+        if (!targetTab) {
+          const ws = workspaces.find((w) => w.id === workspaceId);
+          targetTab = {
+            id: nextId('tab'),
+            url: INTERNAL_NEW_TAB_URL,
+            title: 'New Tab',
+            favicon: '',
+            isLoading: false,
+            canGoBack: false,
+            canGoForward: false,
+            isPinned: false,
+            isMuted: false,
+            isAudible: false,
+            isHibernated: false,
+            groupId: null,
+            workspaceId,
+            memoryKB: 24000,
+            cpuPercent: 0.1,
+            lastActiveAt: Date.now(),
+            isPrivate: ws?.isPrivate ?? false,
+            zoomFactor: 1,
+          };
+          tabs = [...tabs, targetTab];
+        }
+        activeTabId = targetTab.id;
         emitTabs();
         emitWorkspaces();
       },
@@ -1274,17 +1302,52 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async getHealth(): Promise<VaultHealthReport> {
         const totpCount = vaultEntries.filter((e) => Boolean(e.totpSecret)).length;
+        const pwdCounts = new Map<string, number>();
+        for (const e of vaultEntries) {
+          if (e.password) {
+            pwdCounts.set(e.password, (pwdCounts.get(e.password) ?? 0) + 1);
+          }
+        }
+        const now = Date.now();
+        const oldCutoffMs = 180 * 24 * 60 * 60 * 1000;
+        const weakIds: string[] = [];
+        const reusedIds: string[] = [];
+        const oldIds: string[] = [];
+        let shortCount = 0;
+
+        for (const e of vaultEntries) {
+          const pwd = e.password ?? '';
+          const classes =
+            (/[a-z]/.test(pwd) ? 1 : 0) +
+            (/[A-Z]/.test(pwd) ? 1 : 0) +
+            (/[0-9]/.test(pwd) ? 1 : 0) +
+            (/[^a-zA-Z0-9]/.test(pwd) ? 1 : 0);
+          const isShort = pwd.length < 12;
+          if (isShort) shortCount++;
+          const isWeak =
+            pwd.length < 10 ||
+            classes < 3 ||
+            /^(password|123456|qwerty|admin|letmein)/i.test(pwd);
+          if (isWeak) weakIds.push(e.id);
+          if ((pwdCounts.get(pwd) ?? 0) > 1) reusedIds.push(e.id);
+          if (now - e.updatedAt > oldCutoffMs) oldIds.push(e.id);
+        }
+
+        const total = vaultEntries.length;
+        const penalty = weakIds.length * 18 + shortCount * 8 + reusedIds.length * 14 + oldIds.length * 6;
+        const score = total === 0 ? 100 : Math.max(0, Math.min(100, 100 - penalty));
+
         return {
-          score: 100,
-          totalEntries: vaultEntries.length,
-          weakCount: 0,
-          shortCount: 0,
-          reusedCount: 0,
-          oldCount: 0,
-          missingTotpCount: Math.max(0, vaultEntries.length - totpCount),
-          weakIds: [],
-          reusedIds: [],
-          oldIds: [],
+          score,
+          totalEntries: total,
+          weakCount: weakIds.length,
+          shortCount,
+          reusedCount: reusedIds.length,
+          oldCount: oldIds.length,
+          missingTotpCount: Math.max(0, total - totpCount),
+          weakIds,
+          reusedIds,
+          oldIds,
           totpEnabledCount: totpCount,
           issues: [],
         };
