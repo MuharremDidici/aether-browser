@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Columns2,
   Copy,
@@ -8,6 +8,8 @@ import {
   Moon,
   Pin,
   RotateCcw,
+  RotateCw,
+  Star,
   Sun,
   Volume2,
   VolumeX,
@@ -17,17 +19,21 @@ import {
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroupColor } from '@shared/types';
 import {
+  useBookmarks,
   useOverlay,
   useSettings,
-  useTabs,
+  useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { isInternalUrl } from '../utils/format';
 
 export const TabContextMenu: React.FC = () => {
   const { api } = useSettings();
   const { tabs, workspaceTabs, tabGroups, workspaces, activeWorkspaceId, closeTabsToRight } =
-    useTabs();
+    useTabsCore();
+  const { bookmarks, refreshBookmarks } = useBookmarks();
   const { tabContextMenu, setTabContextMenu } = useOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -36,6 +42,11 @@ export const TabContextMenu: React.FC = () => {
   const [groupName, setGroupName] = useState('');
   const [groupColor, setGroupColor] = useState<TabGroupColor>('indigo');
   const [showContainers, setShowContainers] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(Boolean(tabContextMenu), menuRef, {
+    onEscape: () => setTabContextMenu(null),
+  });
 
   useEffect(() => {
     if (!tabContextMenu) {
@@ -57,29 +68,91 @@ export const TabContextMenu: React.FC = () => {
 
   const close = () => setTabContextMenu(null);
 
+  const canBookmark = !isInternalUrl(tab.url);
+  const existingBookmark = bookmarks.find((b) => b.url === tab.url);
+
+  const handleBookmarkTab = async () => {
+    if (!canBookmark) return;
+    try {
+      if (existingBookmark) {
+        await api.bookmarks.remove(existingBookmark.id);
+        showToast(t('toolbar.removeBookmark'), 'info');
+      } else {
+        await api.bookmarks.add({
+          title: tab.title || tab.url,
+          url: tab.url,
+          favicon: tab.favicon,
+          folder: 'Bookmarks Bar',
+        });
+        showToast(t('toolbar.bookmarkPage'), 'success');
+      }
+      await refreshBookmarks();
+      close();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
   const menuX = Math.min(tabContextMenu.x, window.innerWidth - 240);
   const menuY = Math.min(tabContextMenu.y, window.innerHeight - 400);
 
   const handleCloseOthers = async () => {
     const others = workspaceTabs.filter((x) => x.id !== tab.id && !x.isPinned);
-    for (const o of others) {
-      await api.tabs.close(o.id);
+    try {
+      for (const o of others) {
+        await api.tabs.close(o.id);
+      }
+      close();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     }
-    close();
   };
 
   const handleCloseToRight = async () => {
-    await closeTabsToRight(tab.id);
-    close();
+    try {
+      await closeTabsToRight(tab.id);
+      close();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = groupName.trim() || t('tabs.tabGroup');
-    const created = await api.groups.create(name, groupColor, activeWorkspaceId);
-    await api.tabs.setGroup(tab.id, created.id);
-    showToast(`${t('tabs.tabGroup')}: ${created.name}`, 'info');
-    close();
+    try {
+      const created = await api.groups.create(name, groupColor, activeWorkspaceId);
+      await api.tabs.setGroup(tab.id, created.id);
+      showToast(`${t('tabs.tabGroup')}: ${created.name}`, 'info');
+      close();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (target?.tagName === 'INPUT') return;
+    const container = menuRef.current;
+    if (!container) return;
+    const items = Array.from(container.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+    if (items.length === 0) return;
+    e.preventDefault();
+    const currentIdx = target ? items.indexOf(target as HTMLButtonElement) : -1;
+    let nextIdx = 0;
+    if (e.key === 'ArrowDown') {
+      nextIdx = currentIdx === -1 ? 0 : (currentIdx + 1) % items.length;
+    } else if (e.key === 'ArrowUp') {
+      nextIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = items.length - 1;
+    }
+    items[nextIdx]?.focus();
   };
 
   return (
@@ -92,13 +165,36 @@ export const TabContextMenu: React.FC = () => {
       }}
     >
       <div
+        ref={menuRef}
         role="menu"
+        aria-label={t('tabs.tabGroup')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
         className="surface-popover fixed w-60 max-h-[82vh] overflow-y-auto rounded-xl bg-chrome-surface border border-chrome py-1.5 text-[12px] text-chrome"
         style={{ left: Math.max(8, menuX), top: Math.max(8, menuY) }}
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleMenuKeyDown}
       >
+        <MenuItem
+          icon={<RotateCw className="w-3.5 h-3.5" />}
+          label={t('ctx.reloadTab')}
+          onClick={() => {
+            api.tabs.reload(tab.id, false);
+            close();
+          }}
+        />
+        <MenuItem
+          icon={
+            <Star
+              className={`w-3.5 h-3.5 ${
+                existingBookmark ? 'text-[var(--aether-warning-fg)] fill-current' : ''
+              }`}
+            />
+          }
+          label={t('ctx.bookmarkTab')}
+          disabled={!canBookmark}
+          onClick={() => void handleBookmarkTab()}
+        />
         <MenuItem
           icon={<Copy className="w-3.5 h-3.5" />}
           label={t('tabs.duplicate')}
@@ -132,9 +228,9 @@ export const TabContextMenu: React.FC = () => {
         <MenuItem
           icon={
             tab.isHibernated ? (
-              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <Sun className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
             ) : (
-              <Moon className="w-3.5 h-3.5 text-amber-400" />
+              <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
             )
           }
           label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
@@ -194,6 +290,7 @@ export const TabContextMenu: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      aria-label={`${t('common.open')} → ${ws.name}`}
                       title={`${t('common.open')} → ${ws.name}`}
                       onClick={async () => {
                         await api.tabs.create({
@@ -274,6 +371,7 @@ export const TabContextMenu: React.FC = () => {
                 <button
                   key={c}
                   type="button"
+                  aria-label={TAB_GROUP_COLORS[c].label}
                   onClick={() => setGroupColor(c)}
                   className={`w-4 h-4 rounded-full ${
                     groupColor === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : ''
@@ -285,7 +383,7 @@ export const TabContextMenu: React.FC = () => {
             </div>
             <button
               type="submit"
-              className="w-full py-1 rounded bg-accent text-white text-[11px] font-medium hover:opacity-90"
+              className="w-full py-1 rounded bg-accent text-[var(--aether-accent-fg)] text-[11px] font-medium hover:opacity-90"
             >
               {t('tabs.createAssign')}
             </button>
@@ -315,7 +413,7 @@ export const TabContextMenu: React.FC = () => {
         />
         {!tab.isPinned && (
           <MenuItem
-            icon={<X className="w-3.5 h-3.5 text-rose-400" />}
+            icon={<X className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />}
             label={t('tabs.closeTab')}
             onClick={() => {
               api.tabs.close(tab.id);

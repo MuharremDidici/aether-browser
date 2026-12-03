@@ -1,17 +1,16 @@
 use super::{
     arg_str, merge_json_object_patch, normalize_domain_host, BrowserEngine, IpcMessage, IpcReply,
-    COALESCE_WINDOW, SHIELD_SNAPSHOT_FILE,
+    PendingPartitionWipe, COALESCE_WINDOW, SHIELD_SNAPSHOT_FILE,
 };
 use crate::events::UserEvent;
 use crate::webview2_hooks::{self, PermissionsStore};
 use aether_core::models::{
-    now_millis, ClearBrowsingDataOptions, SecurityAuditSummary, ShieldConfig, SitePermissionRecord,
+    ClearBrowsingDataOptions, SecurityAuditSummary, ShieldConfig, SitePermissionRecord,
     SiteShieldOverride,
 };
 use aether_core::storage::StorageManager;
 use aether_shield::{FilterListStatus, ShieldEngine};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tao::window::Window;
@@ -195,6 +194,15 @@ impl BrowserEngine {
                 guard.apply_downloaded_rules(rules, statuses);
                 let cosmetic_js = guard.cosmetic_script("*");
                 for (tid, wv) in &self.tab_webviews {
+                    if self
+                        .tabs
+                        .iter()
+                        .find(|t| &t.id == tid)
+                        .map(|t| t.is_hibernated || t.is_suspended)
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
                     webview2_hooks::refresh_tab_shield_script_with_js(wv, tid, &cosmetic_js);
                 }
             }
@@ -296,30 +304,49 @@ impl BrowserEngine {
             "security:set-site-override" => {
                 let host = arg_str(args, 0);
                 let override_arg = args.get(1);
-                let applied_cfg = if let Ok(mut sh) = self.shield.lock() {
-                    if override_arg.is_none() || override_arg == Some(&Value::Null) {
-                        sh.remove_site_override(&host);
-                    } else if let Some(val) = override_arg {
-                        let base = sh
-                            .config()
-                            .site_overrides
-                            .get(&host)
-                            .cloned()
+                let parsed_override = match override_arg {
+                    None | Some(Value::Null) => None,
+                    Some(val) => {
+                        if !val.is_object() {
+                            return Some(Err(
+                                "Invalid SiteShieldOverride payload: expected JSON object".into(),
+                            ));
+                        }
+                        let base = self
+                            .shield
+                            .lock()
+                            .ok()
+                            .and_then(|sh| sh.config().site_overrides.get(&host).cloned())
                             .unwrap_or_else(|| SiteShieldOverride::for_host(&host));
                         let mut merged = serde_json::to_value(base).unwrap_or(json!({}));
-                        if let (Some(dst), Some(src)) = (merged.as_object_mut(), val.as_object()) {
-                            for (k, v) in src {
-                                dst.insert(k.clone(), v.clone());
-                            }
+                        if let Err(e) = merge_json_object_patch(&mut merged, Some(val), "SiteShieldOverride") {
+                            return Some(Err(e));
+                        }
+                        if let Some(dst) = merged.as_object_mut() {
                             dst.insert("host".into(), json!(host));
                         }
-                        if let Ok(ov) = serde_json::from_value::<SiteShieldOverride>(merged) {
+                        match serde_json::from_value::<SiteShieldOverride>(merged) {
+                            Ok(ov) => Some(ov),
+                            Err(e) => {
+                                return Some(Err(format!(
+                                    "Invalid SiteShieldOverride payload: {e}"
+                                )));
+                            }
+                        }
+                    }
+                };
+                let applied_cfg = if let Ok(mut sh) = self.shield.lock() {
+                    match parsed_override {
+                        None => {
+                            sh.remove_site_override(&host);
+                        }
+                        Some(ov) => {
                             sh.set_site_override(ov);
                         }
                     }
                     sh.config().clone()
                 } else {
-                    self.storage.settings().shield
+                    return Some(Err("Shield lock poisoned".to_string()));
                 };
                 self.refresh_all_tab_shields();
                 let mut settings = self.storage.settings();
@@ -459,10 +486,18 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
             "security:clear-browsing-data" | "privacy:clear-browsing-data" => {
-                let opts = args
-                    .first()
-                    .and_then(|v| serde_json::from_value::<ClearBrowsingDataOptions>(v.clone()).ok())
-                    .unwrap_or_default();
+                let opts = match args.first() {
+                    None | Some(Value::Null) => ClearBrowsingDataOptions::default(),
+                    Some(val) => match serde_json::from_value::<ClearBrowsingDataOptions>(val.clone())
+                    {
+                        Ok(parsed) => parsed,
+                        Err(e) => {
+                            return Some(Err(format!(
+                                "Invalid ClearBrowsingDataOptions payload: {e}"
+                            )));
+                        }
+                    },
+                };
 
                 if opts.history {
                     self.storage.clear_history_since(opts.range_ms);
@@ -477,46 +512,25 @@ impl BrowserEngine {
                     self.emit("event:downloads-updated", json!(self.downloads));
                 }
                 if opts.cookies || opts.cache || opts.local_storage {
-                    let mut cleared_partitions: HashSet<String> = HashSet::new();
-                    for tab in &self.tabs {
-                        let Some(wv) = self.tab_webviews.get(&tab.id) else {
-                            continue;
-                        };
-                        let part = if tab.is_private {
-                            "private:ephemeral".to_string()
-                        } else {
-                            self.workspace_partition(&tab.workspace_id)
-                        };
-                        if cleared_partitions.insert(part) {
-                            webview2_hooks::clear_webview2_browsing_data_granular(
-                                wv,
-                                opts.cookies,
-                                opts.cache,
-                                opts.local_storage,
-                                opts.range_ms,
-                            );
-                        }
-                    }
+                    self.clear_or_queue_all_workspaces(PendingPartitionWipe::granular(
+                        opts.cookies,
+                        opts.cache,
+                        opts.local_storage,
+                        opts.range_ms,
+                    ));
                 }
                 Ok(json!(true))
             }
             "security:panic-burn" => {
                 self.vault.lock();
+                self.clear_pending_password_prompt();
+                self.password_form_tabs.clear();
                 self.storage.clear_history_since(None);
                 self.closed_tabs.clear();
                 self.downloads.clear();
                 self.storage.save_downloads(Vec::new());
 
-                let mut cleared_partitions: HashSet<String> = HashSet::new();
-                for tab in &self.tabs {
-                    let Some(wv) = self.tab_webviews.get(&tab.id) else {
-                        continue;
-                    };
-                    let part = self.workspace_partition(&tab.workspace_id);
-                    if cleared_partitions.insert(part) {
-                        webview2_hooks::clear_webview2_browsing_data(wv);
-                    }
-                }
+                self.clear_or_queue_all_workspaces(PendingPartitionWipe::full());
 
                 let priv_ids: Vec<String> = self
                     .tabs
@@ -568,7 +582,7 @@ impl BrowserEngine {
                     .lock()
                     .map(|s| s.config().clone())
                     .unwrap_or_default();
-                self.vault.check_auto_lock(now_millis());
+                self.check_vault_auto_lock();
                 Ok(json!(SecurityAuditSummary {
                     csp_enforced: true,
                     sandbox_enabled: true,
@@ -583,5 +597,52 @@ impl BrowserEngine {
             _ => return None,
         };
         Some(res)
+    }
+
+    pub(super) fn is_snapshot_fresh(snapshot_path: &std::path::Path, filters_dir: &std::path::Path) -> bool {
+        let Ok(snap_mtime) = std::fs::metadata(snapshot_path).and_then(|m| m.modified()) else {
+            return false;
+        };
+        let Ok(entries) = std::fs::read_dir(filters_dir) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|e| e.to_str()) == Some("txt") {
+                if let Ok(m) = entry.metadata().and_then(|md| md.modified()) {
+                    if m > snap_mtime {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn site_security_with_permissions(
+        &self,
+        url: &str,
+        tab_id: Option<&str>,
+    ) -> aether_core::models::SiteSecurityInfo {
+        let cert = tab_id
+            .and_then(|id| self.tab_certificates.get(id))
+            .cloned()
+            .filter(|_| url.starts_with("https://"));
+        let mut info = self
+            .shield
+            .lock()
+            .map(|s| s.site_security_info_with_cert(url, tab_id, cert))
+            .unwrap_or_else(|_| aether_core::models::SiteSecurityInfo::from_url(url));
+        info.permissions = self
+            .storage
+            .list_permissions(Some(&info.origin))
+            .into_iter()
+            .map(|p| SitePermissionRecord {
+                origin: p.origin,
+                permission: p.permission,
+                decision: p.setting,
+                updated_at: p.updated_at,
+            })
+            .collect();
+        info
     }
 }

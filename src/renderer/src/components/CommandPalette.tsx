@@ -7,6 +7,7 @@ import {
   Camera,
   Columns2,
   Command,
+  Contrast,
   Download,
   FileDown,
   Flame,
@@ -29,15 +30,18 @@ import {
   Shield,
   Sparkles,
   StickyNote,
+  Sun,
   Terminal,
   Timer,
   Trash2,
 } from 'lucide-react';
-import type { HistoryEntry, ThemeMode } from '@shared/types';
-import { useOverlay, useSettings, useTabs, useToast } from '../store/useBrowserStore';
+import type { HistoryEntry } from '@shared/types';
+import { useBookmarks, useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { fuzzyMatch, isInternalUrl } from '../utils/format';
+import { THEME_DEFINITIONS } from '../utils/theme';
 
 interface PaletteAction {
   id: string;
@@ -51,8 +55,9 @@ interface PaletteAction {
 
 export const CommandPalette: React.FC = () => {
   const { api, settings } = useSettings();
-  const { tabs, activeTab, activeTabId, bookmarks, splitView, toggleReaderMode, openInternalPage } =
-    useTabs();
+  const { tabs, activeTab, activeTabId, splitView, toggleReaderMode, openInternalPage } =
+    useTabsCore();
+  const { bookmarks } = useBookmarks();
   const {
     commandPaletteOpen,
     setCommandPaletteOpen,
@@ -63,6 +68,7 @@ export const CommandPalette: React.FC = () => {
     setZenMode,
     setVisualSwitcherOpen,
     setQrModalOpen,
+    focusOmnibox,
   } = useOverlay();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
@@ -70,7 +76,14 @@ export const CommandPalette: React.FC = () => {
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [historyItems, setHistoryItems] = useState<HistoryEntry[]>([]);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  useFocusTrap(commandPaletteOpen, dialogRef, {
+    initialFocusRef: inputRef,
+    onEscape: () => setCommandPaletteOpen(false),
+  });
 
   useEffect(() => {
     if (!commandPaletteOpen) {
@@ -94,29 +107,35 @@ export const CommandPalette: React.FC = () => {
         category: cmdCat,
         shortcut: 'Ctrl+T',
         icon: <Plus className="w-4 h-4" />,
-        run: () => api.tabs.create({ activate: true }),
+        run: async () => {
+          await api.tabs.create({ activate: true });
+          focusOmnibox();
+        },
       },
       {
         id: 'cmd-private-tab',
         label: t('menu.newPrivateTab'),
         category: cmdCat,
         shortcut: 'Ctrl+Shift+N',
-        icon: <Shield className="w-4 h-4 text-violet-400" />,
-        run: () => api.tabs.create({ isPrivate: true, activate: true }),
+        icon: <Shield className="w-4 h-4 text-[var(--aether-info-fg)]" />,
+        run: async () => {
+          await api.tabs.create({ isPrivate: true, activate: true });
+          focusOmnibox();
+        },
       },
       {
         id: 'cmd-ai-assistant',
         label: t('ai.title'),
         subtitle: t('ai.summarizePage'),
         category: cmdCat,
-        icon: <Sparkles className="w-4 h-4 text-indigo-400" />,
+        icon: <Sparkles className="w-4 h-4 text-accent" />,
         run: () => setSidebarPanel('ai'),
       },
       {
         id: 'cmd-media-hub',
         label: t('media.title'),
         category: cmdCat,
-        icon: <Headphones className="w-4 h-4 text-emerald-400" />,
+        icon: <Headphones className="w-4 h-4 text-[var(--aether-success-fg)]" />,
         run: () => setActivePopover('media'),
       },
       {
@@ -124,7 +143,7 @@ export const CommandPalette: React.FC = () => {
         label: t('screenshot.title'),
         category: cmdCat,
         shortcut: 'Ctrl+Shift+S',
-        icon: <Camera className="w-4 h-4 text-cyan-400" />,
+        icon: <Camera className="w-4 h-4 text-[var(--aether-info-fg)]" />,
         run: () => setActivePopover('screenshot'),
       },
       {
@@ -132,7 +151,7 @@ export const CommandPalette: React.FC = () => {
         label: t('shield.title'),
         category: cmdCat,
         shortcut: 'Ctrl+Shift+U',
-        icon: <Shield className="w-4 h-4 text-emerald-400" />,
+        icon: <Shield className="w-4 h-4 text-[var(--aether-success-fg)]" />,
         run: () => setActivePopover('shield'),
       },
       {
@@ -140,7 +159,7 @@ export const CommandPalette: React.FC = () => {
         label: t('limiter.trimMemory'),
         subtitle: t('limiter.subtitle'),
         category: cmdCat,
-        icon: <Sparkles className="w-4 h-4 text-emerald-400" />,
+        icon: <Sparkles className="w-4 h-4 text-[var(--aether-success-fg)]" />,
         run: async () => {
           const res = await api.performance.trimMemory();
           showToast(t('limiter.memoryTrimmed', { mb: Math.round(res?.freedMB ?? 0) }), 'success');
@@ -151,7 +170,7 @@ export const CommandPalette: React.FC = () => {
         label: t('eco.hibernateNow'),
         category: cmdCat,
         shortcut: 'Ctrl+Shift+E',
-        icon: <Moon className="w-4 h-4 text-amber-400" />,
+        icon: <Moon className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
         run: async () => {
           const count = await api.tabs.hibernateInactive();
           showToast(count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'), 'success');
@@ -200,7 +219,7 @@ export const CommandPalette: React.FC = () => {
         label: t('perf.title'),
         subtitle: 'aether://performance',
         category: cmdCat,
-        icon: <Activity className="w-4 h-4 text-emerald-400" />,
+        icon: <Activity className="w-4 h-4 text-[var(--aether-success-fg)]" />,
         run: () => openInternalPage('performance'),
       },
       {
@@ -251,7 +270,7 @@ export const CommandPalette: React.FC = () => {
         label: zenMode ? t('zen.exit') : t('zen.enter'),
         category: cmdCat,
         shortcut: 'Alt+Z',
-        icon: <Maximize2 className="w-4 h-4 text-cyan-400" />,
+        icon: <Maximize2 className="w-4 h-4 text-[var(--aether-info-fg)]" />,
         run: () => setZenMode(!zenMode),
       },
       {
@@ -259,7 +278,7 @@ export const CommandPalette: React.FC = () => {
         label: t('switcher.title'),
         category: cmdCat,
         shortcut: 'Ctrl+Shift+Y',
-        icon: <Layers className="w-4 h-4 text-indigo-400" />,
+        icon: <Layers className="w-4 h-4 text-accent" />,
         run: () => setVisualSwitcherOpen(true),
       },
       {
@@ -280,14 +299,14 @@ export const CommandPalette: React.FC = () => {
         id: 'cmd-focus-timer',
         label: t('timer.title'),
         category: cmdCat,
-        icon: <Timer className="w-4 h-4 text-amber-400" />,
+        icon: <Timer className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
         run: () => setActivePopover('focus-timer'),
       },
       {
         id: 'cmd-saved-sessions',
         label: `${t('sessions.title')} / ${t('workspace.title')}`,
         category: cmdCat,
-        icon: <Layers className="w-4 h-4 text-emerald-400" />,
+        icon: <Layers className="w-4 h-4 text-[var(--aether-success-fg)]" />,
         run: () => setActivePopover('workspace'),
       },
       {
@@ -350,7 +369,7 @@ export const CommandPalette: React.FC = () => {
         id: 'cmd-quick-notes',
         label: t('menu.quickNotes'),
         category: cmdCat,
-        icon: <StickyNote className="w-4 h-4 text-amber-400" />,
+        icon: <StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
         run: () => setSidebarPanel('notes'),
       },
       {
@@ -358,7 +377,7 @@ export const CommandPalette: React.FC = () => {
         label: t('menu.clearData'),
         category: cmdCat,
         shortcut: 'Ctrl+Shift+Del',
-        icon: <Trash2 className="w-4 h-4 text-rose-400" />,
+        icon: <Trash2 className="w-4 h-4 text-[var(--aether-danger-fg)]" />,
         run: () => setClearDataModalOpen(true),
       },
       {
@@ -366,7 +385,7 @@ export const CommandPalette: React.FC = () => {
         label: t('panic.title'),
         subtitle: t('panic.confirmDesc'),
         category: cmdCat,
-        icon: <Flame className="w-4 h-4 text-rose-400" />,
+        icon: <Flame className="w-4 h-4 text-[var(--aether-danger-fg)]" />,
         run: () => setActivePopover('shield'),
       },
       {
@@ -381,28 +400,38 @@ export const CommandPalette: React.FC = () => {
         id: 'cmd-eco-ultra',
         label: `${t('eco.title')}: ${t('eco.ultraEco')}`,
         category: cmdCat,
-        icon: <Leaf className="w-4 h-4 text-amber-400" />,
+        icon: <Leaf className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
         run: () => api.performance.setEcoMode('ultra-eco'),
       },
       {
         id: 'cmd-eco-perf',
         label: `${t('eco.title')}: ${t('eco.performance')}`,
         category: cmdCat,
-        icon: <Leaf className="w-4 h-4 text-indigo-400" />,
+        icon: <Leaf className="w-4 h-4 text-accent" />,
         run: () => api.performance.setEcoMode('performance'),
       },
-      ...(
-        [
-          { mode: 'dark', label: t('settings.themeDark') },
-          { mode: 'light', label: t('settings.themeLight') },
-          { mode: 'midnight', label: t('settings.themeMidnight') },
-        ] as { mode: ThemeMode; label: string }[]
-      ).map(({ mode, label }) => ({
-        id: `cmd-theme-${mode}`,
-        label: `${t('settings.theme')}: ${label}`,
+      {
+        id: 'cmd-high-contrast',
+        label: t('settings.highContrast'),
+        subtitle: settings.highContrast ? t('common.active') : t('common.disabled'),
         category: cmdCat,
-        icon: <Palette className="w-4 h-4" />,
-        run: () => api.settings.update({ theme: mode }),
+        icon: <Contrast className="w-4 h-4 text-accent" />,
+        run: () => api.settings.update({ highContrast: !settings.highContrast }),
+      },
+      {
+        id: 'cmd-theme-schedule',
+        label: t('settings.themeSchedule'),
+        subtitle: settings.themeScheduleEnabled ? t('common.active') : t('common.disabled'),
+        category: cmdCat,
+        icon: <Sun className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
+        run: () => api.settings.update({ themeScheduleEnabled: !settings.themeScheduleEnabled }),
+      },
+      ...THEME_DEFINITIONS.map((def) => ({
+        id: `cmd-theme-${def.id}`,
+        label: `${t('settings.theme')}: ${t(def.labelKey)}`,
+        category: cmdCat,
+        icon: <Palette className="w-4 h-4 text-accent" />,
+        run: () => api.settings.update({ theme: def.id }),
       })),
     ];
 
@@ -412,7 +441,7 @@ export const CommandPalette: React.FC = () => {
       subtitle: tab.isHibernated ? `${t('tabs.hibernated')} • ${tab.url}` : tab.url,
       category: t('tabs.openTabs'),
       icon: tab.isHibernated ? (
-        <Moon className="w-4 h-4 text-amber-400" />
+        <Moon className="w-4 h-4 text-[var(--aether-warning-fg)]" />
       ) : (
         <Globe className="w-4 h-4 text-accent" />
       ),
@@ -424,7 +453,7 @@ export const CommandPalette: React.FC = () => {
       label: b.title,
       subtitle: b.url,
       category: t('bookmarks.title'),
-      icon: <BookmarkIcon className="w-4 h-4 text-amber-400" />,
+      icon: <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
       run: () =>
         activeTabId
           ? api.tabs.navigate(activeTabId, b.url)
@@ -467,6 +496,8 @@ export const CommandPalette: React.FC = () => {
     historyItems,
     settings.tabLayout,
     settings.showBookmarksBar,
+    settings.highContrast,
+    settings.themeScheduleEnabled,
     splitView.enabled,
     zenMode,
     query,
@@ -480,6 +511,7 @@ export const CommandPalette: React.FC = () => {
     setZenMode,
     setVisualSwitcherOpen,
     setQrModalOpen,
+    focusOmnibox,
     showToast,
   ]);
 
@@ -487,11 +519,21 @@ export const CommandPalette: React.FC = () => {
     setSelectedIdx(0);
   }, [query, actions.length]);
 
+  useEffect(() => {
+    if (!commandPaletteOpen) return;
+    itemRefs.current[selectedIdx]?.scrollIntoView({ block: 'nearest' });
+  }, [commandPaletteOpen, selectedIdx]);
+
   if (!commandPaletteOpen) return null;
 
   const execute = async (action: PaletteAction) => {
     setCommandPaletteOpen(false);
-    await action.run();
+    try {
+      await action.run();
+    } catch (err) {
+      console.warn('[CommandPalette] Action failed:', action.id, err);
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   return (
@@ -500,6 +542,7 @@ export const CommandPalette: React.FC = () => {
       onClick={() => setCommandPaletteOpen(false)}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={t('menu.commandPalette')}
@@ -512,6 +555,14 @@ export const CommandPalette: React.FC = () => {
           <Search className="w-4 h-4 text-accent shrink-0" />
           <input
             ref={inputRef}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={actions.length > 0}
+            aria-controls="aether-palette-listbox"
+            aria-activedescendant={
+              actions[selectedIdx] ? `aether-palette-opt-${selectedIdx}` : undefined
+            }
+            aria-label={t('menu.commandPalette')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -524,9 +575,6 @@ export const CommandPalette: React.FC = () => {
               } else if (e.key === 'Enter' && actions[selectedIdx]) {
                 e.preventDefault();
                 execute(actions[selectedIdx]);
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setCommandPaletteOpen(false);
               }
             }}
             placeholder={t('palette.placeholder')}
@@ -537,7 +585,11 @@ export const CommandPalette: React.FC = () => {
           </span>
         </div>
 
-        <div className="max-h-96 overflow-y-auto py-1.5">
+        <div
+          id="aether-palette-listbox"
+          role="listbox"
+          className="max-h-96 overflow-y-auto pt-1.5 pb-2.5 scroll-pb-2.5"
+        >
           {actions.length === 0 ? (
             <div className="py-8 text-center text-chrome-muted text-[13px]">
               {t('palette.empty')}
@@ -545,8 +597,14 @@ export const CommandPalette: React.FC = () => {
           ) : (
             actions.map((action, idx) => (
               <button
+                id={`aether-palette-opt-${idx}`}
                 key={action.id}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 type="button"
+                role="option"
+                aria-selected={idx === selectedIdx}
                 onClick={() => execute(action)}
                 onMouseEnter={() => setSelectedIdx(idx)}
                 className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors ${

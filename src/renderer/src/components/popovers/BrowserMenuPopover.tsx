@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   Activity,
   Bookmark,
@@ -30,14 +30,15 @@ import {
   Trash2,
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
-import { useOverlay, useSettings, useTabs, useToast } from '../../store/useBrowserStore';
+import { useOverlay, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { aetherExtras } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { isInternalUrl } from '../../utils/format';
 
 export const BrowserMenuPopover: React.FC = () => {
   const { api, settings } = useSettings();
-  const { activeTab, activeTabId, openInternalPage } = useTabs();
+  const { activeTab, activeTabId, openInternalPage } = useTabsCore();
   const {
     activePopover,
     setActivePopover,
@@ -49,9 +50,15 @@ export const BrowserMenuPopover: React.FC = () => {
     setZenMode,
     setVisualSwitcherOpen,
     setQrModalOpen,
+    focusOmnibox,
   } = useOverlay();
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(activePopover === 'menu', menuRef, {
+    onEscape: () => setActivePopover('none'),
+  });
 
   if (activePopover !== 'menu') return null;
 
@@ -72,7 +79,9 @@ export const BrowserMenuPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={close}>
       <div
-        role="menu"
+        ref={menuRef}
+        role="dialog"
+        aria-modal="true"
         aria-label={t('toolbar.menu')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
@@ -83,18 +92,20 @@ export const BrowserMenuPopover: React.FC = () => {
           icon={<Plus className="w-4 h-4" />}
           label={t('tabs.newTab')}
           shortcut="Ctrl+T"
-          onClick={() => {
-            api.tabs.create({ activate: true });
+          onClick={async () => {
             close();
+            await api.tabs.create({ activate: true });
+            focusOmnibox();
           }}
         />
         <MenuBtn
-          icon={<Shield className="w-4 h-4 text-violet-400" />}
+          icon={<Shield className="w-4 h-4 text-[var(--aether-info-fg)]" />}
           label={t('menu.newPrivateTab')}
           shortcut="Ctrl+Shift+N"
-          onClick={() => {
-            api.tabs.create({ isPrivate: true, activate: true });
+          onClick={async () => {
             close();
+            await api.tabs.create({ isPrivate: true, activate: true });
+            focusOmnibox();
           }}
         />
         <MenuBtn
@@ -107,7 +118,7 @@ export const BrowserMenuPopover: React.FC = () => {
           }}
         />
         <MenuBtn
-          icon={<Sparkles className="w-4 h-4 text-indigo-400" />}
+          icon={<Sparkles className="w-4 h-4 text-accent" />}
           label={t('ai.title')}
           onClick={() => {
             close();
@@ -115,12 +126,12 @@ export const BrowserMenuPopover: React.FC = () => {
           }}
         />
         <MenuBtn
-          icon={<Headphones className="w-4 h-4 text-emerald-400" />}
+          icon={<Headphones className="w-4 h-4 text-[var(--aether-success-fg)]" />}
           label={t('media.title')}
           onClick={() => setActivePopover('media')}
         />
         <MenuBtn
-          icon={<Maximize2 className="w-4 h-4 text-cyan-400" />}
+          icon={<Maximize2 className="w-4 h-4 text-[var(--aether-info-fg)]" />}
           label={zenMode ? t('zen.exit') : t('zen.enter')}
           shortcut="Alt+Z"
           onClick={() => {
@@ -129,7 +140,7 @@ export const BrowserMenuPopover: React.FC = () => {
           }}
         />
         <MenuBtn
-          icon={<Layers className="w-4 h-4 text-indigo-400" />}
+          icon={<Layers className="w-4 h-4 text-accent" />}
           label={t('switcher.title')}
           shortcut="Ctrl+Shift+Y"
           onClick={() => {
@@ -138,7 +149,7 @@ export const BrowserMenuPopover: React.FC = () => {
           }}
         />
         <MenuBtn
-          icon={<Timer className="w-4 h-4 text-amber-400" />}
+          icon={<Timer className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
           label={t('timer.title')}
           onClick={() => setActivePopover('focus-timer')}
         />
@@ -188,7 +199,7 @@ export const BrowserMenuPopover: React.FC = () => {
                 onClick={() => setLang(l.code)}
                 className={`flex-1 py-1 rounded-md text-[11px] font-semibold transition-colors ${
                   lang === l.code
-                    ? 'bg-accent text-white'
+                    ? 'bg-accent text-[var(--aether-accent-fg)]'
                     : 'bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome'
                 }`}
                 title={l.nativeName}
@@ -205,6 +216,8 @@ export const BrowserMenuPopover: React.FC = () => {
           <div className="flex items-center gap-1">
             <button
               type="button"
+              aria-label={`${t('menu.zoom')} -`}
+              title={`${t('menu.zoom')} -`}
               onClick={() => adjustZoom(-0.1)}
               className="p-1 rounded hover:bg-chrome-hover"
             >
@@ -222,6 +235,8 @@ export const BrowserMenuPopover: React.FC = () => {
             </button>
             <button
               type="button"
+              aria-label={`${t('menu.zoom')} +`}
+              title={`${t('menu.zoom')} +`}
               onClick={() => adjustZoom(0.1)}
               className="p-1 rounded hover:bg-chrome-hover"
             >
@@ -246,7 +261,7 @@ export const BrowserMenuPopover: React.FC = () => {
           }}
         />
         <MenuBtn
-          icon={<StickyNote className="w-4 h-4 text-amber-400" />}
+          icon={<StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
           label={t('menu.quickNotes')}
           onClick={() => {
             setSidebarPanel('notes');
@@ -271,7 +286,7 @@ export const BrowserMenuPopover: React.FC = () => {
           onClick={() => openInternalPage('vault')}
         />
         <MenuBtn
-          icon={<Activity className="w-4 h-4 text-emerald-400" />}
+          icon={<Activity className="w-4 h-4 text-[var(--aether-success-fg)]" />}
           label={t('menu.performance')}
           onClick={() => openInternalPage('performance')}
         />
@@ -366,7 +381,7 @@ export const BrowserMenuPopover: React.FC = () => {
         <div className="my-1.5 border-t border-chrome" />
 
         <MenuBtn
-          icon={<Trash2 className="w-4 h-4 text-rose-400" />}
+          icon={<Trash2 className="w-4 h-4 text-[var(--aether-danger-fg)]" />}
           label={t('menu.clearData')}
           shortcut="Ctrl+Shift+Del"
           onClick={() => {

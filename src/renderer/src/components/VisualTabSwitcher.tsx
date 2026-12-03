@@ -1,18 +1,25 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Columns2, Globe, Layers, Moon, Volume2, X } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
-import { useOverlay, useSettings, useTabs } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { formatKB, getHostname } from '../utils/format';
+import { getContrastTextColor } from '../utils/theme';
 
 export const VisualTabSwitcher: React.FC = () => {
   const { api } = useSettings();
-  const { tabs, activeTabId, workspaces } = useTabs();
+  const { tabs, activeTabId, workspaces } = useTabsCore();
   const { visualSwitcherOpen, setVisualSwitcherOpen } = useOverlay();
   const { t } = useI18n();
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
+
+  useFocusTrap(visualSwitcherOpen, dialogRef, {
+    onEscape: () => setVisualSwitcherOpen(false),
+  });
 
   const getGridCols = useCallback((): number => {
     if (gridRef.current) {
@@ -32,6 +39,10 @@ export const VisualTabSwitcher: React.FC = () => {
     if (!visualSwitcherOpen) return;
     const idx = Math.max(0, tabs.findIndex((tab) => tab.id === activeTabId));
     setSelectedIdx(idx);
+    const raf = window.requestAnimationFrame(() => {
+      cardRefs.current[idx]?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
   }, [visualSwitcherOpen, tabs, activeTabId]);
 
   useEffect(() => {
@@ -41,27 +52,29 @@ export const VisualTabSwitcher: React.FC = () => {
 
   useEffect(() => {
     if (!visualSwitcherOpen) return;
+    const moveSelection = (nextIdx: number) => {
+      setSelectedIdx(nextIdx);
+      cardRefs.current[nextIdx]?.focus();
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (tabs.length === 0) return;
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
-        setVisualSwitcherOpen(false);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        setSelectedIdx((i) => (i + 1) % Math.max(1, tabs.length));
+        moveSelection((selectedIdx + 1) % tabs.length);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        setSelectedIdx((i) => (i - 1 + Math.max(1, tabs.length)) % Math.max(1, tabs.length));
+        moveSelection((selectedIdx - 1 + tabs.length) % tabs.length);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         const cols = getGridCols();
-        setSelectedIdx((i) => Math.min(Math.max(0, tabs.length - 1), i + cols));
+        moveSelection(Math.min(tabs.length - 1, selectedIdx + cols));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         const cols = getGridCols();
-        setSelectedIdx((i) => Math.max(0, i - cols));
+        moveSelection(Math.max(0, selectedIdx - cols));
       } else if (e.key === 'Enter' && tabs[selectedIdx]) {
-        const activeTag = document.activeElement?.tagName;
-        if (activeTag === 'BUTTON') return;
+        const activeEl = document.activeElement;
+        if (activeEl?.tagName === 'BUTTON' || activeEl?.getAttribute('role') === 'button') return;
         e.preventDefault();
         api.tabs.activate(tabs[selectedIdx].id);
         setVisualSwitcherOpen(false);
@@ -79,7 +92,9 @@ export const VisualTabSwitcher: React.FC = () => {
       onClick={() => setVisualSwitcherOpen(false)}
     >
       <div
+        ref={dialogRef}
         role="dialog"
+        aria-modal="true"
         aria-label={t('switcher.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
@@ -135,6 +150,7 @@ export const VisualTabSwitcher: React.FC = () => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     if (e.target !== e.currentTarget) return;
                     e.preventDefault();
+                    e.stopPropagation();
                     api.tabs.activate(tab.id);
                     setVisualSwitcherOpen(false);
                   }
@@ -147,8 +163,8 @@ export const VisualTabSwitcher: React.FC = () => {
               >
                 <div className="flex items-start gap-2.5">
                   <div
-                    className="flex items-center justify-center w-8 h-8 rounded-xl text-white text-[12px] font-bold shrink-0"
-                    style={{ backgroundColor: wsColor }}
+                    className="flex items-center justify-center w-8 h-8 rounded-xl text-[12px] font-bold shrink-0"
+                    style={{ backgroundColor: wsColor, color: getContrastTextColor(wsColor) }}
                   >
                     {(tab.title || host || 'A').charAt(0).toUpperCase() || (
                       <Globe className="w-4 h-4" />
@@ -160,14 +176,14 @@ export const VisualTabSwitcher: React.FC = () => {
                     </div>
                     <div className="text-[11px] text-chrome-muted truncate">{host}</div>
                   </div>
-                  {tab.isAudible && <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                  {tab.isHibernated && <Moon className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                  {tab.isAudible && <Volume2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />}
+                  {tab.isHibernated && <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />}
                 </div>
 
                 <div className="flex items-center justify-between mt-3 pt-2 border-t border-chrome text-[10px] text-chrome-muted">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full" style={{ backgroundColor: wsColor }} />
-                    <span>{ws?.name ?? 'Personal'}</span>
+                    <span>{ws?.name ?? t('containers.personal')}</span>
                     <span>·</span>
                     <span className="tabular-nums">
                       {tab.isHibernated ? t('tabs.hibernated') : formatKB(tab.memoryKB)}
@@ -184,7 +200,7 @@ export const VisualTabSwitcher: React.FC = () => {
                         if (tab.isHibernated) api.tabs.wake(tab.id);
                         else api.tabs.hibernate(tab.id);
                       }}
-                      className="p-1 rounded hover:bg-chrome-surface text-amber-400"
+                      className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
                     >
                       <Moon className="w-3 h-3" />
                     </button>

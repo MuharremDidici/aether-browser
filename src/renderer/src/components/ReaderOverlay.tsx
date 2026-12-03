@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignJustify,
   BookOpen,
@@ -10,8 +10,10 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useOverlay } from '../store/useBrowserStore';
+import { useOverlay, useSettings } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { resolveScheduledTheme, resolveThemePolarity } from '../utils/theme';
 
 type ReaderTheme = 'dark' | 'light' | 'sepia';
 type ReaderFont = 'serif' | 'sans' | 'mono' | 'dyslexic';
@@ -97,14 +99,42 @@ function parseSafeReaderBlocks(contentHtml?: string, textContent?: string): Read
 }
 
 export const ReaderOverlay: React.FC = () => {
+  const { settings } = useSettings();
   const { readerContent, setReaderContent } = useOverlay();
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  const resolveReaderThemeFromSettings = (): ReaderTheme => {
+    const effective = settings.themeScheduleEnabled
+      ? resolveScheduledTheme(settings)
+      : settings.theme;
+    if (effective === 'paper') return 'sepia';
+    return resolveThemePolarity(effective) === 'light' ? 'light' : 'dark';
+  };
 
   const [fontSize, setFontSize] = useState(18);
   const [lineHeight, setLineHeight] = useState(1.7);
   const [columnWidth, setColumnWidth] = useState<ColumnWidth>('medium');
   const [fontFamily, setFontFamily] = useState<ReaderFont>('serif');
-  const [theme, setTheme] = useState<ReaderTheme>('dark');
+  const [theme, setTheme] = useState<ReaderTheme>(resolveReaderThemeFromSettings);
+
+  useEffect(() => {
+    setTheme(resolveReaderThemeFromSettings());
+  }, [
+    settings.theme,
+    settings.themeScheduleEnabled,
+    settings.themeScheduleLightStart,
+    settings.themeScheduleDarkStart,
+    settings.themeScheduleLightTheme,
+    settings.themeScheduleDarkTheme,
+  ]);
+
+  useFocusTrap(Boolean(readerContent), dialogRef, {
+    onEscape: () => {
+      stopTts();
+      setReaderContent(null);
+    },
+  });
 
   // Web Speech API Read-Aloud (TTS)
   const [ttsState, setTtsState] = useState<'idle' | 'playing' | 'paused'>('idle');
@@ -176,11 +206,17 @@ export const ReaderOverlay: React.FC = () => {
     }
   };
 
-  const themeClasses: Record<ReaderTheme, string> = {
-    dark: 'bg-[#0e1117] text-[#e5e7eb]',
-    light: 'bg-[#fafafa] text-[#18181b]',
-    sepia: 'bg-[#f5ecd7] text-[#3b2f20]',
-  };
+  const themeClasses: Record<ReaderTheme, string> = settings.highContrast
+    ? {
+        dark: 'bg-[#000000] text-[#ffffff]',
+        light: 'bg-[#ffffff] text-[#000000]',
+        sepia: 'bg-[#faf4e8] text-[#1a140d]',
+      }
+    : {
+        dark: 'bg-[#0e1117] text-[#e5e7eb]',
+        light: 'bg-[#fafafa] text-[#18181b]',
+        sepia: 'bg-[#f5ecd7] text-[#3b2f20]',
+      };
 
   const widthClass: Record<ColumnWidth, string> = {
     narrow: 'max-w-xl',
@@ -199,6 +235,7 @@ export const ReaderOverlay: React.FC = () => {
 
   return (
     <div
+      ref={dialogRef}
       role="dialog"
       aria-modal="true"
       aria-label={t('reader.title')}
@@ -228,13 +265,14 @@ export const ReaderOverlay: React.FC = () => {
               <button
                 type="button"
                 onClick={startOrToggleTts}
+                aria-label={ttsState === 'playing' ? t('media.pause') : t('media.play')}
                 title={ttsState === 'playing' ? t('media.pause') : t('media.play')}
                 className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-current/10"
               >
                 {ttsState === 'playing' ? (
-                  <Pause className="w-3.5 h-3.5 text-amber-400" />
+                  <Pause className="w-3.5 h-3.5 text-amber-500" />
                 ) : (
-                  <Play className="w-3.5 h-3.5 text-emerald-400" />
+                  <Play className="w-3.5 h-3.5 text-emerald-500" />
                 )}
                 <Volume2 className="w-3 h-3 opacity-75" />
               </button>
@@ -242,6 +280,7 @@ export const ReaderOverlay: React.FC = () => {
                 <button
                   type="button"
                   onClick={stopTts}
+                  aria-label={t('toolbar.stop')}
                   title={t('toolbar.stop')}
                   className="p-1 rounded hover:bg-current/10"
                 >
@@ -251,6 +290,8 @@ export const ReaderOverlay: React.FC = () => {
               <button
                 type="button"
                 onClick={cycleTtsRate}
+                aria-label={t('reader.ttsSpeed', { rate: ttsRate })}
+                title={t('reader.ttsSpeed', { rate: ttsRate })}
                 className="px-1.5 py-0.5 rounded hover:bg-current/10 font-mono text-[10px]"
               >
                 {ttsRate}x
@@ -264,7 +305,8 @@ export const ReaderOverlay: React.FC = () => {
               type="button"
               onClick={() => setFontSize((s) => Math.max(14, s - 2))}
               className="p-1 hover:opacity-75"
-              aria-label="Decrease font size"
+              aria-label={t('reader.decreaseFont')}
+              title={t('reader.decreaseFont')}
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
@@ -273,7 +315,8 @@ export const ReaderOverlay: React.FC = () => {
               type="button"
               onClick={() => setFontSize((s) => Math.min(28, s + 2))}
               className="p-1 hover:opacity-75"
-              aria-label="Increase font size"
+              aria-label={t('reader.increaseFont')}
+              title={t('reader.increaseFont')}
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -285,7 +328,8 @@ export const ReaderOverlay: React.FC = () => {
             onClick={() =>
               setLineHeight((lh) => (lh < 1.6 ? 1.7 : lh < 1.9 ? 2.0 : 1.45))
             }
-            title="Line height"
+            aria-label={t('reader.lineHeight')}
+            title={t('reader.lineHeight')}
             className="flex items-center gap-1 px-2 py-1 rounded-lg border border-current/15 text-[11px] font-mono hover:bg-current/10"
           >
             <AlignJustify className="w-3 h-3" />
@@ -294,16 +338,25 @@ export const ReaderOverlay: React.FC = () => {
 
           {/* Column Width */}
           <div className="flex items-center rounded-lg border border-current/15 overflow-hidden text-[10px] font-semibold">
-            {(['narrow', 'medium', 'wide'] as ColumnWidth[]).map((w) => (
+            {(
+              [
+                { id: 'narrow', label: t('reader.widthNarrow'), short: t('reader.widthNarrowShort') },
+                { id: 'medium', label: t('reader.widthMedium'), short: t('reader.widthMediumShort') },
+                { id: 'wide', label: t('reader.widthWide'), short: t('reader.widthWideShort') },
+              ] as const
+            ).map((w) => (
               <button
-                key={w}
+                key={w.id}
                 type="button"
-                onClick={() => setColumnWidth(w)}
+                aria-label={w.label}
+                title={w.label}
+                aria-pressed={columnWidth === w.id}
+                onClick={() => setColumnWidth(w.id)}
                 className={`px-2 py-1 uppercase ${
-                  columnWidth === w ? 'bg-accent text-white' : 'opacity-70 hover:opacity-100'
+                  columnWidth === w.id ? 'bg-accent text-[var(--aether-accent-fg)]' : 'opacity-70 hover:opacity-100'
                 }`}
               >
-                {w[0]}
+                {w.short}
               </button>
             ))}
           </div>
@@ -314,16 +367,17 @@ export const ReaderOverlay: React.FC = () => {
               [
                 { id: 'serif', label: t('reader.serif') },
                 { id: 'sans', label: t('reader.sans') },
-                { id: 'mono', label: 'Mono' },
-                { id: 'dyslexic', label: 'Dyslexic' },
+                { id: 'mono', label: t('reader.mono') },
+                { id: 'dyslexic', label: t('reader.dyslexic') },
               ] as const
             ).map((f) => (
               <button
                 key={f.id}
                 type="button"
+                aria-pressed={fontFamily === f.id}
                 onClick={() => setFontFamily(f.id)}
                 className={`px-2 py-1 ${
-                  fontFamily === f.id ? 'bg-accent text-white' : 'opacity-75 hover:opacity-100'
+                  fontFamily === f.id ? 'bg-accent text-[var(--aether-accent-fg)]' : 'opacity-75 hover:opacity-100'
                 }`}
               >
                 {f.label}
@@ -336,17 +390,19 @@ export const ReaderOverlay: React.FC = () => {
             {(
               [
                 { id: 'light', bg: '#fafafa', label: t('settings.themeLight') },
-                { id: 'sepia', bg: '#f5ecd7', label: 'Sepia' },
+                { id: 'sepia', bg: '#f5ecd7', label: t('reader.sepia') },
                 { id: 'dark', bg: '#0e1117', label: t('settings.themeDark') },
               ] as const
             ).map((th) => (
               <button
                 key={th.id}
                 type="button"
+                aria-label={th.label}
+                aria-pressed={theme === th.id}
                 title={th.label}
                 onClick={() => setTheme(th.id)}
                 className={`w-5 h-5 rounded-full border ${
-                  theme === th.id ? 'ring-2 ring-accent border-white' : 'border-current/30'
+                  theme === th.id ? 'ring-2 ring-accent border-[var(--aether-text)]' : 'border-current/30'
                 }`}
                 style={{ backgroundColor: th.bg }}
               />
@@ -420,7 +476,9 @@ export const ReaderOverlay: React.FC = () => {
                   return (
                     <pre
                       key={idx}
-                      className="p-3.5 rounded-xl bg-black/25 border border-current/10 overflow-x-auto text-[0.85em] font-mono leading-snug"
+                      className={`p-3.5 rounded-xl border border-current/10 overflow-x-auto text-[0.85em] font-mono leading-snug ${
+                        theme === 'dark' ? 'bg-white/5' : 'bg-black/5'
+                      }`}
                     >
                       <code>{block.text}</code>
                     </pre>

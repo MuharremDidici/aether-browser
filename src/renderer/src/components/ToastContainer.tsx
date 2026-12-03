@@ -1,42 +1,44 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Info, Shield, X } from 'lucide-react';
 import { useToast, useToastList, type ToastTone } from '../store/useBrowserStore';
+import { useI18n } from '../i18n';
 
-export const ToastContainer: React.FC = () => {
+export const ToastContainer: React.FC = React.memo(() => {
   const { toasts } = useToastList();
   const { dismissToast } = useToast();
+  const { t } = useI18n();
 
   if (toasts.length === 0) return null;
 
   const renderIcon = (tone: ToastTone) => {
-    if (tone === 'success') return <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />;
+    if (tone === 'success') return <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />;
     if (tone === 'shield') return <Shield className="w-3.5 h-3.5 text-accent shrink-0" />;
-    if (tone === 'error') return <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />;
-    return <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />;
+    if (tone === 'error') return <AlertCircle className="w-3.5 h-3.5 text-[var(--aether-danger-fg)] shrink-0" />;
+    return <Info className="w-3.5 h-3.5 text-[var(--aether-info-fg)] shrink-0" />;
   };
 
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-4 right-4 z-50 flex flex-col gap-1.5 pointer-events-none max-w-xs"
+      className="fixed bottom-4 right-14 z-50 flex flex-col gap-1.5 pointer-events-none max-w-xs"
     >
-      {toasts.map((t) => (
+      {toasts.map((tItem) => (
         <div
-          key={t.id}
+          key={tItem.id}
           data-aether-cutout="true"
-          onClick={() => dismissToast(t.id)}
+          onClick={() => dismissToast(tItem.id)}
           className={`surface-popover pointer-events-auto flex items-center gap-2 px-3 py-2 rounded-xl bg-chrome-surface border text-[12px] font-medium text-chrome cursor-pointer hover:border-accent ${
-            t.tone === 'error' ? 'border-rose-500/50' : 'border-chrome'
+            tItem.tone === 'error' ? 'border-rose-500/50' : 'border-chrome'
           }`}
         >
-          {renderIcon(t.tone)}
-          <span className="flex-1 leading-snug">{t.message}</span>
+          {renderIcon(tItem.tone)}
+          <span className="flex-1 leading-snug">{tItem.message}</span>
           <button
             type="button"
-            aria-label="Dismiss notification"
+            aria-label={t('common.dismiss')}
             onClick={(e) => {
               e.stopPropagation();
-              dismissToast(t.id);
+              dismissToast(tItem.id);
             }}
             className="p-0.5 rounded text-chrome-muted hover:text-chrome"
           >
@@ -46,4 +48,4 @@ export const ToastContainer: React.FC = () => {
       ))}
     </div>
   );
-};
+});

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   ShieldAlert,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   PermissionDecision,
@@ -18,20 +19,28 @@ import {
   useOverlay,
   usePermissionPrompt,
   useSettings,
-  useTabs,
+  useSiteSecurity,
+  useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { getHostname } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
 
 export const SiteInfoPopover: React.FC = () => {
   const { api, settings } = useSettings();
   const { activePopover, setActivePopover } = useOverlay();
-  const { activeTab, activeSiteSecurity, refreshSiteSecurity } = useTabs();
+  const { activeTab } = useTabsCore();
+  const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
   const { toggleForgetfulDomain } = usePermissionPrompt();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(activePopover === 'site-info' && Boolean(activeTab), dialogRef, {
+    onEscape: () => setActivePopover('none'),
+  });
 
   const [sitePerms, setSitePerms] = useState<SitePermissionRecord[]>([]);
   const [togglingForgetful, setTogglingForgetful] = useState(false);
@@ -130,7 +139,9 @@ export const SiteInfoPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        ref={dialogRef}
         role="dialog"
+        aria-modal="true"
         aria-label={t('siteInfo.permissions')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
@@ -141,9 +152,9 @@ export const SiteInfoPopover: React.FC = () => {
           {isInternal ? (
             <Sparkles className="w-5 h-5 text-accent shrink-0 mt-0.5" />
           ) : info?.isHttps && certVerified ? (
-            <Lock className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+            <Lock className="w-5 h-5 text-[var(--aether-success-fg)] shrink-0 mt-0.5" />
           ) : (
-            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-5 h-5 text-[var(--aether-warning-fg)] shrink-0 mt-0.5" />
           )}
           <div className="min-w-0 flex-1">
             <div className="text-[13px] font-semibold truncate">
@@ -155,16 +166,24 @@ export const SiteInfoPopover: React.FC = () => {
             </div>
             <div className="text-[11px] text-chrome-muted truncate font-mono">{origin}</div>
           </div>
+          <button
+            type="button"
+            aria-label={t('common.close')}
+            onClick={() => setActivePopover('none')}
+            className="btn-ghost w-7 h-7 shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
 
         {/* Honest Certificate / TLS Summary (never fabricates a fake CA!) */}
-        {!isInternal && info?.isHttps && (
-          <div className="rounded-xl bg-chrome-bg border border-chrome p-2.5 text-[11px] space-y-1">
+        {!isInternal && (
+          <div className="rounded-xl bg-chrome-bg border border-chrome p-2.5 text-[11px] space-y-1.5">
             {cert ? (
               <>
                 <div
                   className={`flex items-center gap-1.5 font-medium ${
-                    certVerified ? 'text-emerald-400' : 'text-rose-400'
+                    certVerified ? 'text-[var(--aether-success-fg)]' : 'text-[var(--aether-danger-fg)]'
                   }`}
                 >
                   {certVerified ? (
@@ -173,27 +192,36 @@ export const SiteInfoPopover: React.FC = () => {
                     <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                   )}
                   <span className="truncate">
-                    {cert.certError
-                      ? cert.certError
-                      : `${t('siteInfo.validCert')}${cert.protocol ? ` (${cert.protocol})` : ''}`}
+                    {certVerified
+                      ? `${t('siteInfo.certVerified')}${cert.protocol ? ` (${cert.protocol})` : ''}`
+                      : cert.certError || t('siteInfo.certWarning')}
                   </span>
                 </div>
-                {cert.issuerName && (
+                {cert.subjectName && (
                   <div className="text-chrome-muted truncate">
-                    {t('siteInfo.issuer')} {cert.issuerName}
+                    <span className="text-chrome font-medium">{t('siteInfo.certSubject')}</span>{' '}
+                    {cert.subjectName}
                   </div>
                 )}
-                {cert.validExpiry > 0 && (
+                {cert.issuerName && (
                   <div className="text-chrome-muted truncate">
-                    {t('siteInfo.expires')}{' '}
-                    {new Date(cert.validExpiry * 1000).toLocaleDateString()}
+                    <span className="text-chrome font-medium">{t('siteInfo.certIssuer')}</span>{' '}
+                    {cert.issuerName}
+                  </div>
+                )}
+                {(cert.validStart > 0 || cert.validExpiry > 0) && (
+                  <div className="text-chrome-muted truncate">
+                    <span className="text-chrome font-medium">{t('siteInfo.certValidity')}</span>{' '}
+                    {cert.validStart > 0 && cert.validExpiry > 0
+                      ? `${new Date(cert.validStart * 1000).toLocaleDateString()} – ${new Date(cert.validExpiry * 1000).toLocaleDateString()}`
+                      : new Date(cert.validExpiry * 1000).toLocaleDateString()}
                   </div>
                 )}
               </>
             ) : (
-              <div className="flex items-center gap-1.5 text-emerald-400 font-medium">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>TLS / HTTPS (WebView2 Verified)</span>
+              <div className="flex items-center gap-1.5 text-chrome-muted">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('siteInfo.certUnavailable')}</span>
               </div>
             )}
           </div>
@@ -203,10 +231,10 @@ export const SiteInfoPopover: React.FC = () => {
         {!isInternal && (
           <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[12px]">
             <span className="flex items-center gap-1.5 text-chrome-muted">
-              <Shield className="w-3.5 h-3.5 text-emerald-400" />
+              <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
               {t('siteInfo.blockedOnPage')}
             </span>
-            <span className="font-semibold text-emerald-400 tabular-nums">
+            <span className="font-semibold text-[var(--aether-success-fg)] tabular-nums">
               {info?.blockedOnPage ?? activeTab.blockedCount ?? 0}
             </span>
           </div>
@@ -222,7 +250,7 @@ export const SiteInfoPopover: React.FC = () => {
               <span className="flex items-center gap-1.5 text-[12px] font-medium text-chrome min-w-0">
                 <Flame
                   className={`w-3.5 h-3.5 shrink-0 ${
-                    isForgetful ? 'text-amber-400' : 'text-chrome-muted'
+                    isForgetful ? 'text-[var(--aether-warning-fg)]' : 'text-chrome-muted'
                   }`}
                 />
                 <span className="truncate">{t('siteInfo.forgetfulLabel')}</span>
@@ -256,7 +284,7 @@ export const SiteInfoPopover: React.FC = () => {
                   await refreshSiteSecurity();
                   showToast(t('common.reset'), 'info');
                 }}
-                className="flex items-center gap-1 text-[11px] text-chrome-muted hover:text-rose-400"
+                className="flex items-center gap-1 text-[11px] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
               >
                 <Trash2 className="w-3 h-3" /> {t('common.reset')}
               </button>
@@ -267,13 +295,14 @@ export const SiteInfoPopover: React.FC = () => {
                 <div key={p.type} className="flex items-center justify-between text-[12px] py-0.5 gap-2">
                   <span className="truncate">{p.label}</span>
                   <select
+                    aria-label={p.label}
                     value={current}
                     onChange={(e) => handlePermission(p.type, e.target.value as PermissionDecision)}
                     className={`px-2 py-0.5 rounded bg-chrome-bg border text-[11px] outline-none shrink-0 ${
                       current === 'allow'
-                        ? 'border-emerald-500/50 text-emerald-400'
+                        ? 'border-[var(--aether-success-fg)] text-[var(--aether-success-fg)]'
                         : current === 'deny'
-                          ? 'border-rose-500/50 text-rose-400'
+                          ? 'border-[var(--aether-danger-fg)] text-[var(--aether-danger-fg)]'
                           : 'border-chrome text-chrome'
                     }`}
                   >

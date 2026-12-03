@@ -238,6 +238,19 @@ export interface VaultHealthReport {
   issues?: VaultHealthIssue[];
 }
 
+export interface VaultBreachEntry {
+  id: string;
+  title: string;
+  count: number;
+}
+
+export interface VaultBreachReport {
+  checkedCount: number;
+  breachedEntries: VaultBreachEntry[];
+  checkedAt: number;
+  error?: string;
+}
+
 export interface PasswordGenOptions {
   length?: number;
   symbols?: boolean;

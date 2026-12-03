@@ -124,6 +124,15 @@ aether-browser/
 
 ---
 
+## Installation (Windows)
+
+Each GitHub Release ships both an end-user installer and a portable single-file binary:
+
+- **Windows Installer (Recommended):** `aether-browser-vX.Y.Z-windows-x64-setup.exe` — Standard Inno Setup wizard (supports per-user install without admin rights, Start Menu Search, Desktop shortcut, Installed Apps uninstaller, and Windows Default Web Browser registration).
+- **Portable Binary:** `aether-browser-vX.Y.Z-windows-x64.exe` — Runs directly with zero installation; you can also install & register it on Windows at any time via **Settings → About → Windows Installation** or by passing `--install` / `--install-silent`.
+
+---
+
 ## Build, Test & Run Commands
 
 ```powershell

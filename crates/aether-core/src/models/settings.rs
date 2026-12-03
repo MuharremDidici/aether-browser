@@ -1,0 +1,625 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+use super::{default_true, EcoPolicy, ResourceLimiterConfig, ShieldConfig, INTERNAL_NEW_TAB_URL};
+
+fn default_new_tab_page() -> String {
+    "aether".into()
+}
+
+fn default_language() -> String {
+    "tr".into()
+}
+
+fn default_user_agent_preset() -> String {
+    "default".into()
+}
+
+fn default_ai_provider() -> String {
+    "ollama".into()
+}
+
+fn default_ai_endpoint() -> String {
+    "http://127.0.0.1:11434".into()
+}
+
+fn default_ai_model() -> String {
+    "llama3.2".into()
+}
+
+fn default_font_scale() -> f32 {
+    1.0
+}
+
+fn default_accent_id() -> String {
+    "indigo".into()
+}
+
+fn default_theme_schedule_light_start() -> String {
+    "07:00".into()
+}
+
+fn default_theme_schedule_dark_start() -> String {
+    "20:00".into()
+}
+
+fn default_theme_schedule_light_theme() -> String {
+    "light".into()
+}
+
+fn default_theme_schedule_dark_theme() -> String {
+    "dark".into()
+}
+
+fn default_vault_auto_lock_minutes() -> u32 {
+    15
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteBoostConfig {
+    #[serde(default)]
+    pub host: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub force_dark: bool,
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f32,
+    #[serde(default)]
+    pub sepia_tint: bool,
+    #[serde(default)]
+    pub grayscale: bool,
+    #[serde(default)]
+    pub hide_images: bool,
+    #[serde(default)]
+    pub reader_tint: String,
+    #[serde(default)]
+    pub custom_css: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub css: Option<String>,
+}
+
+impl SiteBoostConfig {
+    /// Normalizes legacy `"css"`-only payloads into `custom_css` without clobbering
+    /// an explicitly supplied `customCss` field or compiled toggle snapshots.
+    pub fn normalize_legacy_css(&mut self, has_explicit_custom_css: bool) {
+        if self.custom_css.is_empty() && !has_explicit_custom_css {
+            if let Some(ref legacy) = self.css {
+                if !legacy.trim().is_empty()
+                    && !self.force_dark
+                    && !self.sepia_tint
+                    && !self.grayscale
+                    && !self.hide_images
+                    && self.reader_tint.is_empty()
+                {
+                    self.custom_css = legacy.clone();
+                }
+            }
+        }
+    }
+}
+
+impl Default for SiteBoostConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            enabled: true,
+            force_dark: false,
+            font_scale: 1.0,
+            sepia_tint: false,
+            grayscale: false,
+            hide_images: false,
+            reader_tint: String::new(),
+            custom_css: String::new(),
+            css: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomSearchEngine {
+    pub id: String,
+    pub name: String,
+    pub keyword: String,
+    pub search_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SidebarApp {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub icon: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+pub fn default_sidebar_apps() -> Vec<SidebarApp> {
+    vec![
+        SidebarApp {
+            id: "whatsapp".into(),
+            name: "WhatsApp".into(),
+            url: "https://web.whatsapp.com".into(),
+            icon: "message-circle".into(),
+            enabled: false,
+        },
+        SidebarApp {
+            id: "telegram".into(),
+            name: "Telegram".into(),
+            url: "https://web.telegram.org".into(),
+            icon: "send".into(),
+            enabled: false,
+        },
+        SidebarApp {
+            id: "discord".into(),
+            name: "Discord".into(),
+            url: "https://discord.com/app".into(),
+            icon: "headphones".into(),
+            enabled: false,
+        },
+        SidebarApp {
+            id: "chatgpt".into(),
+            name: "ChatGPT".into(),
+            url: "https://chatgpt.com".into(),
+            icon: "sparkles".into(),
+            enabled: false,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NtpWidgetConfig {
+    #[serde(default = "default_true")]
+    pub show_clock: bool,
+    #[serde(default = "default_true")]
+    pub show_eco_stats: bool,
+    #[serde(default = "default_true")]
+    pub show_shield_stats: bool,
+    #[serde(default = "default_true")]
+    pub show_speed_dial: bool,
+    #[serde(default)]
+    pub show_notes: bool,
+    #[serde(default)]
+    pub custom_wallpaper_url: String,
+}
+
+impl Default for NtpWidgetConfig {
+    fn default() -> Self {
+        Self {
+            show_clock: true,
+            show_eco_stats: true,
+            show_shield_stats: true,
+            show_speed_dial: true,
+            show_notes: false,
+            custom_wallpaper_url: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BrowserSettings {
+    pub theme: String,
+    #[serde(default = "default_accent_id")]
+    pub accent_id: String,
+    #[serde(default)]
+    pub custom_accent_hex: String,
+    pub tab_layout: String,
+    pub default_search_engine_id: String,
+    pub homepage_url: String,
+    #[serde(default = "default_new_tab_page")]
+    pub new_tab_page: String,
+    pub restore_session_on_startup: bool,
+    pub show_bookmarks_bar: bool,
+    #[serde(default)]
+    pub compact_mode: bool,
+    pub default_zoom_factor: f64,
+    pub download_directory: String,
+    #[serde(default)]
+    pub ask_where_to_save: bool,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default)]
+    pub custom_search_engines: Vec<CustomSearchEngine>,
+    #[serde(default = "default_user_agent_preset")]
+    pub user_agent_preset: String,
+    pub eco: EcoPolicy,
+    pub shield: ShieldConfig,
+    #[serde(default)]
+    pub mouse_gestures_enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_tab_islands: bool,
+    #[serde(default = "default_ai_provider")]
+    pub ai_provider: String,
+    #[serde(default = "default_ai_endpoint")]
+    pub ai_endpoint: String,
+    #[serde(default = "default_ai_model")]
+    pub ai_model: String,
+    #[serde(default)]
+    pub ai_api_key: String,
+    #[serde(default = "default_sidebar_apps")]
+    pub sidebar_apps: Vec<SidebarApp>,
+    #[serde(default)]
+    pub ntp_widgets: NtpWidgetConfig,
+    #[serde(default)]
+    pub resource_limiter: ResourceLimiterConfig,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub high_contrast: bool,
+    #[serde(default)]
+    pub theme_schedule_enabled: bool,
+    #[serde(default = "default_theme_schedule_light_start")]
+    pub theme_schedule_light_start: String,
+    #[serde(default = "default_theme_schedule_dark_start")]
+    pub theme_schedule_dark_start: String,
+    #[serde(default = "default_theme_schedule_light_theme")]
+    pub theme_schedule_light_theme: String,
+    #[serde(default = "default_theme_schedule_dark_theme")]
+    pub theme_schedule_dark_theme: String,
+    #[serde(default = "default_true")]
+    pub strict_update_signature: bool,
+    #[serde(default = "default_vault_auto_lock_minutes")]
+    pub vault_auto_lock_minutes: u32,
+    #[serde(default)]
+    pub shortcut_overrides: HashMap<String, String>,
+}
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            theme: "dark".into(),
+            accent_id: default_accent_id(),
+            custom_accent_hex: String::new(),
+            tab_layout: "horizontal".into(),
+            default_search_engine_id: "duckduckgo".into(),
+            homepage_url: INTERNAL_NEW_TAB_URL.into(),
+            new_tab_page: default_new_tab_page(),
+            restore_session_on_startup: true,
+            show_bookmarks_bar: false,
+            compact_mode: false,
+            default_zoom_factor: 1.0,
+            download_directory: String::new(),
+            ask_where_to_save: false,
+            language: default_language(),
+            custom_search_engines: Vec::new(),
+            user_agent_preset: default_user_agent_preset(),
+            eco: EcoPolicy::default(),
+            shield: ShieldConfig::default(),
+            mouse_gestures_enabled: false,
+            auto_tab_islands: true,
+            ai_provider: default_ai_provider(),
+            ai_endpoint: default_ai_endpoint(),
+            ai_model: default_ai_model(),
+            ai_api_key: String::new(),
+            sidebar_apps: default_sidebar_apps(),
+            ntp_widgets: NtpWidgetConfig::default(),
+            resource_limiter: ResourceLimiterConfig::default(),
+            auto_check_updates: true,
+            high_contrast: false,
+            theme_schedule_enabled: false,
+            theme_schedule_light_start: default_theme_schedule_light_start(),
+            theme_schedule_dark_start: default_theme_schedule_dark_start(),
+            theme_schedule_light_theme: default_theme_schedule_light_theme(),
+            theme_schedule_dark_theme: default_theme_schedule_dark_theme(),
+            strict_update_signature: true,
+            vault_auto_lock_minutes: default_vault_auto_lock_minutes(),
+            shortcut_overrides: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateState {
+    pub status: String,
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub release_name: Option<String>,
+    pub release_notes: Option<String>,
+    pub release_url: Option<String>,
+    pub published_at: Option<String>,
+    pub asset_name: Option<String>,
+    pub download_url: Option<String>,
+    pub sha256_url: Option<String>,
+    pub asset_size: Option<u64>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: u8,
+    pub sha256_verified: bool,
+    pub staged_path: Option<String>,
+    pub checked_at: Option<u64>,
+    pub error: Option<String>,
+}
+
+impl AppUpdateState {
+    pub fn idle(current_version: &str) -> Self {
+        Self {
+            status: "idle".into(),
+            current_version: current_version.to_string(),
+            latest_version: None,
+            release_name: None,
+            release_notes: None,
+            release_url: None,
+            published_at: None,
+            asset_name: None,
+            download_url: None,
+            sha256_url: None,
+            asset_size: None,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            percent: 0,
+            sha256_verified: false,
+            staged_path: None,
+            checked_at: None,
+            error: None,
+        }
+    }
+}
+
+/// Parses an `"HH:MM"` 24-hour time string into minutes since midnight (`0..1440`),
+/// clamping hours to `0..=23` and minutes to `0..=59`, or returning `fallback` on invalid input.
+pub fn parse_time_minutes(hhmm: &str, fallback: u16) -> u16 {
+    let Some((h_str, m_str)) = hhmm.trim().split_once(':') else {
+        return fallback;
+    };
+    let h_str = h_str.trim();
+    let m_str = m_str.trim();
+    if h_str.is_empty()
+        || m_str.is_empty()
+        || !h_str.bytes().all(|b| b.is_ascii_digit())
+        || !m_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return fallback;
+    }
+    let (Ok(hours), Ok(mins)) = (h_str.parse::<u16>(), m_str.parse::<u16>()) else {
+        return fallback;
+    };
+    hours.min(23) * 60 + mins.min(59)
+}
+
+/// Resolves the effective global theme for a specific minute of the day (`0..1440`),
+/// matching frontend `resolveScheduledTheme` for both normal and overnight schedules.
+pub fn resolve_scheduled_theme_at(settings: &BrowserSettings, minutes_of_day: u16) -> String {
+    if !settings.theme_schedule_enabled {
+        return settings.theme.clone();
+    }
+    let light_start = parse_time_minutes(&settings.theme_schedule_light_start, 7 * 60);
+    let dark_start = parse_time_minutes(&settings.theme_schedule_dark_start, 20 * 60);
+
+    let light_theme = if settings.theme_schedule_light_theme.trim().is_empty() {
+        "light".to_string()
+    } else {
+        settings.theme_schedule_light_theme.clone()
+    };
+    let dark_theme = if settings.theme_schedule_dark_theme.trim().is_empty() {
+        "dark".to_string()
+    } else {
+        settings.theme_schedule_dark_theme.clone()
+    };
+
+    if light_start == dark_start {
+        return light_theme;
+    }
+
+    let current = minutes_of_day % (24 * 60);
+    let is_daytime = if light_start < dark_start {
+        current >= light_start && current < dark_start
+    } else {
+        current >= light_start || current < dark_start
+    };
+
+    if is_daytime {
+        light_theme
+    } else {
+        dark_theme
+    }
+}
+
+#[cfg(windows)]
+fn local_minutes_of_day() -> u16 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(lpSystemTime: *mut SystemTime);
+    }
+    let mut st = SystemTime::default();
+    // SAFETY: `st` is a valid stack-allocated `SYSTEMTIME` struct passed to Win32 `GetLocalTime`.
+    unsafe { GetLocalTime(&mut st) };
+    (st.hour % 24) * 60 + (st.minute % 60)
+}
+
+#[cfg(not(windows))]
+fn local_minutes_of_day() -> u16 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    ((secs % 86_400) / 60) as u16
+}
+
+/// Resolves the active global theme for `settings`, evaluating the day/night schedule
+/// against the current local time when `theme_schedule_enabled` is true.
+pub fn effective_global_theme(settings: &BrowserSettings) -> String {
+    if !settings.theme_schedule_enabled {
+        return settings.theme.clone();
+    }
+    resolve_scheduled_theme_at(settings, local_minutes_of_day())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::EcoMode;
+
+    #[test]
+    fn site_boost_config_supports_both_custom_css_and_css_without_duplicate_error() {
+        let dual_json = r#"{
+            "host": "https://news.ycombinator.com",
+            "enabled": true,
+            "forceDark": true,
+            "fontScale": 110,
+            "sepiaTint": true,
+            "grayscale": true,
+            "hideImages": true,
+            "readerTint": "sepia",
+            "customCss": "body { font-family: serif; }",
+            "css": "html { filter: invert(0.92); }"
+        }"#;
+        let mut cfg: SiteBoostConfig = serde_json::from_str(dual_json).unwrap();
+        cfg.normalize_legacy_css(true);
+        assert!(cfg.force_dark);
+        assert!(cfg.sepia_tint);
+        assert!(cfg.grayscale);
+        assert!(cfg.hide_images);
+        assert_eq!(cfg.custom_css, "body { font-family: serif; }");
+        assert_eq!(cfg.css.as_deref(), Some("html { filter: invert(0.92); }"));
+
+        let legacy_json = r#"{"css": "body { color: teal; }"}"#;
+        let mut legacy: SiteBoostConfig = serde_json::from_str(legacy_json).unwrap();
+        legacy.normalize_legacy_css(false);
+        assert_eq!(legacy.custom_css, "body { color: teal; }");
+    }
+
+    #[test]
+    fn browser_settings_partial_and_legacy_json_preserves_existing_and_defaults() {
+        let partial_json = r##"{
+            "theme": "nord",
+            "accentId": "emerald",
+            "customAccentHex": "#10b981",
+            "compactMode": true,
+            "eco": { "mode": "ultra-eco" },
+            "shield": { "enabled": false }
+        }"##;
+        let parsed: BrowserSettings = serde_json::from_str(partial_json).unwrap();
+        assert_eq!(parsed.theme, "nord");
+        assert_eq!(parsed.accent_id, "emerald");
+        assert_eq!(parsed.custom_accent_hex, "#10b981");
+        assert!(parsed.compact_mode);
+        assert_eq!(parsed.tab_layout, "horizontal");
+        assert_eq!(parsed.default_search_engine_id, "duckduckgo");
+        assert!(parsed.restore_session_on_startup);
+        assert_eq!(parsed.eco.mode, EcoMode::UltraEco);
+        assert!(!parsed.shield.enabled);
+        assert!(parsed.shield.block_ads);
+        assert_eq!(parsed.vault_auto_lock_minutes, 15);
+        assert!(parsed.shortcut_overrides.is_empty());
+
+        let minimal: BrowserSettings = serde_json::from_str(r#"{"showBookmarksBar": true}"#).unwrap();
+        assert!(minimal.show_bookmarks_bar);
+        assert_eq!(minimal.theme, "dark");
+        assert_eq!(minimal.accent_id, "indigo");
+        assert_eq!(minimal.custom_accent_hex, "");
+        assert!(!minimal.high_contrast);
+        assert!(!minimal.theme_schedule_enabled);
+        assert_eq!(minimal.theme_schedule_light_start, "07:00");
+        assert_eq!(minimal.theme_schedule_dark_start, "20:00");
+        assert_eq!(minimal.theme_schedule_light_theme, "light");
+        assert_eq!(minimal.theme_schedule_dark_theme, "dark");
+        assert!(minimal.strict_update_signature);
+        assert_eq!(minimal.vault_auto_lock_minutes, 15);
+        assert!(minimal.shortcut_overrides.is_empty());
+
+        let scheduled_json = r#"{
+            "highContrast": true,
+            "themeScheduleEnabled": true,
+            "themeScheduleLightStart": "06:30",
+            "themeScheduleDarkStart": "21:15",
+            "themeScheduleLightTheme": "paper",
+            "themeScheduleDarkTheme": "midnight",
+            "strictUpdateSignature": false,
+            "vaultAutoLockMinutes": 0,
+            "shortcutOverrides": { "tab.new": "Ctrl+Shift+N" }
+        }"#;
+        let scheduled: BrowserSettings = serde_json::from_str(scheduled_json).unwrap();
+        assert!(scheduled.high_contrast);
+        assert!(scheduled.theme_schedule_enabled);
+        assert_eq!(scheduled.theme_schedule_light_start, "06:30");
+        assert_eq!(scheduled.theme_schedule_dark_start, "21:15");
+        assert_eq!(scheduled.theme_schedule_light_theme, "paper");
+        assert_eq!(scheduled.theme_schedule_dark_theme, "midnight");
+        assert!(!scheduled.strict_update_signature);
+        assert_eq!(scheduled.vault_auto_lock_minutes, 0);
+        assert_eq!(
+            scheduled.shortcut_overrides.get("tab.new").map(String::as_str),
+            Some("Ctrl+Shift+N")
+        );
+    }
+
+    #[test]
+    fn parse_time_minutes_parses_clamps_and_falls_back() {
+        assert_eq!(parse_time_minutes("07:00", 999), 420);
+        assert_eq!(parse_time_minutes(" 20:15 ", 999), 1215);
+        assert_eq!(parse_time_minutes("0:05", 999), 5);
+        assert_eq!(parse_time_minutes("25:75", 999), 23 * 60 + 59);
+        assert_eq!(parse_time_minutes("24:00", 999), 23 * 60);
+        assert_eq!(parse_time_minutes("", 420), 420);
+        assert_eq!(parse_time_minutes("invalid", 420), 420);
+        assert_eq!(parse_time_minutes("12", 420), 420);
+        assert_eq!(parse_time_minutes("-1:30", 420), 420);
+        assert_eq!(parse_time_minutes("+1:30", 420), 420);
+    }
+
+    #[test]
+    fn resolve_scheduled_theme_handles_disabled_normal_boundary_and_overnight() {
+        let mut settings = BrowserSettings {
+            theme: "nord".into(),
+            theme_schedule_enabled: false,
+            theme_schedule_light_start: "07:00".into(),
+            theme_schedule_dark_start: "20:00".into(),
+            theme_schedule_light_theme: "paper".into(),
+            theme_schedule_dark_theme: "midnight".into(),
+            ..BrowserSettings::default()
+        };
+
+        assert_eq!(resolve_scheduled_theme_at(&settings, 12 * 60), "nord");
+        assert_eq!(effective_global_theme(&settings), "nord");
+
+        settings.theme_schedule_enabled = true;
+        assert_eq!(resolve_scheduled_theme_at(&settings, 6 * 60 + 59), "midnight");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 7 * 60), "paper");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 12 * 60), "paper");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 19 * 60 + 59), "paper");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 20 * 60), "midnight");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 23 * 60 + 59), "midnight");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 0), "midnight");
+
+        settings.theme_schedule_light_start = "21:00".into();
+        settings.theme_schedule_dark_start = "06:00".into();
+        assert_eq!(resolve_scheduled_theme_at(&settings, 20 * 60 + 59), "midnight");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 21 * 60), "paper");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 23 * 60 + 59), "paper");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 0), "paper");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 5 * 60 + 59), "paper");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 6 * 60), "midnight");
+        assert_eq!(resolve_scheduled_theme_at(&settings, 14 * 60), "midnight");
+
+        settings.theme_schedule_light_start = "08:00".into();
+        settings.theme_schedule_dark_start = "08:00".into();
+        settings.theme_schedule_light_theme = "  ".into();
+        settings.theme_schedule_dark_theme = "".into();
+        assert_eq!(resolve_scheduled_theme_at(&settings, 10 * 60), "light");
+
+        settings.theme_schedule_light_start = "07:00".into();
+        settings.theme_schedule_dark_start = "20:00".into();
+        assert_eq!(resolve_scheduled_theme_at(&settings, 22 * 60), "dark");
+
+        let active = effective_global_theme(&settings);
+        assert!(active == "light" || active == "dark");
+    }
+}

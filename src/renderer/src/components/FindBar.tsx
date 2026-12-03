@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
-import { useOverlay, useSettings, useTabs } from '../store/useBrowserStore';
+import { useFindResult, useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const FindBar: React.FC = () => {
   const { api } = useSettings();
-  const { activeTabId, findResult } = useTabs();
+  const { activeTabId } = useTabsCore();
+  const { findResult } = useFindResult();
   const { findBarOpen, setFindBarOpen } = useOverlay();
   const { t } = useI18n();
   const [query, setQuery] = useState('');
@@ -18,6 +19,15 @@ export const FindBar: React.FC = () => {
       inputRef.current?.select();
     }
   }, [findBarOpen]);
+
+  useEffect(() => {
+    const onFocusFindBar = () => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    };
+    window.addEventListener('aether:focus-findbar', onFocusFindBar);
+    return () => window.removeEventListener('aether:focus-findbar', onFocusFindBar);
+  }, []);
 
   useEffect(() => {
     if (!findBarOpen || !activeTabId) return;
@@ -44,6 +54,9 @@ export const FindBar: React.FC = () => {
       .catch(() => {});
   };
 
+  const hasNoMatches =
+    Boolean(query) && findResult !== null && findResult.tabId === activeTabId && findResult.matches === 0;
+
   const countText =
     query && findResult && findResult.tabId === activeTabId
       ? `${findResult.activeMatchOrdinal}/${findResult.matches}`
@@ -52,8 +65,18 @@ export const FindBar: React.FC = () => {
         : '';
 
   return (
-    <div className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-chrome-surface border-b border-chrome shrink-0 select-none">
-      <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-bg border border-chrome focus-within:border-accent">
+    <div
+      role="search"
+      aria-label={t('find.placeholder')}
+      className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-chrome-surface border-b border-chrome shrink-0 select-none"
+    >
+      <div
+        className={`flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-bg border ${
+          hasNoMatches
+            ? 'border-rose-500/70 focus-within:border-rose-500'
+            : 'border-chrome focus-within:border-accent'
+        }`}
+      >
         <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
         <input
           ref={inputRef}
@@ -70,10 +93,16 @@ export const FindBar: React.FC = () => {
             }
           }}
           placeholder={t('find.placeholder')}
+          aria-label={t('find.placeholder')}
           className="w-56 bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
         />
         {countText && (
-          <span className="text-[11px] font-mono text-chrome-muted px-1 tabular-nums">
+          <span
+            title={hasNoMatches ? t('find.noMatches') : undefined}
+            className={`text-[11px] font-mono px-1 tabular-nums ${
+              hasNoMatches ? 'text-[var(--aether-danger-fg)] font-semibold' : 'text-chrome-muted'
+            }`}
+          >
             {countText}
           </span>
         )}
@@ -81,10 +110,12 @@ export const FindBar: React.FC = () => {
 
       <button
         type="button"
+        aria-label={t('find.matchCase')}
+        aria-pressed={matchCase}
         title={t('find.matchCase')}
         onClick={() => setMatchCase((v) => !v)}
         className={`h-7 px-2 rounded-lg text-[11px] font-mono font-bold transition-colors ${
-          matchCase ? 'bg-accent text-white' : 'btn-ghost'
+          matchCase ? 'bg-accent text-[var(--aether-accent-fg)]' : 'btn-ghost'
         }`}
       >
         Aa
@@ -92,7 +123,8 @@ export const FindBar: React.FC = () => {
 
       <button
         type="button"
-        aria-label="Previous match"
+        aria-label={t('find.prevMatch')}
+        title={t('find.prevMatch')}
         onClick={() => findNext(false)}
         className="btn-ghost w-7 h-7"
       >
@@ -101,7 +133,8 @@ export const FindBar: React.FC = () => {
 
       <button
         type="button"
-        aria-label="Next match"
+        aria-label={t('find.nextMatch')}
+        title={t('find.nextMatch')}
         onClick={() => findNext(true)}
         className="btn-ghost w-7 h-7"
       >

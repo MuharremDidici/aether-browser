@@ -1,13 +1,14 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { EyeOff, Moon, RotateCcw, Sparkles, Sun, Type, X } from 'lucide-react';
 import {
   useOverlay,
   useSettings,
-  useTabs,
+  useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
 import { DEFAULT_BOOST_CONFIG, type SiteBoostConfig } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { ToggleSwitch } from './ToggleSwitch';
 
 function getOriginSafe(url?: string): string {
@@ -21,10 +22,15 @@ function getOriginSafe(url?: string): string {
 
 export const BoostPopover: React.FC = () => {
   const { boosts, updateSiteBoost, resetSiteBoost } = useSettings();
-  const { activeTab, activeTabId } = useTabs();
+  const { activeTab, activeTabId } = useTabsCore();
   const { activePopover, setActivePopover } = useOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(activePopover === 'boost', dialogRef, {
+    onEscape: () => setActivePopover('none'),
+  });
 
   if (activePopover !== 'boost') return null;
 
@@ -39,6 +45,7 @@ export const BoostPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={t('boost.title')}
@@ -69,10 +76,11 @@ export const BoostPopover: React.FC = () => {
         <div className="space-y-2.5 text-[12px]">
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2">
-              <Moon className="w-3.5 h-3.5 text-indigo-400" />
+              <Moon className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />
               {t('boost.forceDark')}
             </span>
             <ToggleSwitch
+              ariaLabel={t('boost.forceDark')}
               checked={current.forceDark}
               onChange={(v) => patchBoost({ forceDark: v })}
             />
@@ -80,10 +88,11 @@ export const BoostPopover: React.FC = () => {
 
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2">
-              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <Sun className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
               {t('boost.sepia')}
             </span>
             <ToggleSwitch
+              ariaLabel={t('boost.sepia')}
               checked={current.sepiaTint}
               onChange={(v) => patchBoost({ sepiaTint: v })}
             />
@@ -91,10 +100,11 @@ export const BoostPopover: React.FC = () => {
 
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2">
-              <Sparkles className="w-3.5 h-3.5 text-slate-400" />
+              <Sparkles className="w-3.5 h-3.5 text-chrome-muted" />
               {t('boost.grayscale')}
             </span>
             <ToggleSwitch
+              ariaLabel={t('boost.grayscale')}
               checked={current.grayscale}
               onChange={(v) => patchBoost({ grayscale: v })}
             />
@@ -102,10 +112,11 @@ export const BoostPopover: React.FC = () => {
 
           <div className="flex items-center justify-between">
             <span className="flex items-center gap-2">
-              <EyeOff className="w-3.5 h-3.5 text-cyan-400" />
+              <EyeOff className="w-3.5 h-3.5 text-accent" />
               {t('boost.hideImages')}
             </span>
             <ToggleSwitch
+              ariaLabel={t('boost.hideImages')}
               checked={current.hideImages}
               onChange={(v) => patchBoost({ hideImages: v })}
             />

@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { Loader2, Moon, Pin, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import type { Tab } from '@shared/types';
 import { formatKB, getHostname } from '../utils/format';
+import { useI18n } from '../i18n';
 
 interface TabItemProps {
   tab: Tab;
   isActive: boolean;
   isInSplit: boolean;
   variant: 'horizontal' | 'vertical';
+  tabIndex?: number;
   collapsed?: boolean;
   favoriteTile?: boolean;
   reducedMotion?: boolean;
@@ -54,6 +56,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     isActive,
     isInSplit,
     variant,
+    tabIndex = 0,
     collapsed = false,
     favoriteTile = false,
     reducedMotion = false,
@@ -70,6 +73,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     onDragEnterTab,
     onDragEnd,
   }) => {
+    const { t } = useI18n();
     const [faviconFailed, setFaviconFailed] = useState(false);
 
     // Reset favicon error state whenever tab.favicon updates on navigation
@@ -77,16 +81,33 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       setFaviconFailed(false);
     }, [tab.favicon]);
 
-    const title = tab.title || (tab.url.startsWith('aether://') ? 'Aether' : tab.url) || 'New Tab';
+    const title = tab.title || (tab.url.startsWith('aether://') ? 'Aether' : tab.url) || t('tabs.newTab');
     const isSleeping = Boolean(tab.isHibernated || tab.isSuspended);
     const accentLineColor = groupColorHex || islandColorHex || workspaceColorHex;
 
-    const statusLine = tab.isHibernated
-      ? 'Hibernated (~90 MB saved)'
+    const hostLabel = getHostname(tab.url) || tab.url;
+    const powerLabel = tab.isHibernated
+      ? t('tabs.hibernated')
       : tab.isSuspended
-        ? 'Suspended (low RAM)'
-        : `RAM: ${formatKB(tab.memoryKB)}`;
-    const hibernateTooltip = `${title}\n${tab.url}\n${statusLine}`;
+        ? t('eco.sleeping')
+        : t('common.active');
+    const audioLabel = tab.isMuted
+      ? t('tabs.stateMuted')
+      : tab.isAudible
+        ? t('tabs.stateAudio')
+        : '';
+    const stateSummary = [powerLabel, audioLabel].filter(Boolean).join(' • ');
+    const ramSummary = tab.isHibernated
+      ? ''
+      : t('tabs.ramUsage', { size: formatKB(tab.memoryKB) });
+    const hibernateTooltip = [
+      title,
+      hostLabel && hostLabel !== title ? hostLabel : '',
+      stateSummary,
+      ramSummary,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const handleMouseDown = (e: React.MouseEvent) => {
       if (e.button === 1 && !tab.isPinned) {
@@ -118,7 +139,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         );
       }
       if (tab.isHibernated) {
-        return <Moon className="w-3.5 h-3.5 text-amber-400" />;
+        return <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />;
       }
       if (tab.url.startsWith('aether://')) {
         return <Sparkles className="w-3.5 h-3.5 text-accent" />;
@@ -149,7 +170,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       return (
         <div
           role="tab"
-          tabIndex={0}
+          tabIndex={tabIndex}
           aria-selected={isActive}
           draggable
           title={hibernateTooltip}
@@ -203,7 +224,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             {renderIcon()}
             {tab.isSuspended && !tab.isHibernated && (
               <span
-                title="Suspended"
+                title={t('eco.sleeping')}
                 className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400 ring-1 ring-[var(--aether-surface)]"
               />
             )}
@@ -220,8 +241,8 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           {!tab.isPinned && (tab.isAudible || tab.isMuted) && (
             <button
               type="button"
-              aria-label={tab.isMuted ? 'Unmute tab' : 'Mute tab'}
-              title={tab.isMuted ? 'Unmute tab' : 'Mute tab'}
+              aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+              title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleMute(tab.id);
@@ -229,9 +250,9 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
               className="p-0.5 rounded hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0 opacity-100 group-focus-within:opacity-100 focus:opacity-100"
             >
               {tab.isMuted ? (
-                <VolumeX className="w-3 h-3 text-rose-400" />
+                <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
               ) : (
-                <Volume2 className="w-3 h-3 text-emerald-400" />
+                <Volume2 className="w-3 h-3 text-[var(--aether-success-fg)]" />
               )}
             </button>
           )}
@@ -240,7 +261,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           {!tab.isPinned && (
             <button
               type="button"
-              aria-label={`Close ${title}`}
+              aria-label={`${t('tabs.closeTab')}: ${title}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onClose(tab.id);
@@ -263,7 +284,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       return (
         <div
           role="tab"
-          tabIndex={0}
+          tabIndex={tabIndex}
           aria-selected={isActive}
           draggable
           title={hibernateTooltip}
@@ -306,7 +327,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     return (
       <div
         role="tab"
-        tabIndex={0}
+        tabIndex={tabIndex}
         aria-selected={isActive}
         draggable
         title={hibernateTooltip}
@@ -365,8 +386,8 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             {(tab.isAudible || tab.isMuted) && (
               <button
                 type="button"
-                aria-label={tab.isMuted ? 'Unmute tab' : 'Mute tab'}
-                title={tab.isMuted ? 'Unmute tab' : 'Mute tab'}
+                aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+                title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                 onClick={(e) => {
                   e.stopPropagation();
                   onToggleMute(tab.id);
@@ -374,9 +395,9 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                 className="p-0.5 rounded hover:bg-chrome-bg shrink-0 opacity-100 group-focus-within:opacity-100 focus:opacity-100"
               >
                 {tab.isMuted ? (
-                  <VolumeX className="w-3 h-3 text-rose-400" />
+                  <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
                 ) : (
-                  <Volume2 className="w-3 h-3 text-emerald-400" />
+                  <Volume2 className="w-3 h-3 text-[var(--aether-success-fg)]" />
                 )}
               </button>
             )}
@@ -384,7 +405,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             {!tab.isPinned && (
               <button
                 type="button"
-                aria-label={`Close ${title}`}
+                aria-label={`${t('tabs.closeTab')}: ${title}`}
                 onClick={(e) => {
                   e.stopPropagation();
                   onClose(tab.id);

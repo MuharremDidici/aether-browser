@@ -126,6 +126,13 @@ describe('nativeTransport PostWebMessageAsJson envelopes & Phase 3 IPC', () => {
                 ok: false,
                 p: { message: 'Locked out' },
               });
+            } else if (parsed.channel === IPC_INVOKE.SESSIONS_SAVE) {
+              mock.dispatchMessage({
+                t: 'res',
+                id: parsed.id,
+                ok: true,
+                p: { id: 'sess-1', name: 'Work', createdAt: 1, tabs: [] },
+              });
             }
           });
         },
@@ -168,6 +175,11 @@ describe('nativeTransport PostWebMessageAsJson envelopes & Phase 3 IPC', () => {
     });
 
     await expect(api.vault.unlock('bad')).rejects.toThrow('Locked out');
+
+    // sessions.save forwards fallbackTabs alongside name
+    await api.sessions.save('Work', [{ url: 'https://aether.dev', title: 'Aether' }]);
+    const sessCall = sent.find((m) => m.channel === IPC_INVOKE.SESSIONS_SAVE);
+    expect(sessCall?.args).toEqual(['Work', [{ url: 'https://aether.dev', title: 'Aether' }]]);
   });
 
   it('delivers push events via PostWebMessageAsJson envelopes (object + JSON string) and ignores malformed data', () => {
@@ -330,5 +342,147 @@ describe('PermissionPromptContext & usePermissionPrompt hook', () => {
     expect(html).toContain('data-has-respond="true"');
     expect(html).toContain('data-has-dismiss="true"');
     expect(html).toContain('data-has-toggle="true"');
+  });
+});
+
+describe('Wave 2 IPC channels, previewFallback & workspace overrides', () => {
+  afterEach(() => {
+    resetAetherAPICache();
+  });
+
+  it('forwards downloads.delete, history.deleteDomain/deleteBatch, vault.changeMasterPassword, and workspace theme/accent overrides over native IPC', async () => {
+    const mock = createMockWebViewWindow();
+    const sent: Array<{ id: string; channel: string; args: unknown[] }> = [];
+
+    const api = createNativeRustAPI(
+      {
+        postMessage(raw: string) {
+          const parsed = JSON.parse(raw) as { id: string; channel: string; args: unknown[] };
+          sent.push(parsed);
+          queueMicrotask(() => {
+            if (parsed.channel === IPC_INVOKE.DOWNLOADS_DELETE) {
+              mock.dispatchMessage({ t: 'res', id: parsed.id, ok: true, p: true });
+            } else if (
+              parsed.channel === IPC_INVOKE.HISTORY_DELETE_DOMAIN ||
+              parsed.channel === IPC_INVOKE.HISTORY_DELETE_BATCH
+            ) {
+              mock.dispatchMessage({ t: 'res', id: parsed.id, ok: true, p: 3 });
+            } else if (parsed.channel === IPC_INVOKE.VAULT_CHANGE_MASTER_PASSWORD) {
+              mock.dispatchMessage({ t: 'res', id: parsed.id, ok: true, p: { ok: true } });
+            } else if (parsed.channel === IPC_INVOKE.WORKSPACE_CREATE) {
+              mock.dispatchMessage({
+                t: 'res',
+                id: parsed.id,
+                ok: true,
+                p: {
+                  id: 'ws-custom',
+                  name: 'Focus',
+                  icon: 'layers',
+                  color: 'emerald',
+                  partition: 'persist:ws-custom',
+                  isPrivate: false,
+                  themeOverride: 'nord',
+                  accentOverride: 'emerald',
+                },
+              });
+            } else {
+              mock.dispatchMessage({ t: 'res', id: parsed.id, ok: true, p: null });
+            }
+          });
+        },
+      },
+      mock.win
+    );
+
+    expect(await api.downloads.delete('dl-1')).toBe(true);
+    expect(sent.find((m) => m.channel === IPC_INVOKE.DOWNLOADS_DELETE)?.args).toEqual(['dl-1']);
+
+    expect(await api.history.deleteDomain('example.com')).toBe(3);
+    expect(sent.find((m) => m.channel === IPC_INVOKE.HISTORY_DELETE_DOMAIN)?.args).toEqual([
+      'example.com',
+    ]);
+
+    expect(await api.history.deleteBatch(['h-1', 'h-2'])).toBe(3);
+    expect(sent.find((m) => m.channel === IPC_INVOKE.HISTORY_DELETE_BATCH)?.args).toEqual([
+      ['h-1', 'h-2'],
+    ]);
+
+    expect(await api.vault.changeMasterPassword('OldPass!123', 'NewPass!4567')).toEqual({
+      ok: true,
+    });
+    expect(sent.find((m) => m.channel === IPC_INVOKE.VAULT_CHANGE_MASTER_PASSWORD)?.args).toEqual([
+      'OldPass!123',
+      'NewPass!4567',
+    ]);
+
+    const createdWs = await api.workspaces.create(
+      'Focus',
+      'layers',
+      'emerald',
+      false,
+      false,
+      'nord',
+      'emerald'
+    );
+    expect(createdWs.themeOverride).toBe('nord');
+    expect(sent.find((m) => m.channel === IPC_INVOKE.WORKSPACE_CREATE)?.args).toEqual([
+      'Focus',
+      'layers',
+      'emerald',
+      false,
+      false,
+      'nord',
+      'emerald',
+    ]);
+  });
+
+  it('implements Wave 2 delete, master password rotation, and workspace overrides in previewFallback', async () => {
+    const api = createPreviewFallbackAPI();
+
+    // Workspace theme/accent override create + update + clear
+    const ws = await api.workspaces.create(
+      'Studio',
+      'layers',
+      'violet',
+      false,
+      false,
+      'rose-pine',
+      'rose'
+    );
+    expect(ws.themeOverride).toBe('rose-pine');
+    expect(ws.accentOverride).toBe('rose');
+    const updatedWs = await api.workspaces.update(ws.id, {
+      themeOverride: '',
+      accentOverride: 'cyan',
+    });
+    expect(updatedWs?.themeOverride).toBeUndefined();
+    expect(updatedWs?.accentOverride).toBe('cyan');
+
+    // History deleteDomain & deleteBatch
+    expect(await api.history.deleteDomain('github.com')).toBe(1);
+    expect(await api.history.query()).toEqual([]);
+    expect(await api.history.deleteBatch(['missing'])).toBe(0);
+
+    // Downloads delete
+    expect(await api.downloads.delete('non-existent')).toBe(false);
+
+    // Vault master password rotation
+    expect(await api.vault.changeMasterPassword('anything', 'NewMaster!234')).toEqual({
+      ok: false,
+      error: 'Vault is not initialized',
+    });
+    await api.vault.setup('OldMaster!234');
+    expect(await api.vault.changeMasterPassword('WrongPass!123', 'NewMaster!234')).toMatchObject({
+      ok: false,
+    });
+    expect(await api.vault.changeMasterPassword('OldMaster!234', 'short')).toMatchObject({
+      ok: false,
+    });
+    expect(await api.vault.changeMasterPassword('OldMaster!234', 'NewMaster!234')).toEqual({
+      ok: true,
+    });
+    await api.vault.lock();
+    expect(await api.vault.unlock('OldMaster!234')).toBe(false);
+    expect(await api.vault.unlock('NewMaster!234')).toBe(true);
   });
 });

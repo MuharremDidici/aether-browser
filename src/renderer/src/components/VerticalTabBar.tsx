@@ -4,20 +4,23 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Layers,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Search,
   Settings,
+  X,
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
-import { useOverlay, useSettings, useTabs, useToast } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
+import { segmentUnpinnedIntoIslands, useTabIslands } from '../store/tabIslands';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { TabItem } from './TabItem';
 
-export const VerticalTabBar: React.FC = () => {
+export const VerticalTabBar: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
   const {
     workspaceTabs,
@@ -27,7 +30,7 @@ export const VerticalTabBar: React.FC = () => {
     activeWorkspaceId,
     splitView,
     openInternalPage,
-  } = useTabs();
+  } = useTabsCore();
   const {
     verticalTabsCollapsed,
     setVerticalTabsCollapsed,
@@ -47,6 +50,13 @@ export const VerticalTabBar: React.FC = () => {
   const [filter, setFilter] = useState('');
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const {
+    ungroupedDomains,
+    collapsedDomains,
+    ungroupIslandDomain,
+    regroupAllIslands,
+    toggleIslandCollapsed,
+  } = useTabIslands();
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -96,6 +106,19 @@ export const VerticalTabBar: React.FC = () => {
   const workspaceGroups = useMemo(
     () => tabGroups.filter((g) => g.workspaceId === activeWorkspaceId),
     [tabGroups, activeWorkspaceId]
+  );
+
+  const ungroupedTabs = useMemo(
+    () =>
+      unpinnedTabs.filter(
+        (tab) => !tab.groupId || !workspaceGroups.some((g) => g.id === tab.groupId)
+      ),
+    [unpinnedTabs, workspaceGroups]
+  );
+
+  const ungroupedSegments = useMemo(
+    () => segmentUnpinnedIntoIslands(ungroupedTabs, settings.autoTabIslands, ungroupedDomains),
+    [ungroupedTabs, settings.autoTabIslands, ungroupedDomains]
   );
 
   const handleActivate = useCallback(
@@ -150,7 +173,7 @@ export const VerticalTabBar: React.FC = () => {
               }}
             />
             <span className="truncate flex-1 text-left">
-              {activeWorkspace?.name ?? 'Personal'}
+              {activeWorkspace?.name ?? t('containers.personal')}
             </span>
             <ChevronDown className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
           </button>
@@ -159,6 +182,7 @@ export const VerticalTabBar: React.FC = () => {
         {!verticalTabsCollapsed && (
           <button
             type="button"
+            aria-label={t('tabs.searchTabs')}
             title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
             onClick={() => setActivePopover('tab-search')}
             className="btn-ghost w-8 h-8 shrink-0"
@@ -169,7 +193,8 @@ export const VerticalTabBar: React.FC = () => {
 
         <button
           type="button"
-          aria-label={verticalTabsCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-label={verticalTabsCollapsed ? t('toolbar.verticalTabs') : t('common.close')}
+          aria-expanded={!verticalTabsCollapsed}
           onClick={() => {
             userToggledRef.current = true;
             setVerticalTabsCollapsed(!verticalTabsCollapsed);
@@ -187,20 +212,66 @@ export const VerticalTabBar: React.FC = () => {
       {/* Filter Input */}
       {!verticalTabsCollapsed && (
         <div className="px-2.5 pt-2">
-          <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-chrome-surface border border-chrome">
+          <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
             <input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder={t('tabs.filterTabs')}
+              aria-label={t('tabs.filterTabs')}
               className="w-full bg-transparent text-[12px] outline-none placeholder:text-chrome-muted"
             />
+            {filter && (
+              <button
+                type="button"
+                aria-label={t('common.clear')}
+                title={t('common.clear')}
+                onClick={() => setFilter('')}
+                className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {/* Scrollable Tabs & Arc-Style Pinned Favorites Grid */}
-      <div ref={listRef} className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5">
+      <div
+        ref={listRef}
+        role="tablist"
+        aria-orientation="vertical"
+        onKeyDown={(e) => {
+          if (
+            e.key !== 'ArrowUp' &&
+            e.key !== 'ArrowDown' &&
+            e.key !== 'Home' &&
+            e.key !== 'End'
+          ) {
+            return;
+          }
+          const container = listRef.current;
+          if (!container) return;
+          const els = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
+          if (els.length === 0) return;
+          const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
+          const idx = current ? els.indexOf(current) : -1;
+          if (idx === -1) return;
+          e.preventDefault();
+          let nextIdx = idx;
+          if (e.key === 'ArrowDown') nextIdx = (idx + 1) % els.length;
+          else if (e.key === 'ArrowUp') nextIdx = (idx - 1 + els.length) % els.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = els.length - 1;
+          els[nextIdx]?.focus();
+        }}
+        className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5"
+      >
+        {filter.trim() && filteredTabs.length === 0 && (
+          <div className="px-2 py-6 text-center text-[11px] text-chrome-muted">
+            {t('tabs.noFilterMatches')}
+          </div>
+        )}
         {pinnedTabs.length > 0 && (
           <div
             className={
@@ -214,6 +285,7 @@ export const VerticalTabBar: React.FC = () => {
                 key={tab.id}
                 tab={tab}
                 isActive={tab.id === activeTabId}
+                tabIndex={tab.id === activeTabId ? 0 : -1}
                 isInSplit={
                   splitView.enabled &&
                   (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
@@ -265,6 +337,7 @@ export const VerticalTabBar: React.FC = () => {
                     key={tab.id}
                     tab={tab}
                     isActive={tab.id === activeTabId}
+                    tabIndex={tab.id === activeTabId ? 0 : -1}
                     isInSplit={
                       splitView.enabled &&
                       (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
@@ -288,32 +361,128 @@ export const VerticalTabBar: React.FC = () => {
           );
         })}
 
-        {/* Ungrouped Tabs */}
-        {unpinnedTabs
-          .filter((tab) => !tab.groupId || !workspaceGroups.some((g) => g.id === tab.groupId))
-          .map((tab) => (
-            <TabItem
-              key={tab.id}
-              tab={tab}
-              isActive={tab.id === activeTabId}
-              isInSplit={
-                splitView.enabled &&
-                (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
-              }
-              variant="vertical"
-              collapsed={verticalTabsCollapsed}
-              reducedMotion={ecoReducedMotion}
-              onActivate={handleActivate}
-              onClose={handleClose}
-              onToggleMute={handleToggleMute}
-              onContextMenu={handleContextMenu}
-              onDragStart={setDragTabId}
-              onDragEnterTab={setDragOverTabId}
-              onDropOnTab={handleDropOnTab}
-              onDragEnd={handleDragEnd}
-              isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
-            />
-          ))}
+        {/* Ungrouped Tabs & Auto Tab Islands */}
+        {settings.autoTabIslands && ungroupedDomains.length > 0 && !verticalTabsCollapsed && (
+          <div className="flex justify-end px-1">
+            <button
+              type="button"
+              onClick={regroupAllIslands}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium text-accent hover:bg-accent-soft transition-colors"
+            >
+              <Layers className="w-3 h-3" />
+              <span>{t('islands.regroupAll')}</span>
+            </button>
+          </div>
+        )}
+
+        {ungroupedSegments.map((seg) => {
+          if (seg.type === 'single') {
+            const tab = seg.tab;
+            return (
+              <TabItem
+                key={tab.id}
+                tab={tab}
+                isActive={tab.id === activeTabId}
+                tabIndex={tab.id === activeTabId ? 0 : -1}
+                isInSplit={
+                  splitView.enabled &&
+                  (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+                }
+                variant="vertical"
+                collapsed={verticalTabsCollapsed}
+                reducedMotion={ecoReducedMotion}
+                onActivate={handleActivate}
+                onClose={handleClose}
+                onToggleMute={handleToggleMute}
+                onContextMenu={handleContextMenu}
+                onDragStart={setDragTabId}
+                onDragEnterTab={setDragOverTabId}
+                onDropOnTab={handleDropOnTab}
+                onDragEnd={handleDragEnd}
+                isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+              />
+            );
+          }
+
+          const hasActive = seg.tabs.some((x) => x.id === activeTabId);
+          const isCollapsed = Boolean(collapsedDomains[seg.key]) && !hasActive;
+          const shortLabel = seg.key.split('.')[0] || seg.key;
+
+          return (
+            <div
+              key={`v-island-${seg.key}-${seg.startIndex}`}
+              className="space-y-1 rounded-xl p-1 border"
+              style={{
+                backgroundColor: `${seg.colorHex}0d`,
+                borderColor: `${seg.colorHex}45`,
+              }}
+            >
+              {!verticalTabsCollapsed && (
+                <div className="flex items-center gap-1 px-1.5 py-0.5">
+                  <button
+                    type="button"
+                    title={`${isCollapsed ? t('islands.expand') : t('islands.collapse')}: ${seg.key} (${seg.tabs.length})`}
+                    onClick={() => toggleIslandCollapsed(seg.key)}
+                    className="flex items-center gap-1.5 flex-1 min-w-0 text-left text-[11px] font-semibold text-chrome hover:text-accent"
+                  >
+                    {isCollapsed ? (
+                      <ChevronRight className="w-3 h-3 text-chrome-muted shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
+                    )}
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: seg.colorHex }}
+                    />
+                    <span className="truncate capitalize">{shortLabel}</span>
+                    <span className="text-[10px] text-chrome-muted tabular-nums shrink-0">
+                      {seg.tabs.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('islands.ungroup')}
+                    title={t('islands.ungroup')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      ungroupIslandDomain(seg.key);
+                    }}
+                    className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+
+              {(!isCollapsed || verticalTabsCollapsed) &&
+                seg.tabs.map((tab) => (
+                  <TabItem
+                    key={tab.id}
+                    tab={tab}
+                    isActive={tab.id === activeTabId}
+                    tabIndex={tab.id === activeTabId ? 0 : -1}
+                    isInSplit={
+                      splitView.enabled &&
+                      (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+                    }
+                    variant="vertical"
+                    collapsed={verticalTabsCollapsed}
+                    reducedMotion={ecoReducedMotion}
+                    islandColorHex={seg.colorHex}
+                    onActivate={handleActivate}
+                    onClose={handleClose}
+                    onToggleMute={handleToggleMute}
+                    onContextMenu={handleContextMenu}
+                    onDragStart={setDragTabId}
+                    onDragEnterTab={setDragOverTabId}
+                    onDropOnTab={handleDropOnTab}
+                    onDragEnd={handleDragEnd}
+                    isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+                  />
+                ))}
+            </div>
+          );
+        })}
 
         {/* New Tab Row */}
         <button
@@ -343,12 +512,13 @@ export const VerticalTabBar: React.FC = () => {
               'success'
             );
           }}
+          aria-label={t('eco.hibernateNow')}
           title={t('eco.hibernateNow')}
           className={`btn-ghost h-8 gap-1.5 text-[11px] ${
             verticalTabsCollapsed ? 'w-9 mx-auto' : 'px-2'
           }`}
         >
-          <Moon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
           {!verticalTabsCollapsed && (
             <span className="truncate">
               {t('tabs.sleepIdle')} {hibernatedCount > 0 ? `(${hibernatedCount})` : ''}
@@ -360,6 +530,7 @@ export const VerticalTabBar: React.FC = () => {
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
+              aria-label={t('menu.downloads')}
               title={t('menu.downloads')}
               onClick={() => openInternalPage('downloads')}
               className="btn-ghost w-7 h-7"
@@ -368,6 +539,7 @@ export const VerticalTabBar: React.FC = () => {
             </button>
             <button
               type="button"
+              aria-label={t('menu.performance')}
               title={t('menu.performance')}
               onClick={() => openInternalPage('performance')}
               className="btn-ghost w-7 h-7"
@@ -376,6 +548,7 @@ export const VerticalTabBar: React.FC = () => {
             </button>
             <button
               type="button"
+              aria-label={t('menu.settings')}
               title={t('menu.settings')}
               onClick={() => openInternalPage('settings')}
               className="btn-ghost w-7 h-7"
@@ -387,4 +560,6 @@ export const VerticalTabBar: React.FC = () => {
       </div>
     </aside>
   );
-};
+});
+
+VerticalTabBar.displayName = 'VerticalTabBar';

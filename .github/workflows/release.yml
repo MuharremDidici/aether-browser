@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.2.0). Leave empty for a dry-run artifact build without publishing a GitHub Release.'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -33,6 +38,43 @@ jobs:
         with:
           components: clippy
 
+      - name: Verify version parity across package.json, Cargo.toml, constants.ts, and tag
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version.Trim()
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Could not parse workspace version in Cargo.toml"
+          }
+          $cargoVer = $Matches[1].Trim()
+          $constants = Get-Content src/shared/constants.ts -Raw
+          if ($constants -notmatch "APP_VERSION\s*=\s*'([^']+)'") {
+            throw "Could not parse APP_VERSION in src/shared/constants.ts"
+          }
+          $constVer = $Matches[1].Trim()
+
+          if ($pkg -ne $cargoVer -or $pkg -ne $constVer) {
+            throw "Version mismatch: package.json=$pkg, Cargo.toml=$cargoVer, constants.ts=$constVer"
+          }
+
+          $effectiveTag = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $env:INPUT_TAG.Trim()
+          } elseif ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $env:GITHUB_REF_NAME.Trim()
+          } else {
+            ""
+          }
+
+          if ($effectiveTag -ne "") {
+            $tagVer = $effectiveTag.TrimStart('v', 'V')
+            if ($tagVer -ne $pkg) {
+              throw "Tag version ($tagVer from $effectiveTag) does not match package version ($pkg)"
+            }
+          }
+          Write-Output "Version parity verified: v$pkg"
+
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
@@ -54,20 +96,103 @@ jobs:
       - name: Build native release binary
         run: cargo build --release
 
-      - name: Package release assets
+      - name: Package release assets (Portable + Inno Setup Installer + SHA256SUMS)
+        id: package
         shell: pwsh
         env:
-          TAG_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version.Trim()
+          $tagName = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $env:INPUT_TAG.Trim()
+          } elseif ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $env:GITHUB_REF_NAME.Trim()
+          } else {
+            "v$pkg"
+          }
+          $versionNum = $tagName.TrimStart('v', 'V')
+
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          $exeName = "aether-browser-$env:TAG_NAME-windows-x64.exe"
-          Copy-Item "target/release/aether-browser.exe" "release-assets/$exeName"
-          $hash = (Get-FileHash "release-assets/$exeName" -Algorithm SHA256).Hash
-          "$hash  $exeName" | Out-File -FilePath "release-assets/SHA256SUMS.txt" -Encoding ascii
+          $portableName = "aether-browser-$tagName-windows-x64.exe"
+          $portablePath = "release-assets/$portableName"
+          Copy-Item "target/release/aether-browser.exe" $portablePath -Force
+
+          function Find-Iscc {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { return $cmd.Source }
+            foreach ($candidate in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $candidate) { return $candidate }
+            }
+            return $null
+          }
+
+          $iscc = Find-Iscc
+          if (-not $iscc) {
+            Write-Output "ISCC.exe not found; installing Inno Setup via Chocolatey..."
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to install Inno Setup via Chocolatey (exit $LASTEXITCODE)"
+            }
+            $iscc = Find-Iscc
+          }
+          if (-not $iscc) {
+            throw "ISCC.exe could not be located even after Chocolatey install"
+          }
+
+          $setupBase = "aether-browser-$tagName-windows-x64-setup"
+          $setupPath = "release-assets/$setupBase.exe"
+          & $iscc "/DAppVersion=$versionNum" "/DOutputDirPath=..\release-assets" "/DOutputBaseFilename=$setupBase" "installer\aether-setup.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compiler (ISCC.exe) failed with exit code $LASTEXITCODE"
+          }
+
+          foreach ($artifact in @($portablePath, $setupPath)) {
+            if (-not (Test-Path $artifact)) {
+              throw "Expected release artifact missing: $artifact"
+            }
+            $size = (Get-Item $artifact).Length
+            if ($size -lt 1048576) {
+              throw "Release artifact $artifact is unexpectedly small ($size bytes)"
+            }
+            Write-Output "Verified artifact: $artifact ($size bytes)"
+          }
+
+          $hashLines = Get-ChildItem "release-assets" -File |
+            Where-Object { $_.Extension -eq ".exe" } |
+            Sort-Object Name |
+            ForEach-Object {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+              "$hash  $($_.Name)"
+            }
+          $hashLines | Out-File -FilePath "release-assets/SHA256SUMS.txt" -Encoding ascii
+          Write-Output "--- SHA256SUMS.txt ---"
+          Get-Content "release-assets/SHA256SUMS.txt"
+
+          "tag_name=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "portable_name=$portableName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "setup_name=$setupBase.exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: aether-browser-${{ steps.package.outputs.tag_name }}-windows-x64
+          path: release-assets/*
+          retention-days: 14
 
       - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          name: Aether Browser ${{ github.ref_name }}
+          tag_name: ${{ steps.package.outputs.tag_name }}
+          name: Aether Browser ${{ steps.package.outputs.tag_name }}
           generate_release_notes: true
+          body: |
+            ### Downloads (Windows 10 / 11 x64)
+
+            - **Windows Installer (Recommended):** `${{ steps.package.outputs.setup_name }}` — Standard Setup wizard with Start Menu Search, Desktop shortcut, Installed Apps uninstaller, and Default Web Browser registration.
+            - **Portable Single-File Binary:** `${{ steps.package.outputs.portable_name }}` — Zero-install single `.exe` (also supports `--install` and in-app **Settings → About → Install & Register on Windows**).
+            - **Checksums:** `SHA256SUMS.txt` (SHA-256 verification for both binaries).
           files: release-assets/*

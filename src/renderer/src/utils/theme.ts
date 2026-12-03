@@ -1,4 +1,4 @@
-import type { ThemeMode } from '@shared/types';
+import type { BrowserSettings, ThemeMode } from '@shared/types';
 
 export interface AccentPreset {
   id: string;
@@ -8,6 +8,120 @@ export interface AccentPreset {
   soft: string;
 }
 
+export interface ThemePalettePreview {
+  bg: string;
+  surface: string;
+  elevated: string;
+  border: string;
+  text: string;
+}
+
+export interface ThemeDefinition {
+  id: ThemeMode;
+  polarity: 'light' | 'dark' | 'system';
+  labelKey: string;
+  swatches: ThemePalettePreview;
+}
+
+export const THEME_DEFINITIONS: ThemeDefinition[] = [
+  {
+    id: 'dark',
+    polarity: 'dark',
+    labelKey: 'settings.themeDark',
+    swatches: {
+      bg: '#090a0f',
+      surface: '#0f1118',
+      elevated: '#161a25',
+      border: 'rgba(255,255,255,0.12)',
+      text: '#f1f5f9',
+    },
+  },
+  {
+    id: 'light',
+    polarity: 'light',
+    labelKey: 'settings.themeLight',
+    swatches: {
+      bg: '#f4f5f8',
+      surface: '#ffffff',
+      elevated: '#eceff5',
+      border: '#dce1ec',
+      text: '#0f172a',
+    },
+  },
+  {
+    id: 'midnight',
+    polarity: 'dark',
+    labelKey: 'settings.themeMidnight',
+    swatches: {
+      bg: '#000000',
+      surface: '#0a0b0f',
+      elevated: '#12141c',
+      border: 'rgba(255,255,255,0.12)',
+      text: '#f8fafc',
+    },
+  },
+  {
+    id: 'nord',
+    polarity: 'dark',
+    labelKey: 'settings.themeNord',
+    swatches: {
+      bg: '#242933',
+      surface: '#2e3440',
+      elevated: '#3b4252',
+      border: 'rgba(216,222,233,0.18)',
+      text: '#eceff4',
+    },
+  },
+  {
+    id: 'rose-pine',
+    polarity: 'dark',
+    labelKey: 'settings.themeRosePine',
+    swatches: {
+      bg: '#191724',
+      surface: '#1f1d2e',
+      elevated: '#26233a',
+      border: 'rgba(224,222,244,0.16)',
+      text: '#e0def4',
+    },
+  },
+  {
+    id: 'forest',
+    polarity: 'dark',
+    labelKey: 'settings.themeForest',
+    swatches: {
+      bg: '#0b1410',
+      surface: '#111d17',
+      elevated: '#182920',
+      border: 'rgba(209,250,229,0.16)',
+      text: '#ecfdf5',
+    },
+  },
+  {
+    id: 'paper',
+    polarity: 'light',
+    labelKey: 'settings.themePaper',
+    swatches: {
+      bg: '#f6f1e7',
+      surface: '#fdfaf3',
+      elevated: '#ece4d4',
+      border: '#ddd3bf',
+      text: '#1f1c18',
+    },
+  },
+  {
+    id: 'system',
+    polarity: 'system',
+    labelKey: 'settings.themeSystem',
+    swatches: {
+      bg: '#090a0f',
+      surface: '#f4f5f8',
+      elevated: '#161a25',
+      border: 'rgba(148,163,184,0.3)',
+      text: '#f1f5f9',
+    },
+  },
+];
+
 export const ACCENT_PRESETS: AccentPreset[] = [
   { id: 'indigo', label: 'Indigo', hex: '#6366f1', hover: '#818cf8', soft: 'rgba(99, 102, 241, 0.18)' },
   { id: 'emerald', label: 'Emerald', hex: '#10b981', hover: '#34d399', soft: 'rgba(16, 185, 129, 0.18)' },
@@ -15,9 +129,199 @@ export const ACCENT_PRESETS: AccentPreset[] = [
   { id: 'violet', label: 'Violet', hex: '#8b5cf6', hover: '#a78bfa', soft: 'rgba(139, 92, 246, 0.18)' },
   { id: 'rose', label: 'Rose', hex: '#f43f5e', hover: '#fb7185', soft: 'rgba(244, 63, 94, 0.18)' },
   { id: 'amber', label: 'Amber', hex: '#f59e0b', hover: '#fbbf24', soft: 'rgba(245, 158, 11, 0.18)' },
+  { id: 'sky', label: 'Sky', hex: '#0ea5e9', hover: '#38bdf8', soft: 'rgba(14, 165, 233, 0.18)' },
+  { id: 'teal', label: 'Teal', hex: '#14b8a6', hover: '#2dd4bf', soft: 'rgba(20, 184, 166, 0.18)' },
 ];
 
 const ACCENT_STORAGE_KEY = 'aether.accent';
+const CUSTOM_ACCENT_STORAGE_KEY = 'aether.customAccentHex';
+
+const THEME_CLASS_LIST = [
+  'dark',
+  'theme-midnight',
+  'theme-nord',
+  'theme-rose-pine',
+  'theme-forest',
+  'theme-paper',
+] as const;
+
+const EFFECTIVE_SURFACE_HEX: Record<Exclude<ThemeMode, 'system'>, string> = {
+  light: '#ffffff',
+  paper: '#fdfaf3',
+  dark: '#0f1118',
+  midnight: '#0a0b0f',
+  nord: '#2e3440',
+  'rose-pine': '#1f1d2e',
+  forest: '#111d17',
+};
+
+export function normalizeHexColor(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(cleaned)) {
+    return `#${cleaned[0]}${cleaned[0]}${cleaned[1]}${cleaned[1]}${cleaned[2]}${cleaned[2]}`.toLowerCase();
+  }
+  if (/^[0-9a-f]{6}$/i.test(cleaned)) {
+    return `#${cleaned.toLowerCase()}`;
+  }
+  return null;
+}
+
+export function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const normalized = normalizeHexColor(hex) ?? '#6366f1';
+  const intVal = parseInt(normalized.slice(1), 16);
+  return {
+    r: (intVal >> 16) & 255,
+    g: (intVal >> 8) & 255,
+    b: intVal & 255,
+  };
+}
+
+export function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  return (
+    '#' +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((n) => n.toString(16).padStart(2, '0'))
+      .join('')
+  );
+}
+
+export function mixHex(hexA: string, hexB: string, t: number): string {
+  const a = hexToRgb(hexA);
+  const b = hexToRgb(hexB);
+  const ratio = Math.max(0, Math.min(1, t));
+  return rgbToHex(
+    a.r + (b.r - a.r) * ratio,
+    a.g + (b.g - a.g) * ratio,
+    a.b + (b.b - a.b) * ratio
+  );
+}
+
+export function relativeLuminance(hex: string): number {
+  const { r, g, b } = hexToRgb(hex);
+  const toLinear = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+export function getContrastRatio(hexA: string, hexB: string): number {
+  const l1 = relativeLuminance(hexA);
+  const l2 = relativeLuminance(hexB);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+/**
+ * Pick high-contrast foreground (#0f172a or #ffffff) for elements filled with bgHex.
+ */
+export function getContrastTextColor(bgHex: string): '#0f172a' | '#ffffff' {
+  const darkContrast = getContrastRatio(bgHex, '#0f172a');
+  const whiteContrast = getContrastRatio(bgHex, '#ffffff');
+  return darkContrast >= whiteContrast ? '#0f172a' : '#ffffff';
+}
+
+export function computeAccentHover(accentHex: string, darkPolarity: boolean): string {
+  return darkPolarity ? mixHex(accentHex, '#ffffff', 0.22) : mixHex(accentHex, '#0f172a', 0.18);
+}
+
+/**
+ * Guarantee >= minContrast (default 4.5:1 WCAG AA, 7.0:1 for AAA) for accent-colored text on surfaceHex.
+ */
+export function computeAccessibleAccentText(
+  accentHex: string,
+  darkPolarity: boolean,
+  surfaceHex: string,
+  minContrast = 4.5
+): string {
+  const normalized = normalizeHexColor(accentHex) ?? '#6366f1';
+  if (getContrastRatio(normalized, surfaceHex) >= minContrast) {
+    return normalized;
+  }
+  const target = darkPolarity ? '#ffffff' : '#0f172a';
+  const targetRatio = minContrast + 0.1;
+  for (let step = 1; step <= 20; step++) {
+    const candidate = mixHex(normalized, target, step / 20);
+    if (getContrastRatio(candidate, surfaceHex) >= targetRatio) {
+      return candidate;
+    }
+  }
+  return target;
+}
+
+export type ThemeScheduleSettings = Pick<BrowserSettings, 'theme'> &
+  Partial<{
+    themeScheduleEnabled: boolean;
+    themeScheduleLightStart: string;
+    themeScheduleDarkStart: string;
+    themeScheduleLightTheme: ThemeMode;
+    themeScheduleDarkTheme: ThemeMode;
+  }>;
+
+/**
+ * Parse an "HH:MM" 24-hour time string into minutes since midnight (0..1439), or -1 if invalid.
+ */
+export function parseTimeMinutes(hhmm: string): number {
+  if (typeof hhmm !== 'string') return -1;
+  const match = /^\s*(\d{1,2}):(\d{2})\s*$/.exec(hhmm);
+  if (!match) return -1;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes)) return -1;
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return -1;
+  return hours * 60 + minutes;
+}
+
+/**
+ * Resolve the effective theme according to an automatic day/night schedule.
+ * Supports both normal ranges (e.g. 07:00-20:00) and overnight wrap-around ranges.
+ */
+export function resolveScheduledTheme(
+  settings: ThemeScheduleSettings,
+  now: Date = new Date()
+): ThemeMode {
+  if (!settings.themeScheduleEnabled) {
+    return settings.theme;
+  }
+  const parsedLight = parseTimeMinutes(settings.themeScheduleLightStart ?? '07:00');
+  const parsedDark = parseTimeMinutes(settings.themeScheduleDarkStart ?? '20:00');
+  const lightStart = parsedLight >= 0 ? parsedLight : 7 * 60;
+  const darkStart = parsedDark >= 0 ? parsedDark : 20 * 60;
+
+  const lightTheme: ThemeMode = settings.themeScheduleLightTheme ?? 'light';
+  const darkTheme: ThemeMode = settings.themeScheduleDarkTheme ?? 'dark';
+
+  if (lightStart === darkStart) {
+    return lightTheme;
+  }
+
+  const currentMinutes = now.getHours() * 60 + now.getMinutes();
+  const isDaytime =
+    lightStart < darkStart
+      ? currentMinutes >= lightStart && currentMinutes < darkStart
+      : currentMinutes >= lightStart || currentMinutes < darkStart;
+
+  return isDaytime ? lightTheme : darkTheme;
+}
+
+export function resolveThemePolarity(theme: ThemeMode): 'light' | 'dark' {
+  if (theme === 'light' || theme === 'paper') return 'light';
+  if (theme === 'system') {
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    return prefersDark ? 'dark' : 'light';
+  }
+  return 'dark';
+}
+
+export function isDarkTheme(theme: ThemeMode): boolean {
+  return resolveThemePolarity(theme) === 'dark';
+}
 
 export function getSavedAccentId(): string {
   try {
@@ -35,26 +339,113 @@ export function saveAccentId(id: string): void {
   }
 }
 
-export function applyThemeToDocument(theme: ThemeMode, accentId: string, ecoReducedMotion: boolean): void {
+export function getSavedCustomAccentHex(): string {
+  try {
+    return normalizeHexColor(localStorage.getItem(CUSTOM_ACCENT_STORAGE_KEY)) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveCustomAccentHex(hex: string): void {
+  try {
+    const normalized = normalizeHexColor(hex);
+    if (normalized) {
+      localStorage.setItem(CUSTOM_ACCENT_STORAGE_KEY, normalized);
+    } else {
+      localStorage.removeItem(CUSTOM_ACCENT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveActiveAccent(
+  accentId: string,
+  customAccentHex?: string
+): { id: string; hex: string; isCustom: boolean } {
+  const custom = normalizeHexColor(customAccentHex);
+  if ((accentId === 'custom' || Boolean(custom)) && custom && (accentId === 'custom' || !ACCENT_PRESETS.some((p) => p.id === accentId))) {
+    return { id: 'custom', hex: custom, isCustom: true };
+  }
+  const preset = ACCENT_PRESETS.find((p) => p.id === accentId) ?? ACCENT_PRESETS[0];
+  return { id: preset.id, hex: preset.hex, isCustom: false };
+}
+
+export function getEffectiveSurfaceHex(theme: ThemeMode, highContrast = false): string {
+  const polarity = resolveThemePolarity(theme);
+  const effective: Exclude<ThemeMode, 'system'> = theme === 'system' ? polarity : theme;
+  const darkPolarity = polarity === 'dark';
+  if (highContrast) {
+    return darkPolarity ? '#050508' : '#ffffff';
+  }
+  return EFFECTIVE_SURFACE_HEX[effective] ?? (darkPolarity ? '#0f1118' : '#ffffff');
+}
+
+export function applyThemeToDocument(
+  theme: ThemeMode,
+  accentId: string,
+  ecoReducedMotion: boolean,
+  customAccentHex?: string,
+  highContrast = false,
+  workspaceTintHex?: string
+): void {
   const root = document.documentElement;
-  const prefersDark =
-    typeof window !== 'undefined' &&
-    window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const polarity = resolveThemePolarity(theme);
+  const effective: Exclude<ThemeMode, 'system'> =
+    theme === 'system' ? polarity : theme;
+  const darkPolarity = polarity === 'dark';
 
-  const effective = theme === 'system' ? (prefersDark ? 'dark' : 'light') : theme;
-
-  root.classList.remove('dark', 'theme-midnight');
-  if (effective === 'dark') {
+  root.classList.remove(...THEME_CLASS_LIST);
+  if (darkPolarity) {
     root.classList.add('dark');
-  } else if (effective === 'midnight') {
-    root.classList.add('dark', 'theme-midnight');
+  }
+  if (effective !== 'dark' && effective !== 'light') {
+    root.classList.add(`theme-${effective}`);
+  }
+  if (highContrast) {
+    root.classList.add('high-contrast');
+  } else {
+    root.classList.remove('high-contrast');
   }
 
-  const preset = ACCENT_PRESETS.find((p) => p.id === accentId) ?? ACCENT_PRESETS[0];
-  root.style.setProperty('--aether-accent', preset.hex);
-  root.style.setProperty('--aether-accent-hover', preset.hover);
-  root.style.setProperty('--aether-accent-soft', preset.soft);
+  const effectiveCustomHex =
+    customAccentHex !== undefined
+      ? customAccentHex
+      : accentId === 'custom'
+        ? getSavedCustomAccentHex()
+        : undefined;
+  const activeAccent = resolveActiveAccent(accentId, effectiveCustomHex);
+  const { r, g, b } = hexToRgb(activeAccent.hex);
+  const surfaceHex = getEffectiveSurfaceHex(theme, highContrast);
+  const accentHover = computeAccentHover(activeAccent.hex, darkPolarity);
+  const accentFg = getContrastTextColor(activeAccent.hex);
+  const accentText = computeAccessibleAccentText(
+    activeAccent.hex,
+    darkPolarity,
+    surfaceHex,
+    highContrast ? 7.0 : 4.5
+  );
+  const softAlpha = darkPolarity ? (effective === 'midnight' ? 0.2 : 0.18) : 0.13;
+  const ambientAlpha = darkPolarity ? (effective === 'midnight' ? 0.12 : 0.16) : 0.11;
+  const tintColor = normalizeHexColor(workspaceTintHex) ?? activeAccent.hex;
+  const tintRgb = hexToRgb(tintColor);
+  const tintAlpha = workspaceTintHex ? 0.09 : darkPolarity ? 0.08 : 0.06;
+
+  root.style.setProperty('--aether-accent', activeAccent.hex);
+  root.style.setProperty('--aether-accent-rgb', `${r} ${g} ${b}`);
+  root.style.setProperty('--aether-accent-hover', accentHover);
+  root.style.setProperty('--aether-accent-soft', `rgba(${r}, ${g}, ${b}, ${softAlpha})`);
+  root.style.setProperty('--aether-accent-fg', accentFg);
+  root.style.setProperty('--aether-accent-text', accentText);
+  root.style.setProperty(
+    '--aether-ambient',
+    `radial-gradient(ellipse 65% 42% at 50% -6%, rgba(${r}, ${g}, ${b}, ${ambientAlpha}), transparent 72%)`
+  );
+  root.style.setProperty(
+    '--aether-workspace-tint',
+    `rgba(${tintRgb.r}, ${tintRgb.g}, ${tintRgb.b}, ${tintAlpha})`
+  );
 
   if (ecoReducedMotion) {
     root.classList.add('eco-reduced-motion');

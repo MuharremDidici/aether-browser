@@ -5,16 +5,19 @@ export default {
   theme: {
     extend: {
       colors: {
-        aether: {
-          bg: '#0b0d12',
-          surface: '#121620',
-          elevated: '#181e2c',
-          border: '#232b3e',
-          accent: '#6366f1',
-          accentHover: '#818cf8',
-          emerald: '#10b981',
-          amber: '#f59e0b',
-          rose: '#f43f5e',
+        chrome: {
+          DEFAULT: 'rgb(var(--aether-text-rgb) / <alpha-value>)',
+          bg: 'rgb(var(--aether-bg-rgb) / <alpha-value>)',
+          surface: 'rgb(var(--aether-surface-rgb) / <alpha-value>)',
+          elevated: 'rgb(var(--aether-elevated-rgb) / <alpha-value>)',
+          hover: 'rgb(var(--aether-hover-rgb) / <alpha-value>)',
+          muted: 'rgb(var(--aether-text-muted-rgb) / <alpha-value>)',
+        },
+        accent: {
+          DEFAULT: 'rgb(var(--aether-accent-rgb) / <alpha-value>)',
+          hover: 'var(--aether-accent-hover)',
+          fg: 'var(--aether-accent-fg)',
+          text: 'var(--aether-accent-text)',
         },
       },
       fontFamily: {

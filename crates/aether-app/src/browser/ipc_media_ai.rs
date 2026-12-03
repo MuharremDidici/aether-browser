@@ -1,12 +1,20 @@
-use super::{arg_str, BrowserEngine, IpcMessage, IpcReply, PendingAiJob, AI_EXTRACT_PREFIX};
+use super::{arg_str, BrowserEngine, IpcMessage, IpcReply, PendingAiJob, TabMediaState, AI_EXTRACT_PREFIX};
 use crate::events::UserEvent;
 use crate::translator;
 use crate::webview2_hooks;
-use aether_core::models::INTERNAL_PROTOCOL;
+use aether_core::models::{TabMediaInfo, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
 use tao::window::Window;
 
 impl BrowserEngine {
+    pub fn on_tab_media_state_changed(&mut self, tab_id: &str, is_pip: bool) {
+        if is_pip {
+            self.tab_media_states
+                .insert(tab_id.to_string(), TabMediaState { is_pip: true });
+        } else {
+            self.tab_media_states.remove(tab_id);
+        }
+    }
     pub fn on_selection_translation_ready(&self, tab_id: &str, translated: &str) {
         if let Some(wv) = self.tab_webviews.get(tab_id) {
             webview2_hooks::show_selection_translation(wv, translated);
@@ -51,6 +59,28 @@ impl BrowserEngine {
                 ipc_id,
                 translated: res,
             });
+        });
+    }
+
+    pub fn on_translate_dom_extract_failed(&mut self, _tab_id: String, ipc_id: String) {
+        if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
+            if let Some(job) = self.pending_ai_jobs.remove(&ipc_id) {
+                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                    id: job.ipc_id,
+                    ok: true,
+                    payload: json!({
+                        "ok": false,
+                        "message": "",
+                        "error": "Failed to extract page content",
+                    }),
+                });
+            }
+            return;
+        }
+        let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id,
+            ok: true,
+            payload: json!({ "ok": false, "count": 0 }),
         });
     }
 
@@ -293,6 +323,7 @@ impl BrowserEngine {
                             token.clone(),
                             PendingAiJob {
                                 ipc_id: msg.id.clone(),
+                                tab_id: tab_id.clone(),
                                 messages,
                                 page_title,
                                 page_url,
@@ -346,6 +377,7 @@ impl BrowserEngine {
                         token.clone(),
                         PendingAiJob {
                             ipc_id: msg.id.clone(),
+                            tab_id: tab_id.clone(),
                             messages: Vec::new(),
                             page_title,
                             page_url,
@@ -448,21 +480,38 @@ impl BrowserEngine {
                 Ok(json!(false))
             }
             "media:list" => {
-                let sessions: Vec<Value> = self
+                let sessions: Vec<TabMediaInfo> = self
                     .tabs
                     .iter()
-                    .filter(|t| t.is_audible || t.is_muted || t.media_paused)
+                    .filter(|t| {
+                        let is_pip = self
+                            .tab_media_states
+                            .get(&t.id)
+                            .map(|m| m.is_pip)
+                            .unwrap_or(false);
+                        t.is_audible || t.is_muted || t.media_paused || is_pip
+                    })
                     .map(|t| {
-                        json!({
-                            "tabId": t.id,
-                            "title": t.title,
-                            "url": t.url,
-                            "favicon": t.favicon,
-                            "isAudible": t.is_audible,
-                            "isMuted": t.is_muted,
-                            "isPaused": t.media_paused,
-                            "workspaceId": t.workspace_id,
-                        })
+                        let is_pip = self
+                            .tab_media_states
+                            .get(&t.id)
+                            .map(|m| m.is_pip)
+                            .unwrap_or(false);
+                        TabMediaInfo {
+                            tab_id: t.id.clone(),
+                            title: t.title.clone(),
+                            url: t.url.clone(),
+                            favicon: if t.favicon.is_empty() {
+                                None
+                            } else {
+                                Some(t.favicon.clone())
+                            },
+                            is_audible: t.is_audible,
+                            is_muted: t.is_muted,
+                            is_paused: t.media_paused,
+                            is_pip,
+                            workspace_id: Some(t.workspace_id.clone()),
+                        }
                     })
                     .collect();
                 Ok(json!(sessions))

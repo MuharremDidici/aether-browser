@@ -85,7 +85,7 @@ export const UpdateBanner: React.FC = () => {
           <button
             type="button"
             onClick={() => void downloadUpdate()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-white text-[12px] font-semibold"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold"
           >
             <ArrowDownToLine className="w-3.5 h-3.5" />
             {t('updater.downloadBtn')}
@@ -105,7 +105,7 @@ export const UpdateBanner: React.FC = () => {
           <button
             type="button"
             onClick={() => void installAndRestart()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-white text-[12px] font-semibold"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             {t('updater.restartBtn')}

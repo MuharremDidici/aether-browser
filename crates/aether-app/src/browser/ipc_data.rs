@@ -2,13 +2,15 @@ use super::{
     arg_str, merge_json_object_patch, BrowserEngine, IpcMessage, IpcReply, WebViewVisualState,
 };
 use crate::events::UserEvent;
+use crate::installer;
 use crate::limiter;
 use crate::updater;
 use crate::webview2_hooks;
-use aether_core::importer;
+use aether_core::importer::{self, ImportedBrowserData};
 use aether_core::models::{
-    now_millis, BrowserSettings, DownloadItem, EcoMode, EcoPolicy, HistoryEntry, ImportResult,
-    ResourceLimiterConfig, SavedTab, SiteBoostConfig, Tab, APP_VERSION, INTERNAL_PROTOCOL,
+    now_millis, BrowserSettings, DownloadItem, EcoMode, EcoPolicy, HistoryEntry, ImportOptions,
+    ImportResult, ResourceLimiterConfig, SavedTab, SessionData, SiteBoostConfig, Tab, VaultEntry,
+    APP_VERSION, INTERNAL_PROTOCOL,
 };
 use aether_core::omnibox::{build_omnibox_suggestions_with_workspace, OmniboxWorkspaceContext};
 use serde_json::{json, Value};
@@ -111,6 +113,83 @@ fn open_native_folder_picker(initial_dir: Option<&str>) -> Option<String> {
     webview2_hooks::pick_folder_dialog(initial_dir)
 }
 
+pub fn parse_importer_run_args(args: &[Value]) -> (String, ImportOptions) {
+    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+        let browser_id = obj
+            .get("browserId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let options = serde_json::from_value::<ImportOptions>(Value::Object(obj.clone()))
+            .unwrap_or_default();
+        (browser_id, options)
+    } else {
+        let browser_id = arg_str(args, 0);
+        let options = args
+            .get(1)
+            .and_then(|v| serde_json::from_value::<ImportOptions>(v.clone()).ok())
+            .unwrap_or_default();
+        (browser_id, options)
+    }
+}
+
+pub fn resolve_session_save_tabs(
+    tabs: &[Tab],
+    active_workspace_id: &str,
+    fallback_arg: Option<&Value>,
+) -> Vec<SavedTab> {
+    let mut saved_tabs: Vec<SavedTab> = tabs
+        .iter()
+        .filter(|t| !t.is_private && !t.url.starts_with(INTERNAL_PROTOCOL))
+        .map(|t| SavedTab {
+            id: t.id.clone(),
+            url: t.url.clone(),
+            title: t.title.clone(),
+            favicon: t.favicon.clone(),
+            is_pinned: t.is_pinned,
+            is_muted: t.is_muted,
+            group_id: t.group_id.clone(),
+            workspace_id: t.workspace_id.clone(),
+            zoom_factor: t.zoom_factor,
+            scroll_y: t.scroll_y,
+        })
+        .collect();
+
+    if saved_tabs.is_empty() {
+        if let Some(arr) = fallback_arg.and_then(|v| v.as_array()) {
+            for item in arr {
+                let url = item
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if url.is_empty() || url.starts_with(INTERNAL_PROTOCOL) {
+                    continue;
+                }
+                let title = item
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(url)
+                    .to_string();
+                saved_tabs.push(SavedTab {
+                    id: Uuid::new_v4().to_string(),
+                    url: url.to_string(),
+                    title,
+                    favicon: String::new(),
+                    is_pinned: false,
+                    is_muted: false,
+                    group_id: None,
+                    workspace_id: active_workspace_id.to_string(),
+                    zoom_factor: 1.0,
+                    scroll_y: None,
+                });
+            }
+        }
+    }
+
+    saved_tabs
+}
+
 impl BrowserEngine {
     pub fn on_download_updated(&mut self, item: DownloadItem, tab_id: &str, is_private: bool) {
         let is_terminal = item.state == "completed"
@@ -207,21 +286,110 @@ impl BrowserEngine {
         }
     }
 
-    pub(super) fn handle_ipc_data_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
-        if msg.channel == "importer:detect" {
-            let proxy = self.proxy.clone();
-            let ipc_id = msg.id.clone();
-            std::thread::spawn(move || {
-                let detected = importer::detect_browsers();
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: true,
-                    payload: json!(detected),
-                });
-            });
-            return Some(IpcReply::Deferred);
+    pub fn on_importer_finished(
+        &mut self,
+        ipc_id: String,
+        browser_id: String,
+        mut result: ImportedBrowserData,
+    ) {
+        let (bookmarks_imported, skipped_duplicates) = if result.bookmarks.is_empty() {
+            (0, 0)
+        } else {
+            self.storage.import_bookmarks_batch(result.bookmarks)
+        };
+
+        let history_imported = if result.history.is_empty() {
+            0
+        } else {
+            self.storage.import_history_batch(result.history)
+        };
+
+        let mut passwords_imported = 0usize;
+        if !result.credentials.is_empty() {
+            self.check_vault_auto_lock();
+            if self.vault.is_unlocked() {
+                let now = now_millis();
+                let entries: Vec<VaultEntry> = result
+                    .credentials
+                    .drain(..)
+                    .map(|cred| VaultEntry {
+                        id: String::new(),
+                        title: cred.title,
+                        origin: cred.origin,
+                        username: cred.username,
+                        password: cred.password,
+                        notes: cred.notes,
+                        created_at: now,
+                        updated_at: now,
+                        last_used_at: None,
+                        totp_secret: None,
+                        password_updated_at: now,
+                    })
+                    .collect();
+                match self.vault.save_batch(entries) {
+                    Ok(count) => {
+                        passwords_imported = count;
+                        if count > 0 {
+                            self.emit_autofill_state_for_active_tab(false);
+                        }
+                    }
+                    Err(err) => result.errors.push(err),
+                }
+            } else {
+                for cred in &mut result.credentials {
+                    aether_vault::zeroize_string(&mut cred.password);
+                }
+                result
+                    .errors
+                    .push("Vault is locked; unlock Password Vault to import passwords".into());
+            }
         }
-        None
+
+        let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id,
+            ok: true,
+            payload: json!(ImportResult {
+                browser_id,
+                bookmarks_imported,
+                skipped_duplicates,
+                history_imported,
+                passwords_imported,
+                errors: result.errors,
+            }),
+        });
+    }
+
+    pub(super) fn handle_ipc_data_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "importer:detect" => {
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let detected = importer::detect_browsers();
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!(detected),
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "importer:run" => {
+                let (browser_id, options) = parse_importer_run_args(&msg.args);
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let result = importer::import_from_browser(&browser_id, &options);
+                    let _ = proxy.send_event(UserEvent::ImporterFinished {
+                        ipc_id,
+                        browser_id,
+                        result,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn handle_ipc_data(
@@ -234,8 +402,7 @@ impl BrowserEngine {
             // Omnibox
             "omnibox:suggest" => {
                 let q = arg_str(args, 0);
-                let settings = self.storage.settings();
-                let bookmarks = self.storage.list_bookmarks();
+                let bookmarks = self.storage.bookmarks_ref();
                 let history = self.storage.all_history();
                 let active_ws = self
                     .workspaces
@@ -260,12 +427,13 @@ impl BrowserEngine {
                         .unwrap_or(false),
                     isolated_workspace_ids,
                 };
+                let settings = self.storage.settings_ref();
                 let out = build_omnibox_suggestions_with_workspace(
                     &q,
                     &settings.default_search_engine_id,
                     &settings.custom_search_engines,
                     &self.tabs,
-                    &bookmarks,
+                    bookmarks,
                     history,
                     !active_is_private,
                     &ws_ctx,
@@ -357,6 +525,17 @@ impl BrowserEngine {
                 )))
             }
             "history:delete" => Ok(json!(self.storage.delete_history(&arg_str(args, 0)))),
+            "history:delete-domain" => {
+                let domain = arg_str(args, 0);
+                Ok(json!(self.storage.delete_history_by_domain(&domain)))
+            }
+            "history:delete-batch" => {
+                let ids: Vec<String> = args
+                    .first()
+                    .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+                    .unwrap_or_default();
+                Ok(json!(self.storage.delete_history_batch(&ids)))
+            }
             "history:clear" => {
                 let range = args.first().and_then(|v| v.as_str()).unwrap_or("all");
                 let workspace_id = args
@@ -404,6 +583,27 @@ impl BrowserEngine {
                     self.emit("event:downloads-updated", json!(self.downloads));
                 }
                 Ok(json!(ok))
+            }
+            "downloads:delete" => {
+                let id = arg_str(args, 0);
+                let is_active = self
+                    .downloads
+                    .iter()
+                    .any(|d| d.id == id && (d.state == "progressing" || d.state == "paused"));
+                if is_active {
+                    let _ = webview2_hooks::cancel_download(&id);
+                }
+                let before_len = self.downloads.len();
+                self.downloads.retain(|d| d.id != id);
+                let removed_mem = self.downloads.len() < before_len;
+                let removed_disk = self.storage.delete_download(&id);
+                let deleted = removed_mem || removed_disk;
+                if deleted {
+                    self.downloads_dirty = false;
+                    self.last_downloads_emit = Instant::now();
+                    self.emit("event:downloads-updated", json!(self.downloads));
+                }
+                Ok(json!(deleted))
             }
             "downloads:open" => {
                 let id = arg_str(args, 0);
@@ -486,12 +686,14 @@ impl BrowserEngine {
                     self.emit("event:app-update-state", json!(self.update_state));
 
                     let snapshot = self.update_state.clone();
+                    let strict_signature = self.storage.settings_ref().strict_update_signature;
                     let proxy = self.proxy.clone();
                     let in_flight = self.update_op_in_flight.clone();
                     std::thread::spawn(move || {
                         let progress_base = snapshot.clone();
                         let result = updater::download_and_verify_update(
                             &snapshot,
+                            strict_signature,
                             |downloaded, total, pct| {
                                 let mut progress_state = progress_base.clone();
                                 progress_state.status = "downloading".into();
@@ -526,9 +728,9 @@ impl BrowserEngine {
                 let Some(staged_path) = self.update_state.staged_path.clone() else {
                     return Some(Err("Staged update path is missing".into()));
                 };
-                self.shutdown_cleanly();
                 match updater::spawn_windows_self_updater(Path::new(&staged_path)) {
                     Ok(()) => {
+                        self.shutdown_cleanly();
                         let _ = self.proxy.send_event(UserEvent::QuitApp);
                         Ok(json!({ "ok": true }))
                     }
@@ -540,6 +742,27 @@ impl BrowserEngine {
                 }
             }
 
+            // Windows Installation & Default Browser Integration
+            "app:install-status" => Ok(json!(installer::get_install_status())),
+            "app:install-windows" => {
+                let desktop_shortcut = args
+                    .first()
+                    .and_then(|v| {
+                        v.get("desktopShortcut")
+                            .and_then(|d| d.as_bool())
+                            .or_else(|| v.as_bool())
+                    })
+                    .unwrap_or(true);
+                match installer::install_app(desktop_shortcut) {
+                    Ok(status) => Ok(json!(status)),
+                    Err(e) => Err(e),
+                }
+            }
+            "app:open-default-apps" => match installer::open_windows_default_apps_settings() {
+                Ok(()) => Ok(json!(true)),
+                Err(e) => Err(e),
+            },
+
             // Settings, Eco Performance & Opera GX+ Resource Limiters
             "settings:get" => Ok(json!(self.storage.settings())),
             "settings:update" => self.update_settings_from_patch(args.first()),
@@ -548,10 +771,13 @@ impl BrowserEngine {
                 Ok(json!(self.latest_metrics))
             }
             "perf:set-eco-mode" => {
-                let mode: EcoMode = args
-                    .first()
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or(EcoMode::Eco);
+                let Some(raw_mode) = args.first() else {
+                    return Some(Err("Invalid EcoMode payload: missing mode".into()));
+                };
+                let mode: EcoMode = match serde_json::from_value(raw_mode.clone()) {
+                    Ok(m) => m,
+                    Err(e) => return Some(Err(format!("Invalid EcoMode payload: {e}"))),
+                };
                 let policy = self.hibernation.set_eco_mode(mode);
                 self.block_heavy_media
                     .store(policy.block_heavy_media, Ordering::Relaxed);
@@ -586,8 +812,10 @@ impl BrowserEngine {
                 Ok(json!(policy))
             }
             "perf:update-limiter" => {
-                let current_lim = self.storage.settings().resource_limiter;
-                let next = match parse_limiter_update(&current_lim, args.first()) {
+                let next = match parse_limiter_update(
+                    &self.storage.settings_ref().resource_limiter,
+                    args.first(),
+                ) {
                     Ok(v) => v,
                     Err(e) => return Some(Err(e)),
                 };
@@ -624,15 +852,32 @@ impl BrowserEngine {
                         entry.low_memory = true;
                     }
                 }
-                let trimmed_count = limiter::trim_process_memory(&self.tracked_pids);
+                let (trimmed_count, freed_kb) =
+                    limiter::trim_process_memory_with_delta(&self.tracked_pids);
                 self.request_background_metrics(window);
                 Ok(json!({
                     "ok": true,
                     "trimmedProcesses": trimmed_count,
-                    "freedMB": (trimmed_count as u64) * 14,
+                    "freedMB": freed_kb / 1024,
+                    "freedKB": freed_kb,
                 }))
             }
             "perf:kill-tab" => Ok(json!(self.kill_tab_process(&arg_str(args, 0), window))),
+            "perf:set-telemetry-active" => {
+                let active = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_bool()
+                            .or_else(|| v.get("active").and_then(|a| a.as_bool()))
+                    })
+                    .unwrap_or(false);
+                self.renderer_telemetry_active = active;
+                self.sync_telemetry_active();
+                if active {
+                    self.request_background_metrics(window);
+                }
+                Ok(json!(true))
+            }
 
             // Reading List
             "reading-list:list" => Ok(json!(self.storage.list_reading_list())),
@@ -812,23 +1057,11 @@ impl BrowserEngine {
             "sessions:list" => Ok(json!(self.storage.list_session_snapshots())),
             "sessions:save" => {
                 let name = arg_str(args, 0);
-                let saved_tabs: Vec<SavedTab> = self
-                    .tabs
-                    .iter()
-                    .filter(|t| !t.is_private && !t.url.starts_with(INTERNAL_PROTOCOL))
-                    .map(|t| SavedTab {
-                        id: t.id.clone(),
-                        url: t.url.clone(),
-                        title: t.title.clone(),
-                        favicon: t.favicon.clone(),
-                        is_pinned: t.is_pinned,
-                        is_muted: t.is_muted,
-                        group_id: t.group_id.clone(),
-                        workspace_id: t.workspace_id.clone(),
-                        zoom_factor: t.zoom_factor,
-                        scroll_y: t.scroll_y,
-                    })
-                    .collect();
+                let saved_tabs = resolve_session_save_tabs(
+                    &self.tabs,
+                    &self.active_workspace_id,
+                    args.get(1),
+                );
                 Ok(json!(self.storage.save_session_snapshot(name, saved_tabs)))
             }
             "sessions:restore" => {
@@ -925,30 +1158,6 @@ impl BrowserEngine {
                 }
                 Ok(json!({ "ok": true, "restoredCount": restored }))
             }
-
-            // Browser Data Importer
-            "importer:run" => {
-                let browser_id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-                    obj.get("browserId")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string()
-                } else {
-                    arg_str(args, 0)
-                };
-                match importer::import_bookmarks_from_browser(&browser_id) {
-                    Ok(items) => {
-                        let (bookmarks_imported, skipped_duplicates) =
-                            self.storage.import_bookmarks_batch(items);
-                        Ok(json!(ImportResult {
-                            browser_id,
-                            bookmarks_imported,
-                            skipped_duplicates,
-                        }))
-                    }
-                    Err(e) => Err(e),
-                }
-            }
             _ => return None,
         };
         Some(res)
@@ -960,29 +1169,167 @@ impl BrowserEngine {
         merge_json_object_patch(&mut current, patch, "BrowserSettings")?;
         let mut next = serde_json::from_value::<BrowserSettings>(current)
             .map_err(|e| format!("Invalid BrowserSettings payload: {e}"))?;
-        next.resource_limiter = next.resource_limiter.clamped();
-        self.hibernation.update_policy(next.eco.clone());
-        self.block_heavy_media
-            .store(next.eco.block_heavy_media, Ordering::Relaxed);
-        if let Ok(mut sh) = self.shield.lock() {
-            sh.update_config(next.shield.clone());
+        next.resource_limiter = next.resource_limiter.clone().clamped();
+        if prev.eco != next.eco {
+            self.hibernation.update_policy(next.eco.clone());
+            self.block_heavy_media
+                .store(next.eco.block_heavy_media, Ordering::Relaxed);
+            self.apply_memory_target_all();
+            self.apply_eco_throttle_all();
         }
-        self.refresh_all_tab_shields();
-        self.cpu_limiter.set_limit(
-            next.resource_limiter.cpu_limit_enabled,
-            next.resource_limiter.cpu_limit_percent,
-        );
-        self.apply_network_limiter_all(&next.resource_limiter);
-        self.apply_memory_target_all();
-        self.apply_eco_throttle_all();
-        if next.user_agent_preset != prev.user_agent_preset {
+        if prev.shield != next.shield {
+            if let Ok(mut sh) = self.shield.lock() {
+                sh.update_config(next.shield.clone());
+            }
+            self.refresh_all_tab_shields();
+        }
+        if prev.resource_limiter != next.resource_limiter {
+            self.cpu_limiter.set_limit(
+                next.resource_limiter.cpu_limit_enabled,
+                next.resource_limiter.cpu_limit_percent,
+            );
+            self.apply_network_limiter_all(&next.resource_limiter);
+        }
+        if prev.vault_auto_lock_minutes != next.vault_auto_lock_minutes {
+            self.vault.set_auto_lock_minutes(next.vault_auto_lock_minutes);
+        }
+        let prev_ua = prev.user_agent_preset.clone();
+        let next_ua = next.user_agent_preset.clone();
+        let saved = self.storage.update_settings(next);
+        if theme_or_schedule_changed(&prev, &saved) {
+            for (tid, wv) in &self.tab_webviews {
+                let ws_id = self
+                    .tabs
+                    .iter()
+                    .find(|t| &t.id == tid)
+                    .map(|t| t.workspace_id.as_str())
+                    .unwrap_or(self.active_workspace_id.as_str());
+                let effective = self.effective_theme_for_workspace(ws_id);
+                webview2_hooks::set_preferred_color_scheme(wv, &effective);
+            }
+            let active_effective = self.effective_theme_for_workspace(&self.active_workspace_id);
+            self.last_applied_chrome_theme = active_effective.clone();
+            let _ = self
+                .proxy
+                .send_event(UserEvent::ThemeChanged(active_effective));
+        }
+        if next_ua != prev_ua {
             for wv in self.tab_webviews.values() {
-                webview2_hooks::apply_user_agent_preset(wv, &next.user_agent_preset);
+                webview2_hooks::apply_user_agent_preset(wv, &next_ua);
             }
         }
-        let saved = self.storage.update_settings(next);
         self.sync_download_settings();
         self.emit("event:settings-updated", json!(saved));
         Ok(json!(saved))
     }
+
+    pub(super) fn resolve_download_dir(&self) -> PathBuf {
+        let configured = self.storage.settings_ref().download_directory.trim();
+        if !configured.is_empty() {
+            return PathBuf::from(configured);
+        }
+        dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub(super) fn sync_download_settings(&self) {
+        let ask_where_to_save = self.storage.settings_ref().ask_where_to_save;
+        let dir = self.resolve_download_dir();
+        if let Ok(mut g) = self.download_settings.lock() {
+            g.download_dir = dir;
+            g.ask_where_to_save = ask_where_to_save;
+        }
+    }
+
+    /// Marks session state dirty; flushed after `SESSION_SAVE_DEBOUNCE` (~2s) and on shutdown.
+    pub fn persist_session(&mut self) {
+        self.session_dirty = true;
+        self.mark_coalesced_dirty();
+    }
+
+    pub fn persist_session_now(&mut self) {
+        self.session_dirty = false;
+        self.last_session_persist = Instant::now();
+        let active_is_private = self
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .map(|t| t.is_private)
+            .unwrap_or(false);
+
+        let closed_tabs: Vec<Tab> = self
+            .closed_tabs
+            .iter()
+            .take(20)
+            .map(|c| Tab {
+                id: Uuid::new_v4().to_string(),
+                url: c.url.clone(),
+                title: c.title.clone(),
+                favicon: c.favicon.clone(),
+                is_loading: false,
+                can_go_back: false,
+                can_go_forward: false,
+                is_pinned: c.is_pinned,
+                is_muted: false,
+                is_audible: false,
+                is_hibernated: true,
+                group_id: c.group_id.clone(),
+                workspace_id: c.workspace_id.clone(),
+                memory_kb: 0,
+                cpu_percent: 0.0,
+                last_active_at: c.closed_at,
+                is_private: false,
+                zoom_factor: 1.0,
+                scroll_y: None,
+                blocked_count: None,
+                parent_tab_id: None,
+                island_id: None,
+                is_suspended: false,
+                media_paused: false,
+            })
+            .collect();
+
+        let session = SessionData {
+            version: 2,
+            saved_at: now_millis(),
+            active_workspace_id: self.active_workspace_id.clone(),
+            active_tab_id: if active_is_private {
+                None
+            } else {
+                self.active_tab_id.clone()
+            },
+            split_view: self.split_view.clone(),
+            workspaces: self.workspaces.clone(),
+            tab_groups: self.tab_groups.clone(),
+            tabs: self
+                .tabs
+                .iter()
+                .filter(|t| !t.is_private)
+                .map(|t| SavedTab {
+                    id: t.id.clone(),
+                    url: t.url.clone(),
+                    title: t.title.clone(),
+                    favicon: t.favicon.clone(),
+                    is_pinned: t.is_pinned,
+                    is_muted: t.is_muted,
+                    group_id: t.group_id.clone(),
+                    workspace_id: t.workspace_id.clone(),
+                    zoom_factor: t.zoom_factor,
+                    scroll_y: t.scroll_y,
+                })
+                .collect(),
+            closed_tabs,
+            unclean_shutdown: true,
+        };
+        self.storage.save_session(session);
+    }
+}
+
+/// Returns `true` when `theme` or any `theme_schedule_*` field changed between `prev` and `next`.
+pub(crate) fn theme_or_schedule_changed(prev: &BrowserSettings, next: &BrowserSettings) -> bool {
+    prev.theme != next.theme
+        || prev.theme_schedule_enabled != next.theme_schedule_enabled
+        || prev.theme_schedule_light_start != next.theme_schedule_light_start
+        || prev.theme_schedule_dark_start != next.theme_schedule_dark_start
+        || prev.theme_schedule_light_theme != next.theme_schedule_light_theme
+        || prev.theme_schedule_dark_theme != next.theme_schedule_dark_theme
 }

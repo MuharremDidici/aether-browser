@@ -14,9 +14,14 @@ import type {
 import type { ShieldConfig } from './security-types';
 
 export const APP_NAME = 'Aether Browser';
-export const APP_VERSION = '2.1.1';
+export const APP_VERSION = '2.2.0';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
+export const INTERNAL_ERROR_URL = 'aether://error';
 export const INTERNAL_PROTOCOL = 'aether:';
+export const INTERNAL_URLS = {
+  NEW_TAB: INTERNAL_NEW_TAB_URL,
+  ERROR: INTERNAL_ERROR_URL,
+} as const;
 
 export const DEFAULT_SHIELD_CONFIG: ShieldConfig = {
   enabled: true,
@@ -125,6 +130,14 @@ export const ECO_MODE_PRESETS: Record<EcoMode, EcoPolicy> = {
 
 export const DEFAULT_SETTINGS: BrowserSettings = {
   theme: 'dark',
+  accentId: 'indigo',
+  customAccentHex: '',
+  highContrast: false,
+  themeScheduleEnabled: false,
+  themeScheduleLightStart: '07:00',
+  themeScheduleDarkStart: '20:00',
+  themeScheduleLightTheme: 'light',
+  themeScheduleDarkTheme: 'dark',
   tabLayout: 'horizontal',
   defaultSearchEngineId: 'duckduckgo',
   homepageUrl: INTERNAL_NEW_TAB_URL,
@@ -156,6 +169,9 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
     siteOverrides: {},
   },
   autoCheckUpdates: true,
+  strictUpdateSignature: true,
+  vaultAutoLockMinutes: 15,
+  shortcutOverrides: {},
 };
 
 export const DEFAULT_WORKSPACES: Workspace[] = [

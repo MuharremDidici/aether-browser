@@ -1,8 +1,113 @@
-use super::{arg_str, BrowserEngine, PendingPasswordPrompt};
+use super::{arg_str, BrowserEngine, IpcMessage, IpcReply, PendingPasswordPrompt};
+use crate::events::UserEvent;
 use crate::webview2_hooks;
-use aether_core::models::{now_millis, VaultEntry};
+use aether_core::models::{
+    now_millis, VaultBreachEntry, VaultBreachReport, VaultEntry, APP_VERSION,
+};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// Parses HIBP `range/{prefix}` response body (`SUFFIX:COUNT` lines), ignoring `Add-Padding` zero counts.
+pub(crate) fn parse_hibp_range_suffixes(body: &str) -> std::collections::HashMap<String, u64> {
+    let mut map = std::collections::HashMap::new();
+    for line in body.lines() {
+        let trimmed = line.trim();
+        let Some((suffix, count_str)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let Ok(count) = count_str.trim().parse::<u64>() else {
+            continue;
+        };
+        if count == 0 {
+            continue;
+        }
+        let norm_suffix = suffix.trim().to_ascii_uppercase();
+        if norm_suffix.len() == 35 {
+            map.insert(norm_suffix, count);
+        }
+    }
+    map
+}
+
+/// Executes k-anonymity HIBP breach check over `(entry_id, title, sha1_upper_hex)` tuples using `fetcher`,
+/// deduplicating 5-char prefixes and zeroizing all temporary hash/prefix/suffix strings.
+pub(crate) fn run_hibp_breach_check_with_fetcher<F>(
+    mut hashes: Vec<(String, String, String)>,
+    mut fetcher: F,
+) -> VaultBreachReport
+where
+    F: FnMut(&str) -> Result<String, String>,
+{
+    let checked_count = hashes.len();
+    if checked_count == 0 {
+        return VaultBreachReport {
+            checked_count: 0,
+            breached_entries: Vec::new(),
+            checked_at: now_millis(),
+            error: None,
+        };
+    }
+
+    let mut prefix_groups: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    for (id, title, mut hex) in hashes.drain(..) {
+        if hex.len() == 40 {
+            let prefix = hex[..5].to_string();
+            let suffix = hex[5..].to_string();
+            prefix_groups
+                .entry(prefix)
+                .or_default()
+                .push((id, title, suffix));
+        }
+        aether_vault::zeroize_string(&mut hex);
+    }
+
+    let mut breached_entries = Vec::new();
+    let mut first_error: Option<String> = None;
+
+    for (mut prefix, mut items) in prefix_groups {
+        match fetcher(&prefix) {
+            Ok(body) => {
+                let suffix_counts = parse_hibp_range_suffixes(&body);
+                for (id, title, mut suffix) in items.drain(..) {
+                    if let Some(&count) = suffix_counts.get(&suffix) {
+                        breached_entries.push(VaultBreachEntry { id, title, count });
+                    }
+                    aether_vault::zeroize_string(&mut suffix);
+                }
+            }
+            Err(err) => {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+                for (_, _, mut suffix) in items.drain(..) {
+                    aether_vault::zeroize_string(&mut suffix);
+                }
+            }
+        }
+        aether_vault::zeroize_string(&mut prefix);
+    }
+
+    VaultBreachReport {
+        checked_count,
+        breached_entries,
+        checked_at: now_millis(),
+        error: first_error,
+    }
+}
+
+fn fetch_hibp_range(agent: &ureq::Agent, prefix: &str) -> Result<String, String> {
+    let url = format!("https://api.pwnedpasswords.com/range/{prefix}");
+    let resp = agent
+        .get(&url)
+        .set("Add-Padding", "true")
+        .set("User-Agent", &format!("AetherBrowser/{APP_VERSION}"))
+        .call()
+        .map_err(|e| format!("HIBP request failed: {e}"))?;
+    resp.into_string()
+        .map_err(|e| format!("Failed to read HIBP response: {e}"))
+}
 
 /// Extracts canonical `scheme://host[:port]` origin for `http`/`https` URLs only.
 pub fn extract_origin_strict(raw_url: &str) -> Option<String> {
@@ -111,27 +216,43 @@ impl BrowserEngine {
         })
     }
 
+    /// Checks idle auto-lock; when transitioning unlocked -> locked, clears pending prompts
+    /// and notifies the Chrome UI so its lock badge stays synced even when the Vault tab is closed.
+    pub fn check_vault_auto_lock(&mut self) -> bool {
+        if self.vault.check_auto_lock(now_millis()) {
+            self.clear_pending_password_prompt();
+            self.emit_autofill_state_for_active_tab(false);
+            self.emit("event:vault-status", json!(self.vault.status()));
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn emit_autofill_state_for_active_tab(&mut self, auto_fill_if_single: bool) {
-        let Some(active_id) = self.active_tab_id.clone() else {
-            return;
-        };
-        let mut payload = self.build_autofill_state_payload(Some(&active_id));
-        if auto_fill_if_single && self.password_form_tabs.contains(&active_id) {
-            if let Some(tab) = self.tabs.iter().find(|t| t.id == active_id).cloned() {
-                if !tab.is_private && self.vault.is_unlocked() {
-                    if let Some(orig) = extract_origin_strict(&tab.url) {
-                        let matches = self.vault.list(Some(&orig));
-                        if matches.len() == 1 {
-                            if let (Some(entry), Some(wv)) =
-                                (self.vault.get(&matches[0].id), self.tab_webviews.get(&active_id))
-                            {
-                                webview2_hooks::fill_credentials_in_tab(
-                                    wv,
-                                    &entry.username,
-                                    &entry.password,
-                                );
-                                if let Some(obj) = payload.as_object_mut() {
-                                    obj.insert("autoFilled".into(), json!(true));
+        let active_id = self.active_tab_id.clone();
+        let mut payload = self.build_autofill_state_payload(active_id.as_deref());
+        if auto_fill_if_single {
+            if let Some(ref active_id) = active_id {
+                if self.password_form_tabs.contains(active_id) {
+                    if let Some(tab) = self.tabs.iter().find(|t| &t.id == active_id).cloned() {
+                        if !tab.is_private && self.vault.is_unlocked() {
+                            if let Some(orig) = extract_origin_strict(&tab.url) {
+                                let matches = self.vault.list(Some(&orig));
+                                if matches.len() == 1 {
+                                    if let (Some(entry), Some(wv)) = (
+                                        self.vault.get(&matches[0].id),
+                                        self.tab_webviews.get(active_id),
+                                    ) {
+                                        webview2_hooks::fill_credentials_in_tab(
+                                            wv,
+                                            &entry.username,
+                                            &entry.password,
+                                        );
+                                        if let Some(obj) = payload.as_object_mut() {
+                                            obj.insert("autoFilled".into(), json!(true));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -254,6 +375,7 @@ impl BrowserEngine {
 
         self.pending_password_prompt = Some(PendingPasswordPrompt {
             id: prompt_id.clone(),
+            tab_id: tab_id.clone(),
             origin: origin.clone(),
             title: clean_title.clone(),
             username: username.clone(),
@@ -277,6 +399,56 @@ impl BrowserEngine {
         );
     }
 
+    pub(super) fn handle_ipc_vault_deferred(&mut self, msg: &IpcMessage) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "vault:check-breaches" => {
+                self.check_vault_auto_lock();
+                self.vault.touch(now_millis());
+
+                let hashes = match self.vault.entry_password_sha1_hashes() {
+                    Ok(h) => h,
+                    Err(err) => {
+                        let report = VaultBreachReport {
+                            checked_count: 0,
+                            breached_entries: Vec::new(),
+                            checked_at: now_millis(),
+                            error: Some(err),
+                        };
+                        return Some(IpcReply::Immediate(msg.id.clone(), true, json!(report)));
+                    }
+                };
+
+                if hashes.is_empty() {
+                    let report = VaultBreachReport {
+                        checked_count: 0,
+                        breached_entries: Vec::new(),
+                        checked_at: now_millis(),
+                        error: None,
+                    };
+                    return Some(IpcReply::Immediate(msg.id.clone(), true, json!(report)));
+                }
+
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let agent = ureq::AgentBuilder::new()
+                        .timeout(Duration::from_secs(10))
+                        .build();
+                    let report = run_hibp_breach_check_with_fetcher(hashes, |prefix| {
+                        fetch_hibp_range(&agent, prefix)
+                    });
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!(report),
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn handle_ipc_vault(
         &mut self,
         channel: &str,
@@ -284,7 +456,7 @@ impl BrowserEngine {
     ) -> Option<Result<Value, String>> {
         let res = match channel {
             "vault:get-status" => {
-                self.vault.check_auto_lock(now_millis());
+                self.check_vault_auto_lock();
                 Ok(json!(self.vault.status()))
             }
             "vault:setup" => match self.vault.setup(&arg_str(args, 0)) {
@@ -307,8 +479,41 @@ impl BrowserEngine {
             },
             "vault:lock" => {
                 self.vault.lock();
+                self.clear_pending_password_prompt();
                 self.emit_autofill_state_for_active_tab(false);
                 Ok(Value::Null)
+            }
+            "vault:set-auto-lock" => {
+                let raw_minutes = args
+                    .first()
+                    .and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.get("minutes").and_then(|m| m.as_u64()))
+                    })
+                    .ok_or_else(|| "Invalid auto-lock minutes payload".to_string());
+                match raw_minutes {
+                    Ok(m) => {
+                        let minutes = u32::try_from(m).unwrap_or(u32::MAX);
+                        self.vault.set_auto_lock_minutes(minutes);
+                        let mut s = self.storage.settings();
+                        if s.vault_auto_lock_minutes != minutes {
+                            s.vault_auto_lock_minutes = minutes;
+                            let saved = self.storage.update_settings(s);
+                            self.emit("event:settings-updated", json!(saved));
+                        }
+                        self.check_vault_auto_lock();
+                        Ok(json!(self.vault.status()))
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            "vault:change-master-password" => {
+                let cur = arg_str(args, 0);
+                let next = arg_str(args, 1);
+                match self.vault.change_master_password(&cur, &next) {
+                    Ok(()) => Ok(json!({ "ok": true })),
+                    Err(err) => Ok(json!({ "ok": false, "error": err })),
+                }
             }
             "vault:list" => {
                 self.vault.check_auto_lock(now_millis());

@@ -22,9 +22,9 @@ import {
 import { IPC_EVENTS, IPC_INVOKE } from '../src/shared/ipc';
 
 describe('Shared v2 Constants & Rust Model Parity', () => {
-  it('defines Aether Browser v2.1.1 identity constants', () => {
+  it('defines Aether Browser v2.2.0 identity constants', () => {
     expect(APP_NAME).toBe('Aether Browser');
-    expect(APP_VERSION).toBe('2.1.1');
+    expect(APP_VERSION).toBe('2.2.0');
     expect(INTERNAL_NEW_TAB_URL).toBe('aether://newtab');
     expect(INTERNAL_PROTOCOL).toBe('aether:');
     expect(MIN_ZOOM_FACTOR).toBeLessThan(1.0);
@@ -88,6 +88,13 @@ describe('Shared v2 Constants & Rust Model Parity', () => {
     expect(DEFAULT_SETTINGS.autoTabIslands).toBe(true);
     expect(DEFAULT_SETTINGS.aiProvider).toBe('ollama');
     expect(DEFAULT_SETTINGS.userAgentPreset).toBe('default');
+    expect(DEFAULT_SETTINGS.highContrast).toBe(false);
+    expect(DEFAULT_SETTINGS.themeScheduleEnabled).toBe(false);
+    expect(DEFAULT_SETTINGS.themeScheduleLightStart).toBe('07:00');
+    expect(DEFAULT_SETTINGS.themeScheduleDarkStart).toBe('20:00');
+    expect(DEFAULT_SETTINGS.themeScheduleLightTheme).toBe('light');
+    expect(DEFAULT_SETTINGS.themeScheduleDarkTheme).toBe('dark');
+    expect(DEFAULT_SETTINGS.strictUpdateSignature).toBe(true);
   });
 
   it('includes valid search engines, bangs, shortcuts, group colors, and dangerous extensions', () => {
@@ -157,6 +164,10 @@ describe('IPC Channel Registry', () => {
       'updater:check',
       'updater:download',
       'updater:install-and-restart',
+      'downloads:delete',
+      'history:delete-domain',
+      'history:delete-batch',
+      'vault:change-master-password',
     ];
     for (const ch of requiredChannels) {
       expect(unique.has(ch as (typeof values)[number])).toBe(true);

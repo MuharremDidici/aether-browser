@@ -1,22 +1,29 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { CheckCircle2, Languages, Loader2, RotateCcw, X } from 'lucide-react';
-import { useOverlay, useTabs, useToast } from '../store/useBrowserStore';
+import { useOverlay, useTabsCore, useToast, useTranslateStates } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
-import { TRANSLATE_TARGET_LANGUAGES } from '../i18n/translations';
+import { TRANSLATE_TARGET_LANGUAGES } from '../i18n/types';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { isInternalUrl } from '../utils/format';
 
 export const TranslatePopover: React.FC = () => {
   const { activePopover, setActivePopover } = useOverlay();
-  const { activeTab, activeTabId, translateStates } = useTabs();
+  const { activeTab, activeTabId } = useTabsCore();
+  const { translateStates } = useTranslateStates();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const [targetLang, setTargetLang] = useState<string>(lang);
   const [busy, setBusy] = useState(false);
   const [quickInput, setQuickInput] = useState('');
   const [quickResult, setQuickResult] = useState('');
   const [quickBusy, setQuickBusy] = useState(false);
+
+  useFocusTrap(activePopover === 'translate', dialogRef, {
+    onEscape: () => setActivePopover('none'),
+  });
 
   if (activePopover !== 'translate') return null;
 
@@ -34,6 +41,8 @@ export const TranslatePopover: React.FC = () => {
     try {
       await aetherExtras.translateInPlace(activeTabId, targetLang);
       showToast(t('ctx.translatePageTo', { lang: targetLangName }), 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setBusy(false);
     }
@@ -45,6 +54,8 @@ export const TranslatePopover: React.FC = () => {
     try {
       await aetherExtras.translateRestore(activeTabId);
       showToast(t('translate.showOriginal'), 'info');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setBusy(false);
     }
@@ -58,6 +69,8 @@ export const TranslatePopover: React.FC = () => {
     try {
       const res = await aetherExtras.translateText(text, targetLang);
       setQuickResult(res.translatedText ?? '');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setQuickBusy(false);
     }
@@ -66,6 +79,10 @@ export const TranslatePopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('translate.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
         className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-20 w-80 max-w-[calc(100vw-16px)] rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3.5"
@@ -78,6 +95,7 @@ export const TranslatePopover: React.FC = () => {
           </div>
           <button
             type="button"
+            aria-label={t('common.close')}
             onClick={() => setActivePopover('none')}
             className="p-1 rounded hover:bg-chrome-hover text-chrome-muted"
           >
@@ -87,7 +105,7 @@ export const TranslatePopover: React.FC = () => {
 
         {/* Status badge when translated */}
         {isTranslated && (
-          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 text-[11px] font-medium">
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-success-bg)] border border-emerald-500/40 text-[var(--aether-success-fg)] text-[11px] font-medium">
             <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
             <span>
               {t('translate.translatedStatus', {
@@ -122,7 +140,7 @@ export const TranslatePopover: React.FC = () => {
             type="button"
             disabled={!isWebPage || busy}
             onClick={handleTranslatePage}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
+            className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
           >
             {busy ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -155,12 +173,12 @@ export const TranslatePopover: React.FC = () => {
               value={quickInput}
               onChange={(e) => setQuickInput(e.target.value)}
               placeholder={t('translate.quickPlaceholder')}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
             <button
               type="submit"
               disabled={quickBusy || !quickInput.trim()}
-              className="px-3 py-1.5 rounded-lg bg-chrome-elevated hover:bg-chrome-hover border border-chrome text-[11px] font-medium disabled:opacity-40"
+              className="shrink-0 px-3 py-1.5 rounded-lg bg-chrome-elevated hover:bg-chrome-hover border border-chrome text-[11px] font-medium disabled:opacity-40"
             >
               {t('translate.translateBtn')}
             </button>

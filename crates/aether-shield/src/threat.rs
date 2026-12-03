@@ -1,0 +1,792 @@
+//! Safe Browsing threat detection, IDN/punycode homograph protection,
+//! URL protocol validation, tracking query parameter stripping, and auth/challenge exemptions.
+
+use adblock::request::Request;
+use serde::{Deserialize, Serialize};
+
+use aether_core::models::{CertificateSummary, SiteSecurityInfo};
+
+use crate::{
+    host_matches_domain, is_local_host, matches_domain_set, normalize_host_str,
+    normalize_hostname, ShieldEngine,
+};
+
+const CRYPTOMINER_MARKERS: &[&str] = &[
+    "coinhive",
+    "coin-hive",
+    "authedmine",
+    "cryptoloot",
+    "crypto-loot",
+    "cryptonight",
+    "minero.cc",
+    "webminepool",
+    "webmine.cz",
+    "ppoi.org",
+    "jsecoin",
+    "monerominer",
+    "coinimp",
+    "webminer",
+    "deepminer",
+    "ad-miner",
+    "browsermine",
+    "xmrig",
+    "supportxmr",
+    "minexmr",
+    "nanopool",
+    "cryptojacking",
+];
+
+const COOKIE_CMP_MARKERS: &[&str] = &[
+    "cookielaw",
+    "onetrust",
+    "cookiebot",
+    "privacy-mgmt",
+    "quantcast",
+    "consensu.org",
+    "privacy-center",
+    "iubenda",
+    "usercentrics",
+    "trustarc",
+    "trustcommander",
+    "osano",
+    "termly",
+    "cookieyes",
+    "cookie-script",
+    "consentmanager",
+    "cookieconsent",
+    "axept.io",
+    "ketch",
+    "didomi",
+    "fundingchoices",
+    "cmp",
+];
+
+/// Comprehensive Brave/Firefox-grade tracking query parameter list.
+/// Preserves OAuth 2.0 / OIDC / application query params (`code`, `state`, `redirect_uri`, etc.).
+const TRACKING_QUERY_PARAMS: &[&str] = &[
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "utm_cid",
+    "utm_reader",
+    "utm_name",
+    "utm_pubreferrer",
+    "fbclid",
+    "fb_action_ids",
+    "fb_action_types",
+    "fb_source",
+    "gclid",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "mc_eid",
+    "mc_cid",
+    "yclid",
+    "ysclid",
+    "igshid",
+    "igsh",
+    "si",
+    "_hsenc",
+    "_hsmi",
+    "hsctatracking",
+    "mkt_tok",
+    "oly_enc_id",
+    "oly_anon_id",
+    "vero_id",
+    "twclid",
+    "ttclid",
+    "li_fat_id",
+    "scid",
+    "s_cid",
+    "ref_src",
+    "ref_url",
+    "spm",
+    "wickedid",
+    "rb_clickid",
+    "_openstat",
+    "epik",
+    "irclickid",
+    "ndclid",
+    "srsltid",
+    "zanpid",
+    "_gl",
+    "_ga",
+    "pk_campaign",
+    "pk_kwd",
+    "pk_source",
+    "pk_medium",
+    "pk_content",
+    "mtm_campaign",
+    "mtm_source",
+    "mtm_medium",
+    "mtm_kwd",
+    "mtm_content",
+    "sc_campaign",
+    "sc_channel",
+    "sc_content",
+    "sc_medium",
+    "sc_outcome",
+    "sc_geo",
+    "trk",
+    "trkcampaign",
+];
+
+const BLOCKED_PROTOCOLS: &[&str] = &[
+    "javascript",
+    "vbscript",
+    "file",
+    "smb",
+    "ms-msdt",
+    "ms-officecmd",
+    "search-ms",
+    "shell",
+    "ftp",
+];
+
+const PROTECTED_BRANDS: &[&str] = &[
+    "google",
+    "paypal",
+    "apple",
+    "microsoft",
+    "amazon",
+    "github",
+    "netflix",
+    "facebook",
+    "instagram",
+    "twitter",
+    "binance",
+    "coinbase",
+    "metamask",
+    "ledger",
+    "steam",
+    "steamcommunity",
+    "discord",
+    "icloud",
+    "outlook",
+    "dropbox",
+    "cloudflare",
+    "garanti",
+    "ziraat",
+    "akbank",
+    "isbank",
+    "turkiye",
+    "edevlet",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreatInfo {
+    pub kind: String,
+    pub reason: String,
+    pub host: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+}
+
+impl ShieldEngine {
+    /// Checks a top-level navigation URL for malware/phishing/badware threats AND
+    /// IDN/punycode homograph spoofing or credential-in-URL phishing.
+    pub fn check_main_frame_threat(&self, url: &str) -> Option<ThreatInfo> {
+        if !self.config.enabled || !self.config.safe_browsing {
+            return None;
+        }
+        if self.is_whitelisted(url) {
+            return None;
+        }
+        let parsed = url::Url::parse(url).ok()?;
+        let scheme = parsed.scheme();
+        if scheme != "http" && scheme != "https" {
+            return None;
+        }
+        let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() || is_local_host(&host) {
+            return None;
+        }
+
+        // 1. Deceptive userinfo credential-in-URL phishing (e.g. https://google.com@evil.xyz)
+        if !parsed.username().is_empty() {
+            let user_lower = parsed.username().to_ascii_lowercase();
+            if user_lower.contains('.')
+                || PROTECTED_BRANDS.iter().any(|b| user_lower.contains(b))
+            {
+                return Some(ThreatInfo {
+                    kind: "phishing".to_string(),
+                    reason: format!(
+                        "Deceptive URL credentials ('{}@{}') attempting to spoof destination",
+                        parsed.username(),
+                        host
+                    ),
+                    host,
+                    rule: Some("aether:userinfo-phish-guard".to_string()),
+                });
+            }
+        }
+
+        // 2. IDN / Punycode Homograph Spoofing Detector
+        if let Some(reason) = detect_idn_homograph(&host, url) {
+            return Some(ThreatInfo {
+                kind: "homograph".to_string(),
+                reason,
+                host,
+                rule: Some("aether:idn-homograph-guard".to_string()),
+            });
+        }
+
+        // 3. Curated & Community Malware / Phishing / Badware Engine
+        if self.config.block_malware {
+            if let Ok(req) = Request::new(url, url, "document", "GET") {
+                let res = self.malware_engine.check_network_request(&req);
+                if res.should_block() {
+                    let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
+                    let kind = if is_cryptominer(url, matched_rule.as_deref()) {
+                        "cryptominer"
+                    } else if url.to_ascii_lowercase().contains("phish") {
+                        "phishing"
+                    } else {
+                        "malware"
+                    };
+                    return Some(ThreatInfo {
+                        kind: kind.to_string(),
+                        reason: format!("Blocked by Aether Safe Browsing ({kind} domain: {host})"),
+                        host,
+                        rule: matched_rule.or_else(|| Some("aether:malware-list".to_string())),
+                    });
+                }
+            }
+        }
+
+        None
+    }
+
+    /// Returns true if `Sec-GPC: 1` should be attached to top-level document navigations for `url`.
+    /// Disabled on whitelisted sites and auth/SSO/challenge hosts where extra/GPC headers break login.
+    pub fn should_send_gpc_for(&self, url: &str) -> bool {
+        if !self.config.enabled {
+            return false;
+        }
+        let host = normalize_hostname(url);
+        if self.is_whitelisted_host(&host) {
+            return false;
+        }
+        let policy = self.effective_policy_for_host(&host);
+        if !policy.enabled || !(policy.anti_fingerprint || policy.block_trackers) {
+            return false;
+        }
+        !is_gpc_sensitive_auth_host(&host)
+    }
+
+    /// Computes `SiteSecurityInfo` for a URL without fabricating fake TLS certificate data.
+    pub fn site_security_info(&self, url: &str, tab_id: Option<&str>) -> SiteSecurityInfo {
+        self.site_security_info_with_cert(url, tab_id, None)
+    }
+
+    /// Computes `SiteSecurityInfo` with optional verified certificate metadata from WebView2.
+    pub fn site_security_info_with_cert(
+        &self,
+        url: &str,
+        tab_id: Option<&str>,
+        certificate: Option<CertificateSummary>,
+    ) -> SiteSecurityInfo {
+        let mut info = SiteSecurityInfo::from_url(url);
+        let host = normalize_hostname(url);
+        info.is_whitelisted = !host.is_empty() && matches_domain_set(&host, &self.whitelist);
+
+        let tab_blocked = tab_id
+            .and_then(|id| self.stats.per_tab_blocked.get(id).copied())
+            .unwrap_or(0);
+        let origin_blocked = self
+            .per_origin_blocked
+            .get(&host)
+            .map(|e| e.count)
+            .unwrap_or(0);
+        info.blocked_on_page = if tab_blocked > 0 {
+            tab_blocked
+        } else {
+            origin_blocked
+        };
+
+        // Honest certificate reporting: never fabricate issuer/protocol/validity!
+        info.certificate = certificate;
+        if let Some(ref cert) = info.certificate {
+            if !cert.is_verified || cert.cert_error.is_some() {
+                info.state = "warning".to_string();
+            }
+        }
+
+        info
+    }
+
+    /// Strictly validates whether a navigation URL uses an allowed, safe protocol.
+    /// Blocks `javascript:`, `file:`, `vbscript:`, `ms-msdt:`, `search-ms:`, `data:text/html`, etc.
+    /// Allows `http:`, `https:`, `aether:`, `about:blank`, `blob:`.
+    pub fn is_url_allowed(&self, raw_url: &str) -> bool {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if trimmed.eq_ignore_ascii_case("about:blank") {
+            return true;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("data:") {
+            // Strictly block executable/HTML/SVG data URIs (e.g. data:text/html, data:image/svg+xml)
+            let safe_image = lower.starts_with("data:image/png;")
+                || lower.starts_with("data:image/jpeg;")
+                || lower.starts_with("data:image/gif;")
+                || lower.starts_with("data:image/webp;");
+            return safe_image;
+        }
+
+        match url::Url::parse(trimmed) {
+            Ok(parsed) => {
+                let scheme = parsed.scheme().to_ascii_lowercase();
+                if BLOCKED_PROTOCOLS.contains(&scheme.as_str()) {
+                    return false;
+                }
+                match scheme.as_str() {
+                    "https" | "http" | "aether" => true,
+                    "blob" => {
+                        let inner = trimmed.strip_prefix("blob:").unwrap_or("");
+                        inner.starts_with("https://")
+                            || inner.starts_with("http://")
+                            || inner.starts_with("aether://")
+                    }
+                    "about" => trimmed.eq_ignore_ascii_case("about:blank"),
+                    _ => false,
+                }
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Sanitizes a URL: rejects dangerous schemes, upgrades `http://` -> `https://` when
+    /// `https_only` is enabled (unless local/whitelisted/overridden), and strips known tracking
+    /// query parameters. Returns `(sanitized_url, stripped_param_count)`.
+    pub fn sanitize_url_with_count(&mut self, raw_url: &str) -> (String, usize) {
+        let cleaned: String = raw_url
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string();
+
+        if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("about:blank") {
+            return ("about:blank".to_string(), 0);
+        }
+
+        let lower = cleaned.to_ascii_lowercase();
+        for proto in BLOCKED_PROTOCOLS {
+            if lower.starts_with(&format!("{proto}:")) {
+                return ("about:blank".to_string(), 0);
+            }
+        }
+        if lower.starts_with("data:") {
+            return if self.is_url_allowed(&cleaned) {
+                (cleaned, 0)
+            } else {
+                ("about:blank".to_string(), 0)
+            };
+        }
+
+        let candidate = if cleaned.contains("://")
+            || lower.starts_with("about:")
+            || lower.starts_with("blob:")
+        {
+            cleaned
+        } else {
+            format!("https://{cleaned}")
+        };
+
+        if !self.is_url_allowed(&candidate) {
+            return ("about:blank".to_string(), 0);
+        }
+
+        let mut parsed = match url::Url::parse(&candidate) {
+            Ok(u) => u,
+            Err(_) => return ("about:blank".to_string(), 0),
+        };
+
+        let host = parsed
+            .host_str()
+            .map(normalize_host_str)
+            .unwrap_or_default();
+        let policy = self.effective_policy_for_host(&host);
+
+        // HTTPS-Only upgrade (respects whitelist & per-site override)
+        if policy.enabled
+            && policy.https_only
+            && parsed.scheme() == "http"
+            && !is_local_host(&host)
+            && !matches_domain_set(&host, &self.whitelist)
+            && parsed.set_scheme("https").is_ok()
+        {
+            self.stats.https_upgrades += 1;
+        }
+
+        let mut stripped_count: usize = 0;
+
+        // Strip universal tracking query parameters (preserving OAuth 2.0 / OIDC / app params)
+        if policy.enabled && self.config.strip_tracking_params && parsed.query().is_some() {
+            let original_pairs: Vec<(String, String)> = parsed
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+
+            let mut kept: Vec<(String, String)> = Vec::with_capacity(original_pairs.len());
+
+            for (k, v) in original_pairs {
+                let kl = k.to_ascii_lowercase();
+                if is_tracking_query_param(&kl) {
+                    stripped_count += 1;
+                } else {
+                    kept.push((k, v));
+                }
+            }
+
+            if stripped_count > 0 {
+                self.stats.tracking_params_stripped += stripped_count as u64;
+                if kept.is_empty() {
+                    parsed.set_query(None);
+                } else {
+                    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+                    for (k, v) in kept {
+                        serializer.append_pair(&k, &v);
+                    }
+                    parsed.set_query(Some(&serializer.finish()));
+                }
+            }
+        }
+
+        (parsed.to_string(), stripped_count)
+    }
+
+    /// Backwards-compatible wrapper returning only the sanitized URL string.
+    pub fn sanitize_url(&mut self, raw_url: &str) -> String {
+        self.sanitize_url_with_count(raw_url).0
+    }
+}
+
+pub(crate) fn is_tracking_query_param(lower_key: &str) -> bool {
+    lower_key.starts_with("utm_")
+        || lower_key.starts_with("hsa_")
+        || TRACKING_QUERY_PARAMS.contains(&lower_key)
+}
+
+pub(crate) fn is_gpc_sensitive_auth_host(host: &str) -> bool {
+    const AUTH_HOSTS: &[&str] = &[
+        "x.com",
+        "twitter.com",
+        "arkoselabs.com",
+        "funcaptcha.com",
+        "accounts.google.com",
+        "appleid.apple.com",
+        "login.microsoftonline.com",
+    ];
+    !host.is_empty() && AUTH_HOSTS.iter().any(|d| host_matches_domain(host, d))
+}
+
+/// Strictly checks ONLY the parsed URL host and path (never query string or fragment) for
+/// standard ACME/OIDC `.well-known/`, WAF/CAPTCHA challenges, and critical SSO/onboarding paths.
+#[cfg(test)]
+pub(crate) fn is_exempt_infrastructure_path(raw_url: &str) -> bool {
+    let Some(parts) = crate::parse_url_parts(raw_url) else {
+        return false;
+    };
+    is_exempt_infrastructure_path_parts(&parts.host, &parts.path)
+}
+
+pub(crate) fn is_exempt_infrastructure_path_parts(host: &str, path: &str) -> bool {
+    if path.starts_with("/.well-known/")
+        || path.starts_with("/cdn-cgi/challenge-platform/")
+        || path.starts_with("/cdn-cgi/turnstile/")
+        || path.starts_with("/cdn-cgi/l/chk_")
+    {
+        return true;
+    }
+
+    // Challenge / CAPTCHA providers (never match query params)
+    const CHALLENGE_HOSTS: &[&str] = &[
+        "arkoselabs.com",
+        "funcaptcha.com",
+        "challenges.cloudflare.com",
+        "hcaptcha.com",
+        "recaptcha.net",
+    ];
+    if CHALLENGE_HOSTS.iter().any(|d| host_matches_domain(host, d)) {
+        return true;
+    }
+    if (host == "www.google.com" || host == "google.com") && path.starts_with("/recaptcha/") {
+        return true;
+    }
+
+    // Identity / SSO providers
+    if host == "accounts.google.com"
+        && (path.starts_with("/gsi/")
+            || path.starts_with("/o/oauth2/")
+            || path.starts_with("/v3/signin/")
+            || path.starts_with("/_/signin/")
+            || path.starts_with("/servicelogin")
+            || path.starts_with("/checkcookie")
+            || path.starts_with("/accountchooser"))
+    {
+        return true;
+    }
+    if host_matches_domain(host, "appleid.apple.com")
+        || host_matches_domain(host, "appleid.cdn-apple.com")
+        || host_matches_domain(host, "login.microsoftonline.com")
+    {
+        return true;
+    }
+
+    // X / Twitter auth, onboarding & guest-session endpoints (prevents EasyPrivacy breakages)
+    if host_matches_domain(host, "x.com") || host_matches_domain(host, "twitter.com") {
+        const X_AUTH_PREFIXES: &[&str] = &[
+            "/i/flow/",
+            "/i/js_inst",
+            "/1.1/onboarding/",
+            "/i/api/1.1/onboarding/",
+            "/1.1/guest/activate",
+            "/i/api/1.1/guest/activate",
+            "/i/api/1.1/graphql/user_flow.json",
+            "/1.1/graphql/user_flow.json",
+            "/i/api/1.1/graphql/app_context.json",
+            "/1.1/graphql/app_context.json",
+            "/i/api/1.1/flow/viewer.json",
+            "/i/oauth",
+            "/oauth/",
+            "/account/access",
+        ];
+        if X_AUTH_PREFIXES.iter().any(|p| path.starts_with(p)) {
+            return true;
+        }
+    }
+
+    false
+}
+
+pub(crate) fn is_cryptominer(url: &str, matched_rule: Option<&str>) -> bool {
+    let lower_url = url.to_ascii_lowercase();
+    let lower_rule = matched_rule.unwrap_or("").to_ascii_lowercase();
+    CRYPTOMINER_MARKERS
+        .iter()
+        .any(|m| lower_url.contains(m) || lower_rule.contains(m))
+}
+
+pub(crate) fn is_cookie_banner_request(url: &str, matched_rule: Option<&str>) -> bool {
+    let lower_url = url.to_ascii_lowercase();
+    let lower_rule = matched_rule.unwrap_or("").to_ascii_lowercase();
+    COOKIE_CMP_MARKERS
+        .iter()
+        .any(|m| lower_url.contains(m) || lower_rule.contains(m))
+}
+
+// ============================================================================
+// IDN / Punycode Homograph Spoofing Detector (RFC 3492 + Confusable Skeleton)
+// ============================================================================
+
+fn detect_idn_homograph(ascii_host: &str, raw_url: &str) -> Option<String> {
+    let mut decoded_labels = Vec::new();
+    let mut has_punycode = false;
+
+    for label in ascii_host.split('.') {
+        if let Some(encoded) = label.strip_prefix("xn--") {
+            has_punycode = true;
+            if let Some(decoded) = decode_punycode_label(encoded) {
+                if has_mixed_confusable_scripts(&decoded) {
+                    return Some(format!(
+                        "IDN homograph spoofing detected: mixed scripts in '{label}' (decodes to '{decoded}')"
+                    ));
+                }
+                decoded_labels.push(decoded);
+            } else {
+                decoded_labels.push(label.to_string());
+            }
+        } else {
+            decoded_labels.push(label.to_string());
+        }
+    }
+
+    // Also inspect raw URL host if non-ASCII Unicode was passed directly
+    if !has_punycode {
+        if let Some(raw_host) = raw_url
+            .split("://")
+            .nth(1)
+            .and_then(|s| s.split(['/', '?', '#']).next())
+            .and_then(|s| s.rsplit('@').next())
+            .and_then(|s| s.split(':').next())
+        {
+            if !raw_host.is_ascii() {
+                for label in raw_host.split('.') {
+                    if has_mixed_confusable_scripts(label) {
+                        return Some(format!(
+                            "IDN homograph spoofing detected: mixed scripts in '{label}'"
+                        ));
+                    }
+                }
+                has_punycode = true;
+                decoded_labels = raw_host.split('.').map(String::from).collect();
+            }
+        }
+    }
+
+    if !has_punycode {
+        return None;
+    }
+
+    // Check pure-Cyrillic / pure-Greek whole-label confusable spoofing against protected brands
+    for label in &decoded_labels {
+        if label.is_ascii() {
+            continue;
+        }
+        let skeleton = confusable_skeleton(label);
+        if PROTECTED_BRANDS.iter().any(|&brand| skeleton == brand) {
+            return Some(format!(
+                "IDN homograph spoofing detected: '{label}' mimics protected brand '{skeleton}'"
+            ));
+        }
+    }
+
+    None
+}
+
+fn has_mixed_confusable_scripts(label: &str) -> bool {
+    let mut has_latin = false;
+    let mut has_cyrillic = false;
+    let mut has_greek = false;
+    for ch in label.chars() {
+        if ch.is_ascii_alphabetic() {
+            has_latin = true;
+        } else if ('\u{0400}'..='\u{04FF}').contains(&ch) {
+            has_cyrillic = true;
+        } else if ('\u{0370}'..='\u{03FF}').contains(&ch) {
+            has_greek = true;
+        }
+    }
+    (has_latin && has_cyrillic) || (has_latin && has_greek) || (has_cyrillic && has_greek)
+}
+
+fn confusable_skeleton(label: &str) -> String {
+    label
+        .chars()
+        .map(|c| match c {
+            // Cyrillic lookalikes -> ASCII Latin
+            'а' | 'А' => 'a',
+            'с' | 'С' => 'c',
+            'е' | 'Е' => 'e',
+            'і' | 'І' | 'ӏ' => 'i',
+            'ј' | 'Ј' => 'j',
+            'о' | 'О' => 'o',
+            'р' | 'Р' => 'p',
+            'ѕ' | 'Ѕ' => 's',
+            'х' | 'Х' => 'x',
+            'у' | 'У' => 'y',
+            'к' | 'К' => 'k',
+            'м' | 'М' => 'm',
+            'т' | 'Т' => 't',
+            'н' | 'Н' => 'h',
+            'в' | 'В' => 'b',
+            'ԁ' => 'd',
+            'ɡ' => 'g',
+            'ⅼ' => 'l',
+            // Greek lookalikes -> ASCII Latin
+            'α' | 'Α' => 'a',
+            'ε' | 'Ε' => 'e',
+            'ι' | 'Ι' => 'i',
+            'ο' | 'Ο' => 'o',
+            'ρ' | 'Ρ' => 'p',
+            'ν' => 'v',
+            'χ' | 'Χ' => 'x',
+            'κ' | 'Κ' => 'k',
+            'τ' | 'Τ' => 't',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// Pure-Rust RFC 3492 Punycode label decoder (input is the part after `xn--`).
+fn decode_punycode_label(input: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    const SKEW: u32 = 38;
+    const DAMP: u32 = 700;
+    const INITIAL_BIAS: u32 = 72;
+    const INITIAL_N: u32 = 128;
+
+    let mut output: Vec<char> = Vec::new();
+    let bytes = input.as_bytes();
+    let delim = bytes.iter().rposition(|&b| b == b'-');
+    let mut idx = if let Some(d) = delim {
+        for &b in &bytes[..d] {
+            if !b.is_ascii() {
+                return None;
+            }
+            output.push(b as char);
+        }
+        d + 1
+    } else {
+        0
+    };
+
+    let mut n = INITIAL_N;
+    let mut i: u32 = 0;
+    let mut bias = INITIAL_BIAS;
+
+    while idx < bytes.len() {
+        let oldi = i;
+        let mut w: u32 = 1;
+        let mut k = BASE;
+        loop {
+            if idx >= bytes.len() {
+                return None;
+            }
+            let b = bytes[idx];
+            idx += 1;
+            let digit = match b {
+                b'a'..=b'z' => (b - b'a') as u32,
+                b'A'..=b'Z' => (b - b'A') as u32,
+                b'0'..=b'9' => (b - b'0') as u32 + 26,
+                _ => return None,
+            };
+            i = i.checked_add(digit.checked_mul(w)?)?;
+            let t = if k <= bias {
+                TMIN
+            } else if k >= bias + TMAX {
+                TMAX
+            } else {
+                k - bias
+            };
+            if digit < t {
+                break;
+            }
+            w = w.checked_mul(BASE - t)?;
+            k += BASE;
+        }
+
+        let out_len = (output.len() as u32) + 1;
+        let mut delta = if oldi == 0 {
+            (i - oldi) / DAMP
+        } else {
+            (i - oldi) / 2
+        };
+        delta += delta / out_len;
+        let mut k_adapt = 0;
+        while delta > ((BASE - TMIN) * TMAX) / 2 {
+            delta /= BASE - TMIN;
+            k_adapt += BASE;
+        }
+        bias = k_adapt + (((BASE - TMIN + 1) * delta) / (delta + SKEW));
+
+        n = n.checked_add(i / out_len)?;
+        i %= out_len;
+        let ch = char::from_u32(n)?;
+        output.insert(i as usize, ch);
+        i += 1;
+    }
+
+    Some(output.into_iter().collect())
+}

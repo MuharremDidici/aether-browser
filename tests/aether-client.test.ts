@@ -321,4 +321,92 @@ describe('createPreviewFallbackAPI in-memory behavior', () => {
     expect(updChecked.status).toBe('up-to-date');
     expect(updChecked.latestVersion).toBe(updChecked.currentVersion);
   });
+
+  it('generates collision-free monotonic IDs, deep-merges settings, and honors history clear range', async () => {
+    const api = createPreviewFallbackAPI();
+
+    // Rapid ID generation never collides within the same millisecond
+    const createdTabs = await Promise.all([
+      api.tabs.create({ url: 'https://one.example' }),
+      api.tabs.create({ url: 'https://two.example' }),
+      api.tabs.create({ url: 'https://three.example' }),
+    ]);
+    expect(new Set(createdTabs.map((t) => t.id)).size).toBe(3);
+
+    const createdBms = await Promise.all([
+      api.bookmarks.add({ title: 'A', url: 'https://a.example', folder: 'Bookmarks Bar' }),
+      api.bookmarks.add({ title: 'B', url: 'https://b.example', folder: 'Bookmarks Bar' }),
+    ]);
+    expect(new Set(createdBms.map((b) => b.id)).size).toBe(2);
+
+    // Deep-merge nested settings objects instead of clobbering siblings
+    const initial = await api.settings.get();
+    const updated = await api.settings.update({
+      eco: { ...initial.eco, backgroundFrameRate: 5 },
+      ntpWidgets: { ...initial.ntpWidgets, showNotes: true },
+    });
+    expect(updated.eco.backgroundFrameRate).toBe(5);
+    expect(updated.eco.mode).toBe(initial.eco.mode);
+    expect(updated.ntpWidgets.showNotes).toBe(true);
+    expect(updated.ntpWidgets.showClock).toBe(true);
+
+    // History clear with 'hour' removes recent entries (seed entry is 5m old)
+    const beforeHist = await api.history.query();
+    expect(beforeHist.length).toBeGreaterThan(0);
+    await api.history.clear('hour');
+    expect(await api.history.query()).toEqual([]);
+  });
+
+  it('clamps limiter bounds, resolves navigate search vs URL, handles media actions, and aligns filter list updates', async () => {
+    const api = createPreviewFallbackAPI();
+    const tab = (await api.app.getSnapshot()).tabs[0];
+
+    // Resource limiter bounds clamping
+    const clampedHigh = await api.performance.updateLimiter({
+      cpuLimitPercent: 999,
+      ramLimitMb: 999999,
+      networkDownloadKbps: -50,
+      networkUploadKbps: -10,
+    });
+    expect(clampedHigh.cpuLimitPercent).toBe(100);
+    expect(clampedHigh.ramLimitMb).toBe(16384);
+    expect(clampedHigh.networkDownloadKbps).toBe(0);
+    expect(clampedHigh.networkUploadKbps).toBe(0);
+
+    const clampedLow = await api.performance.updateLimiter({
+      cpuLimitPercent: 1,
+      ramLimitMb: 32,
+    });
+    expect(clampedLow.cpuLimitPercent).toBe(10);
+    expect(clampedLow.ramLimitMb).toBe(256);
+
+    // tabs.navigate URL vs search query resolution
+    await api.tabs.navigate(tab.id, 'example.com/docs');
+    expect((await api.app.getSnapshot()).tabs[0].url).toBe('https://example.com/docs');
+
+    await api.tabs.navigate(tab.id, 'rust async runtime');
+    expect((await api.app.getSnapshot()).tabs[0].url).toContain('rust%20async%20runtime');
+    expect((await api.app.getSnapshot()).tabs[0].url).toMatch(/^https:\/\//);
+
+    // Filter lists consistency between getFilterLists and updateFilterLists
+    const initialLists = await api.security.getFilterLists();
+    const updatedLists = await api.security.updateFilterLists();
+    expect(updatedLists.ok).toBe(true);
+    expect(updatedLists.totalRules).toBe(initialLists.totalRules);
+    expect(updatedLists.lists).toHaveLength(initialLists.lists.length);
+    const afterUpdate = await api.security.getFilterLists();
+    expect(afterUpdate.lists[0].updatedAt).toBeDefined();
+
+    // media.control play/pause/toggle/pip + unknown tab
+    expect(await api.media.control('missing-tab', 'play')).toEqual({ ok: false });
+    expect(await api.media.control(tab.id, 'play')).toEqual({ ok: true });
+    expect((await api.app.getSnapshot()).tabs[0].isAudible).toBe(true);
+    expect((await api.app.getSnapshot()).tabs[0].mediaPaused).toBe(false);
+    expect(await api.media.control(tab.id, 'pause')).toEqual({ ok: true });
+    expect((await api.app.getSnapshot()).tabs[0].isAudible).toBe(false);
+    expect((await api.app.getSnapshot()).tabs[0].mediaPaused).toBe(true);
+    expect(await api.media.control(tab.id, 'toggle')).toEqual({ ok: true });
+    expect((await api.app.getSnapshot()).tabs[0].mediaPaused).toBe(false);
+    expect(await api.media.control(tab.id, 'pip')).toEqual({ ok: true });
+  });
 });

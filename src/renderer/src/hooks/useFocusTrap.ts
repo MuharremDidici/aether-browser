@@ -1,0 +1,121 @@
+import { useEffect, useRef, type RefObject } from 'react';
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+  return nodes.filter((el) => {
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') return false;
+    return el.offsetParent !== null || el === document.activeElement;
+  });
+}
+
+export interface UseFocusTrapOptions {
+  /** Optional element to focus first instead of the first focusable descendant. */
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  /** Optional Escape handler invoked when Escape is pressed while the trap is active. */
+  onEscape?: () => void;
+  /** Set false if focus is already managed elsewhere (e.g. Omnibox dropdown). */
+  autoFocus?: boolean;
+}
+
+/**
+ * Traps Tab/Shift+Tab keyboard focus inside `containerRef` while `isOpen` is true,
+ * and restores focus to the previously focused element when closed.
+ */
+export function useFocusTrap(
+  isOpen: boolean,
+  containerRef: RefObject<HTMLElement | null>,
+  options: UseFocusTrapOptions = {}
+): void {
+  const { initialFocusRef, onEscape, autoFocus = true } = options;
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    let rafId = 0;
+    if (autoFocus) {
+      rafId = window.requestAnimationFrame(() => {
+        const container = containerRef.current;
+        if (!container) return;
+        const preferred = initialFocusRef?.current;
+        if (preferred && container.contains(preferred)) {
+          preferred.focus();
+          return;
+        }
+        if (container.contains(document.activeElement)) return;
+        const focusables = getFocusableElements(container);
+        if (focusables.length > 0) {
+          focusables[0].focus();
+        } else {
+          if (!container.hasAttribute('tabindex')) {
+            container.setAttribute('tabindex', '-1');
+          }
+          container.focus();
+        }
+      });
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const container = containerRef.current;
+      if (!container) return;
+
+      if (e.key === 'Escape' && onEscapeRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        onEscapeRef.current();
+        return;
+      }
+
+      if (e.key !== 'Tab') return;
+
+      const focusables = getFocusableElements(container);
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+
+      if (e.shiftKey) {
+        if (!active || !container.contains(active) || active === first) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else {
+        if (!active || !container.contains(active) || active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKeyDown, true);
+      const prev = previousFocusRef.current;
+      previousFocusRef.current = null;
+      if (prev && prev.isConnected) {
+        window.requestAnimationFrame(() => {
+          if (prev.isConnected) prev.focus();
+        });
+      }
+    };
+  }, [isOpen, containerRef, initialFocusRef, autoFocus]);
+}

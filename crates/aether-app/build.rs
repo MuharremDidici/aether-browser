@@ -147,9 +147,27 @@ fn embed_windows_icon(out_path: &Path, ico_path: &Path, arch: &str) {
     }
 }
 
+fn ensure_renderer_out_dir_exists() {
+    if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
+        let renderer_dir = PathBuf::from(&manifest_dir)
+            .join("..")
+            .join("..")
+            .join("out")
+            .join("renderer");
+        if !renderer_dir.exists() && fs::create_dir_all(&renderer_dir).is_ok() {
+            let index_html = renderer_dir.join("index.html");
+            let _ = fs::write(
+                &index_html,
+                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Aether Browser</title></head><body></body></html>\n",
+            );
+        }
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../assets/aether-icon.ico");
+    ensure_renderer_out_dir_exists();
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

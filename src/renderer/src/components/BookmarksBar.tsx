@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bookmark as BookmarkIcon,
   ChevronsRight,
@@ -8,49 +8,99 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
-import { useOverlay, useSettings, useTabs, useToast } from '../store/useBrowserStore';
+import { useBookmarks, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
-export const BookmarksBar: React.FC = () => {
+export const BookmarksBar: React.FC = React.memo(() => {
   const { api } = useSettings();
-  const { activeTabId, bookmarks, openInternalPage, refreshBookmarks } = useTabs();
-  const { pushModalOverlay, popModalOverlay } = useOverlay();
+  const { activeTabId, openInternalPage } = useTabsCore();
+  const { bookmarks, refreshBookmarks } = useBookmarks();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [ctxMenu, setCtxMenu] = useState<{ bm: Bookmark; x: number; y: number } | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const allBookmarksRef = useRef<HTMLDivElement>(null);
+  const overflowMenuRef = useRef<HTMLDivElement>(null);
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!ctxMenu) return;
-    pushModalOverlay();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setCtxMenu(null);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      popModalOverlay();
-    };
-  }, [ctxMenu, pushModalOverlay, popModalOverlay]);
-
-  useEffect(() => {
-    if (!overflowOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setOverflowOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [overflowOpen]);
+  useFocusTrap(overflowOpen, overflowMenuRef, {
+    onEscape: () => setOverflowOpen(false),
+  });
+  useFocusTrap(Boolean(ctxMenu), ctxMenuRef, {
+    onEscape: () => setCtxMenu(null),
+  });
 
   const allBarBookmarks = bookmarks.filter((b) => b.folder === 'Bookmarks Bar' || !b.folder);
-  const barBookmarks = allBarBookmarks.slice(0, 16);
-  const overflowBookmarks = allBarBookmarks.slice(16);
+  const [visibleCount, setVisibleCount] = useState<number>(allBarBookmarks.length);
+
+  const recomputeVisibleCount = useCallback(() => {
+    const barEl = barRef.current;
+    const measureEl = measureRef.current;
+    if (!barEl || !measureEl) {
+      setVisibleCount(allBarBookmarks.length);
+      return;
+    }
+    const barWidth = barEl.clientWidth;
+    if (barWidth <= 0) return;
+
+    const rightWidth = allBookmarksRef.current?.offsetWidth ?? 110;
+    const horizontalChrome = 28; // px-2.5 + gap buffers
+    const moreBtnReserve = 52;
+    const availWithoutMore = Math.max(0, barWidth - horizontalChrome - rightWidth);
+    const availWithMore = Math.max(0, availWithoutMore - moreBtnReserve);
+
+    const children = Array.from(measureEl.children) as HTMLElement[];
+    const gap = 4;
+    let totalAll = 0;
+    for (let i = 0; i < children.length; i++) {
+      totalAll += (i > 0 ? gap : 0) + (children[i]?.offsetWidth || 100);
+    }
+
+    if (totalAll <= availWithoutMore) {
+      setVisibleCount(allBarBookmarks.length);
+      return;
+    }
+
+    let used = 0;
+    let count = 0;
+    for (let i = 0; i < children.length; i++) {
+      const w = children[i]?.offsetWidth || 100;
+      const nextUsed = used + (i > 0 ? gap : 0) + w;
+      if (nextUsed > availWithMore) break;
+      used = nextUsed;
+      count++;
+    }
+    setVisibleCount(count);
+  }, [allBarBookmarks.length]);
+
+  useEffect(() => {
+    recomputeVisibleCount();
+    const barEl = barRef.current;
+    if (!barEl) return;
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => recomputeVisibleCount())
+        : null;
+    ro?.observe(barEl);
+    window.addEventListener('resize', recomputeVisibleCount);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', recomputeVisibleCount);
+    };
+  }, [recomputeVisibleCount, bookmarks]);
+
+  const clampedVisibleCount = Math.min(visibleCount, allBarBookmarks.length);
+  const barBookmarks = allBarBookmarks.slice(0, clampedVisibleCount);
+  const overflowBookmarks = allBarBookmarks.slice(clampedVisibleCount);
+
+  useEffect(() => {
+    if (overflowBookmarks.length === 0 && overflowOpen) {
+      setOverflowOpen(false);
+    }
+  }, [overflowBookmarks.length, overflowOpen]);
 
   const handleOpen = (url: string) => {
     if (activeTabId) {
@@ -60,9 +110,35 @@ export const BookmarksBar: React.FC = () => {
     }
   };
 
+  const handleOpenBackground = (url: string) => {
+    void api.tabs.create({ url, activate: false });
+  };
+
   return (
-    <div className="flex items-center h-8 px-2.5 gap-1 bg-chrome-surface border-b border-chrome overflow-x-auto no-scrollbar shrink-0">
-      {barBookmarks.length === 0 ? (
+    <div
+      ref={barRef}
+      className="relative flex items-center h-8 px-2.5 gap-1 bg-chrome-surface border-b border-chrome overflow-hidden shrink-0"
+    >
+      {/* Hidden measurement strip so dynamic ResizeObserver overflow never flickers */}
+      {allBarBookmarks.length > 0 && (
+        <div
+          ref={measureRef}
+          aria-hidden="true"
+          className="pointer-events-none invisible absolute left-0 top-0 flex items-center gap-1 whitespace-nowrap"
+        >
+          {allBarBookmarks.map((bm) => (
+            <span
+              key={`m-${bm.id}`}
+              className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-[12px] shrink-0 max-w-[160px]"
+            >
+              <span className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{bm.title}</span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {allBarBookmarks.length === 0 ? (
         <span className="text-[11px] text-chrome-muted px-1">
           {t('bookmarks.barEmpty')}
         </span>
@@ -72,11 +148,20 @@ export const BookmarksBar: React.FC = () => {
             key={bm.id}
             type="button"
             onClick={() => handleOpen(bm.url)}
+            onMouseDown={(e) => {
+              if (e.button === 1) e.preventDefault();
+            }}
+            onAuxClick={(e) => {
+              if (e.button === 1) {
+                e.preventDefault();
+                handleOpenBackground(bm.url);
+              }
+            }}
             onContextMenu={(e) => {
               e.preventDefault();
               setCtxMenu({ bm, x: e.clientX, y: e.clientY });
             }}
-            title={`${bm.title}\n${bm.url}`}
+            title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
             className="flex items-center gap-1.5 h-6 px-2 rounded-md text-[12px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0 max-w-[160px]"
           >
             {bm.favicon ? (
@@ -107,7 +192,7 @@ export const BookmarksBar: React.FC = () => {
         </button>
       )}
 
-      <div className="ml-auto shrink-0">
+      <div ref={allBookmarksRef} className="ml-auto shrink-0">
         <button
           type="button"
           onClick={() => openInternalPage('bookmarks')}
@@ -129,6 +214,7 @@ export const BookmarksBar: React.FC = () => {
           }}
         >
           <div
+            ref={overflowMenuRef}
             role="menu"
             aria-label={t('bookmarks.more')}
             data-aether-cutout="true"
@@ -147,12 +233,22 @@ export const BookmarksBar: React.FC = () => {
                   handleOpen(bm.url);
                   setOverflowOpen(false);
                 }}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    handleOpenBackground(bm.url);
+                    setOverflowOpen(false);
+                  }
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setOverflowOpen(false);
                   setCtxMenu({ bm, x: e.clientX, y: e.clientY });
                 }}
-                title={`${bm.title}\n${bm.url}`}
+                title={`${bm.title}\n${bm.url}\n${t('bookmarks.middleClickHint')}`}
                 className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
               >
                 {bm.favicon ? (
@@ -178,6 +274,7 @@ export const BookmarksBar: React.FC = () => {
           }}
         >
           <div
+            ref={ctxMenuRef}
             role="menu"
             data-aether-cutout="true"
             data-cutout-interactive="true"
@@ -202,8 +299,12 @@ export const BookmarksBar: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
-                await navigator.clipboard.writeText(ctxMenu.bm.url).catch(() => {});
-                showToast(t('bookmarks.copyUrl'), 'info');
+                try {
+                  await navigator.clipboard.writeText(ctxMenu.bm.url);
+                  showToast(t('bookmarks.copyUrl'), 'info');
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
                 setCtxMenu(null);
               }}
               className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
@@ -215,9 +316,13 @@ export const BookmarksBar: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
-                await api.bookmarks.remove(ctxMenu.bm.id);
-                await refreshBookmarks();
-                showToast(t('bookmarks.deleteBookmark'), 'info');
+                try {
+                  await api.bookmarks.remove(ctxMenu.bm.id);
+                  await refreshBookmarks();
+                  showToast(t('bookmarks.deleteBookmark'), 'info');
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
                 setCtxMenu(null);
               }}
               className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-rose-500/20 text-[var(--aether-danger-fg)] text-left"
@@ -230,4 +335,6 @@ export const BookmarksBar: React.FC = () => {
       )}
     </div>
   );
-};
+});
+
+BookmarksBar.displayName = 'BookmarksBar';

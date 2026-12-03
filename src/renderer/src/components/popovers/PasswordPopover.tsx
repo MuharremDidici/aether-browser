@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, Lock, ShieldCheck, User, X } from 'lucide-react';
-import { useOverlay, useSettings, useTabs, useToast } from '../../store/useBrowserStore';
+import { useOverlay, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 
 export const PasswordPopover: React.FC = () => {
   const { api } = useSettings();
-  const { activeTabId, openInternalPage } = useTabs();
+  const { activeTabId, openInternalPage } = useTabsCore();
   const {
     activePopover,
     setActivePopover,
@@ -22,6 +23,11 @@ export const PasswordPopover: React.FC = () => {
   const [confirmPass, setConfirmPass] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(activePopover === 'password', dialogRef, {
+    onEscape: () => setActivePopover('none'),
+  });
 
   useEffect(() => {
     if (passwordPrompt) {
@@ -108,7 +114,11 @@ export const PasswordPopover: React.FC = () => {
   };
 
   const handleDismissPrompt = async () => {
-    await api.vault.dismissPrompt().catch(() => {});
+    try {
+      await api.vault.dismissPrompt();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
     setPasswordPrompt(null);
     setActivePopover('none');
   };
@@ -162,7 +172,9 @@ export const PasswordPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        ref={dialogRef}
         role="dialog"
+        aria-modal="true"
         aria-label={t('vault.keyButtonTitle')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
@@ -219,7 +231,7 @@ export const PasswordPopover: React.FC = () => {
                 </label>
                 <div className="flex items-center justify-between h-8 px-2.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] font-mono text-chrome-muted">
                   <span className="tracking-widest">{maskedDots}</span>
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
                 </div>
               </div>
 
@@ -253,14 +265,14 @@ export const PasswordPopover: React.FC = () => {
                 </div>
               )}
 
-              {errorMsg && <div className="text-[11px] text-rose-400">{errorMsg}</div>}
+              {errorMsg && <div className="text-[11px] text-[var(--aether-danger-fg)]">{errorMsg}</div>}
             </div>
 
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="submit"
                 disabled={busy}
-                className="flex-1 flex items-center justify-center gap-1.5 h-8 px-3 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+                className="flex-1 flex items-center justify-center gap-1.5 h-8 px-3 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
               >
                 <Check className="w-3.5 h-3.5" />
                 {passwordPrompt.mode === 'update' ? t('vault.updateBtn') : t('vault.saveBtn')}
@@ -320,11 +332,11 @@ export const PasswordPopover: React.FC = () => {
                     className="w-full h-8 px-2.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
                   />
                 )}
-                {errorMsg && <div className="text-[11px] text-rose-400">{errorMsg}</div>}
+                {errorMsg && <div className="text-[11px] text-[var(--aether-danger-fg)]">{errorMsg}</div>}
                 <button
                   type="submit"
                   disabled={busy}
-                  className="w-full flex items-center justify-center gap-1.5 h-8 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+                  className="w-full flex items-center justify-center gap-1.5 h-8 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
                 >
                   <Lock className="w-3.5 h-3.5" />
                   {t('vault.unlockAndFill')}
@@ -369,7 +381,7 @@ export const PasswordPopover: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleFillEntry(entry.id)}
-                        className="px-2.5 py-1 rounded-lg bg-accent text-white text-[11px] font-semibold hover:opacity-90"
+                        className="px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
                       >
                         {t('vault.fillBtn')}
                       </button>

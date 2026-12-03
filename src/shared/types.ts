@@ -1,7 +1,15 @@
 import type { ShieldConfig, ShieldStats, SiteSecurityInfo } from './security-types';
 
 export type EcoMode = 'performance' | 'balanced' | 'eco' | 'ultra-eco';
-export type ThemeMode = 'dark' | 'light' | 'midnight' | 'system';
+export type ThemeMode =
+  | 'dark'
+  | 'light'
+  | 'midnight'
+  | 'system'
+  | 'nord'
+  | 'rose-pine'
+  | 'forest'
+  | 'paper';
 export type TabLayoutMode = 'horizontal' | 'vertical';
 export type SidebarPanel =
   | 'none'
@@ -78,6 +86,8 @@ export interface Workspace {
   partition: string;
   isPrivate: boolean;
   strictIsolation?: boolean;
+  themeOverride?: ThemeMode | '';
+  accentOverride?: string;
 }
 
 export interface WorkspaceUpdate {
@@ -86,6 +96,8 @@ export interface WorkspaceUpdate {
   icon?: string;
   color?: TabGroupColor;
   strictIsolation?: boolean;
+  themeOverride?: ThemeMode | '';
+  accentOverride?: string;
 }
 
 export interface SplitViewState {
@@ -341,16 +353,24 @@ export interface DetectedBrowser {
   profilePath: string;
   hasBookmarks: boolean;
   bookmarkCountEstimate: number;
-  hasHistory?: boolean;
-  hasPasswords?: boolean;
+  hasHistory: boolean;
+  historyCountEstimate: number;
+  hasPasswords: boolean;
+}
+
+export interface ImportOptions {
+  bookmarks?: boolean;
+  history?: boolean;
+  passwords?: boolean;
+  passwordsCsv?: string;
 }
 
 export interface ImportResult {
   browserId: string;
   bookmarksImported: number;
   skippedDuplicates: number;
-  historyImported?: number;
-  passwordsImported?: number;
+  historyImported: number;
+  passwordsImported: number;
   errors?: string[];
 }
 
@@ -366,13 +386,22 @@ export interface MediaSessionInfo {
   workspaceId?: string;
 }
 
+export type ScreenshotMode = 'visible' | 'full' | 'region';
+
+export interface ScreenshotClip {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface ScreenshotResult {
   ok: boolean;
-  savedPath: string;
+  mode: ScreenshotMode;
   dataUrl: string;
-  mode?: 'visible' | 'full' | 'region';
-  width?: number;
-  height?: number;
+  width: number;
+  height: number;
+  savedPath?: string;
 }
 
 export interface AiChatMessage {
@@ -391,6 +420,14 @@ export interface AiChatResponse {
 
 export interface BrowserSettings {
   theme: ThemeMode;
+  accentId: string;
+  customAccentHex: string;
+  highContrast: boolean;
+  themeScheduleEnabled: boolean;
+  themeScheduleLightStart: string;
+  themeScheduleDarkStart: string;
+  themeScheduleLightTheme: ThemeMode;
+  themeScheduleDarkTheme: ThemeMode;
   tabLayout: TabLayoutMode;
   defaultSearchEngineId: string;
   homepageUrl: string;
@@ -416,6 +453,9 @@ export interface BrowserSettings {
   eco: EcoPolicy;
   shield: ShieldConfig;
   autoCheckUpdates?: boolean;
+  strictUpdateSignature: boolean;
+  vaultAutoLockMinutes?: number;
+  shortcutOverrides?: Record<string, string>;
 }
 
 export type AppUpdateStatus =
@@ -499,4 +539,13 @@ export interface KeyboardShortcut {
   label: string;
   accelerator: string;
   category: 'tabs' | 'navigation' | 'view' | 'tools' | 'privacy';
+}
+
+export interface AppInstallStatus {
+  installed: boolean;
+  installPath: string;
+  isRunningInstalled: boolean;
+  hasStartMenuShortcut: boolean;
+  hasDesktopShortcut: boolean;
+  isRegisteredBrowser: boolean;
 }

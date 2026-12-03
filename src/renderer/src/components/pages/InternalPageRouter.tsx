@@ -16,6 +16,7 @@ const VaultPage = lazy(() => import('./VaultPage').then((m) => ({ default: m.Vau
 const SettingsPage = lazy(() =>
   import('./SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
+const ErrorPage = lazy(() => import('./ErrorPage').then((m) => ({ default: m.ErrorPage })));
 
 const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   'appearance',
@@ -26,6 +27,7 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
   'import',
   'startup',
   'shortcuts',
+  'about',
 ]);
 
 function parseSettingsSection(url: string): SettingsSection | undefined {
@@ -43,7 +45,7 @@ const PageFallback: React.FC = () => (
   </div>
 );
 
-export const InternalPageRouter: React.FC<{ url: string }> = ({ url }) => {
+export const InternalPageRouter: React.FC<{ url: string }> = React.memo(({ url }) => {
   const host = url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0].toLowerCase();
 
   let content: React.ReactNode;
@@ -70,10 +72,14 @@ export const InternalPageRouter: React.FC<{ url: string }> = ({ url }) => {
     case 'settings':
       content = <SettingsPage initialSection={parseSettingsSection(url)} />;
       break;
+    case 'error':
+      content = <ErrorPage url={url} />;
+      break;
     default:
       content = <NewTabPage />;
       break;
   }
 
   return <Suspense fallback={<PageFallback />}>{content}</Suspense>;
-};
+});
+InternalPageRouter.displayName = 'InternalPageRouter';

@@ -1,8 +1,9 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { Copy, QrCode, X } from 'lucide-react';
-import { useOverlay, useTabs, useToast } from '../store/useBrowserStore';
+import { useOverlay, useTabsCore, useToast } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 /**
  * Pure-TypeScript ISO/IEC 18004 QR Code (ECC Level L, Byte mode, Versions 1..6)
@@ -214,10 +215,15 @@ function generateQrMatrix(text: string): boolean[][] {
 }
 
 export const QrCodeModal: React.FC = () => {
-  const { activeTab, activeTabId } = useTabs();
+  const { activeTab, activeTabId } = useTabsCore();
   const { qrModalOpen, setQrModalOpen } = useOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(qrModalOpen, dialogRef, {
+    onEscape: () => setQrModalOpen(false),
+  });
 
   const url = activeTab?.url ?? 'https://aether.browser';
   const matrix = useMemo(() => (qrModalOpen ? generateQrMatrix(url) : []), [qrModalOpen, url]);
@@ -232,6 +238,7 @@ export const QrCodeModal: React.FC = () => {
       onClick={() => setQrModalOpen(false)}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={t('qr.title')}
@@ -286,7 +293,7 @@ export const QrCodeModal: React.FC = () => {
               showToast(t('qr.copiedClean'), 'success');
             }
           }}
-          className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90"
+          className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
         >
           <Copy className="w-3.5 h-3.5" />
           {t('qr.copyClean')}

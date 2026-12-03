@@ -12,12 +12,13 @@ import {
   Upload,
 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
-import { useSettings, useTabs, useToast } from '../../store/useBrowserStore';
+import { useBookmarks, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api } = useSettings();
-  const { activeTabId, bookmarks, refreshBookmarks } = useTabs();
+  const { activeTabId } = useTabsCore();
+  const { bookmarks, refreshBookmarks } = useBookmarks();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -25,6 +26,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
   const [visibleCount, setVisibleCount] = useState(100);
   const [editing, setEditing] = useState<Bookmark | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [formTitle, setFormTitle] = useState('');
   const [formUrl, setFormUrl] = useState('');
@@ -84,7 +86,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       setFormUrl('');
       await refreshBookmarks();
     } catch {
-      // ignore
+      showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -100,7 +102,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       URL.revokeObjectURL(url);
       showToast(t('bookmarks.exportHtml'), 'success');
     } catch {
-      // ignore
+      showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -113,7 +115,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       await refreshBookmarks();
       showToast(`${t('bookmarks.importHtml')}: ${count}`, 'success');
     } catch {
-      // ignore
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       e.target.value = '';
     }
@@ -124,7 +126,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       await navigator.clipboard.writeText(url);
       showToast(t('bookmarks.copyUrl'), 'success');
     } catch {
-      // ignore
+      showToast(t('common.actionFailed'), 'error');
     }
   };
 
@@ -136,7 +138,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-bold flex items-center gap-2">
-            <BookmarkIcon className="w-5 h-5 text-amber-400" />
+            <BookmarkIcon className="w-5 h-5 text-[var(--aether-warning-fg)]" />
             {t('bookmarks.title')}
           </h1>
           <div className="flex items-center gap-1.5">
@@ -149,7 +151,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 setFormFolder('Bookmarks Bar');
                 setAdding(true);
               }}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent text-white text-[12px] font-medium"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('common.add')}
@@ -157,6 +159,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
             <button
               type="button"
               onClick={handleExport}
+              aria-label={t('bookmarks.exportHtml')}
               title={t('bookmarks.exportHtml')}
               className="p-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover"
             >
@@ -165,6 +168,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
+              aria-label={t('bookmarks.importHtml')}
               title={t('bookmarks.importHtml')}
               className="p-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover"
             >
@@ -197,7 +201,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               onClick={() => setSelectedFolder('ALL')}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
                 selectedFolder === 'ALL'
-                  ? 'bg-accent text-white'
+                  ? 'bg-accent text-[var(--aether-accent-fg)]'
                   : 'bg-chrome-surface border border-chrome text-chrome-muted hover:text-chrome'
               }`}
             >
@@ -210,7 +214,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 onClick={() => setSelectedFolder(f)}
                 className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
                   selectedFolder === f
-                    ? 'bg-accent text-white'
+                    ? 'bg-accent text-[var(--aether-accent-fg)]'
                     : 'bg-chrome-surface border border-chrome text-chrome-muted hover:text-chrome'
                 }`}
               >
@@ -265,7 +269,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               </button>
               <button
                 type="submit"
-                className="px-3 py-1 rounded-lg bg-accent text-white text-[12px] font-medium"
+                className="px-3 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
               >
                 {t('common.save')}
               </button>
@@ -306,7 +310,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                       }}
                     />
                   ) : (
-                    <BookmarkIcon className="w-4 h-4 text-amber-400 shrink-0" />
+                    <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
                   )}
                   <div className="flex-1 min-w-0">
                     <div className="text-[13px] font-medium truncate">{bm.title}</div>
@@ -356,23 +360,52 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>
-                    <button
-                      type="button"
-                      aria-label={t('bookmarks.deleteBookmark')}
-                      title={t('bookmarks.deleteBookmark')}
-                      onClick={async (e) => {
-                        e.stopPropagation();
-                        try {
-                          await api.bookmarks.remove(bm.id);
-                          await refreshBookmarks();
-                        } catch {
-                          // ignore
-                        }
-                      }}
-                      className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)]"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {confirmDeleteId === bm.id ? (
+                      <div
+                        className="inline-flex items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              await api.bookmarks.remove(bm.id);
+                              setConfirmDeleteId(null);
+                              await refreshBookmarks();
+                            } catch {
+                              showToast(t('common.actionFailed'), 'error');
+                            }
+                          }}
+                          className="px-2 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)]/40 text-[var(--aether-danger-fg)] text-[10px] font-medium hover:opacity-90"
+                        >
+                          {t('common.confirm')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted text-[10px] hover:text-chrome"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={t('bookmarks.deleteBookmark')}
+                        title={t('bookmarks.deleteBookmark')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteId(bm.id);
+                        }}
+                        className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}

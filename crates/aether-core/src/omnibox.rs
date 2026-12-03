@@ -372,10 +372,161 @@ fn parse_unary(toks: &[MathTok], pos: &mut usize, depth: usize) -> Option<f64> {
 }
 
 fn strip_common_subdomains(host: &str) -> &str {
-    host.strip_prefix("www.")
-        .or_else(|| host.strip_prefix("m."))
-        .or_else(|| host.strip_prefix("mobile."))
-        .unwrap_or(host)
+    if host.len() >= 4 && host[..4].eq_ignore_ascii_case("www.") {
+        &host[4..]
+    } else if host.len() >= 2 && host[..2].eq_ignore_ascii_case("m.") {
+        &host[2..]
+    } else if host.len() >= 7 && host[..7].eq_ignore_ascii_case("mobile.") {
+        &host[7..]
+    } else {
+        host
+    }
+}
+
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn starts_with_ascii_ci(haystack: &str, prefix_lower: &str) -> bool {
+    let p = prefix_lower.as_bytes();
+    haystack
+        .as_bytes()
+        .get(..p.len())
+        .map(|head| head.eq_ignore_ascii_case(p))
+        .unwrap_or(false)
+}
+
+fn equals_ascii_ci(a: &str, b_lower: &str) -> bool {
+    a.eq_ignore_ascii_case(b_lower)
+}
+
+fn contains_word_prefix_ci(text: &str, token_lower: &str) -> bool {
+    if token_lower.is_empty() {
+        return true;
+    }
+    if starts_with_ascii_ci(text, token_lower) {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let t_bytes = token_lower.as_bytes();
+    if bytes.len() <= t_bytes.len() {
+        return false;
+    }
+    for i in 1..=bytes.len() - t_bytes.len() {
+        if !bytes[i - 1].is_ascii_alphanumeric()
+            && text.is_char_boundary(i)
+            && bytes[i..i + t_bytes.len()].eq_ignore_ascii_case(t_bytes)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+struct FastUrlParts<'a> {
+    scheme: &'a str,
+    host: &'a str,
+    path: &'a str,
+    query: &'a str,
+}
+
+/// Fast single-pass ASCII URL slicer for standard `http://` and `https://` URLs without ports
+/// or percent-encoded/non-ASCII hosts. Returns `None` for unusual URLs so callers fall back
+/// to `url::Url::parse` only when strictly needed.
+fn split_http_url_fast(raw: &str) -> Option<FastUrlParts<'_>> {
+    let (scheme, rest) = if let Some(r) = raw.strip_prefix("https://") {
+        ("https", r)
+    } else {
+        ("http", raw.strip_prefix("http://")?)
+    };
+
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    if authority.is_empty()
+        || !authority.is_ascii()
+        || authority.contains(['@', ':', '%', '\\'])
+        || authority.bytes().any(|b| b.is_ascii_whitespace())
+    {
+        return None;
+    }
+
+    let after_auth = &rest[auth_end..];
+    let frag_pos = after_auth.find('#').unwrap_or(after_auth.len());
+    let pq = &after_auth[..frag_pos];
+    let (raw_path, query) = match pq.find('?') {
+        Some(q_pos) => (&pq[..q_pos], &pq[q_pos + 1..]),
+        None => (pq, ""),
+    };
+    let path = if raw_path.is_empty() { "/" } else { raw_path };
+    Some(FastUrlParts {
+        scheme,
+        host: authority,
+        path,
+        query,
+    })
+}
+
+enum ParsedCandidateUrl<'a> {
+    Fast(FastUrlParts<'a>),
+    Full(Option<url::Url>),
+}
+
+impl<'a> ParsedCandidateUrl<'a> {
+    fn parse(raw_url: &'a str) -> Self {
+        if let Some(fast) = split_http_url_fast(raw_url) {
+            Self::Fast(fast)
+        } else {
+            Self::Full(url::Url::parse(raw_url).ok())
+        }
+    }
+
+    fn scheme(&self) -> &str {
+        match self {
+            Self::Fast(f) => f.scheme,
+            Self::Full(Some(u)) => u.scheme(),
+            Self::Full(None) => "",
+        }
+    }
+
+    fn host_raw(&self) -> &str {
+        match self {
+            Self::Fast(f) => f.host,
+            Self::Full(Some(u)) => u.host_str().unwrap_or(""),
+            Self::Full(None) => "",
+        }
+    }
+
+    fn port(&self) -> Option<u16> {
+        match self {
+            Self::Fast(_) => None,
+            Self::Full(Some(u)) => u.port(),
+            Self::Full(None) => None,
+        }
+    }
+
+    fn path(&self) -> &str {
+        match self {
+            Self::Fast(f) => f.path,
+            Self::Full(Some(u)) => u.path(),
+            Self::Full(None) => "",
+        }
+    }
+
+    fn query(&self) -> &str {
+        match self {
+            Self::Fast(f) => f.query,
+            Self::Full(Some(u)) => u.query().unwrap_or(""),
+            Self::Full(None) => "",
+        }
+    }
 }
 
 fn normalize_dedupe_url(raw: &str) -> String {
@@ -391,9 +542,15 @@ fn normalize_dedupe_url(raw: &str) -> String {
 }
 
 fn extract_clean_host(raw_url: &str) -> String {
+    if let Some(fast) = split_http_url_fast(raw_url) {
+        return strip_common_subdomains(fast.host).to_ascii_lowercase();
+    }
     url::Url::parse(raw_url)
         .ok()
-        .and_then(|u| u.host_str().map(|h| strip_common_subdomains(&h.to_ascii_lowercase()).to_string()))
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| strip_common_subdomains(&h.to_ascii_lowercase()).to_string())
+        })
         .unwrap_or_default()
 }
 
@@ -406,56 +563,38 @@ fn capitalize_site_label(clean_host: &str) -> String {
     }
 }
 
-fn contains_word_prefix(text: &str, token: &str) -> bool {
-    if text.starts_with(token) {
-        return true;
-    }
-    for (idx, _) in text.match_indices(token) {
-        if let Some(prev) = text[..idx].chars().next_back() {
-            if !prev.is_ascii_alphanumeric() {
-                return true;
-            }
-        }
-    }
-    false
+struct CandidateMeta<'a> {
+    url: &'a str,
+    parsed: &'a ParsedCandidateUrl<'a>,
+    title: &'a str,
+    visit_count: u32,
+    last_visited_at: u64,
 }
 
 fn score_candidate(
     tokens: &[&str],
     raw_query_lower: &str,
-    url: &str,
-    title: &str,
-    visit_count: u32,
-    last_visited_at: u64,
+    cand: &CandidateMeta<'_>,
     now_ms: u64,
 ) -> Option<i32> {
     if tokens.is_empty() {
         return None;
     }
-    let parsed = url::Url::parse(url).ok();
-    let host_raw = parsed
-        .as_ref()
-        .and_then(|u| u.host_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let clean_host = strip_common_subdomains(&host_raw);
-    let path_low = parsed
-        .as_ref()
-        .map(|u| u.path().to_ascii_lowercase())
-        .unwrap_or_default();
-    let query_low = parsed
-        .as_ref()
-        .and_then(|u| u.query())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let title_low = title.to_ascii_lowercase();
+    let clean_host = strip_common_subdomains(cand.parsed.host_raw());
+    let path = cand.parsed.path();
+    let query = cand.parsed.query();
+    let url = cand.url;
+    let title = cand.title;
+    let visit_count = cand.visit_count;
+    let last_visited_at = cand.last_visited_at;
     let allow_query_match = raw_query_lower.contains('=') || raw_query_lower.contains('?');
 
     // Every token must match clean_host, title, or path (reject query-param-only matches like `?continue=youtube`)
     for tok in tokens {
-        let in_main =
-            clean_host.contains(tok) || title_low.contains(tok) || path_low.contains(tok);
-        let in_query = allow_query_match && query_low.contains(tok);
+        let in_main = contains_ascii_ci(clean_host, tok)
+            || contains_ascii_ci(title, tok)
+            || contains_ascii_ci(path, tok);
+        let in_query = allow_query_match && contains_ascii_ci(query, tok);
         if !in_main && !in_query {
             return None;
         }
@@ -466,51 +605,51 @@ fn score_candidate(
     if tokens.len() == 1 {
         let tok = tokens[0];
         let primary_label = clean_host.split('.').next().unwrap_or("");
-        if clean_host == tok || primary_label == tok {
+        if equals_ascii_ci(clean_host, tok) || equals_ascii_ci(primary_label, tok) {
             score += 480;
-        } else if clean_host.starts_with(tok) {
+        } else if starts_with_ascii_ci(clean_host, tok) {
             score += 380;
-        } else if contains_word_prefix(clean_host, tok) {
+        } else if contains_word_prefix_ci(clean_host, tok) {
             score += 220;
-        } else if clean_host.contains(tok) {
+        } else if contains_ascii_ci(clean_host, tok) {
             score += 140;
         }
     } else {
         for tok in tokens {
-            if contains_word_prefix(clean_host, tok) {
+            if contains_word_prefix_ci(clean_host, tok) {
                 score += 170;
-            } else if clean_host.contains(tok) {
+            } else if contains_ascii_ci(clean_host, tok) {
                 score += 110;
             }
         }
     }
 
-    if title_low.starts_with(raw_query_lower) {
+    if starts_with_ascii_ci(title, raw_query_lower) {
         score += 220;
-    } else if tokens.iter().all(|t| contains_word_prefix(&title_low, t)) {
+    } else if tokens.iter().all(|t| contains_word_prefix_ci(title, t)) {
         score += 170;
     } else {
         for tok in tokens {
-            if contains_word_prefix(&title_low, tok) {
+            if contains_word_prefix_ci(title, tok) {
                 score += 110;
-            } else if title_low.contains(tok) {
+            } else if contains_ascii_ci(title, tok) {
                 score += 75;
             }
         }
     }
 
     for tok in tokens {
-        if path_low.contains(tok) {
+        if contains_ascii_ci(path, tok) {
             score += 110;
         }
     }
 
     // URL cleanliness vs noisy tracking/auth URLs
-    if (path_low.is_empty() || path_low == "/") && query_low.is_empty() {
+    if (path.is_empty() || path == "/") && query.is_empty() {
         score += 95;
-    } else if query_low.is_empty() && url.len() <= 60 {
+    } else if query.is_empty() && url.len() <= 60 {
         score += 35;
-    } else if url.len() > 110 || query_low.len() > 35 {
+    } else if url.len() > 110 || query.len() > 35 {
         score -= 80;
     }
 
@@ -721,29 +860,29 @@ pub fn build_omnibox_suggestions_with_workspace(
     let single_domain_query =
         tokens.len() == 1 && !lower.contains('/') && !lower.starts_with('!') && !lower.starts_with('@');
 
-    let mut consider_domain = |raw_url: &str,
+    let mut consider_domain = |parsed: &ParsedCandidateUrl<'_>,
+                               is_transient: bool,
                                visits: u32,
                                visited_at: u64,
                                favicon: Option<&String>,
                                source_ws: Option<&str>| {
-        if !single_domain_query || is_transient_auth_or_redirect_url(raw_url) {
+        if !single_domain_query || is_transient {
             return;
         }
-        let Ok(parsed) = url::Url::parse(raw_url) else {
-            return;
-        };
         let scheme = parsed.scheme();
         if scheme != "http" && scheme != "https" {
             return;
         }
-        let Some(host) = parsed.host_str() else {
-            return;
-        };
-        let host_low = host.to_ascii_lowercase();
-        let clean = strip_common_subdomains(&host_low).to_string();
-        if clean.is_empty() || !clean.starts_with(tokens[0]) {
+        let host = parsed.host_raw();
+        if host.is_empty() {
             return;
         }
+        let clean_slice = strip_common_subdomains(host);
+        if clean_slice.is_empty() || !starts_with_ascii_ci(clean_slice, tokens[0]) {
+            return;
+        }
+        let host_low = host.to_ascii_lowercase();
+        let clean = strip_common_subdomains(&host_low).to_string();
         let origin_url = if let Some(port) = parsed.port() {
             format!("{scheme}://{host_low}:{port}/")
         } else {
@@ -792,20 +931,33 @@ pub fn build_omnibox_suggestions_with_workspace(
         if !is_ws_allowed(Some(&tab.workspace_id)) {
             continue;
         }
+        let is_transient = (!explicit_auth_query || single_domain_query)
+            && is_transient_auth_or_redirect_url(&tab.url);
+        let parsed = ParsedCandidateUrl::parse(&tab.url);
         if !tab.url.starts_with(INTERNAL_PROTOCOL) {
             let fav = if tab.favicon.is_empty() { None } else { Some(&tab.favicon) };
-            consider_domain(&tab.url, 2, tab.last_active_at, fav, Some(&tab.workspace_id));
+            consider_domain(
+                &parsed,
+                is_transient,
+                2,
+                tab.last_active_at,
+                fav,
+                Some(&tab.workspace_id),
+            );
         }
-        if !explicit_auth_query && is_transient_auth_or_redirect_url(&tab.url) {
+        if !explicit_auth_query && is_transient {
             continue;
         }
         if let Some(match_score) = score_candidate(
             &tokens,
             &lower,
-            &tab.url,
-            &tab.title,
-            2,
-            tab.last_active_at,
+            &CandidateMeta {
+                url: &tab.url,
+                parsed: &parsed,
+                title: &tab.title,
+                visit_count: 2,
+                last_visited_at: tab.last_active_at,
+            },
             now_ms,
         ) {
             let ws_bonus = if is_active_ws(Some(&tab.workspace_id)) { 90 } else { 0 };
@@ -827,10 +979,21 @@ pub fn build_omnibox_suggestions_with_workspace(
     }
 
     for bm in bookmarks {
-        consider_domain(&bm.url, 3, bm.created_at, bm.favicon.as_ref(), None);
-        if let Some(match_score) =
-            score_candidate(&tokens, &lower, &bm.url, &bm.title, 3, bm.created_at, now_ms)
-        {
+        let parsed = ParsedCandidateUrl::parse(&bm.url);
+        let is_transient = single_domain_query && is_transient_auth_or_redirect_url(&bm.url);
+        consider_domain(&parsed, is_transient, 3, bm.created_at, bm.favicon.as_ref(), None);
+        if let Some(match_score) = score_candidate(
+            &tokens,
+            &lower,
+            &CandidateMeta {
+                url: &bm.url,
+                parsed: &parsed,
+                title: &bm.title,
+                visit_count: 3,
+                last_visited_at: bm.created_at,
+            },
+            now_ms,
+        ) {
             out.push(OmniboxSuggestion {
                 kind: "bookmark".into(),
                 title: bm.title.clone(),
@@ -851,12 +1014,16 @@ pub fn build_omnibox_suggestions_with_workspace(
         if !is_ws_allowed(h.workspace_id.as_deref()) {
             continue;
         }
-        if !explicit_auth_query && is_transient_auth_or_redirect_url(&h.url) {
+        let is_transient = (!explicit_auth_query || single_domain_query)
+            && is_transient_auth_or_redirect_url(&h.url);
+        if !explicit_auth_query && is_transient {
             continue;
         }
         let eff_ws = h.workspace_id.as_deref().unwrap_or("ws-default");
+        let parsed = ParsedCandidateUrl::parse(&h.url);
         consider_domain(
-            &h.url,
+            &parsed,
+            is_transient,
             h.visit_count,
             h.last_visited_at,
             h.favicon.as_ref(),
@@ -865,10 +1032,13 @@ pub fn build_omnibox_suggestions_with_workspace(
         if let Some(match_score) = score_candidate(
             &tokens,
             &lower,
-            &h.url,
-            &h.title,
-            h.visit_count,
-            h.last_visited_at,
+            &CandidateMeta {
+                url: &h.url,
+                parsed: &parsed,
+                title: &h.title,
+                visit_count: h.visit_count,
+                last_visited_at: h.last_visited_at,
+            },
             now_ms,
         ) {
             let ws_bonus = if is_active_ws(Some(eff_ws)) { 160 } else { 0 };
@@ -1276,5 +1446,85 @@ mod tests {
             strict.iter().filter(|s| s.kind == "history").collect();
         assert_eq!(strict_hist.len(), 1);
         assert_eq!(strict_hist[0].url, "https://docs.isolated.example/secret");
+    }
+
+    #[test]
+    fn fast_url_slicer_matches_url_parse_semantics_across_5000_entries() {
+        let fast = split_http_url_fast("https://www.Example.COM/Docs/Guide?q=rust#intro").unwrap();
+        assert_eq!(fast.scheme, "https");
+        assert_eq!(fast.host, "www.Example.COM");
+        assert_eq!(fast.path, "/Docs/Guide");
+        assert_eq!(fast.query, "q=rust");
+
+        let root_no_slash = split_http_url_fast("http://news.ycombinator.com").unwrap();
+        assert_eq!(root_no_slash.path, "/");
+        assert_eq!(root_no_slash.query, "");
+
+        // Ports / non-ASCII / custom schemes safely fall back to url::Url::parse
+        assert!(split_http_url_fast("http://localhost:8080/api").is_none());
+        assert!(split_http_url_fast("aether://settings").is_none());
+
+        let now = now_millis();
+        let mut history: Vec<HistoryEntry> = (0..5000)
+            .map(|i| HistoryEntry {
+                id: format!("h-{i}"),
+                url: format!("https://site-{i}.example.org/articles/{i}"),
+                title: format!("Article {i} Overview"),
+                favicon: None,
+                visit_count: 1,
+                last_visited_at: now.saturating_sub((i as u64) * 1000),
+                workspace_id: Some("ws-default".into()),
+            })
+            .collect();
+
+        history.push(HistoryEntry {
+            id: "target-port".into(),
+            url: "http://localhost:5173/dashboard".into(),
+            title: "Local Dev Dashboard".into(),
+            favicon: None,
+            visit_count: 8,
+            last_visited_at: now,
+            workspace_id: Some("ws-default".into()),
+        });
+        history.push(HistoryEntry {
+            id: "target-rust".into(),
+            url: "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html".into(),
+            title: "Understanding Ownership - The Rust Book".into(),
+            favicon: None,
+            visit_count: 15,
+            last_visited_at: now.saturating_sub(500),
+            workspace_id: Some("ws-default".into()),
+        });
+
+        let rust_results = build_omnibox_suggestions_with_options(
+            "rust ownership",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+            &history,
+            true,
+        );
+        assert_eq!(rust_results[0].kind, "history");
+        assert_eq!(
+            rust_results[0].url,
+            "https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html"
+        );
+
+        let local_results = build_omnibox_suggestions_with_options(
+            "localhost",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+            &history,
+            true,
+        );
+        assert!(local_results
+            .iter()
+            .any(|s| s.url == "http://localhost:5173/"));
+        assert!(local_results
+            .iter()
+            .any(|s| s.url == "http://localhost:5173/dashboard"));
     }
 }

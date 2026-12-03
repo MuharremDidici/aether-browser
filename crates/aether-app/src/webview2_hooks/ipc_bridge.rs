@@ -16,7 +16,6 @@ pub fn format_ipc_response_json(id: &str, ok: bool, payload: &Value) -> String {
 }
 
 /// Formats a zero-parse WebView2 push event envelope `{"t":"ev","ch":channel,"p":payload}`.
-#[allow(dead_code)]
 pub fn format_ipc_event_json(channel: &str, payload: &Value) -> String {
     json!({
         "t": "ev",
@@ -28,7 +27,6 @@ pub fn format_ipc_event_json(channel: &str, payload: &Value) -> String {
 
 /// Posts a structured event envelope (`{"t":"ev","ch":channel,"p":payload}`) via
 /// `ICoreWebView2::PostWebMessageAsJson`. Returns `false` on non-Windows or error.
-#[allow(dead_code)]
 pub fn post_chrome_event(webview: &WebView, channel: &str, payload: &Value) -> bool {
     let json_str = format_ipc_event_json(channel, payload);
     post_chrome_json(webview, &json_str)
@@ -525,6 +523,56 @@ mod imp {
         )
     }
 
+    /// Builds a lightweight top-frame monitor for Picture-in-Picture state (`isPip`)
+    /// and passive debounced / `pagehide` `scrollY` reporting, authenticated with `TOKEN_JSON`.
+    fn build_media_and_scroll_monitor_js(token: &str) -> String {
+        let token_literal = serde_json::to_string(&format!("\"{token}\""))
+            .unwrap_or_else(|_| "\"\\\"\\\"\"".into());
+        format!(
+            r#"(() => {{
+  if (window !== window.top) return;
+  if (window.__aetherMediaScrollInit) return;
+  Object.defineProperty(window, '__aetherMediaScrollInit', {{ value: true, enumerable: false }});
+  const TOKEN_JSON = {token_literal};
+  const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
+    ? window.chrome.webview.postMessage.bind(window.chrome.webview)
+    : null;
+  if (!postMsg || !TOKEN_JSON) return;
+
+  let lastPip = Boolean(document.pictureInPictureElement);
+  const reportPip = () => {{
+    const isPip = Boolean(document.pictureInPictureElement);
+    if (isPip !== lastPip) {{
+      lastPip = isPip;
+      postMsg('{{"__aetherToken":' + TOKEN_JSON + ',"__aetherMediaState":{{"isPip":' + (isPip ? 'true' : 'false') + '}}}}');
+    }}
+  }};
+  document.addEventListener('enterpictureinpicture', reportPip, true);
+  document.addEventListener('leavepictureinpicture', reportPip, true);
+
+  let lastScrollY = -1;
+  let scrollTimer = null;
+  const reportScroll = () => {{
+    const y = Math.max(0, Math.round(window.scrollY || window.pageYOffset || 0));
+    if (y !== lastScrollY) {{
+      lastScrollY = y;
+      postMsg('{{"__aetherToken":' + TOKEN_JSON + ',"__aetherScrollY":' + y + '}}');
+    }}
+  }};
+  window.addEventListener('scroll', () => {{
+    if (scrollTimer) clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(reportScroll, 350);
+  }}, {{ passive: true }});
+  document.addEventListener('visibilitychange', () => {{
+    if (document.hidden) reportScroll();
+  }}, true);
+  window.addEventListener('pagehide', () => {{
+    reportScroll();
+  }}, true);
+}})()"#
+        )
+    }
+
     pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
         core: &ICoreWebView2,
         tab_id: &str,
@@ -539,6 +587,8 @@ mod imp {
         let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(sel_js), None);
         let pass_js = build_password_manager_js(&auth_token);
         let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(pass_js), None);
+        let ms_js = build_media_and_scroll_monitor_js(&auth_token);
+        let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(ms_js), None);
 
         let tab_id_msg = tab_id.to_string();
         let expected_token = auth_token;
@@ -634,6 +684,23 @@ mod imp {
                             }
                             _ => {}
                         }
+                    } else if let Some(media_obj) = val.get("__aetherMediaState") {
+                        let is_pip = media_obj
+                            .get("isPip")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let _ = proxy.send_event(UserEvent::TabMediaStateChanged {
+                            tab_id: tab_id_msg.clone(),
+                            is_pip,
+                        });
+                    } else if let Some(scroll_y) =
+                        val.get("__aetherScrollY").and_then(|v| v.as_u64())
+                    {
+                        let clamped = u32::try_from(scroll_y).unwrap_or(u32::MAX);
+                        let _ = proxy.send_event(UserEvent::TabScrollYChanged {
+                            tab_id: tab_id_msg.clone(),
+                            scroll_y: clamped,
+                        });
                     }
                 }
             }

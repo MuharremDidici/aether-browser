@@ -11,7 +11,7 @@ import {
 import type { AiChatMessage } from '@shared/types';
 import {
   useSettings,
-  useTabs,
+  useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
@@ -20,7 +20,7 @@ import { isInternalUrl } from '../../utils/format';
 export const AiAssistantPanel: React.FC = () => {
   const { api, settings } = useSettings();
   const { showToast } = useToast();
-  const { activeTab, activeTabId, openInternalPage } = useTabs();
+  const { activeTab, activeTabId, openInternalPage } = useTabsCore();
   const { t, lang } = useI18n();
 
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
@@ -67,14 +67,14 @@ export const AiAssistantPanel: React.FC = () => {
       });
       const reply = res.ok
         ? res.message
-        : res.error || res.message || 'AI provider unavailable';
+        : res.error || res.message || t('ai.unavailable');
       setMessages((prev) => [
         ...prev,
         { role: 'assistant', content: reply, timestamp: Date.now() },
       ]);
       if (!res.ok) showToast(reply, 'info');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI request failed';
+      const msg = err instanceof Error ? err.message : t('ai.requestFailed');
       setMessages((prev) => [
         ...prev,
         { role: 'assistant', content: msg, timestamp: Date.now() },
@@ -97,13 +97,13 @@ export const AiAssistantPanel: React.FC = () => {
       const res = await api.ai.summarizeTab(activeTabId, lang);
       const reply = res.ok
         ? res.message
-        : res.error || res.message || 'Could not summarize page';
+        : res.error || res.message || t('ai.summarizeFailed');
       setMessages((prev) => [
         ...prev,
         { role: 'assistant', content: reply, timestamp: Date.now() },
       ]);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Summarize failed';
+      const msg = err instanceof Error ? err.message : t('ai.summarizeFailed');
       setMessages((prev) => [
         ...prev,
         { role: 'assistant', content: msg, timestamp: Date.now() },
@@ -119,24 +119,26 @@ export const AiAssistantPanel: React.FC = () => {
       <div className="p-3 border-b border-chrome space-y-2 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <Bot className="w-4 h-4 text-emerald-400 shrink-0" />
+            <Bot className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />
             <span className="text-[13px] font-bold truncate">{t('ai.title')}</span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {messages.length > 0 && (
               <button
                 type="button"
+                aria-label={t('ai.clear')}
                 title={t('ai.clear')}
                 onClick={() => setMessages([])}
-                className="p-1 rounded-lg text-chrome-muted hover:text-rose-400 hover:bg-chrome-hover"
+                className="p-1 rounded-lg text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-chrome-hover"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
             <button
               type="button"
+              aria-label={t('settings.title')}
               title={t('settings.title')}
-              onClick={() => openInternalPage('settings')}
+              onClick={() => openInternalPage('settings?section=ai')}
               className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
             >
               <Settings className="w-3.5 h-3.5" />
@@ -152,7 +154,7 @@ export const AiAssistantPanel: React.FC = () => {
             type="button"
             disabled={!isWebPage || loading}
             onClick={handleSummarize}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-white font-semibold hover:opacity-90 disabled:opacity-40 shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] font-semibold hover:opacity-90 disabled:opacity-40 shrink-0"
           >
             <Sparkles className="w-3 h-3" />
             {t('ai.summarizePage')}
@@ -162,7 +164,7 @@ export const AiAssistantPanel: React.FC = () => {
         {needsKey && (
           <button
             type="button"
-            onClick={() => openInternalPage('settings')}
+            onClick={() => openInternalPage('settings?section=ai')}
             className="w-full text-left px-2.5 py-1.5 rounded-lg bg-[var(--aether-warning-bg)] border border-amber-500/30 text-[11px] text-[var(--aether-warning-fg)] hover:opacity-90"
           >
             {t('ai.apiKey')} → {t('settings.title')}
@@ -174,7 +176,7 @@ export const AiAssistantPanel: React.FC = () => {
       <div className="flex-1 overflow-y-auto p-3 space-y-2.5 select-text">
         {messages.length === 0 ? (
           <div className="py-10 px-3 text-center space-y-2">
-            <div className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-emerald-500/15 text-emerald-400 mx-auto">
+            <div className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] mx-auto">
               <Bot className="w-5 h-5" />
             </div>
             <div className="text-[12px] font-semibold">{t('ai.title')}</div>
@@ -188,7 +190,7 @@ export const AiAssistantPanel: React.FC = () => {
               key={`${m.timestamp ?? idx}-${idx}`}
               className={`rounded-xl px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap break-words ${
                 m.role === 'user'
-                  ? 'bg-accent text-white ml-6'
+                  ? 'bg-accent text-[var(--aether-accent-fg)] ml-6'
                   : 'bg-chrome-surface border border-chrome text-chrome mr-4'
               }`}
             >
@@ -238,7 +240,7 @@ export const AiAssistantPanel: React.FC = () => {
             type="submit"
             disabled={!input.trim() || loading}
             aria-label={t('ai.send')}
-            className="p-2 rounded-xl bg-accent text-white hover:opacity-90 disabled:opacity-40 shrink-0"
+            className="p-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 disabled:opacity-40 shrink-0"
           >
             <Send className="w-4 h-4" />
           </button>

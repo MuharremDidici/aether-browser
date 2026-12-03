@@ -1,14 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import { useOverlay, useSettings, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 export const ClearDataModal: React.FC = () => {
   const { api } = useSettings();
-  const { clearDataModalOpen, setClearDataModalOpen, pushModalOverlay, popModalOverlay } =
-    useOverlay();
+  const { clearDataModalOpen, setClearDataModalOpen } = useOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(clearDataModalOpen, dialogRef, {
+    onEscape: () => setClearDataModalOpen(false),
+  });
 
   const [range, setRange] = useState<'hour' | 'day' | 'week' | 'all'>('day');
   const [clearHistory, setClearHistory] = useState(true);
@@ -17,22 +22,6 @@ export const ClearDataModal: React.FC = () => {
   const [clearDownloads, setClearDownloads] = useState(false);
   const [clearClosedTabs, setClearClosedTabs] = useState(true);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!clearDataModalOpen) return;
-    pushModalOverlay();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setClearDataModalOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      popModalOverlay();
-    };
-  }, [clearDataModalOpen, pushModalOverlay, popModalOverlay, setClearDataModalOpen]);
 
   if (!clearDataModalOpen) return null;
 
@@ -66,6 +55,7 @@ export const ClearDataModal: React.FC = () => {
       onClick={() => setClearDataModalOpen(false)}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={t('settings.clearDataTitle')}
@@ -76,7 +66,7 @@ export const ClearDataModal: React.FC = () => {
       >
         <div className="flex items-center justify-between">
           <h2 className="text-[15px] font-bold flex items-center gap-2">
-            <Trash2 className="w-4 h-4 text-rose-400" />
+            <Trash2 className="w-4 h-4 text-[var(--aether-danger-fg)]" />
             {t('settings.clearDataTitle')}
           </h2>
           <button
@@ -163,7 +153,7 @@ export const ClearDataModal: React.FC = () => {
             type="button"
             disabled={!hasAnySelected || busy}
             onClick={handleClear}
-            className="px-3.5 py-1.5 rounded-lg bg-rose-600 text-white text-[12px] font-semibold hover:bg-rose-500 disabled:opacity-40"
+            className="px-3.5 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)]/40 text-[var(--aether-danger-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
           >
             {t('settings.clearDataBtn')}
           </button>

@@ -162,6 +162,21 @@ mod win {
         cpu_rate: u32,
     }
 
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        PageFaultCount: u32,
+        PeakWorkingSetSize: usize,
+        WorkingSetSize: usize,
+        QuotaPeakPagedPoolUsage: usize,
+        QuotaPagedPoolUsage: usize,
+        QuotaPeakNonPagedPoolUsage: usize,
+        QuotaNonPagedPoolUsage: usize,
+        PagefileUsage: usize,
+        PeakPagefileUsage: usize,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> Handle;
@@ -183,6 +198,11 @@ mod win {
             dw_minimum_working_set_size: usize,
             dw_maximum_working_set_size: usize,
             flags: u32,
+        ) -> i32;
+        fn K32GetProcessMemoryInfo(
+            process: Handle,
+            ppsmem_counters: *mut ProcessMemoryCounters,
+            cb: u32,
         ) -> i32;
     }
 
@@ -295,11 +315,6 @@ mod win {
             }
             ok
         }
-
-        #[allow(dead_code)]
-        pub fn current_percent(&self) -> u32 {
-            self.current_percent
-        }
     }
 
     impl Default for CpuLimiter {
@@ -319,9 +334,21 @@ mod win {
         }
     }
 
-    /// Trims unused working-set RAM pages for the given PIDs immediately.
-    pub fn trim_process_memory(pids: &[u32]) -> usize {
+    unsafe fn read_working_set_bytes(proc_h: Handle) -> Option<usize> {
+        let mut pmc: ProcessMemoryCounters = std::mem::zeroed();
+        pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        if K32GetProcessMemoryInfo(proc_h, &mut pmc, pmc.cb) != 0 {
+            Some(pmc.WorkingSetSize)
+        } else {
+            None
+        }
+    }
+
+    /// Trims unused working-set RAM pages for the given PIDs immediately and returns
+    /// `(trimmed_process_count, measured_freed_kb)`.
+    pub fn trim_process_memory_with_delta(pids: &[u32]) -> (usize, u64) {
         let mut trimmed = 0usize;
+        let mut freed_bytes: u64 = 0;
         for &pid in pids {
             if pid == 0 {
                 continue;
@@ -330,14 +357,23 @@ mod win {
                 let proc_h =
                     OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
                 if !proc_h.is_null() {
+                    let before = read_working_set_bytes(proc_h);
                     if SetProcessWorkingSetSizeEx(proc_h, usize::MAX, usize::MAX, 0) != 0 {
                         trimmed += 1;
+                        if let (Some(b), Some(a)) = (before, read_working_set_bytes(proc_h)) {
+                            freed_bytes = freed_bytes.saturating_add(b.saturating_sub(a) as u64);
+                        }
                     }
                     let _ = CloseHandle(proc_h);
                 }
             }
         }
-        trimmed
+        (trimmed, freed_bytes / 1024)
+    }
+
+    /// Trims unused working-set RAM pages for the given PIDs immediately.
+    pub fn trim_process_memory(pids: &[u32]) -> usize {
+        trim_process_memory_with_delta(pids).0
     }
 
     /// Opens a file with its registered Windows handler via native `ShellExecuteW` (never `cmd /C`).
@@ -410,16 +446,16 @@ mod win {
             self.current_percent = if enabled && clamped < 100 { clamped } else { 100 };
             true
         }
-        #[allow(dead_code)]
-        pub fn current_percent(&self) -> u32 {
-            self.current_percent
-        }
     }
 
     impl Default for CpuLimiter {
         fn default() -> Self {
             Self::new()
         }
+    }
+
+    pub fn trim_process_memory_with_delta(_pids: &[u32]) -> (usize, u64) {
+        (0, 0)
     }
 
     pub fn trim_process_memory(_pids: &[u32]) -> usize {
@@ -435,7 +471,10 @@ mod win {
     }
 }
 
-pub use win::{open_file_safely, reveal_in_explorer, trim_process_memory, CpuLimiter};
+pub use win::{
+    open_file_safely, reveal_in_explorer, trim_process_memory, trim_process_memory_with_delta,
+    CpuLimiter,
+};
 
 #[cfg(test)]
 mod tests {

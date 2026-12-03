@@ -15,21 +15,18 @@ import {
   X,
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
-import { useOverlay, useSettings, useTabs } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabsCore, useWindowState } from '../store/useBrowserStore';
+import {
+  getIslandColor,
+  getTabIslandKey,
+  useTabIslands,
+} from '../store/tabIslands';
 import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
-import { getHostname } from '../utils/format';
+import { getContrastTextColor } from '../utils/theme';
 import { TabItem } from './TabItem';
 
-const ISLAND_PALETTE = ['#6366f1', '#10b981', '#06b6d4', '#f59e0b', '#ec4899', '#8b5cf6'];
-
-function getIslandColor(key: string): string {
-  let h = 0;
-  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
-  return ISLAND_PALETTE[Math.abs(h) % ISLAND_PALETTE.length];
-}
-
-export const Titlebar: React.FC = () => {
+export const Titlebar: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
   const {
     workspaceTabs,
@@ -38,8 +35,8 @@ export const Titlebar: React.FC = () => {
     activeWorkspace,
     activeWorkspaceId,
     splitView,
-    windowState,
-  } = useTabs();
+  } = useTabsCore();
+  const { windowState } = useWindowState();
   const { activePopover, setActivePopover, setTabContextMenu, focusOmnibox, closeAllOverlays } =
     useOverlay();
 
@@ -51,7 +48,13 @@ export const Titlebar: React.FC = () => {
   const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
-  const [collapsedIslands, setCollapsedIslands] = useState<Record<string, boolean>>({});
+  const {
+    ungroupedDomains,
+    collapsedDomains: collapsedIslands,
+    ungroupIslandDomain,
+    regroupAllIslands,
+    toggleIslandCollapsed,
+  } = useTabIslands();
 
   const workspaceColorHex = activeWorkspace
     ? TAB_GROUP_COLORS[activeWorkspace.color]?.hex ?? '#6366f1'
@@ -137,8 +140,8 @@ export const Titlebar: React.FC = () => {
               key={`grp-${grp.id}`}
               type="button"
               onClick={() => api.groups.update(grp.id, { collapsed: !grp.collapsed })}
-              className="app-no-drag flex items-center gap-1 h-6 px-2 mb-[5px] rounded-md text-[11px] font-semibold text-white shrink-0"
-              style={{ backgroundColor: hex }}
+              className="app-no-drag flex items-center gap-1 h-6 px-2 mb-[5px] rounded-md text-[11px] font-semibold shrink-0"
+              style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
               title={`${grp.name} (${count})`}
             >
               {grp.collapsed ? (
@@ -157,6 +160,7 @@ export const Titlebar: React.FC = () => {
               key={tab.id}
               tab={tab}
               isActive={tab.id === activeTabId}
+              tabIndex={tab.id === activeTabId ? 0 : -1}
               isInSplit={
                 splitView.enabled &&
                 (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
@@ -182,19 +186,15 @@ export const Titlebar: React.FC = () => {
       }
 
       // Check for Auto Tab Island: 2+ consecutive ungrouped web tabs sharing islandId or hostname
-      const islandKey =
-        settings.autoTabIslands && !tab.url.startsWith('aether://')
-          ? tab.islandId || getHostname(tab.url).replace(/^www\./i, '')
-          : '';
+      const ungroupedSet = new Set(ungroupedDomains);
+      const islandKey = getTabIslandKey(tab, settings.autoTabIslands, ungroupedSet);
 
       if (islandKey) {
         let j = i + 1;
         while (j < unpinnedTabs.length) {
           const next = unpinnedTabs[j];
           if (next.groupId && groupMap.has(next.groupId)) break;
-          const nextKey = next.url.startsWith('aether://')
-            ? ''
-            : next.islandId || getHostname(next.url).replace(/^www\./i, '');
+          const nextKey = getTabIslandKey(next, settings.autoTabIslands, ungroupedSet);
           if (nextKey !== islandKey) break;
           j++;
         }
@@ -218,33 +218,51 @@ export const Titlebar: React.FC = () => {
                 className="pointer-events-none absolute top-0 left-2 right-2 h-[2px] rounded-full opacity-85"
                 style={{ backgroundColor: colorHex }}
               />
-              <button
-                type="button"
-                title={`${t('islands.title')}: ${islandKey} (${islandTabs.length})`}
-                onClick={() =>
-                  setCollapsedIslands((prev) => ({ ...prev, [islandKey]: !prev[islandKey] }))
-                }
-                className="app-no-drag flex items-center gap-1 h-6 px-1.5 mb-[4px] rounded-md text-[10px] font-semibold shrink-0 border"
+              <div
+                className="app-no-drag flex items-center gap-0.5 h-6 pl-1.5 pr-1 mb-[4px] rounded-md text-[10px] font-semibold shrink-0 border bg-chrome-surface text-chrome"
                 style={{
-                  borderColor: `${colorHex}66`,
-                  backgroundColor: `${colorHex}22`,
-                  color: colorHex,
+                  borderColor: `${colorHex}80`,
                 }}
               >
-                {isCollapsed ? (
-                  <ChevronRight className="w-2.5 h-2.5" />
-                ) : (
-                  <ChevronDown className="w-2.5 h-2.5" />
-                )}
-                <span className="max-w-[64px] truncate capitalize">{shortLabel}</span>
-                <span className="opacity-80 tabular-nums">{islandTabs.length}</span>
-              </button>
+                <button
+                  type="button"
+                  title={`${isCollapsed ? t('islands.expand') : t('islands.collapse')}: ${islandKey} (${islandTabs.length})`}
+                  onClick={() => toggleIslandCollapsed(islandKey)}
+                  className="flex items-center gap-1 hover:text-accent"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: colorHex }}
+                  />
+                  {isCollapsed ? (
+                    <ChevronRight className="w-2.5 h-2.5 text-chrome-muted" />
+                  ) : (
+                    <ChevronDown className="w-2.5 h-2.5 text-chrome-muted" />
+                  )}
+                  <span className="max-w-[64px] truncate capitalize">{shortLabel}</span>
+                  <span className="text-chrome-muted tabular-nums">{islandTabs.length}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('islands.ungroup')}
+                  title={t('islands.ungroup')}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    ungroupIslandDomain(islandKey);
+                  }}
+                  className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
               {!isCollapsed &&
                 islandTabs.map((it) => (
                   <TabItem
                     key={it.id}
                     tab={it}
                     isActive={it.id === activeTabId}
+                    tabIndex={it.id === activeTabId ? 0 : -1}
                     isInSplit={
                       splitView.enabled &&
                       (splitView.leftTabId === it.id || splitView.rightTabId === it.id)
@@ -276,6 +294,7 @@ export const Titlebar: React.FC = () => {
           key={tab.id}
           tab={tab}
           isActive={tab.id === activeTabId}
+          tabIndex={tab.id === activeTabId ? 0 : -1}
           isInSplit={
             splitView.enabled &&
             (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
@@ -306,7 +325,10 @@ export const Titlebar: React.FC = () => {
     splitView,
     api,
     settings.autoTabIslands,
+    ungroupedDomains,
     collapsedIslands,
+    toggleIslandCollapsed,
+    ungroupIslandDomain,
     workspaceColorHex,
     handleActivate,
     handleClose,
@@ -391,13 +413,15 @@ export const Titlebar: React.FC = () => {
         <span className="text-chrome-muted">
           {renderWorkspaceIcon(activeWorkspace?.icon ?? 'globe')}
         </span>
-        <span className="max-w-[88px] truncate">{activeWorkspace?.name ?? 'Personal'}</span>
+        <span className="max-w-[88px] truncate">
+          {activeWorkspace?.name ?? t('containers.personal')}
+        </span>
         <ChevronDown className="w-3 h-3 text-chrome-muted" />
       </button>
 
       {/* Private Mode Badge */}
       {activeWorkspace?.isPrivate && (
-        <span className="app-no-drag flex items-center gap-1 h-5 px-2 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/40 text-[10px] font-semibold shrink-0">
+        <span className="app-no-drag flex items-center gap-1 h-5 px-2 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] border border-violet-500/40 text-[10px] font-semibold shrink-0">
           <Shield className="w-3 h-3" />
           {t('tabs.privateBadge')}
         </span>
@@ -409,6 +433,25 @@ export const Titlebar: React.FC = () => {
           <div
             ref={tabStripRef}
             role="tablist"
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') {
+                return;
+              }
+              const strip = tabStripRef.current;
+              if (!strip) return;
+              const tabsEls = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
+              if (tabsEls.length === 0) return;
+              const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
+              const idx = current ? tabsEls.indexOf(current) : -1;
+              if (idx === -1) return;
+              e.preventDefault();
+              let nextIdx = idx;
+              if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabsEls.length;
+              else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabsEls.length) % tabsEls.length;
+              else if (e.key === 'Home') nextIdx = 0;
+              else if (e.key === 'End') nextIdx = tabsEls.length - 1;
+              tabsEls[nextIdx]?.focus();
+            }}
             onWheel={(e) => {
               const el = tabStripRef.current;
               if (!el) return;
@@ -431,6 +474,7 @@ export const Titlebar: React.FC = () => {
                 key={tab.id}
                 tab={tab}
                 isActive={tab.id === activeTabId}
+                tabIndex={tab.id === activeTabId ? 0 : -1}
                 isInSplit={
                   splitView.enabled &&
                   (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
@@ -455,6 +499,19 @@ export const Titlebar: React.FC = () => {
             )}
 
             {renderedHorizontalItems}
+
+            {settings.autoTabIslands && ungroupedDomains.length > 0 && (
+              <button
+                type="button"
+                aria-label={t('islands.regroupAll')}
+                title={t('islands.regroupAll')}
+                onClick={regroupAllIslands}
+                className="app-no-drag btn-ghost h-6 px-1.5 mb-[5px] text-[10px] gap-1 shrink-0"
+              >
+                <Layers className="w-3 h-3 text-accent" />
+                <span className="hidden xl:inline">{t('islands.regroupAll')}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -497,7 +554,8 @@ export const Titlebar: React.FC = () => {
       <div className="app-no-drag flex items-center h-full shrink-0 ml-1">
         <button
           type="button"
-          aria-label="Minimize"
+          aria-label={t('titlebar.minimize')}
+          title={t('titlebar.minimize')}
           onClick={() => api.window.minimize()}
           className="flex items-center justify-center w-11 h-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
         >
@@ -505,7 +563,8 @@ export const Titlebar: React.FC = () => {
         </button>
         <button
           type="button"
-          aria-label={windowState.isMaximized ? 'Restore' : 'Maximize'}
+          aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
+          title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           onClick={() => api.window.toggleMaximize()}
           className="flex items-center justify-center w-11 h-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
         >
@@ -517,7 +576,8 @@ export const Titlebar: React.FC = () => {
         </button>
         <button
           type="button"
-          aria-label="Close"
+          aria-label={t('common.close')}
+          title={t('common.close')}
           onClick={() => api.window.close()}
           className="flex items-center justify-center w-11 h-full text-chrome-muted hover:text-white hover:bg-rose-600 transition-colors"
         >
@@ -526,4 +586,6 @@ export const Titlebar: React.FC = () => {
       </div>
     </header>
   );
-};
+});
+
+Titlebar.displayName = 'Titlebar';

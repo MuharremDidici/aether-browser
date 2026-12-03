@@ -1,18 +1,19 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Pause, Play, RotateCcw, Timer, X } from 'lucide-react';
 import { useFocusTimer, useOverlay } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
-
-export function formatCountdown(totalSeconds: number): string {
-  const m = Math.floor(totalSeconds / 60);
-  const s = totalSeconds % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { formatCountdown } from '../utils/format';
 
 export const FocusTimerPopover: React.FC = () => {
   const { activePopover, setActivePopover } = useOverlay();
   const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useFocusTimer();
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(activePopover === 'focus-timer', dialogRef, {
+    onEscape: () => setActivePopover('none'),
+  });
 
   if (activePopover !== 'focus-timer') return null;
 
@@ -25,6 +26,7 @@ export const FocusTimerPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={t('timer.title')}
@@ -78,7 +80,7 @@ export const FocusTimerPopover: React.FC = () => {
           <button
             type="button"
             onClick={toggleFocusTimer}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-white text-[12px] font-semibold hover:opacity-90 active:scale-[0.98]"
+            className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 active:scale-[0.98]"
           >
             {focusTimer.running ? (
               <>
@@ -93,6 +95,7 @@ export const FocusTimerPopover: React.FC = () => {
           <button
             type="button"
             onClick={resetFocusTimer}
+            aria-label={t('common.reset')}
             title={t('common.reset')}
             className="px-3 py-2 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
           >

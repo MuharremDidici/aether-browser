@@ -22,11 +22,30 @@ export function formatSpeed(bytesPerSec: number): string {
   return `${formatBytes(bytesPerSec)}/s`;
 }
 
-export function formatRelativeTime(timestamp: number): string {
+export function formatCountdown(seconds: number): string {
+  const safe = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export interface RelativeTimeLabels {
+  justNow: string;
+  minutesAgo: (count: number) => string;
+  hoursAgo: (count: number) => string;
+}
+
+export function formatRelativeTime(timestamp: number, labels?: RelativeTimeLabels): string {
   const diff = Date.now() - timestamp;
-  if (diff < 60_000) return 'Just now';
-  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`;
-  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`;
+  if (diff < 60_000) return labels?.justNow ?? 'Just now';
+  if (diff < 3_600_000) {
+    const mins = Math.floor(diff / 60_000);
+    return labels ? labels.minutesAgo(mins) : `${mins}m ago`;
+  }
+  if (diff < 86_400_000) {
+    const hours = Math.floor(diff / 3_600_000);
+    return labels ? labels.hoursAgo(hours) : `${hours}h ago`;
+  }
   return new Date(timestamp).toLocaleDateString();
 }
 

@@ -137,7 +137,6 @@ mod imp {
     }
 
     /// Opens a native Win32 folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
-    #[allow(dead_code)]
     pub fn pick_folder_dialog(initial_dir: Option<&str>) -> Option<String> {
         unsafe {
             let coinit_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -448,7 +447,6 @@ mod imp {
     pub fn cancel_download(_id: &str) -> bool {
         false
     }
-    #[allow(dead_code)]
     pub fn pick_folder_dialog(_initial_dir: Option<&str>) -> Option<String> {
         None
     }

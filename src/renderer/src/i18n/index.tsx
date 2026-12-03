@@ -2,23 +2,31 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import type { BrowserSettings } from '@shared/types';
 import {
   SUPPORTED_LANGUAGES,
-  TRANSLATIONS,
+  TRANSLATE_TARGET_LANGUAGES,
   type LanguageCode,
   type LanguageOption,
-} from './translations';
+} from './types';
+import {
+  getCachedLocale,
+  loadLocale,
+  normalizeLang,
+  resetLocaleCache,
+  translateCached,
+} from './localeCache';
 import { useSettings } from '../store/useBrowserStore';
 
-const LANG_STORAGE_KEY = 'aether.language';
+export {
+  SUPPORTED_LANGUAGES,
+  TRANSLATE_TARGET_LANGUAGES,
+  getCachedLocale,
+  loadLocale,
+  normalizeLang,
+  resetLocaleCache,
+  type LanguageCode,
+  type LanguageOption,
+};
 
-function normalizeLang(raw?: unknown): LanguageCode {
-  if (typeof raw === 'string') {
-    const code = raw.toLowerCase().slice(0, 2);
-    if (code === 'tr' || code === 'en' || code === 'de' || code === 'fr' || code === 'es') {
-      return code;
-    }
-  }
-  return 'tr';
-}
+const LANG_STORAGE_KEY = 'aether.language';
 
 function getSavedLang(): LanguageCode {
   try {
@@ -45,6 +53,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [lang, setLangState] = useState<LanguageCode>(() =>
     settingsLang ? normalizeLang(settingsLang) : getSavedLang()
   );
+  const [localeRevision, setLocaleRevision] = useState(0);
 
   // Sync when settings.language arrives from native Rust / Electron backend
   useEffect(() => {
@@ -58,6 +67,20 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
   }, [settingsLang]);
+
+  // Dynamically load active non-English locale on demand and cache it
+  useEffect(() => {
+    if (getCachedLocale(lang)) return;
+    let active = true;
+    loadLocale(lang)
+      .then(() => {
+        if (active) setLocaleRevision((v) => v + 1);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [lang]);
 
   const setLang = useCallback(
     (code: LanguageCode) => {
@@ -76,16 +99,10 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const t = useCallback(
     (key: string, vars?: Record<string, string | number>): string => {
-      const dict = TRANSLATIONS[lang] ?? TRANSLATIONS.en;
-      let text = dict[key] ?? TRANSLATIONS.en[key] ?? key;
-      if (vars) {
-        for (const [k, v] of Object.entries(vars)) {
-          text = text.replace(`{${k}}`, String(v));
-        }
-      }
-      return text;
+      void localeRevision;
+      return translateCached(lang, key, vars);
     },
-    [lang]
+    [lang, localeRevision]
   );
 
   const value = useMemo<I18nContextValue>(

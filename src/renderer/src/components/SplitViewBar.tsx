@@ -1,11 +1,11 @@
 import React from 'react';
 import { ArrowLeftRight, Columns2, X } from 'lucide-react';
-import { useSettings, useTabs } from '../store/useBrowserStore';
+import { useSettings, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
-export const SplitViewBar: React.FC = () => {
+export const SplitViewBar: React.FC = React.memo(() => {
   const { api } = useSettings();
-  const { splitView, tabs } = useTabs();
+  const { splitView, tabs } = useTabsCore();
   const { t } = useI18n();
 
   if (!splitView.enabled) return null;
@@ -22,7 +22,7 @@ export const SplitViewBar: React.FC = () => {
           onClick={() => api.splitView.setActivePane('left')}
           className={`px-2 py-0.5 rounded truncate max-w-[200px] ${
             splitView.activePane === 'left'
-              ? 'bg-accent text-white font-medium'
+              ? 'bg-accent text-[var(--aether-accent-fg)] font-medium'
               : 'text-chrome-muted hover:bg-chrome-hover'
           }`}
         >
@@ -31,6 +31,7 @@ export const SplitViewBar: React.FC = () => {
         <button
           type="button"
           onClick={() => api.splitView.swap()}
+          aria-label={t('split.swap')}
           title={t('split.swap')}
           className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
         >
@@ -41,7 +42,7 @@ export const SplitViewBar: React.FC = () => {
           onClick={() => api.splitView.setActivePane('right')}
           className={`px-2 py-0.5 rounded truncate max-w-[200px] ${
             splitView.activePane === 'right'
-              ? 'bg-accent text-white font-medium'
+              ? 'bg-accent text-[var(--aether-accent-fg)] font-medium'
               : 'text-chrome-muted hover:bg-chrome-hover'
           }`}
         >
@@ -68,7 +69,7 @@ export const SplitViewBar: React.FC = () => {
         <button
           type="button"
           onClick={() => api.splitView.disable()}
-          className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-rose-400"
+          className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)]"
         >
           <X className="w-3 h-3" />
           {t('split.exit')}
@@ -76,4 +77,4 @@ export const SplitViewBar: React.FC = () => {
       </div>
     </div>
   );
-};
+});

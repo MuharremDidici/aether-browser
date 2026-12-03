@@ -22,7 +22,7 @@ import type { SidebarApp } from '@shared/types';
 import {
   useOverlay,
   useSettings,
-  useTabs,
+  useTabsCore,
   type ExtendedSidebarPanel,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -62,25 +62,25 @@ const SidebarFallback: React.FC = () => (
 function renderAppIcon(icon: string): React.ReactNode {
   switch (icon) {
     case 'message-circle':
-      return <MessageCircle className="w-4 h-4 text-emerald-400" />;
+      return <MessageCircle className="w-4 h-4 text-[var(--aether-success-fg)]" />;
     case 'send':
-      return <Send className="w-4 h-4 text-sky-400" />;
+      return <Send className="w-4 h-4 text-[var(--aether-info-fg)]" />;
     case 'gamepad':
     case 'gamepad-2':
-      return <Gamepad2 className="w-4 h-4 text-indigo-400" />;
+      return <Gamepad2 className="w-4 h-4 text-accent" />;
     case 'sparkles':
-      return <Sparkles className="w-4 h-4 text-teal-400" />;
+      return <Sparkles className="w-4 h-4 text-[var(--aether-success-fg)]" />;
     case 'bot':
-      return <Bot className="w-4 h-4 text-amber-400" />;
+      return <Bot className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
     default:
       return <Globe className="w-4 h-4 text-chrome-muted" />;
   }
 }
 
-export const Sidebar: React.FC = () => {
+export const Sidebar: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
   const { sidebarPanel, setSidebarPanel, toggleSidebarPanel } = useOverlay();
-  const { tabs, activeTab } = useTabs();
+  const { tabs, activeTab } = useTabsCore();
   const { t } = useI18n();
   const [railCollapsed, setRailCollapsed] = useState(false);
 
@@ -121,7 +121,16 @@ export const Sidebar: React.FC = () => {
     <div className="flex h-full shrink-0">
       {/* Expanded Right Panel */}
       {sidebarPanel !== 'none' && (
-        <aside className="w-[min(360px,85vw)] flex flex-col bg-chrome-surface border-l border-chrome shrink-0 overflow-hidden">
+        <aside
+          aria-label={t('toolbar.sidebar')}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              setSidebarPanel('none');
+            }
+          }}
+          className="w-[min(360px,85vw)] flex flex-col bg-chrome-surface border-l border-chrome shrink-0 overflow-hidden"
+        >
           <div className="flex items-center justify-between px-2 h-10 border-b border-chrome shrink-0">
             <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar">
               {panelTabs.map((pt) => (
@@ -178,11 +187,12 @@ export const Sidebar: React.FC = () => {
             type="button"
             title={t('ai.title')}
             aria-label={t('ai.title')}
+            aria-pressed={sidebarPanel === 'ai'}
             onClick={() => toggleSidebarPanel('ai')}
             className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
               sidebarPanel === 'ai'
-                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
-                : 'text-emerald-400 hover:bg-chrome-hover'
+                ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] border border-emerald-500/40'
+                : 'text-[var(--aether-success-fg)] hover:bg-chrome-hover'
             }`}
           >
             <Bot className="w-4 h-4" />
@@ -225,6 +235,8 @@ export const Sidebar: React.FC = () => {
           {/* Built-in Utility Panels */}
           <button
             type="button"
+            aria-label={t('menu.quickNotes')}
+            aria-pressed={sidebarPanel === 'notes'}
             title={t('menu.quickNotes')}
             onClick={() => toggleSidebarPanel('notes')}
             className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
@@ -237,6 +249,8 @@ export const Sidebar: React.FC = () => {
           </button>
           <button
             type="button"
+            aria-label={t('menu.readingList')}
+            aria-pressed={sidebarPanel === 'reading-list'}
             title={t('menu.readingList')}
             onClick={() => toggleSidebarPanel('reading-list')}
             className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
@@ -249,6 +263,8 @@ export const Sidebar: React.FC = () => {
           </button>
           <button
             type="button"
+            aria-label={t('menu.vault')}
+            aria-pressed={sidebarPanel === 'vault'}
             title={t('menu.vault')}
             onClick={() => toggleSidebarPanel('vault')}
             className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
@@ -261,6 +277,8 @@ export const Sidebar: React.FC = () => {
           </button>
           <button
             type="button"
+            aria-label={t('menu.performance')}
+            aria-pressed={sidebarPanel === 'performance'}
             title={t('menu.performance')}
             onClick={() => toggleSidebarPanel('performance')}
             className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
@@ -277,7 +295,8 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             title={t('common.close')}
-            aria-label="Collapse sidebar rail"
+            aria-label={t('common.close')}
+            aria-expanded={!railCollapsed}
             onClick={() => setRailCollapsed(true)}
             className="w-7 h-7 rounded-lg flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
           >
@@ -289,7 +308,8 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             title={t('sidebarApps.title')}
-            aria-label="Expand sidebar rail"
+            aria-label={t('sidebarApps.title')}
+            aria-expanded={false}
             onClick={() => setRailCollapsed(false)}
             className="w-5 h-8 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
           >
@@ -299,4 +319,6 @@ export const Sidebar: React.FC = () => {
       )}
     </div>
   );
-};
+});
+
+Sidebar.displayName = 'Sidebar';

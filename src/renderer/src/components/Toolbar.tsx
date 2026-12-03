@@ -16,15 +16,16 @@ import {
   X,
 } from 'lucide-react';
 import {
+  useDownloads,
   useFocusTimer,
   useMetrics,
   useOverlay,
   useSettings,
-  useTabs,
+  useTabsCore,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Omnibox } from './Omnibox';
-import { formatCountdown } from './FocusTimerPopover';
+import { formatCountdown } from '../utils/format';
 
 const FocusTimerPill: React.FC = () => {
   const { focusTimer } = useFocusTimer();
@@ -36,6 +37,7 @@ const FocusTimerPill: React.FC = () => {
   return (
     <button
       type="button"
+      aria-label={t('timer.title')}
       title={t('timer.title')}
       onClick={() =>
         setActivePopover(activePopover === 'focus-timer' ? 'none' : 'focus-timer')
@@ -55,10 +57,10 @@ const EcoStatusButton: React.FC = () => {
   const { t } = useI18n();
 
   const ecoDotColors: Record<string, string> = {
-    performance: 'bg-indigo-400',
-    balanced: 'bg-cyan-400',
-    eco: 'bg-emerald-400',
-    'ultra-eco': 'bg-amber-400',
+    performance: 'bg-[var(--aether-info-fg)]',
+    balanced: 'bg-accent',
+    eco: 'bg-[var(--aether-success-fg)]',
+    'ultra-eco': 'bg-[var(--aether-warning-fg)]',
   };
 
   const limiterActive =
@@ -84,26 +86,18 @@ const EcoStatusButton: React.FC = () => {
       <span
         className={`absolute bottom-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
           limiterActive
-            ? 'bg-rose-400'
-            : ecoDotColors[settings.eco.mode] ?? 'bg-emerald-400'
+            ? 'bg-[var(--aether-danger-fg)]'
+            : ecoDotColors[settings.eco.mode] ?? 'bg-[var(--aether-success-fg)]'
         }`}
       />
     </button>
   );
 };
 
-export const Toolbar: React.FC = () => {
-  const { api, settings } = useSettings();
-  const { tabs, activeTab, activeTabId, activeWorkspace, splitView, downloads } = useTabs();
-  const { sidebarPanel, toggleSidebarPanel, activePopover, setActivePopover } = useOverlay();
+const DownloadsBadgeButton: React.FC = () => {
+  const { downloads } = useDownloads();
+  const { sidebarPanel, toggleSidebarPanel } = useOverlay();
   const { t } = useI18n();
-
-  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
-
-  const mediaTabCount = useMemo(
-    () => tabs.filter((tab) => tab.isAudible || tab.isMuted).length,
-    [tabs]
-  );
 
   const activeDownloads = useMemo(
     () => downloads.filter((d) => d.state === 'progressing'),
@@ -122,9 +116,60 @@ export const Toolbar: React.FC = () => {
   }, [activeDownloads]);
 
   return (
+    <button
+      type="button"
+      aria-label={t('toolbar.downloads')}
+      title={t('toolbar.downloads')}
+      onClick={() => toggleSidebarPanel('downloads')}
+      className={`btn-ghost relative w-8 h-8 ${
+        sidebarPanel === 'downloads' ? 'bg-accent-soft text-accent' : ''
+      }`}
+    >
+      {activeDownloads.length > 0 && (
+        <svg className="absolute inset-0 w-8 h-8 -rotate-90" viewBox="0 0 32 32">
+          <circle
+            cx="16"
+            cy="16"
+            r="13"
+            fill="none"
+            stroke="currentColor"
+            strokeOpacity="0.2"
+            strokeWidth="2"
+          />
+          <circle
+            cx="16"
+            cy="16"
+            r="13"
+            fill="none"
+            stroke="var(--aether-accent)"
+            strokeWidth="2"
+            strokeDasharray={81.68}
+            strokeDashoffset={81.68 - (81.68 * downloadProgress) / 100}
+          />
+        </svg>
+      )}
+      <Download className="w-4 h-4" />
+    </button>
+  );
+};
+
+export const Toolbar: React.FC = React.memo(() => {
+  const { api, settings } = useSettings();
+  const { tabs, activeTab, activeTabId, activeWorkspace, splitView } = useTabsCore();
+  const { sidebarPanel, toggleSidebarPanel, activePopover, setActivePopover } = useOverlay();
+  const { t } = useI18n();
+
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+
+  const mediaTabCount = useMemo(
+    () => tabs.filter((tab) => tab.isAudible || tab.isMuted).length,
+    [tabs]
+  );
+
+  return (
     <div
       className={`aether-toolbar relative flex items-center h-[44px] px-1.5 sm:px-2.5 gap-1 sm:gap-2 bg-chrome-surface border-b shrink-0 select-none ${
-        isPrivateMode ? 'border-violet-500/50' : 'border-chrome'
+        isPrivateMode ? 'border-[var(--aether-info-fg)]' : 'border-chrome'
       }`}
     >
       {/* Left Navigation Ghost Cluster */}
@@ -193,13 +238,13 @@ export const Toolbar: React.FC = () => {
             activePopover === 'media'
               ? 'bg-accent-soft text-accent'
               : mediaTabCount > 0
-                ? 'text-emerald-400'
+                ? 'text-[var(--aether-success-fg)]'
                 : ''
           }`}
         >
           <Headphones className="w-4 h-4" />
           {mediaTabCount > 0 && (
-            <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-emerald-500 text-[9px] font-bold text-slate-950 flex items-center justify-center tabular-nums">
+            <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-success-fg)] text-[9px] font-bold text-[var(--aether-bg)] flex items-center justify-center tabular-nums">
               {mediaTabCount}
             </span>
           )}
@@ -234,40 +279,7 @@ export const Toolbar: React.FC = () => {
         </NavButton>
 
         {/* Downloads Button with Progress Ring */}
-        <button
-          type="button"
-          aria-label={t('toolbar.downloads')}
-          title={t('toolbar.downloads')}
-          onClick={() => toggleSidebarPanel('downloads')}
-          className={`btn-ghost relative w-8 h-8 ${
-            sidebarPanel === 'downloads' ? 'bg-accent-soft text-accent' : ''
-          }`}
-        >
-          {activeDownloads.length > 0 && (
-            <svg className="absolute inset-0 w-8 h-8 -rotate-90" viewBox="0 0 32 32">
-              <circle
-                cx="16"
-                cy="16"
-                r="13"
-                fill="none"
-                stroke="currentColor"
-                strokeOpacity="0.2"
-                strokeWidth="2"
-              />
-              <circle
-                cx="16"
-                cy="16"
-                r="13"
-                fill="none"
-                stroke="var(--aether-accent)"
-                strokeWidth="2"
-                strokeDasharray={81.68}
-                strokeDashoffset={81.68 - (81.68 * downloadProgress) / 100}
-              />
-            </svg>
-          )}
-          <Download className="w-4 h-4" />
-        </button>
+        <DownloadsBadgeButton />
 
         {/* Privacy-First AI Assistant Toggle */}
         <NavButton
@@ -307,7 +319,9 @@ export const Toolbar: React.FC = () => {
       )}
     </div>
   );
-};
+});
+
+Toolbar.displayName = 'Toolbar';
 
 const NavButton: React.FC<{
   label: string;

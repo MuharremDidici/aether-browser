@@ -1,0 +1,732 @@
+use crate::models::{now_millis, DownloadItem, HistoryEntry, INTERNAL_PROTOCOL};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+use super::StorageManager;
+
+const MAX_HISTORY_ENTRIES: usize = 5000;
+
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if h.len() < n.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn split_host_path_query_fast(raw_url: &str) -> Option<(&str, &str, &str)> {
+    let sep = raw_url.find("://")?;
+    let rest = &raw_url[sep + 3..];
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    if authority.is_empty() || !authority.is_ascii() {
+        return None;
+    }
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let host = if let Some(inner) = host_port.strip_prefix('[') {
+        let close = inner.find(']')?;
+        &host_port[..close + 2]
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    let after_auth = &rest[auth_end..];
+    let frag_pos = after_auth.find('#').unwrap_or(after_auth.len());
+    let pq = &after_auth[..frag_pos];
+    let (path, query) = match pq.find('?') {
+        Some(q_pos) => (&pq[..q_pos], &pq[q_pos + 1..]),
+        None => (pq, ""),
+    };
+    Some((host, path, query))
+}
+
+/// Returns true for transient OAuth, SSO, cookie-sync, consent, and anti-bot bounce URLs
+/// that should not pollute browser history or omnibox autocomplete.
+pub fn is_transient_auth_or_redirect_url(raw_url: &str) -> bool {
+    let (host, path, query) = match split_host_path_query_fast(raw_url) {
+        Some(parts) => parts,
+        None => {
+            let Ok(parsed) = url::Url::parse(raw_url) else {
+                return false;
+            };
+            let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+            let path = parsed.path().to_ascii_lowercase();
+            let query = parsed.query().unwrap_or("").to_ascii_lowercase();
+            return check_transient_parts(&host, &path, &query);
+        }
+    };
+    check_transient_parts(host, path, query)
+}
+
+fn check_transient_parts(host: &str, path: &str, query: &str) -> bool {
+    if host.eq_ignore_ascii_case("gds.google.com")
+        || host.eq_ignore_ascii_case("consent.google.com")
+        || host.eq_ignore_ascii_case("consent.youtube.com")
+        || host.eq_ignore_ascii_case("accounts.youtube.com")
+    {
+        return true;
+    }
+
+    if host.len() >= 16
+        && host[..16].eq_ignore_ascii_case("accounts.google.")
+        && (contains_ascii_ci(path, "/setsid")
+            || contains_ascii_ci(path, "/checkcookie")
+            || contains_ascii_ci(path, "/servicelogin")
+            || contains_ascii_ci(path, "/passivelogin")
+            || contains_ascii_ci(path, "/mergesession")
+            || contains_ascii_ci(path, "/rotatecookies")
+            || contains_ascii_ci(path, "/v3/signin")
+            || contains_ascii_ci(path, "/o/oauth")
+            || contains_ascii_ci(path, "/signin/"))
+    {
+        return true;
+    }
+
+    if host.eq_ignore_ascii_case("login.live.com") && contains_ascii_ci(path, "/ppsecure") {
+        return true;
+    }
+    if host.eq_ignore_ascii_case("login.microsoftonline.com") && contains_ascii_ci(path, "/oauth2")
+    {
+        return true;
+    }
+    if host.eq_ignore_ascii_case("appleid.apple.com")
+        && contains_ascii_ci(path, "/auth/authorize")
+    {
+        return true;
+    }
+
+    const PATTERNS: &[&str] = &[
+        "/accounts/setsid",
+        "/accounts/checkcookie",
+        "action_handle_signin",
+        "/oauth/authorize",
+        "/oauth2/authorize",
+        "/oauth/callback",
+        "/oauth2/callback",
+        "/auth/callback",
+        "/sso/callback",
+        "/saml/acs",
+        "/cdn-cgi/challenge",
+        "/cdn-cgi/l/chk_",
+    ];
+
+    PATTERNS
+        .iter()
+        .any(|pat| contains_ascii_ci(path, pat) || contains_ascii_ci(query, pat))
+}
+
+impl StorageManager {
+    fn matches_workspace(entry_ws: Option<&str>, target_ws: &str) -> bool {
+        entry_ws == Some(target_ws) || (target_ws == "ws-default" && entry_ws.is_none())
+    }
+
+    pub fn record_history(
+        &mut self,
+        url: &str,
+        title: &str,
+        favicon: Option<String>,
+        workspace_id: Option<String>,
+    ) {
+        if url.is_empty()
+            || url.starts_with(INTERNAL_PROTOCOL)
+            || url.starts_with("about:")
+            || is_transient_auth_or_redirect_url(url)
+        {
+            return;
+        }
+        let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
+        let now = now_millis();
+        if let Some(pos) = self.history.iter().position(|h| {
+            h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
+        }) {
+            // O(1) amortized / single move-to-front instead of O(N log N) full sort
+            let mut existing = self.history.remove(pos);
+            if !title.is_empty() {
+                existing.title = title.to_string();
+            }
+            if favicon.is_some() {
+                existing.favicon = favicon;
+            }
+            existing.visit_count += 1;
+            existing.last_visited_at = now;
+            if existing.workspace_id.is_none() {
+                existing.workspace_id = Some(normalized_ws);
+            }
+            self.history.insert(0, existing);
+        } else {
+            self.history.insert(
+                0,
+                HistoryEntry {
+                    id: Uuid::new_v4().to_string(),
+                    url: url.to_string(),
+                    title: if title.is_empty() {
+                        url.to_string()
+                    } else {
+                        title.to_string()
+                    },
+                    favicon,
+                    visit_count: 1,
+                    last_visited_at: now,
+                    workspace_id: Some(normalized_ws),
+                },
+            );
+            if self.history.len() > MAX_HISTORY_ENTRIES {
+                self.history.truncate(MAX_HISTORY_ENTRIES);
+            }
+        }
+        self.writer
+            .schedule(self.data_dir.join("history.json"), &self.history, false);
+    }
+
+    /// Batch-inserts imported history entries in a single write, merging duplicates by URL
+    /// inside `ws-default` and enforcing `MAX_HISTORY_ENTRIES` sorted by recency.
+    pub fn import_history_batch(&mut self, items: Vec<HistoryEntry>) -> usize {
+        if items.is_empty() {
+            return 0;
+        }
+        let mut by_url: HashMap<String, usize> = HashMap::with_capacity(self.history.len());
+        for (idx, existing) in self.history.iter().enumerate() {
+            if Self::matches_workspace(existing.workspace_id.as_deref(), "ws-default") {
+                by_url.entry(existing.url.clone()).or_insert(idx);
+            }
+        }
+
+        let mut imported = 0usize;
+        for mut item in items {
+            if !(item.url.starts_with("http://") || item.url.starts_with("https://"))
+                || is_transient_auth_or_redirect_url(&item.url)
+            {
+                continue;
+            }
+            if let Some(&idx) = by_url.get(&item.url) {
+                let existing = &mut self.history[idx];
+                existing.visit_count = existing.visit_count.saturating_add(item.visit_count.max(1));
+                if item.last_visited_at > existing.last_visited_at {
+                    existing.last_visited_at = item.last_visited_at;
+                    if !item.title.is_empty() {
+                        existing.title = item.title;
+                    }
+                }
+                continue;
+            }
+            if item.id.is_empty() {
+                item.id = Uuid::new_v4().to_string();
+            }
+            if item.title.is_empty() {
+                item.title = item.url.clone();
+            }
+            if item.visit_count == 0 {
+                item.visit_count = 1;
+            }
+            if item.workspace_id.is_none() {
+                item.workspace_id = Some("ws-default".to_string());
+            }
+            by_url.insert(item.url.clone(), self.history.len());
+            self.history.push(item);
+            imported += 1;
+        }
+
+        if imported > 0 {
+            self.history
+                .sort_by_key(|a| std::cmp::Reverse(a.last_visited_at));
+            if self.history.len() > MAX_HISTORY_ENTRIES {
+                self.history.truncate(MAX_HISTORY_ENTRIES);
+            }
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
+        }
+        imported
+    }
+
+    /// Updates an existing history entry's title in-place without shifting the Vec or
+    /// inflating visit_count. Skips writing altogether if the title and favicon are unchanged.
+    /// Returns `true` when history was mutated/scheduled.
+    pub fn record_history_title_update(
+        &mut self,
+        url: &str,
+        title: &str,
+        favicon: Option<String>,
+        workspace_id: Option<String>,
+    ) -> bool {
+        if url.is_empty()
+            || url.starts_with(INTERNAL_PROTOCOL)
+            || url.starts_with("about:")
+            || is_transient_auth_or_redirect_url(url)
+        {
+            return false;
+        }
+        let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
+
+        if let Some(existing) = self.history.iter_mut().find(|h| {
+            h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
+        }) {
+            let title_changed = !title.is_empty() && existing.title != title;
+            let favicon_changed = favicon.is_some() && existing.favicon != favicon;
+            if !title_changed && !favicon_changed {
+                return false;
+            }
+            if title_changed {
+                existing.title = title.to_string();
+            }
+            if favicon_changed {
+                existing.favicon = favicon;
+            }
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            return true;
+        }
+
+        self.record_history(url, title, favicon, Some(normalized_ws));
+        true
+    }
+
+    pub fn all_history(&self) -> &[HistoryEntry] {
+        &self.history
+    }
+
+    pub fn query_history(&self, search: &str, limit: usize) -> Vec<HistoryEntry> {
+        let empty = HashSet::new();
+        self.query_history_for_workspace(search, limit, None, &empty)
+    }
+
+    pub fn query_history_for_workspace(
+        &self,
+        search: &str,
+        limit: usize,
+        workspace_id: Option<&str>,
+        excluded_workspaces: &HashSet<String>,
+    ) -> Vec<HistoryEntry> {
+        let q = search.trim().to_ascii_lowercase();
+        let tokens: Vec<&str> = q.split_whitespace().collect();
+        let cap = limit.max(1);
+        self.history
+            .iter()
+            .filter(|h| {
+                if let Some(target_ws) = workspace_id {
+                    if !Self::matches_workspace(h.workspace_id.as_deref(), target_ws) {
+                        return false;
+                    }
+                } else {
+                    let eff_ws = h.workspace_id.as_deref().unwrap_or("ws-default");
+                    if excluded_workspaces.contains(eff_ws) {
+                        return false;
+                    }
+                }
+
+                if tokens.is_empty() {
+                    return true;
+                }
+                tokens
+                    .iter()
+                    .all(|tok| contains_ascii_ci(&h.title, tok) || contains_ascii_ci(&h.url, tok))
+            })
+            .take(cap)
+            .cloned()
+            .collect()
+    }
+
+    pub fn delete_history(&mut self, id: &str) -> bool {
+        let before = self.history.len();
+        self.history.retain(|h| h.id != id);
+        if self.history.len() != before {
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Removes all history entries whose URL host matches `domain` (case-insensitive normalized host).
+    pub fn delete_history_by_domain(&mut self, domain: &str) -> usize {
+        let target_host = normalize_host(domain);
+        if target_host.is_empty() {
+            return 0;
+        }
+        let before = self.history.len();
+        self.history
+            .retain(|h| normalize_host(&h.url) != target_host);
+        let removed = before - self.history.len();
+        if removed > 0 {
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
+        }
+        removed
+    }
+
+    /// Removes all history entries matching any ID in `ids`.
+    pub fn delete_history_batch(&mut self, ids: &[String]) -> usize {
+        if ids.is_empty() {
+            return 0;
+        }
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let before = self.history.len();
+        self.history.retain(|h| !id_set.contains(h.id.as_str()));
+        let removed = before - self.history.len();
+        if removed > 0 {
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
+        }
+        removed
+    }
+
+    pub fn clear_history_since(&mut self, range_ms: Option<u64>) {
+        self.clear_history_since_for_workspace(range_ms, None);
+    }
+
+    pub fn clear_history_since_for_workspace(
+        &mut self,
+        range_ms: Option<u64>,
+        workspace_id: Option<&str>,
+    ) {
+        let cutoff = range_ms.map(|ms| now_millis().saturating_sub(ms));
+        self.history.retain(|h| {
+            let in_target_ws = match workspace_id {
+                Some(target_ws) => Self::matches_workspace(h.workspace_id.as_deref(), target_ws),
+                None => true,
+            };
+            if !in_target_ws {
+                return true;
+            }
+            match cutoff {
+                None => false,
+                Some(ts) => h.last_visited_at < ts,
+            }
+        });
+        self.writer
+            .schedule(self.data_dir.join("history.json"), &self.history, false);
+    }
+
+    pub fn clear_history(&mut self, range: &str) {
+        self.clear_history_for_workspace(range, None);
+    }
+
+    pub fn clear_history_for_workspace(&mut self, range: &str, workspace_id: Option<&str>) {
+        let range_ms = match range {
+            "all" => None,
+            "hour" => Some(60 * 60 * 1000),
+            "day" => Some(24 * 60 * 60 * 1000),
+            "week" => Some(7 * 24 * 60 * 60 * 1000),
+            _ => return,
+        };
+        self.clear_history_since_for_workspace(range_ms, workspace_id);
+    }
+
+    // --- Downloads Persistence ---
+    pub fn list_downloads(&self) -> Vec<DownloadItem> {
+        self.downloads.clone()
+    }
+
+    pub fn upsert_download(&mut self, item: DownloadItem) {
+        if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == item.id) {
+            *existing = item;
+        } else {
+            self.downloads.insert(0, item);
+        }
+        self.writer
+            .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+    }
+
+    pub fn save_downloads(&mut self, items: Vec<DownloadItem>) {
+        self.downloads = items;
+        self.writer
+            .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+    }
+
+    pub fn clear_completed_downloads(&mut self) {
+        self.downloads
+            .retain(|d| d.state == "progressing" || d.state == "paused");
+        self.writer
+            .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+    }
+
+    /// Removes a download item by ID and persists the updated list.
+    pub fn delete_download(&mut self, id: &str) -> bool {
+        let before = self.downloads.len();
+        self.downloads.retain(|d| d.id != id);
+        if self.downloads.len() != before {
+            self.writer
+                .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn normalize_host(input: &str) -> String {
+    let trimmed = input.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.clone()
+    } else {
+        format!("https://{trimmed}")
+    };
+    if let Ok(parsed) = url::Url::parse(&candidate) {
+        if let Some(host) = parsed.host_str() {
+            return host.trim_end_matches('.').to_ascii_lowercase();
+        }
+    }
+    trimmed
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split(['/', '?', '#', ':'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn history_move_to_front_and_clear_work() {
+        let dir = std::env::temp_dir().join(format!("aether-hist-test-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        store.record_history("https://a.example", "A", None, None);
+        store.record_history("https://b.example", "B", None, None);
+        store.record_history("https://a.example", "A2", None, None);
+        let hist = store.query_history("", 10);
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0].url, "https://a.example");
+        assert_eq!(hist[0].visit_count, 2);
+        assert_eq!(hist[0].title, "A2");
+
+        store.clear_history_since(None);
+        assert!(store.query_history("", 10).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_workspace_history_tracks_visits_filters_and_clears_independently() {
+        let dir = std::env::temp_dir().join(format!("aether-ws-hist-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        store.record_history("https://github.com/org/repo", "Repo (Personal)", None, None);
+        store.record_history(
+            "https://github.com/org/repo",
+            "Repo (Work)",
+            None,
+            Some("ws-work".into()),
+        );
+        store.record_history(
+            "https://github.com/org/repo",
+            "Repo (Work)",
+            None,
+            Some("ws-work".into()),
+        );
+        store.record_history(
+            "https://vault.internal/",
+            "Secret Vault",
+            None,
+            Some("ws-isolated".into()),
+        );
+
+        let personal =
+            store.query_history_for_workspace("", 10, Some("ws-default"), &HashSet::new());
+        assert_eq!(personal.len(), 1);
+        assert_eq!(personal[0].visit_count, 1);
+
+        let work = store.query_history_for_workspace("", 10, Some("ws-work"), &HashSet::new());
+        assert_eq!(work.len(), 1);
+        assert_eq!(work[0].visit_count, 2);
+
+        let mut excluded = HashSet::new();
+        excluded.insert("ws-isolated".to_string());
+        let visible_all = store.query_history_for_workspace("", 10, None, &excluded);
+        assert_eq!(visible_all.len(), 2);
+        assert!(!visible_all.iter().any(|h| h.url == "https://vault.internal/"));
+
+        store.clear_history_for_workspace("all", Some("ws-work"));
+        assert!(store
+            .query_history_for_workspace("", 10, Some("ws-work"), &HashSet::new())
+            .is_empty());
+        assert_eq!(
+            store
+                .query_history_for_workspace("", 10, Some("ws-default"), &HashSet::new())
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .query_history_for_workspace("", 10, Some("ws-isolated"), &HashSet::new())
+                .len(),
+            1
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_history_title_update_deduplicates_and_updates_in_place_without_shifting() {
+        let dir = std::env::temp_dir().join(format!("aether-hist-dedup-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        store.record_history("https://first.example", "First", None, None);
+        store.record_history("https://second.example", "Second", None, None);
+
+        assert!(store.record_history_title_update(
+            "https://first.example",
+            "First Updated",
+            None,
+            None
+        ));
+        let hist = store.all_history();
+        assert_eq!(hist[0].url, "https://second.example");
+        assert_eq!(hist[1].url, "https://first.example");
+        assert_eq!(hist[1].title, "First Updated");
+        assert_eq!(hist[1].visit_count, 1);
+
+        assert!(!store.record_history_title_update(
+            "https://second.example",
+            "Second",
+            None,
+            None
+        ));
+        assert_eq!(store.all_history()[0].visit_count, 1);
+
+        assert!(store.record_history_title_update(
+            "https://second.example",
+            "Second Live",
+            None,
+            None
+        ));
+        assert_eq!(store.all_history()[0].title, "Second Live");
+        assert_eq!(store.all_history()[0].visit_count, 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_history_by_domain_batch_and_delete_download() {
+        let dir = std::env::temp_dir().join(format!("aether-del-apis-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        store.record_history("https://Example.COM/a", "Ex A", None, None);
+        store.record_history("http://example.com.:8080/b", "Ex B", None, None);
+        store.record_history("https://sub.example.com/c", "Sub", None, None);
+        store.record_history("https://rust-lang.org/", "Rust", None, None);
+        store.record_history("https://docs.rs/", "Docs", None, None);
+
+        let removed_domain = store.delete_history_by_domain("HTTPS://EXAMPLE.com./path");
+        assert_eq!(removed_domain, 2);
+        let remaining: Vec<String> = store.all_history().iter().map(|h| h.url.clone()).collect();
+        assert_eq!(
+            remaining,
+            vec![
+                "https://docs.rs/".to_string(),
+                "https://rust-lang.org/".to_string(),
+                "https://sub.example.com/c".to_string(),
+            ]
+        );
+        assert_eq!(store.delete_history_by_domain("   "), 0);
+        assert_eq!(store.delete_history_by_domain("missing.example"), 0);
+
+        let ids_to_delete: Vec<String> = store
+            .all_history()
+            .iter()
+            .filter(|h| h.url.contains("docs.rs") || h.url.contains("sub.example.com"))
+            .map(|h| h.id.clone())
+            .collect();
+        assert_eq!(store.delete_history_batch(&ids_to_delete), 2);
+        assert_eq!(store.all_history().len(), 1);
+        assert_eq!(store.all_history()[0].url, "https://rust-lang.org/");
+        assert_eq!(store.delete_history_batch(&[]), 0);
+
+        store.upsert_download(DownloadItem {
+            id: "dl-1".into(),
+            filename: "a.zip".into(),
+            url: "https://example.com/a.zip".into(),
+            save_path: "a.zip".into(),
+            mime_type: "application/zip".into(),
+            total_bytes: 100,
+            received_bytes: 100,
+            speed_bytes_per_sec: 0,
+            state: "completed".into(),
+            started_at: 1,
+            completed_at: Some(2),
+            sha256: None,
+            is_dangerous: false,
+            danger_reason: None,
+        });
+        store.upsert_download(DownloadItem {
+            id: "dl-2".into(),
+            filename: "b.zip".into(),
+            url: "https://example.com/b.zip".into(),
+            save_path: "b.zip".into(),
+            mime_type: "application/zip".into(),
+            total_bytes: 200,
+            received_bytes: 200,
+            speed_bytes_per_sec: 0,
+            state: "completed".into(),
+            started_at: 3,
+            completed_at: Some(4),
+            sha256: None,
+            is_dangerous: false,
+            danger_reason: None,
+        });
+
+        assert!(store.delete_download("dl-1"));
+        assert!(!store.delete_download("dl-1"));
+        assert_eq!(store.list_downloads().len(), 1);
+        assert_eq!(store.list_downloads()[0].id, "dl-2");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_history_batch_deduplicates_and_filters_urls() {
+        let dir = std::env::temp_dir().join(format!("aether-imp-hist-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        let count = store.import_history_batch(vec![
+            HistoryEntry {
+                id: String::new(),
+                url: "https://rust-lang.org/".into(),
+                title: "Rust".into(),
+                favicon: None,
+                visit_count: 3,
+                last_visited_at: 2000,
+                workspace_id: None,
+            },
+            HistoryEntry {
+                id: String::new(),
+                url: "https://rust-lang.org/".into(),
+                title: "Rust Updated".into(),
+                favicon: None,
+                visit_count: 2,
+                last_visited_at: 3000,
+                workspace_id: None,
+            },
+            HistoryEntry {
+                id: String::new(),
+                url: "chrome://settings".into(),
+                title: "Settings".into(),
+                favicon: None,
+                visit_count: 1,
+                last_visited_at: 4000,
+                workspace_id: None,
+            },
+        ]);
+
+        assert_eq!(count, 1);
+        assert_eq!(store.all_history().len(), 1);
+        assert_eq!(store.all_history()[0].visit_count, 5);
+        assert_eq!(store.all_history()[0].title, "Rust Updated");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

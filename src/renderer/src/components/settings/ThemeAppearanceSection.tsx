@@ -1,0 +1,931 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Clock,
+  Contrast,
+  Globe,
+  Image as ImageIcon,
+  Lock,
+  Palette,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import type { BrowserSettings, NtpWidgetConfig, ThemeMode } from '@shared/types';
+import { useI18n } from '../../i18n';
+import {
+  toCssBackgroundImageUrl,
+  validateCustomWallpaperUrl,
+} from '../pages/newtab/ntpTypes';
+import {
+  ACCENT_PRESETS,
+  THEME_DEFINITIONS,
+  applyThemeToDocument,
+  computeAccessibleAccentText,
+  getContrastRatio,
+  getContrastTextColor,
+  getSavedCustomAccentHex,
+  normalizeHexColor,
+  resolveActiveAccent,
+  resolveScheduledTheme,
+  resolveThemePolarity,
+  saveCustomAccentHex,
+} from '../../utils/theme';
+import { useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { ToggleSwitch } from '../ToggleSwitch';
+
+const NTP_BACKDROP_KEY = 'aether.newtab.backdrop';
+
+const BACKDROP_OPTIONS = [
+  { id: 'accent-sync', labelKey: 'settings.backdropSync', swatch: 'var(--aether-accent)' },
+  { id: 'aurora', label: 'Aurora', swatch: '#6366f1' },
+  { id: 'ocean', label: 'Ocean', swatch: '#06b6d4' },
+  { id: 'emerald', label: 'Emerald', swatch: '#10b981' },
+  { id: 'dusk', label: 'Dusk', swatch: '#f59e0b' },
+  { id: 'minimal', label: 'Minimal', swatch: '#475569' },
+] as const;
+
+export const ThemeAppearanceSection: React.FC<{
+  ntpWidgets: NtpWidgetConfig;
+  onUpdateNtpWidgets: (patch: Partial<NtpWidgetConfig>) => Promise<void>;
+}> = ({ ntpWidgets, onUpdateNtpWidgets }) => {
+  const { api, settings, accentId, setAccentId } = useSettings();
+  const { activeWorkspace } = useTabsCore();
+  const { showToast } = useToast();
+  const { t, lang, setLang, languages } = useI18n();
+
+  const effectiveCustomHex = settings.customAccentHex || getSavedCustomAccentHex();
+  const wsAccentOverride = activeWorkspace?.accentOverride?.trim() ?? '';
+  const effectivePreviewAccentId = wsAccentOverride
+    ? wsAccentOverride.startsWith('#')
+      ? 'custom'
+      : wsAccentOverride
+    : accentId;
+  const effectivePreviewCustomHex = wsAccentOverride.startsWith('#')
+    ? wsAccentOverride
+    : wsAccentOverride
+      ? ''
+      : effectiveCustomHex;
+  const activeAccent = resolveActiveAccent(effectivePreviewAccentId, effectivePreviewCustomHex);
+  const [hexInput, setHexInput] = useState(activeAccent.hex);
+  const [wallpaperInput, setWallpaperInput] = useState(ntpWidgets.customWallpaperUrl ?? '');
+  const [wallpaperInvalidAttempt, setWallpaperInvalidAttempt] = useState(false);
+  const [ntpBackdrop, setNtpBackdrop] = useState<string>(() => {
+    try {
+      return localStorage.getItem(NTP_BACKDROP_KEY) || 'aurora';
+    } catch {
+      return 'aurora';
+    }
+  });
+
+  useEffect(() => {
+    setHexInput(activeAccent.hex);
+  }, [activeAccent.hex]);
+
+  useEffect(() => {
+    setWallpaperInput(ntpWidgets.customWallpaperUrl ?? '');
+    setWallpaperInvalidAttempt(false);
+  }, [ntpWidgets.customWallpaperUrl]);
+
+  useEffect(() => {
+    const onBackdropChanged = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (typeof detail === 'string' && detail) {
+        setNtpBackdrop(detail);
+      }
+    };
+    window.addEventListener('aether:ntp-backdrop-changed', onBackdropChanged);
+    return () => window.removeEventListener('aether:ntp-backdrop-changed', onBackdropChanged);
+  }, []);
+
+  const ecoReduced = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+  const highContrast = Boolean(settings.highContrast);
+  const wsThemeOverride = activeWorkspace?.themeOverride;
+  const displayedTheme = wsThemeOverride
+    ? wsThemeOverride
+    : settings.themeScheduleEnabled
+      ? resolveScheduledTheme(settings)
+      : settings.theme;
+  const activePolarity = resolveThemePolarity(displayedTheme);
+  const previewSuccessFg =
+    activePolarity === 'dark'
+      ? highContrast
+        ? '#a7f3d0'
+        : '#6ee7b7'
+      : highContrast
+        ? '#064e3b'
+        : '#065f46';
+  const activeThemeDef =
+    THEME_DEFINITIONS.find((def) => def.id === displayedTheme) ?? THEME_DEFINITIONS[0];
+
+  const previewSwatches = useMemo(() => {
+    const base =
+      displayedTheme !== 'system'
+        ? activeThemeDef.swatches
+        : (
+            THEME_DEFINITIONS.find((d) => d.id === (activePolarity === 'dark' ? 'dark' : 'light')) ??
+            activeThemeDef
+          ).swatches;
+    if (!highContrast) return base;
+    return activePolarity === 'dark'
+      ? {
+          bg: '#000000',
+          surface: '#050508',
+          elevated: '#11131a',
+          border: 'rgba(255,255,255,0.42)',
+          text: '#ffffff',
+        }
+      : {
+          bg: '#ffffff',
+          surface: '#ffffff',
+          elevated: '#f1f5f9',
+          border: '#334155',
+          text: '#000000',
+        };
+  }, [displayedTheme, activePolarity, activeThemeDef, highContrast]);
+
+  const accentFg = getContrastTextColor(activeAccent.hex);
+  const buttonContrast = getContrastRatio(activeAccent.hex, accentFg);
+  const accentText = computeAccessibleAccentText(
+    activeAccent.hex,
+    activePolarity === 'dark',
+    previewSwatches.surface,
+    highContrast ? 7.0 : 4.5
+  );
+  const textContrast = getContrastRatio(accentText, previewSwatches.surface);
+  const badgeContrast = highContrast ? textContrast : buttonContrast;
+  const badgeLabel =
+    highContrast && badgeContrast >= 7.0
+      ? t('settings.contrastBadgeAaa')
+      : t('settings.contrastBadge');
+
+  const updateSetting = (patch: Partial<BrowserSettings>) => {
+    void api.settings.update(patch).catch((err) => {
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+    });
+  };
+
+  const handleSelectPresetAccent = (id: string) => {
+    saveCustomAccentHex('');
+    setAccentId(id);
+    applyThemeToDocument(displayedTheme, id, ecoReduced, '', highContrast);
+    if (settings.customAccentHex) {
+      updateSetting({ customAccentHex: '' });
+    }
+  };
+
+  const handleApplyCustomHex = (raw: string) => {
+    const normalized = normalizeHexColor(raw);
+    if (!normalized) return;
+    saveCustomAccentHex(normalized);
+    setAccentId('custom');
+    setHexInput(normalized);
+    applyThemeToDocument(displayedTheme, 'custom', ecoReduced, normalized, highContrast);
+    updateSetting({ accentId: 'custom', customAccentHex: normalized });
+  };
+
+  const handleSelectBackdrop = (id: string) => {
+    setNtpBackdrop(id);
+    try {
+      localStorage.setItem(NTP_BACKDROP_KEY, id);
+    } catch {
+      // ignore storage errors
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aether:ntp-backdrop-changed', { detail: id }));
+    }
+  };
+
+  const getPolarityLabel = (polarity: 'light' | 'dark' | 'system') => {
+    if (polarity === 'light') return t('settings.themePolarityLight');
+    if (polarity === 'dark') return t('settings.themePolarityDark');
+    return t('settings.themePolarityAuto');
+  };
+
+  return (
+    <>
+      <div>
+        <h2 className="text-lg font-bold">{t('settings.appearance')}</h2>
+        <p className="text-[12px] text-chrome-muted">{t('settings.appearanceDesc')}</p>
+      </div>
+
+      {/* Live Interactive Browser Chrome Preview */}
+      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-accent" />
+            {t('settings.livePreview')}
+          </span>
+          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted tabular-nums">
+            {badgeLabel}: {badgeContrast.toFixed(1)}:1
+          </span>
+        </div>
+
+        <div
+          className="rounded-xl overflow-hidden border"
+          style={{
+            backgroundColor: previewSwatches.bg,
+            borderColor: previewSwatches.border,
+            color: previewSwatches.text,
+          }}
+        >
+          {/* Mini Titlebar */}
+          <div
+            className="flex items-center gap-2 px-2.5 h-7 border-b"
+            style={{
+              backgroundColor: previewSwatches.bg,
+              borderColor: previewSwatches.border,
+            }}
+          >
+            <div className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-rose-400/80" />
+              <span className="w-2 h-2 rounded-full bg-amber-400/80" />
+              <span className="w-2 h-2 rounded-full bg-emerald-400/80" />
+            </div>
+            <div
+              className="relative flex items-center gap-1.5 px-2.5 h-5 rounded-t-md text-[10px] font-medium mt-1 border-t border-x"
+              style={{
+                backgroundColor: previewSwatches.surface,
+                borderColor: previewSwatches.border,
+              }}
+            >
+              <span
+                className="absolute top-0 left-2 right-2 h-[2px] rounded-b-full"
+                style={{ backgroundColor: activeAccent.hex }}
+              />
+              <span>Aether</span>
+            </div>
+            <div
+              className="px-2 h-4 rounded text-[10px] opacity-65 flex items-center"
+              style={{ backgroundColor: previewSwatches.elevated }}
+            >
+              Docs
+            </div>
+          </div>
+
+          {/* Mini Toolbar + Omnibox */}
+          <div
+            className="flex items-center gap-2 px-2.5 h-8 border-b"
+            style={{
+              backgroundColor: previewSwatches.surface,
+              borderColor: previewSwatches.border,
+            }}
+          >
+            <div
+              className="flex-1 flex items-center gap-1.5 px-2.5 h-5 rounded-full border text-[10px]"
+              style={{
+                backgroundColor: previewSwatches.elevated,
+                borderColor: previewSwatches.border,
+              }}
+            >
+              <Lock className="w-2.5 h-2.5 shrink-0" style={{ color: previewSuccessFg }} />
+              <span className="opacity-80 truncate">aether://newtab</span>
+            </div>
+            <span
+              className="px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0"
+              style={{ backgroundColor: activeAccent.hex, color: accentFg }}
+            >
+              {settings.compactMode ? t('settings.compactMode') : t('settings.standardDensity')}
+            </span>
+          </div>
+
+          {/* Mini Viewport */}
+          <div
+            className="p-3 flex items-center gap-3"
+            style={{
+              backgroundImage: `radial-gradient(ellipse 75% 80% at 50% -10%, ${activeAccent.hex}26, transparent 72%)`,
+            }}
+          >
+            {settings.tabLayout === 'vertical' && (
+              <div
+                className="w-12 h-12 rounded-lg border p-1 space-y-1 shrink-0"
+                style={{
+                  backgroundColor: previewSwatches.surface,
+                  borderColor: previewSwatches.border,
+                }}
+              >
+                <div
+                  className="h-2 rounded"
+                  style={{ backgroundColor: activeAccent.hex, opacity: 0.9 }}
+                />
+                <div
+                  className="h-2 rounded opacity-45"
+                  style={{ backgroundColor: previewSwatches.elevated }}
+                />
+                <div
+                  className="h-2 rounded opacity-45"
+                  style={{ backgroundColor: previewSwatches.elevated }}
+                />
+              </div>
+            )}
+            <div
+              className="flex-1 rounded-xl border p-2.5 flex items-center justify-between gap-2"
+              style={{
+                backgroundColor: previewSwatches.surface,
+                borderColor: previewSwatches.border,
+              }}
+            >
+              <div className="space-y-1 min-w-0">
+                <div
+                  className="text-[11px] font-semibold truncate"
+                  style={{ color: highContrast ? accentText : previewSwatches.text }}
+                >
+                  {t(activeThemeDef.labelKey)}
+                </div>
+                <div className="text-[10px] opacity-70 truncate">
+                  {settings.tabLayout === 'vertical'
+                    ? t('settings.tabVertical')
+                    : t('settings.tabHorizontal')}
+                </div>
+              </div>
+              <span
+                className="px-2.5 py-1 rounded-lg text-[10px] font-semibold shrink-0"
+                style={{ backgroundColor: activeAccent.hex, color: accentFg }}
+              >
+                {t('common.active')}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Browser Language */}
+      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+          {t('settings.languageTitle')}
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          {languages.map((l) => (
+            <button
+              key={l.code}
+              type="button"
+              aria-pressed={lang === l.code}
+              onClick={() => {
+                setLang(l.code);
+                showToast(`${t('common.language')}: ${l.nativeName}`, 'success');
+              }}
+              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border text-[12px] font-medium transition-colors ${
+                lang === l.code
+                  ? 'border-accent bg-accent-soft text-accent font-semibold'
+                  : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              {l.nativeName}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 8 Curated Zero-GPU Theme Cards */}
+      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+            {t('settings.theme')}
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {wsThemeOverride && activeWorkspace && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-medium">
+                {activeWorkspace.name} · {t('workspace.customThemeBadge')}
+              </span>
+            )}
+            {!wsThemeOverride && settings.themeScheduleEnabled && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[10px] font-medium">
+                <Clock className="w-3 h-3" />
+                {t('settings.themeSchedule')}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {THEME_DEFINITIONS.map((th) => {
+            const active = settings.theme === th.id;
+            const isSystem = th.id === 'system';
+            return (
+              <button
+                key={th.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => updateSetting({ theme: th.id as ThemeMode })}
+                className={`group flex flex-col gap-2 p-2 rounded-2xl border text-left transition-colors ${
+                  active
+                    ? 'border-accent bg-accent-soft'
+                    : 'border-chrome bg-chrome-bg hover:border-[var(--aether-border-strong)]'
+                }`}
+              >
+                <div
+                  className="w-full h-14 rounded-xl overflow-hidden flex flex-col border"
+                  style={{
+                    background: isSystem
+                      ? 'linear-gradient(135deg, #090a0f 50%, #f4f5f8 50%)'
+                      : th.swatches.bg,
+                    borderColor: th.swatches.border,
+                  }}
+                >
+                  <div
+                    className="h-4 px-1.5 flex items-center gap-1"
+                    style={{
+                      backgroundColor: isSystem ? '#161a25' : th.swatches.surface,
+                    }}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-400/80" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400/80" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
+                    <span
+                      className="ml-1 h-1.5 flex-1 rounded-full"
+                      style={{ backgroundColor: activeAccent.hex, opacity: 0.85 }}
+                    />
+                  </div>
+                  <div className="flex-1 p-1.5 flex gap-1.5">
+                    <div
+                      className="w-1/3 rounded-md"
+                      style={{
+                        backgroundColor: isSystem ? '#1f2433' : th.swatches.elevated,
+                      }}
+                    />
+                    <div
+                      className="flex-1 rounded-md p-1 flex flex-col justify-between"
+                      style={{
+                        backgroundColor: isSystem ? activeAccent.hex : th.swatches.surface,
+                        opacity: isSystem ? 0.85 : 1,
+                      }}
+                    >
+                      {!isSystem && (
+                        <>
+                          <span
+                            className="h-1 w-3/4 rounded-full opacity-75"
+                            style={{ backgroundColor: th.swatches.text }}
+                          />
+                          <span
+                            className="h-1 w-1/2 rounded-full opacity-60"
+                            style={{ backgroundColor: activeAccent.hex }}
+                          />
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-start justify-between gap-1 px-0.5">
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={`text-[11px] font-medium leading-snug break-words ${
+                        active ? 'text-accent font-semibold' : 'text-chrome'
+                      }`}
+                    >
+                      {t(th.labelKey)}
+                    </div>
+                    <div className="text-[10px] text-chrome-muted">
+                      {getPolarityLabel(th.polarity)}
+                    </div>
+                  </div>
+                  {active && <Check className="w-3.5 h-3.5 text-accent shrink-0 mt-0.5" />}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* High-Contrast AAA Mode & Automatic Day/Night Schedule */}
+      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <Contrast className="w-4 h-4 text-accent mt-0.5 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold">{t('settings.highContrast')}</div>
+              <p className="text-[11px] text-chrome-muted mt-0.5">
+                {t('settings.highContrastDesc')}
+              </p>
+            </div>
+          </div>
+          <ToggleSwitch
+            ariaLabel={t('settings.highContrast')}
+            checked={highContrast}
+            onChange={(v) => {
+              applyThemeToDocument(displayedTheme, accentId, ecoReduced, effectiveCustomHex, v);
+              updateSetting({ highContrast: v });
+            }}
+          />
+        </div>
+
+        <div className="pt-3 border-t border-chrome space-y-3">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Clock className="w-4 h-4 text-accent mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold">{t('settings.themeSchedule')}</div>
+                <p className="text-[11px] text-chrome-muted mt-0.5">
+                  {t('settings.themeScheduleDesc')}
+                </p>
+              </div>
+            </div>
+            <ToggleSwitch
+              ariaLabel={t('settings.themeSchedule')}
+              checked={Boolean(settings.themeScheduleEnabled)}
+              onChange={(v) => updateSetting({ themeScheduleEnabled: v })}
+            />
+          </div>
+
+          {settings.themeScheduleEnabled && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <label className="block space-y-1">
+                <span className="text-[11px] text-chrome-muted">
+                  {t('settings.themeScheduleLightStart')}
+                </span>
+                <input
+                  type="time"
+                  aria-label={t('settings.themeScheduleLightStart')}
+                  value={settings.themeScheduleLightStart || '07:00'}
+                  onChange={(e) => updateSetting({ themeScheduleLightStart: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] text-chrome-muted">
+                  {t('settings.themeScheduleDarkStart')}
+                </span>
+                <input
+                  type="time"
+                  aria-label={t('settings.themeScheduleDarkStart')}
+                  value={settings.themeScheduleDarkStart || '20:00'}
+                  onChange={(e) => updateSetting({ themeScheduleDarkStart: e.target.value })}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] text-chrome-muted">
+                  {t('settings.themeScheduleDayTheme')}
+                </span>
+                <select
+                  aria-label={t('settings.themeScheduleDayTheme')}
+                  value={settings.themeScheduleLightTheme || 'light'}
+                  onChange={(e) =>
+                    updateSetting({ themeScheduleLightTheme: e.target.value as ThemeMode })
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+                >
+                  <option value="light">{t('settings.themeLight')}</option>
+                  <option value="paper">{t('settings.themePaper')}</option>
+                </select>
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-[11px] text-chrome-muted">
+                  {t('settings.themeScheduleNightTheme')}
+                </span>
+                <select
+                  aria-label={t('settings.themeScheduleNightTheme')}
+                  value={settings.themeScheduleDarkTheme || 'dark'}
+                  onChange={(e) =>
+                    updateSetting({ themeScheduleDarkTheme: e.target.value as ThemeMode })
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+                >
+                  <option value="dark">{t('settings.themeDark')}</option>
+                  <option value="midnight">{t('settings.themeMidnight')}</option>
+                  <option value="nord">{t('settings.themeNord')}</option>
+                  <option value="rose-pine">{t('settings.themeRosePine')}</option>
+                  <option value="forest">{t('settings.themeForest')}</option>
+                </select>
+              </label>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Accent Color Presets + Custom Hex Picker */}
+      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+            {t('settings.accentColor')}
+          </span>
+          <span className="text-[11px] font-mono text-chrome-muted">{activeAccent.hex}</span>
+        </div>
+
+        <div className="flex items-center gap-3 flex-wrap">
+          {ACCENT_PRESETS.map((p) => {
+            const active = !activeAccent.isCustom && activeAccent.id === p.id;
+            const checkFg = getContrastTextColor(p.hex);
+            return (
+              <button
+                key={p.id}
+                type="button"
+                aria-label={p.label}
+                aria-pressed={active}
+                onClick={() => handleSelectPresetAccent(p.id)}
+                title={p.label}
+                className="group flex flex-col items-center gap-1.5"
+              >
+                <span
+                  className={`flex items-center justify-center w-8 h-8 rounded-full transition-transform ${
+                    active
+                      ? 'ring-2 ring-offset-2 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-105'
+                      : 'hover:scale-105 opacity-90 hover:opacity-100'
+                  }`}
+                  style={{ backgroundColor: p.hex, color: checkFg }}
+                >
+                  {active && <Check className="w-4 h-4 stroke-[3]" />}
+                </span>
+                <span
+                  className={`text-[10px] ${
+                    active ? 'text-chrome font-semibold' : 'text-chrome-muted'
+                  }`}
+                >
+                  {p.label}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Custom Color Picker + Hex Input */}
+        <div className="pt-3 border-t border-chrome flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Palette className="w-4 h-4 text-accent shrink-0" />
+            <span className="text-[12px] font-medium">{t('settings.customAccent')}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="relative flex items-center justify-center w-8 h-8 rounded-lg border border-chrome overflow-hidden cursor-pointer shrink-0">
+              <input
+                type="color"
+                aria-label={t('settings.customAccent')}
+                value={activeAccent.hex}
+                onChange={(e) => handleApplyCustomHex(e.target.value)}
+                className="absolute inset-0 w-12 h-12 -translate-x-2 -translate-y-2 cursor-pointer border-0 p-0"
+              />
+            </label>
+            <input
+              type="text"
+              aria-label={t('settings.customAccentPlaceholder')}
+              value={hexInput}
+              onChange={(e) => setHexInput(e.target.value)}
+              onBlur={() => {
+                if (normalizeHexColor(hexInput)) handleApplyCustomHex(hexInput);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && normalizeHexColor(hexInput)) {
+                  e.preventDefault();
+                  handleApplyCustomHex(hexInput);
+                }
+              }}
+              placeholder="#6366f1"
+              maxLength={7}
+              className="w-24 px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+            />
+            <button
+              type="button"
+              disabled={!normalizeHexColor(hexInput)}
+              onClick={() => handleApplyCustomHex(hexInput)}
+              className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
+            >
+              {t('common.save')}
+            </button>
+            {activeAccent.isCustom && (
+              <button
+                type="button"
+                aria-label={t('settings.customAccentReset')}
+                title={t('settings.customAccentReset')}
+                onClick={() => handleSelectPresetAccent('indigo')}
+                className="p-1.5 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Chrome Layout & Density */}
+      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+          {t('settings.layout')}
+        </div>
+        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+          <span>{t('settings.tabBarLayout')}</span>
+          <select
+            aria-label={t('settings.tabBarLayout')}
+            value={settings.tabLayout}
+            onChange={(e) =>
+              updateSetting({ tabLayout: e.target.value as 'horizontal' | 'vertical' })
+            }
+            className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+          >
+            <option value="horizontal">{t('settings.tabHorizontal')}</option>
+            <option value="vertical">{t('settings.tabVertical')}</option>
+          </select>
+        </div>
+        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+          <span>{t('settings.showBookmarksBar')}</span>
+          <ToggleSwitch
+            ariaLabel={t('settings.showBookmarksBar')}
+            checked={settings.showBookmarksBar}
+            onChange={(v) => updateSetting({ showBookmarksBar: v })}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+          <span>{t('settings.compactMode')}</span>
+          <ToggleSwitch
+            ariaLabel={t('settings.compactMode')}
+            checked={settings.compactMode}
+            onChange={(v) => updateSetting({ compactMode: v })}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+          <span>{t('settings.defaultZoom')}</span>
+          <select
+            aria-label={t('settings.defaultZoom')}
+            value={Number((settings.defaultZoomFactor ?? 1).toFixed(2))}
+            onChange={(e) => updateSetting({ defaultZoomFactor: Number(e.target.value) })}
+            className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px] tabular-nums"
+          >
+            {[0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5].map((zf) => (
+              <option key={zf} value={zf}>
+                {Math.round(zf * 100)}%
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* New Tab Page & Ambient Backdrop */}
+      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+          {t('tabs.newTab')}
+        </div>
+
+        <div className="space-y-2 pb-2 border-b border-chrome">
+          <div className="text-[12px] font-medium text-chrome-muted">
+            {t('settings.ntpBackdrop')}
+          </div>
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+            {BACKDROP_OPTIONS.map((opt) => {
+              const label = 'labelKey' in opt ? t(opt.labelKey) : opt.label;
+              const active = ntpBackdrop === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => handleSelectBackdrop(opt.id)}
+                  className={`flex flex-col items-center gap-1.5 p-2 rounded-xl border text-[11px] transition-colors ${
+                    active
+                      ? 'border-accent bg-accent-soft text-accent font-semibold'
+                      : 'border-chrome bg-chrome-bg hover:bg-chrome-hover text-chrome-muted'
+                  }`}
+                >
+                  <span
+                    className="w-5 h-5 rounded-full border border-chrome"
+                    style={{ backgroundColor: opt.swatch }}
+                  />
+                  <span className="truncate max-w-full">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+          <span>{t('newtab.quickDials')}</span>
+          <ToggleSwitch
+            ariaLabel={t('newtab.quickDials')}
+            checked={ntpWidgets.showSpeedDial}
+            onChange={(v) => void onUpdateNtpWidgets({ showSpeedDial: v })}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+          <span>{t('newtab.showClock')}</span>
+          <ToggleSwitch
+            ariaLabel={t('newtab.showClock')}
+            checked={ntpWidgets.showClock}
+            onChange={(v) => void onUpdateNtpWidgets({ showClock: v })}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+          <span>{t('newtab.activeEco')}</span>
+          <ToggleSwitch
+            ariaLabel={t('newtab.activeEco')}
+            checked={ntpWidgets.showEcoStats}
+            onChange={(v) => void onUpdateNtpWidgets({ showEcoStats: v })}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+          <span>{t('newtab.adsBlocked')}</span>
+          <ToggleSwitch
+            ariaLabel={t('newtab.adsBlocked')}
+            checked={ntpWidgets.showShieldStats}
+            onChange={(v) => void onUpdateNtpWidgets({ showShieldStats: v })}
+          />
+        </div>
+        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+          <span>{t('notes.title')}</span>
+          <ToggleSwitch
+            ariaLabel={t('notes.title')}
+            checked={ntpWidgets.showNotes}
+            onChange={(v) => void onUpdateNtpWidgets({ showNotes: v })}
+          />
+        </div>
+
+        {/* Custom Wallpaper URL */}
+        {(() => {
+          const trimmed = wallpaperInput.trim();
+          const validPreview = validateCustomWallpaperUrl(trimmed);
+          const savedWallpaper = validateCustomWallpaperUrl(ntpWidgets.customWallpaperUrl);
+          const showInvalid = (wallpaperInvalidAttempt || trimmed.length > 0) && trimmed.length > 0 && !validPreview;
+
+          const handleApplyWallpaper = (e: React.FormEvent) => {
+            e.preventDefault();
+            if (!trimmed) {
+              setWallpaperInvalidAttempt(false);
+              void onUpdateNtpWidgets({ customWallpaperUrl: '' });
+              return;
+            }
+            if (!validPreview) {
+              setWallpaperInvalidAttempt(true);
+              return;
+            }
+            setWallpaperInvalidAttempt(false);
+            void onUpdateNtpWidgets({ customWallpaperUrl: validPreview });
+          };
+
+          return (
+            <form onSubmit={handleApplyWallpaper} className="pt-3 border-t border-chrome space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="settings-ntp-wallpaper-input"
+                  className="inline-flex items-center gap-1.5 text-[12px] font-medium text-chrome"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-accent" />
+                  {t('ntp.customWallpaper')}
+                </label>
+                {(savedWallpaper || trimmed.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWallpaperInput('');
+                      setWallpaperInvalidAttempt(false);
+                      void onUpdateNtpWidgets({ customWallpaperUrl: '' });
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-medium hover:opacity-90"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    {t('ntp.customWallpaperClear')}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  id="settings-ntp-wallpaper-input"
+                  type="text"
+                  value={wallpaperInput}
+                  onChange={(e) => {
+                    setWallpaperInput(e.target.value);
+                    setWallpaperInvalidAttempt(false);
+                  }}
+                  placeholder={t('ntp.customWallpaperPlaceholder')}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] text-chrome outline-none focus:border-accent"
+                />
+                <button
+                  type="submit"
+                  disabled={trimmed.length > 0 && !validPreview}
+                  className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40 shrink-0"
+                >
+                  {t('ntp.customWallpaperApply')}
+                </button>
+              </div>
+
+              {showInvalid && (
+                <p className="text-[11px] text-[var(--aether-danger-fg)]">
+                  {t('ntp.customWallpaperInvalid')}
+                </p>
+              )}
+
+              {validPreview && (
+                <div
+                  className="relative h-20 rounded-xl border border-chrome overflow-hidden flex items-center justify-center"
+                  style={{
+                    backgroundImage: toCssBackgroundImageUrl(validPreview),
+                    backgroundSize: 'cover',
+                    backgroundPosition: 'center',
+                    backgroundRepeat: 'no-repeat',
+                  }}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 bg-chrome-bg"
+                    style={{ opacity: highContrast ? 0.85 : 0.65 }}
+                  />
+                  <span className="relative z-10 text-[11px] font-semibold text-chrome">
+                    {t('ntp.customWallpaper')}
+                  </span>
+                </div>
+              )}
+            </form>
+          );
+        })()}
+      </div>
+    </>
+  );
+};

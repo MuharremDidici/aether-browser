@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -13,17 +13,20 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
+  X,
 } from 'lucide-react';
 import type { SiteShieldOverride } from '@shared/security-types';
 import {
   useOverlay,
   useSettings,
   useShieldStats,
-  useTabs,
+  useSiteSecurity,
+  useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
 import { aetherExtras, type FilterListsStatus } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { formatBytes, getHostname } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
 
@@ -34,7 +37,8 @@ export const ShieldPopover: React.FC = () => {
   const { shieldStats, recentBlocked } = useShieldStats();
   const { showToast } = useToast();
   const { activePopover, setActivePopover } = useOverlay();
-  const { activeTab, activeSiteSecurity, refreshSiteSecurity, openInternalPage } = useTabs();
+  const { activeTab, openInternalPage } = useTabsCore();
+  const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
   const { t } = useI18n();
 
   const [filterStatus, setFilterStatus] = useState<FilterListsStatus | null>(null);
@@ -42,11 +46,19 @@ export const ShieldPopover: React.FC = () => {
   const [showSiteControls, setShowSiteControls] = useState(false);
   const [confirmBurn, setConfirmBurn] = useState(false);
   const [burning, setBurning] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useFocusTrap(activePopover === 'shield', dialogRef, {
+    onEscape: () => setActivePopover('none'),
+  });
 
   useEffect(() => {
     if (activePopover !== 'shield') return;
-    aetherExtras.getFilterLists().then(setFilterStatus).catch(() => {});
-  }, [activePopover]);
+    aetherExtras
+      .getFilterLists()
+      .then(setFilterStatus)
+      .catch(() => showToast(t('common.actionFailed'), 'error'));
+  }, [activePopover, showToast, t]);
 
   if (activePopover !== 'shield') return null;
 
@@ -84,21 +96,33 @@ export const ShieldPopover: React.FC = () => {
   };
 
   const updateShield = async (patch: Partial<typeof shield>, toastMsg?: string) => {
-    await api.security.updateShieldConfig(patch);
-    if (toastMsg) showToast(toastMsg, 'shield');
+    try {
+      await api.security.updateShieldConfig(patch);
+      if (toastMsg) showToast(toastMsg, 'shield');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const updateSiteOverride = async (patch: Partial<SiteShieldOverride>) => {
     if (!host) return;
-    await api.security.setSiteOverride(host, { ...effectiveSite, ...patch, host });
-    await refreshSiteSecurity();
+    try {
+      await api.security.setSiteOverride(host, { ...effectiveSite, ...patch, host });
+      await refreshSiteSecurity();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handleResetSiteOverride = async () => {
     if (!host) return;
-    await api.security.setSiteOverride(host, null);
-    await refreshSiteSecurity();
-    showToast(t('shield.siteOverrideReset'), 'shield');
+    try {
+      await api.security.setSiteOverride(host, null);
+      await refreshSiteSecurity();
+      showToast(t('shield.siteOverrideReset'), 'shield');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handlePanicBurn = async () => {
@@ -122,7 +146,9 @@ export const ShieldPopover: React.FC = () => {
   return (
     <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
       <div
+        ref={dialogRef}
         role="dialog"
+        aria-modal="true"
         aria-label={t('shield.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
@@ -133,9 +159,9 @@ export const ShieldPopover: React.FC = () => {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
             {shield.enabled ? (
-              <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+              <ShieldCheck className="w-5 h-5 text-[var(--aether-success-fg)] shrink-0" />
             ) : (
-              <ShieldOff className="w-5 h-5 text-rose-400 shrink-0" />
+              <ShieldOff className="w-5 h-5 text-[var(--aether-danger-fg)] shrink-0" />
             )}
             <div className="min-w-0">
               <div className="text-[14px] font-semibold leading-tight flex items-center gap-1.5">
@@ -143,7 +169,7 @@ export const ShieldPopover: React.FC = () => {
                 {shield.dohEnabled && (
                   <span
                     title={`${t('doh.title')}: ${shield.dohProvider}`}
-                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-400 text-[9px] font-semibold uppercase shrink-0"
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[9px] font-semibold uppercase shrink-0"
                   >
                     <GlobeLock className="w-2.5 h-2.5" /> DoH
                   </span>
@@ -154,12 +180,23 @@ export const ShieldPopover: React.FC = () => {
               </div>
             </div>
           </div>
-          <ToggleSwitch
-            checked={shield.enabled}
-            onChange={(v) =>
-              updateShield({ enabled: v }, v ? t('shield.active') : t('shield.paused'))
-            }
-          />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <ToggleSwitch
+              ariaLabel={t('shield.title')}
+              checked={shield.enabled}
+              onChange={(v) =>
+                updateShield({ enabled: v }, v ? t('shield.active') : t('shield.paused'))
+              }
+            />
+            <button
+              type="button"
+              aria-label={t('common.close')}
+              onClick={() => setActivePopover('none')}
+              className="btn-ghost w-7 h-7"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* Per-site Master Toggle + Granular Site Overrides */}
@@ -178,6 +215,7 @@ export const ShieldPopover: React.FC = () => {
                 <div className="text-[10px] text-chrome-muted truncate font-mono">{host}</div>
               </div>
               <ToggleSwitch
+                ariaLabel={`${t('shield.title')}: ${host}`}
                 checked={!isWhitelisted}
                 onChange={async () => {
                   await api.security.toggleWhitelist(origin);
@@ -214,7 +252,7 @@ export const ShieldPopover: React.FC = () => {
                   />
                   <SiteOverrideRow
                     label={t('shield.blockScripts')}
-                    icon={<Code2 className="w-3 h-3 text-amber-400" />}
+                    icon={<Code2 className="w-3 h-3 text-[var(--aether-warning-fg)]" />}
                     checked={effectiveSite.blockScripts}
                     onChange={(v) => updateSiteOverride({ blockScripts: v })}
                   />
@@ -251,9 +289,9 @@ export const ShieldPopover: React.FC = () => {
 
         {/* Breakdown stats */}
         <div className="grid grid-cols-2 gap-1.5">
-          <StatBox label={t('shield.adsBlocked')} value={shieldStats.adBlockCount} color="text-emerald-400" />
-          <StatBox label={t('shield.trackers')} value={shieldStats.trackerBlockCount} color="text-cyan-400" />
-          <StatBox label={t('shield.cookieBannersBlocked')} value={shieldStats.cookieBannersBlocked} color="text-amber-400" />
+          <StatBox label={t('shield.adsBlocked')} value={shieldStats.adBlockCount} color="text-[var(--aether-success-fg)]" />
+          <StatBox label={t('shield.trackers')} value={shieldStats.trackerBlockCount} color="text-[var(--aether-info-fg)]" />
+          <StatBox label={t('shield.cookieBannersBlocked')} value={shieldStats.cookieBannersBlocked} color="text-[var(--aether-warning-fg)]" />
           <StatBox label={t('shield.httpsUpgrades')} value={shieldStats.httpsUpgrades} color="text-accent" />
         </div>
 
@@ -264,7 +302,7 @@ export const ShieldPopover: React.FC = () => {
           </span>
           <span>
             {t('shield.savedLabel')}{' '}
-            <strong className="text-emerald-400 tabular-nums">
+            <strong className="text-[var(--aether-success-fg)] tabular-nums">
               {formatBytes(shieldStats.estimatedBytesSaved)}
             </strong>
           </span>
@@ -274,40 +312,44 @@ export const ShieldPopover: React.FC = () => {
         <div className="space-y-2 pt-2 border-t border-chrome">
           <div className="flex items-center justify-between text-[12px]">
             <span className="flex items-center gap-2">
-              <Lock className="w-3.5 h-3.5 text-emerald-400" />
+              <Lock className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
               {t('shield.httpsOnly')}
             </span>
             <ToggleSwitch
+              ariaLabel={t('shield.httpsOnly')}
               checked={shield.httpsOnly}
               onChange={(v) => updateShield({ httpsOnly: v })}
             />
           </div>
           <div className="flex items-center justify-between text-[12px]">
             <span className="flex items-center gap-2">
-              <Fingerprint className="w-3.5 h-3.5 text-violet-400" />
+              <Fingerprint className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />
               {t('shield.antiFingerprint')}
             </span>
             <ToggleSwitch
+              ariaLabel={t('shield.antiFingerprint')}
               checked={shield.antiFingerprint}
               onChange={(v) => updateShield({ antiFingerprint: v })}
             />
           </div>
           <div className="flex items-center justify-between text-[12px]">
             <span className="flex items-center gap-2">
-              <Shield className="w-3.5 h-3.5 text-cyan-400" />
+              <Shield className="w-3.5 h-3.5 text-accent" />
               {t('shield.block3pCookies')}
             </span>
             <ToggleSwitch
+              ariaLabel={t('shield.block3pCookies')}
               checked={shield.blockThirdPartyCookies}
               onChange={(v) => updateShield({ blockThirdPartyCookies: v })}
             />
           </div>
           <div className="flex items-center justify-between text-[12px]">
             <span className="flex items-center gap-2">
-              <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+              <ShieldAlert className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
               {t('shield.blockCookieBanners')}
             </span>
             <ToggleSwitch
+              ariaLabel={t('shield.blockCookieBanners')}
               checked={shield.blockCookieBanners}
               onChange={(v) => updateShield({ blockCookieBanners: v })}
             />
@@ -338,10 +380,10 @@ export const ShieldPopover: React.FC = () => {
                   <span
                     className={`px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase shrink-0 ${
                       ev.category === 'ad'
-                        ? 'bg-emerald-500/15 text-emerald-400'
+                        ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
                         : ev.category === 'tracker'
-                          ? 'bg-cyan-500/15 text-cyan-400'
-                          : 'bg-amber-500/15 text-amber-400'
+                          ? 'bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]'
+                          : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
                     }`}
                   >
                     {ev.category}
@@ -375,7 +417,7 @@ export const ShieldPopover: React.FC = () => {
           <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
-              onClick={() => openInternalPage('settings')}
+              onClick={() => openInternalPage('settings?section=privacy')}
               className="py-1.5 px-2 rounded-lg bg-chrome-elevated hover:bg-chrome-hover text-[11px] font-medium text-chrome truncate"
             >
               {t('shield.configure')}
@@ -383,14 +425,14 @@ export const ShieldPopover: React.FC = () => {
             <button
               type="button"
               onClick={() => setConfirmBurn(true)}
-              className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-[var(--aether-danger-bg)] border border-rose-500/40 hover:bg-rose-500/25 text-[11px] font-semibold text-[var(--aether-danger-fg)]"
+              className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold text-[var(--aether-danger-fg)]"
             >
               <Flame className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{t('panic.button')}</span>
             </button>
           </div>
         ) : (
-          <div className="p-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/40 space-y-2">
+          <div className="p-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)] space-y-2">
             <div className="text-[11px] text-[var(--aether-danger-fg)] leading-snug">
               {t('panic.confirmDesc')}
             </div>
@@ -399,7 +441,7 @@ export const ShieldPopover: React.FC = () => {
                 type="button"
                 disabled={burning}
                 onClick={handlePanicBurn}
-                className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg bg-rose-600 text-white text-[11px] font-semibold hover:bg-rose-500 disabled:opacity-50"
+                className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
               >
                 <Flame className="w-3.5 h-3.5" />
                 {burning ? t('panic.burning') : t('panic.button')}

@@ -3,6 +3,7 @@
 mod assets;
 mod browser;
 mod events;
+mod installer;
 mod limiter;
 mod translator;
 mod updater;
@@ -99,6 +100,10 @@ fn configure_webview2_browser_args() {
 }
 
 fn main() {
+    let Some(startup_urls) = installer::handle_cli_action_if_needed() else {
+        return;
+    };
+
     // Clean up any leftover self-update scripts / .old binaries from a prior update
     updater::cleanup_stale_update_artifacts();
 
@@ -178,7 +183,10 @@ fn main() {
     webview2_hooks::attach_accelerator_keys(&chrome_webview, proxy.clone());
 
     let mut engine = BrowserEngine::new(proxy.clone());
+    let initial_theme = engine.effective_theme_for_workspace(&engine.active_workspace_id);
+    webview2_hooks::set_preferred_color_scheme(&chrome_webview, &initial_theme);
     engine.restore_or_create_initial_tab(&window);
+    engine.open_startup_urls(&window, &startup_urls);
     engine.refresh_chrome_process_pids(&chrome_webview);
 
     if engine.auto_check_updates_enabled() {
@@ -193,19 +201,28 @@ fn main() {
     }
 
     // Idle/minimized-aware background ticker:
-    // - Active: 250ms coalesced event flush (only when dirty!), 3s targeted telemetry, 15s suspend/hibernation sweep
-    // - Minimized: deep 1s sleep, skips UI flush & telemetry, keeps 30s hibernation sweep
+    // - Active: 250ms coalesced event flush (only when dirty!), 1.75s targeted telemetry when
+    //   `aether://performance` or Eco popover is active (6s when idle/hidden), 15s suspend/hibernation sweep
+    // - Minimized: deep 1s sleep, skips UI flush & telemetry, keeps 30s hibernation + vault auto-lock sweep
     let is_minimized = Arc::new(AtomicBool::new(window.is_minimized()));
     let ticker_minimized = is_minimized.clone();
     let coalesced_dirty = engine.coalesced_dirty_flag();
+    let telemetry_active = engine.telemetry_active_flag();
     let tick_proxy = proxy.clone();
     thread::spawn(move || {
         let mut active_ticks = 0u64;
+        let mut ticks_since_telemetry = 0u64;
         let mut idle_secs = 0u64;
         loop {
             if ticker_minimized.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_secs(1));
                 idle_secs += 1;
+                if idle_secs.is_multiple_of(2)
+                    && coalesced_dirty.load(Ordering::Acquire)
+                    && tick_proxy.send_event(UserEvent::FlushCoalesced).is_err()
+                {
+                    break;
+                }
                 if idle_secs.is_multiple_of(30)
                     && tick_proxy.send_event(UserEvent::TickHibernation).is_err()
                 {
@@ -216,15 +233,22 @@ fn main() {
             idle_secs = 0;
             thread::sleep(Duration::from_millis(250));
             active_ticks += 1;
+            ticks_since_telemetry += 1;
             if coalesced_dirty.load(Ordering::Acquire)
                 && tick_proxy.send_event(UserEvent::FlushCoalesced).is_err()
             {
                 break;
             }
-            if active_ticks.is_multiple_of(12)
-                && tick_proxy.send_event(UserEvent::TickTelemetry).is_err()
-            {
-                break;
+            let telemetry_interval_ticks: u64 = if telemetry_active.load(Ordering::Relaxed) {
+                7 // 1.75s when Performance / Eco telemetry view is active
+            } else {
+                24 // 6.0s when idle/hidden
+            };
+            if ticks_since_telemetry >= telemetry_interval_ticks {
+                ticks_since_telemetry = 0;
+                if tick_proxy.send_event(UserEvent::TickTelemetry).is_err() {
+                    break;
+                }
             }
             if active_ticks.is_multiple_of(60)
                 && tick_proxy.send_event(UserEvent::TickHibernation).is_err()
@@ -344,7 +368,7 @@ fn main() {
                     engine.on_tab_title_changed(&tab_id, title, &window);
                 }
                 UserEvent::TabNavigated { tab_id, url } => {
-                    engine.on_tab_navigated(&tab_id, url);
+                    engine.on_tab_navigated(&tab_id, url, &window);
                 }
                 UserEvent::TabLoadingChanged { tab_id, loading } => {
                     engine.on_tab_loading_changed(&tab_id, loading);
@@ -392,6 +416,9 @@ fn main() {
                     texts,
                 } => {
                     engine.on_translate_dom_extracted(tab_id, target_lang, ipc_id, texts);
+                }
+                UserEvent::TranslateDomExtractFailed { tab_id, ipc_id } => {
+                    engine.on_translate_dom_extract_failed(tab_id, ipc_id);
                 }
                 UserEvent::TranslateBatchReady {
                     tab_id,
@@ -518,6 +545,40 @@ fn main() {
                 }
                 UserEvent::AppUpdateStateChanged(state) => {
                     engine.on_app_update_state_changed(state);
+                }
+                UserEvent::ThemeChanged(theme) => {
+                    webview2_hooks::set_preferred_color_scheme(&chrome_webview, &theme);
+                }
+                UserEvent::TabSuspendCompleted { tab_id, succeeded } => {
+                    engine.on_tab_suspend_completed(tab_id, succeeded);
+                }
+                UserEvent::TabCertificateUpdated {
+                    tab_id,
+                    url,
+                    certificate,
+                } => {
+                    engine.on_tab_certificate_updated(tab_id, url, certificate);
+                }
+                UserEvent::TabNavigationError {
+                    tab_id,
+                    url,
+                    kind,
+                    code,
+                } => {
+                    engine.on_tab_navigation_error(tab_id, url, kind, code, &window);
+                }
+                UserEvent::TabMediaStateChanged { tab_id, is_pip } => {
+                    engine.on_tab_media_state_changed(&tab_id, is_pip);
+                }
+                UserEvent::TabScrollYChanged { tab_id, scroll_y } => {
+                    engine.on_tab_scroll_y_changed(&tab_id, scroll_y);
+                }
+                UserEvent::ImporterFinished {
+                    ipc_id,
+                    browser_id,
+                    result,
+                } => {
+                    engine.on_importer_finished(ipc_id, browser_id, result);
                 }
                 UserEvent::QuitApp => {
                     engine.shutdown_cleanly();

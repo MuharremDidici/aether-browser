@@ -6,8 +6,10 @@ import {
   DEFAULT_WORKSPACES,
   ECO_MODE_PRESETS,
   INTERNAL_NEW_TAB_URL,
+  SEARCH_ENGINES,
 } from '@shared/constants';
 import type {
+  AppInstallStatus,
   AppUpdateState,
   Bookmark,
   BrowserSettings,
@@ -18,9 +20,14 @@ import type {
   EcoPolicy,
   FilterListsStatus,
   HistoryEntry,
+  ImportOptions,
+  ImportResult,
   OmniboxSuggestion,
   ReadingListItem,
   ResourceLimiterConfig,
+  ScreenshotClip,
+  ScreenshotMode,
+  ScreenshotResult,
   SessionSnapshot,
   SiteBoostConfig,
   SplitViewState,
@@ -28,6 +35,7 @@ import type {
   Tab,
   TabGroup,
   TabGroupColor,
+  ThemeMode,
   WindowState,
   Workspace,
 } from '@shared/types';
@@ -46,6 +54,8 @@ import type {
   SiteShieldOverride,
   TotpCode,
   VaultAutofillStatePayload,
+  VaultBreachEntry,
+  VaultBreachReport,
   VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
@@ -58,6 +68,7 @@ import {
   NOTES_KEY,
   READING_LIST_KEY,
   SESSIONS_STORAGE_KEY,
+  rangeToMs,
   readStorageJson,
   stripTrackingParamsLocal,
   writeStorageJson,
@@ -74,11 +85,42 @@ function normalizeForgetfulDomain(input: string): string {
   }
 }
 
+function resolveNavigationTarget(input: string, settings: BrowserSettings): string {
+  const trimmed = input.trim();
+  if (!trimmed) return INTERNAL_NEW_TAB_URL;
+  if (/^(https?|aether|about|view-source|file|data):/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (
+    !/\s/.test(trimmed) &&
+    (/^localhost(:\d+)?(\/.*)?$/i.test(trimmed) ||
+      /^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/.*)?$/.test(trimmed) ||
+      /^[a-z0-9-]+(\.[a-z0-9-]+)+(:[0-9]+)?(\/.*)?$/i.test(trimmed))
+  ) {
+    return `https://${trimmed}`;
+  }
+  const engine =
+    settings.customSearchEngines.find((e) => e.id === settings.defaultSearchEngineId) ??
+    SEARCH_ENGINES.find((e) => e.id === settings.defaultSearchEngineId) ??
+    SEARCH_ENGINES[0];
+  const encoded = encodeURIComponent(trimmed);
+  return engine.searchUrl.includes('{query}')
+    ? engine.searchUrl.replace('{query}', encoded)
+    : `${engine.searchUrl}${encoded}`;
+}
+
+function clamp(val: number, min: number, max: number): number {
+  if (!Number.isFinite(val)) return min;
+  return Math.min(max, Math.max(min, val));
+}
+
 /**
  * In-memory dev/test preview fallback used only when running outside the native Rust WebView2 host
  * (e.g. `pnpm dev` in a standard browser or Vitest unit tests).
  */
 export function createPreviewFallbackAPI(): AetherAPI {
+  let idSeq = 0;
+  const nextId = (prefix: string) => `${prefix}-${Date.now()}-${++idSeq}`;
   let settings: BrowserSettings = structuredClone(DEFAULT_SETTINGS);
   let workspaces: Workspace[] = structuredClone(DEFAULT_WORKSPACES);
   let activeWorkspaceId = workspaces[0].id;
@@ -166,7 +208,10 @@ export function createPreviewFallbackAPI(): AetherAPI {
   let permissions: SitePermissionRecord[] = [];
   let vaultInitialized = false;
   let vaultUnlocked = false;
+  let vaultMasterPassword = '';
+  let vaultAutoLockMinutes = settings.vaultAutoLockMinutes ?? 15;
   let vaultEntries: VaultEntry[] = [];
+  let telemetryActive = false;
   let boostsMap: Record<string, SiteBoostConfig> = readStorageJson(BOOSTS_STORAGE_KEY, {});
   let readingList: ReadingListItem[] = readStorageJson(READING_LIST_KEY, []);
   let notesText = (() => {
@@ -177,6 +222,17 @@ export function createPreviewFallbackAPI(): AetherAPI {
     }
   })();
   let sessions: SessionSnapshot[] = readStorageJson(SESSIONS_STORAGE_KEY, []);
+  let filterListsState: FilterListsStatus = {
+    totalRules: 6,
+    lists: [
+      { id: 'easylist', name: 'EasyList', ruleCount: 1 },
+      { id: 'easyprivacy', name: 'EasyPrivacy', ruleCount: 1 },
+      { id: 'ublock-filters', name: 'uBlock Filters', ruleCount: 1 },
+      { id: 'ublock-quick-fixes', name: 'uBlock Quick Fixes', ruleCount: 1 },
+      { id: 'adguard-turkish', name: 'AdGuard Turkish', ruleCount: 1 },
+      { id: 'peter-lowe', name: "Peter Lowe's List", ruleCount: 1 },
+    ],
+  };
 
   const listeners = {
     tabs: new Set<(p: { tabs: Tab[]; activeTabId: string | null }) => void>(),
@@ -225,6 +281,32 @@ export function createPreviewFallbackAPI(): AetherAPI {
     ],
   });
 
+  const buildPreviewScreenshot = (
+    mode: ScreenshotMode = 'visible',
+    clip?: ScreenshotClip
+  ): ScreenshotResult => {
+    const width =
+      mode === 'region' && clip
+        ? Math.max(1, Math.round(clip.width))
+        : windowState.width;
+    const height =
+      mode === 'region' && clip
+        ? Math.max(1, Math.round(clip.height))
+        : mode === 'full'
+          ? windowState.height * 2
+          : windowState.height;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#0f1118"/><rect x="8" y="8" width="${Math.max(1, width - 16)}" height="${Math.max(1, height - 16)}" rx="10" fill="none" stroke="#6366f1" stroke-width="2"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#f1f5f9" font-family="sans-serif" font-size="14">${mode} ${width}x${height}</text></svg>`;
+    const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    return {
+      ok: true,
+      mode,
+      dataUrl,
+      width,
+      height,
+      savedPath: `preview-${mode}-${width}x${height}.png`,
+    };
+  };
+
   const noopUnsub = () => () => {};
 
   return {
@@ -241,6 +323,29 @@ export function createPreviewFallbackAPI(): AetherAPI {
           windowState: { ...windowState },
           shieldStats: { ...shieldStats },
         };
+      },
+      async getInstallStatus(): Promise<AppInstallStatus> {
+        return {
+          installed: false,
+          installPath: '%LOCALAPPDATA%\\Programs\\Aether Browser\\aether-browser.exe',
+          isRunningInstalled: false,
+          hasStartMenuShortcut: false,
+          hasDesktopShortcut: false,
+          isRegisteredBrowser: false,
+        };
+      },
+      async installToWindows(desktopShortcut = true): Promise<AppInstallStatus> {
+        return {
+          installed: true,
+          installPath: '%LOCALAPPDATA%\\Programs\\Aether Browser\\aether-browser.exe',
+          isRunningInstalled: true,
+          hasStartMenuShortcut: true,
+          hasDesktopShortcut: desktopShortcut,
+          isRegisteredBrowser: true,
+        };
+      },
+      async openDefaultApps(): Promise<boolean> {
+        return true;
       },
     },
     window: {
@@ -266,7 +371,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         const wsId = options?.workspaceId ?? activeWorkspaceId;
         const ws = workspaces.find((w) => w.id === wsId);
         const tab: Tab = {
-          id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: nextId('tab'),
           url: options?.url ?? INTERNAL_NEW_TAB_URL,
           title: options?.url && !options.url.startsWith('aether://') ? options.url : 'New Tab',
           favicon: '',
@@ -349,17 +454,26 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return toCloseIds.size;
       },
       async activate(tabId: string) {
-        tabs = tabs.map((t) =>
-          t.id === tabId ? { ...t, isHibernated: false, lastActiveAt: Date.now() } : t
-        );
+        let targetWs: string | null = null;
+        tabs = tabs.map((t) => {
+          if (t.id === tabId) {
+            targetWs = t.workspaceId;
+            return { ...t, isHibernated: false, lastActiveAt: Date.now() };
+          }
+          return t;
+        });
         activeTabId = tabId;
+        if (targetWs && targetWs !== activeWorkspaceId) {
+          activeWorkspaceId = targetWs;
+          emitWorkspaces();
+        }
         emitTabs();
       },
       async reopenClosed() {
         const entry = closedTabs.shift();
         if (!entry) return null;
         const tab: Tab = {
-          id: `tab-${Date.now()}`,
+          id: nextId('tab'),
           url: entry.url,
           title: entry.title,
           favicon: entry.favicon,
@@ -390,7 +504,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async duplicate(tabId: string) {
         const src = tabs.find((t) => t.id === tabId);
         if (!src) return null;
-        const copy: Tab = { ...src, id: `tab-${Date.now()}`, lastActiveAt: Date.now() };
+        const copy: Tab = { ...src, id: nextId('tab'), lastActiveAt: Date.now() };
         tabs = [...tabs, copy];
         activeTabId = copy.id;
         emitTabs();
@@ -421,7 +535,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         emitTabs();
       },
       async navigate(tabId: string, input: string) {
-        const url = input.includes('://') ? input : `https://${input}`;
+        const url = resolveNavigationTarget(input, settings);
         tabs = tabs.map((t) => (t.id === tabId ? { ...t, url, title: url } : t));
         emitTabs();
       },
@@ -433,6 +547,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
         tabs = tabs.map((t) => (t.id === tabId ? { ...t, zoomFactor: factor } : t));
         emitTabs();
         return factor;
+      },
+      async setScrollY(tabId: string, scrollY: number) {
+        const exists = tabs.some((t) => t.id === tabId);
+        if (!exists) return false;
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, scrollY } : t));
+        return true;
       },
       async hibernate(tabId: string) {
         tabs = tabs.map((t) =>
@@ -463,8 +583,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async findInPage() {},
       async stopFind() {},
       async toggleDevTools() {},
-      async captureScreenshot() {
-        return null;
+      async captureScreenshot(tabId: string, mode: ScreenshotMode = 'visible', clip?: ScreenshotClip) {
+        if (!tabs.some((t) => t.id === tabId)) return null;
+        return buildPreviewScreenshot(mode, clip);
       },
       async print() {},
       async printToPdf() {
@@ -507,10 +628,15 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return stripTrackingParamsLocal(fallbackUrl);
       },
     },
+    screenshot: {
+      async capture(mode: ScreenshotMode, clip?: ScreenshotClip) {
+        return buildPreviewScreenshot(mode, clip);
+      },
+    },
     groups: {
       async create(name: string, color: TabGroupColor, workspaceId?: string) {
         const g: TabGroup = {
-          id: `grp-${Date.now()}`,
+          id: nextId('grp'),
           name,
           color,
           collapsed: false,
@@ -538,9 +664,11 @@ export function createPreviewFallbackAPI(): AetherAPI {
         icon: string,
         color: TabGroupColor,
         isPrivate = false,
-        strictIsolation = false
+        strictIsolation = false,
+        themeOverride?: ThemeMode | '',
+        accentOverride?: string
       ) {
-        const id = `ws-${Date.now()}`;
+        const id = nextId('ws');
         const ws: Workspace = {
           id,
           name,
@@ -549,17 +677,29 @@ export function createPreviewFallbackAPI(): AetherAPI {
           partition: isPrivate ? `private:${id}` : `persist:${id}`,
           isPrivate,
           strictIsolation: isPrivate ? false : strictIsolation,
+          ...(themeOverride ? { themeOverride } : {}),
+          ...(accentOverride ? { accentOverride } : {}),
         };
         workspaces = [...workspaces, ws];
         emitWorkspaces();
         return ws;
       },
       async switch(workspaceId: string) {
+        if (!workspaces.some((w) => w.id === workspaceId)) return;
         activeWorkspaceId = workspaceId;
+        const firstTab = tabs.find((t) => t.workspaceId === workspaceId);
+        activeTabId = firstTab?.id ?? null;
+        emitTabs();
         emitWorkspaces();
       },
       async update(workspaceId: string, patch) {
-        workspaces = workspaces.map((w) => (w.id === workspaceId ? { ...w, ...patch } : w));
+        workspaces = workspaces.map((w) => {
+          if (w.id !== workspaceId) return w;
+          const next: Workspace = { ...w, ...patch };
+          if (patch.themeOverride === '') delete next.themeOverride;
+          if (patch.accentOverride === '') delete next.accentOverride;
+          return next;
+        });
         emitWorkspaces();
         return workspaces.find((w) => w.id === workspaceId) ?? null;
       },
@@ -567,7 +707,10 @@ export function createPreviewFallbackAPI(): AetherAPI {
         if (workspaces.length <= 1) return;
         workspaces = workspaces.filter((w) => w.id !== workspaceId);
         tabs = tabs.filter((t) => t.workspaceId !== workspaceId);
-        if (activeWorkspaceId === workspaceId) activeWorkspaceId = workspaces[0].id;
+        if (activeWorkspaceId === workspaceId) {
+          activeWorkspaceId = workspaces[0].id;
+          activeTabId = tabs.find((t) => t.workspaceId === activeWorkspaceId)?.id ?? null;
+        }
         emitWorkspaces();
         emitTabs();
       },
@@ -625,7 +768,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return [...bookmarks];
       },
       async add(b) {
-        const entry: Bookmark = { ...b, id: `bm-${Date.now()}`, createdAt: Date.now() };
+        const entry: Bookmark = { ...b, id: nextId('bm'), createdAt: Date.now() };
         bookmarks = [entry, ...bookmarks];
         return entry;
       },
@@ -681,12 +824,29 @@ export function createPreviewFallbackAPI(): AetherAPI {
         history = history.filter((h) => h.id !== id);
         return true;
       },
-      async clear(_range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null) {
-        if (workspaceId && workspaceId !== 'all') {
-          history = history.filter((h) => (h.workspaceId ?? 'ws-default') !== workspaceId);
-        } else {
-          history = [];
-        }
+      async deleteDomain(domain: string) {
+        const target = normalizeForgetfulDomain(domain);
+        if (!target) return 0;
+        const before = history.length;
+        history = history.filter((h) => normalizeForgetfulDomain(h.url) !== target);
+        return before - history.length;
+      },
+      async deleteBatch(ids: string[]) {
+        const idSet = new Set(ids);
+        if (idSet.size === 0) return 0;
+        const before = history.length;
+        history = history.filter((h) => !idSet.has(h.id));
+        return before - history.length;
+      },
+      async clear(range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null) {
+        const ms = rangeToMs(range);
+        const cutoff = ms !== null ? Date.now() - ms : null;
+        history = history.filter((h) => {
+          const matchesWs =
+            !workspaceId || workspaceId === 'all' || (h.workspaceId ?? 'ws-default') === workspaceId;
+          const matchesRange = cutoff === null || h.lastVisitedAt >= cutoff;
+          return !(matchesWs && matchesRange);
+        });
       },
     },
     downloads: {
@@ -702,6 +862,15 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async cancel() {
         return true;
       },
+      async delete(id: string) {
+        const before = downloads.length;
+        downloads = downloads.filter((d) => d.id !== id);
+        const removed = downloads.length < before;
+        if (removed) {
+          listeners.downloads.forEach((cb) => cb([...downloads]));
+        }
+        return removed;
+      },
       async open() {
         return true;
       },
@@ -709,7 +878,11 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return true;
       },
       async clearCompleted() {
-        downloads = downloads.filter((d) => d.state === 'progressing' || d.state === 'paused');
+        const next = downloads.filter((d) => d.state === 'progressing' || d.state === 'paused');
+        if (next.length !== downloads.length) {
+          downloads = next;
+          listeners.downloads.forEach((cb) => cb([...downloads]));
+        }
       },
     },
     dialog: {
@@ -722,7 +895,19 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return { ...settings };
       },
       async update(patch: Partial<BrowserSettings>) {
-        settings = { ...settings, ...patch };
+        settings = {
+          ...settings,
+          ...patch,
+          ntpWidgets: patch.ntpWidgets
+            ? { ...settings.ntpWidgets, ...patch.ntpWidgets }
+            : settings.ntpWidgets,
+          resourceLimiter: patch.resourceLimiter
+            ? { ...settings.resourceLimiter, ...patch.resourceLimiter }
+            : settings.resourceLimiter,
+          eco: patch.eco ? { ...settings.eco, ...patch.eco } : settings.eco,
+          shield: patch.shield ? { ...settings.shield, ...patch.shield } : settings.shield,
+        };
+        if (patch.shield) shieldConfig = settings.shield;
         emitSettings();
         return { ...settings };
       },
@@ -743,9 +928,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return settings.eco;
       },
       async updateLimiter(patch: Partial<ResourceLimiterConfig>) {
+        const merged: ResourceLimiterConfig = { ...settings.resourceLimiter, ...patch };
         settings = {
           ...settings,
-          resourceLimiter: { ...settings.resourceLimiter, ...patch },
+          resourceLimiter: {
+            ...merged,
+            cpuLimitPercent: Math.round(clamp(merged.cpuLimitPercent, 10, 100)),
+            ramLimitMb: Math.round(clamp(merged.ramLimitMb, 256, 16384)),
+            networkDownloadKbps: Math.max(0, Math.round(merged.networkDownloadKbps)),
+            networkUploadKbps: Math.max(0, Math.round(merged.networkUploadKbps)),
+          },
         };
         emitSettings();
         return settings.resourceLimiter;
@@ -757,6 +949,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
         tabs = tabs.filter((t) => t.id !== tabId);
         emitTabs();
         return true;
+      },
+      async setTelemetryActive(active: boolean) {
+        telemetryActive = Boolean(active);
+        return telemetryActive;
+      },
+    },
+    perf: {
+      async setTelemetryActive(active: boolean) {
+        telemetryActive = Boolean(active);
+        return telemetryActive;
       },
     },
     security: {
@@ -886,7 +1088,15 @@ export function createPreviewFallbackAPI(): AetherAPI {
         permissions = origin ? permissions.filter((p) => p.origin !== origin) : [];
       },
       async clearBrowsingData(options: ClearBrowsingDataOptions) {
-        if (options.history) history = [];
+        const ms = options.rangeMs !== undefined ? options.rangeMs : rangeToMs(options.range);
+        const cutoff = ms !== null ? Date.now() - ms : null;
+        if (options.history) {
+          history = cutoff === null ? [] : history.filter((h) => h.lastVisitedAt < cutoff);
+        }
+        if (options.downloads) {
+          downloads =
+            cutoff === null ? [] : downloads.filter((d) => d.startedAt < cutoff);
+        }
         if (options.closedTabs) closedTabs = [];
       },
       async panicBurn() {
@@ -910,7 +1120,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
             unlocked: vaultUnlocked,
             entryCount: vaultEntries.length,
             usesSafeStorage: false,
-            autoLockMinutes: 15,
+            autoLockMinutes: vaultAutoLockMinutes,
             failedAttempts: 0,
             lockedUntil: null,
           },
@@ -918,19 +1128,21 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async getFilterLists(): Promise<FilterListsStatus> {
         return {
-          totalRules: 6,
-          lists: [
-            { id: 'easylist', name: 'EasyList', ruleCount: 0 },
-            { id: 'easyprivacy', name: 'EasyPrivacy', ruleCount: 0 },
-            { id: 'ublock-filters', name: 'uBlock Filters', ruleCount: 0 },
-            { id: 'ublock-quick-fixes', name: 'uBlock Quick Fixes', ruleCount: 0 },
-            { id: 'adguard-turkish', name: 'AdGuard Turkish', ruleCount: 0 },
-            { id: 'peter-lowe', name: "Peter Lowe's List", ruleCount: 0 },
-          ],
+          totalRules: filterListsState.totalRules,
+          lists: filterListsState.lists.map((l) => ({ ...l })),
         };
       },
       async updateFilterLists() {
-        return { ok: true, totalRules: 0, lists: [] };
+        const now = Date.now();
+        filterListsState = {
+          totalRules: filterListsState.lists.reduce((sum, l) => sum + l.ruleCount, 0),
+          lists: filterListsState.lists.map((l) => ({ ...l, updatedAt: now })),
+        };
+        return {
+          ok: true,
+          totalRules: filterListsState.totalRules,
+          lists: filterListsState.lists.map((l) => ({ ...l })),
+        };
       },
     },
     vault: {
@@ -940,20 +1152,51 @@ export function createPreviewFallbackAPI(): AetherAPI {
           unlocked: vaultUnlocked,
           entryCount: vaultEntries.length,
           usesSafeStorage: false,
-          autoLockMinutes: 15,
+          autoLockMinutes: vaultAutoLockMinutes,
         };
       },
-      async setup() {
+      async setup(masterPassword: string) {
         vaultInitialized = true;
         vaultUnlocked = true;
+        vaultMasterPassword = masterPassword;
         return true;
       },
-      async unlock() {
+      async unlock(masterPassword: string) {
+        if (vaultMasterPassword && masterPassword !== vaultMasterPassword) {
+          return false;
+        }
         vaultUnlocked = true;
         return true;
       },
       async lock() {
         vaultUnlocked = false;
+      },
+      async setAutoLock(minutes: number): Promise<VaultStatus> {
+        const clamped = Number.isFinite(minutes) ? Math.max(0, Math.min(1440, Math.round(minutes))) : 15;
+        vaultAutoLockMinutes = clamped;
+        settings = { ...settings, vaultAutoLockMinutes: clamped };
+        emitSettings();
+        return {
+          initialized: vaultInitialized,
+          unlocked: vaultUnlocked,
+          entryCount: vaultEntries.length,
+          usesSafeStorage: false,
+          autoLockMinutes: vaultAutoLockMinutes,
+        };
+      },
+      async changeMasterPassword(currentPassword: string, newPassword: string) {
+        if (!vaultInitialized) {
+          return { ok: false, error: 'Vault is not initialized' };
+        }
+        if (vaultMasterPassword && currentPassword !== vaultMasterPassword) {
+          return { ok: false, error: 'Current master password is incorrect' };
+        }
+        if (!newPassword || newPassword.length < 10) {
+          return { ok: false, error: 'New master password must be at least 10 characters' };
+        }
+        vaultMasterPassword = newPassword;
+        vaultUnlocked = true;
+        return { ok: true };
       },
       async list(): Promise<VaultEntrySummary[]> {
         return vaultEntries.map(({ password: _p, totpSecret, ...rest }) => ({
@@ -976,7 +1219,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         }
         const created: VaultEntry = {
           ...entry,
-          id: `v-${now}`,
+          id: nextId('v'),
           createdAt: now,
           updatedAt: now,
           passwordUpdatedAt: now,
@@ -1046,6 +1289,37 @@ export function createPreviewFallbackAPI(): AetherAPI {
           issues: [],
         };
       },
+      async checkBreaches(): Promise<VaultBreachReport> {
+        if (!vaultUnlocked) {
+          return {
+            checkedCount: 0,
+            breachedEntries: [],
+            checkedAt: Date.now(),
+            error: 'Vault is locked',
+          };
+        }
+        const commonExposed = new Map<string, number>([
+          ['password', 9_800_000],
+          ['123456', 24_000_000],
+          ['12345678', 8_200_000],
+          ['qwerty', 4_100_000],
+          ['password123', 1_250_000],
+          ['admin123', 640_000],
+          ['letmein', 920_000],
+        ]);
+        const breachedEntries: VaultBreachEntry[] = [];
+        for (const entry of vaultEntries) {
+          const hit = commonExposed.get(entry.password.toLowerCase());
+          if (hit) {
+            breachedEntries.push({ id: entry.id, title: entry.title, count: hit });
+          }
+        }
+        return {
+          checkedCount: vaultEntries.length,
+          breachedEntries,
+          checkedAt: Date.now(),
+        };
+      },
     },
     boosts: {
       async list() {
@@ -1069,7 +1343,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async add(item) {
         const created: ReadingListItem = {
-          id: `rl-${Date.now()}`,
+          id: nextId('rl'),
           url: item.url,
           title: item.title || item.url,
           favicon: item.favicon,
@@ -1108,7 +1382,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async save(name, fallbackTabs) {
         const created: SessionSnapshot = {
-          id: `sess-${Date.now()}`,
+          id: nextId('sess'),
           name,
           createdAt: Date.now(),
           tabs:
@@ -1128,7 +1402,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
           tabs = [
             ...tabs,
             {
-              id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              id: nextId('tab'),
               url: t.url,
               title: t.title,
               favicon: '',
@@ -1164,13 +1438,93 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async detect() {
         return [];
       },
-      async run(options) {
+      async run(
+        browserIdOrOptions: string | (ImportOptions & { browserId: string }),
+        maybeOptions?: ImportOptions
+      ): Promise<ImportResult> {
+        const browserId =
+          typeof browserIdOrOptions === 'string'
+            ? browserIdOrOptions
+            : browserIdOrOptions.browserId;
+        const opts: ImportOptions =
+          typeof browserIdOrOptions === 'string'
+            ? (maybeOptions ?? {})
+            : browserIdOrOptions;
+        const wantBookmarks =
+          opts.bookmarks ?? (!opts.history && !opts.passwords && !opts.passwordsCsv);
+        let passwordsImported = 0;
+        if (opts.passwordsCsv && opts.passwordsCsv.trim()) {
+          const lines = opts.passwordsCsv
+            .trim()
+            .split(/\r?\n/)
+            .filter((l) => l.trim().length > 0);
+          const hasHeader = Boolean(lines[0] && /url|origin|username|password/i.test(lines[0]));
+          const rows = hasHeader ? lines.slice(1) : lines;
+          passwordsImported = rows.length;
+          if (vaultUnlocked) {
+            const now = Date.now();
+            for (const row of rows) {
+              const cols = row.split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+              const [nameOrUrl = '', urlOrUser = '', userOrPass = '', maybePass = ''] = cols;
+              const origin = urlOrUser.includes('://') ? urlOrUser : nameOrUrl;
+              const username = urlOrUser.includes('://') ? userOrPass : urlOrUser;
+              const password = urlOrUser.includes('://') ? maybePass : userOrPass;
+              if (origin && password) {
+                vaultEntries = [
+                  {
+                    id: nextId('v'),
+                    title: nameOrUrl || origin,
+                    origin,
+                    username,
+                    password,
+                    createdAt: now,
+                    updatedAt: now,
+                    passwordUpdatedAt: now,
+                  },
+                  ...vaultEntries,
+                ];
+              }
+            }
+          }
+        } else if (opts.passwords) {
+          passwordsImported = 2;
+        }
+        let historyImported = 0;
+        if (opts.history) {
+          historyImported = 3;
+          const now = Date.now();
+          const mockHistory: HistoryEntry[] = [
+            {
+              id: nextId('h'),
+              url: 'https://news.ycombinator.com',
+              title: 'Hacker News',
+              visitCount: 4,
+              lastVisitedAt: now - 3_600_000,
+            },
+            {
+              id: nextId('h'),
+              url: 'https://doc.rust-lang.org',
+              title: 'Rust Documentation',
+              visitCount: 7,
+              lastVisitedAt: now - 7_200_000,
+            },
+            {
+              id: nextId('h'),
+              url: 'https://react.dev',
+              title: 'React',
+              visitCount: 3,
+              lastVisitedAt: now - 10_800_000,
+            },
+          ];
+          history = [...mockHistory, ...history];
+        }
+        const bookmarksImported = wantBookmarks && browserId ? 5 : 0;
         return {
-          browserId: options.browserId,
-          bookmarksImported: 0,
+          browserId,
+          bookmarksImported,
           skippedDuplicates: 0,
-          historyImported: 0,
-          passwordsImported: 0,
+          historyImported,
+          passwordsImported,
         };
       },
     },
@@ -1190,10 +1544,29 @@ export function createPreviewFallbackAPI(): AetherAPI {
           }));
       },
       async control(tabId, action) {
+        const exists = tabs.some((t) => t.id === tabId);
+        if (!exists) return { ok: false };
         if (action === 'mute' || action === 'unmute') {
           tabs = tabs.map((t) =>
             t.id === tabId ? { ...t, isMuted: action === 'mute' } : t
           );
+          emitTabs();
+        } else if (action === 'play') {
+          tabs = tabs.map((t) =>
+            t.id === tabId ? { ...t, mediaPaused: false, isAudible: true } : t
+          );
+          emitTabs();
+        } else if (action === 'pause') {
+          tabs = tabs.map((t) =>
+            t.id === tabId ? { ...t, mediaPaused: true, isAudible: false } : t
+          );
+          emitTabs();
+        } else if (action === 'toggle') {
+          tabs = tabs.map((t) => {
+            if (t.id !== tabId) return t;
+            const nextPaused = !t.mediaPaused;
+            return { ...t, mediaPaused: nextPaused, isAudible: !nextPaused };
+          });
           emitTabs();
         }
         return { ok: true };

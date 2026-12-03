@@ -1,24 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  Copy,
-  Edit2,
-  Eye,
-  EyeOff,
-  FileText,
   KeyRound,
   Lock,
   Plus,
-  RefreshCw,
   Search,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Sliders,
-  Trash2,
-  Unlock,
   X,
 } from 'lucide-react';
 import type {
@@ -29,8 +18,27 @@ import type {
 } from '@shared/security-types';
 import { useSettings, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { VaultUnlockScreen } from '../vault/VaultUnlockScreen';
+import { normalizeTimestampMs } from '../vault/vaultUtils';
 
-const MIN_MASTER_PASSWORD_LENGTH = 10;
+const VaultHealthPanel = lazy(() =>
+  import('../vault/VaultHealthPanel').then((m) => ({ default: m.VaultHealthPanel }))
+);
+const VaultChangePasswordModal = lazy(() =>
+  import('../vault/VaultChangePasswordModal').then((m) => ({
+    default: m.VaultChangePasswordModal,
+  }))
+);
+const VaultGeneratorDrawer = lazy(() =>
+  import('../vault/VaultGeneratorDrawer').then((m) => ({ default: m.VaultGeneratorDrawer }))
+);
+const VaultEntryForm = lazy(() =>
+  import('../vault/VaultEntryForm').then((m) => ({ default: m.VaultEntryForm }))
+);
+const VaultEntryCard = lazy(() =>
+  import('../vault/VaultEntryCard').then((m) => ({ default: m.VaultEntryCard }))
+);
+
 const AUTO_LOCK_STORAGE_KEY = 'aether.vault.autoLockMinutes';
 const AUTO_LOCK_OPTIONS = [1, 5, 15, 30, 60] as const;
 
@@ -48,54 +56,12 @@ function loadSavedAutoLockMinutes(fallback = 15): number {
 
 type VaultView = 'entries' | 'health';
 
-function normalizeTimestampMs(ts?: number | null): number {
-  if (!ts || !Number.isFinite(ts)) return 0;
-  // Handle either Unix seconds or milliseconds
-  return ts < 1_000_000_000_000 ? ts * 1000 : ts;
-}
-
-function scorePasswordStrength(pwd: string): {
-  level: 0 | 1 | 2 | 3 | 4;
-  bits: number;
-} {
-  if (!pwd) return { level: 0, bits: 0 };
-  let pool = 0;
-  const hasLower = /[a-z]/.test(pwd);
-  const hasUpper = /[A-Z]/.test(pwd);
-  const hasDigits = /[0-9]/.test(pwd);
-  const hasSymbols = /[^A-Za-z0-9]/.test(pwd);
-  if (hasLower) pool += 26;
-  if (hasUpper) pool += 26;
-  if (hasDigits) pool += 10;
-  if (hasSymbols) pool += 24;
-  const bits = pool > 0 ? Math.round(pwd.length * Math.log2(pool)) : 0;
-
-  let score = 0;
-  if (pwd.length >= MIN_MASTER_PASSWORD_LENGTH) score++;
-  if (pwd.length >= 14) score++;
-  if (hasLower && hasUpper) score++;
-  if (hasDigits && hasSymbols) score++;
-  else if ((hasDigits || hasSymbols) && pwd.length >= MIN_MASTER_PASSWORD_LENGTH) score++;
-
-  const level = Math.min(4, Math.max(1, score)) as 1 | 2 | 3 | 4;
-  return { level: pwd.length < MIN_MASTER_PASSWORD_LENGTH ? Math.min(level, 1) as 1 : level, bits };
-}
-
-function formatTotpDisplay(code: string): string {
-  const clean = code.replace(/\s+/g, '');
-  if (clean.length === 6) return `${clean.slice(0, 3)} ${clean.slice(3)}`;
-  return clean;
-}
-
 export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api } = useSettings();
+  const { api, settings } = useSettings();
   const { showToast } = useToast();
   const { t } = useI18n();
 
   const [status, setStatus] = useState<VaultStatus | null>(null);
-  const [masterPassword, setMasterPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showMaster, setShowMaster] = useState(false);
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -109,7 +75,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const [lockoutSecs, setLockoutSecs] = useState(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [autoLockMinutes, setAutoLockMinutes] = useState<number>(() =>
-    loadSavedAutoLockMinutes(15)
+    settings.vaultAutoLockMinutes ?? loadSavedAutoLockMinutes(15)
   );
 
   // Add / Edit form state
@@ -132,9 +98,11 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const [genSymbols, setGenSymbols] = useState(true);
   const [generatedPreview, setGeneratedPreview] = useState('');
 
+  // Change Master Password modal state
+  const [changeMasterOpen, setChangeMasterOpen] = useState(false);
+
   const clipboardClearTimerRef = useRef<number | null>(null);
 
-  // Clean up pending clipboard auto-clear timeout on unmount
   useEffect(() => {
     return () => {
       if (clipboardClearTimerRef.current !== null) {
@@ -183,6 +151,17 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     try {
       const st = await api.vault.getStatus();
       setStatus(st);
+      const configuredAutoLock = settings.vaultAutoLockMinutes;
+      if (
+        typeof configuredAutoLock === 'number' &&
+        configuredAutoLock > 0 &&
+        st.autoLockMinutes !== configuredAutoLock
+      ) {
+        setAutoLockMinutes(configuredAutoLock);
+        void api.vault.setAutoLock(configuredAutoLock).then(setStatus).catch(() => {});
+      } else if (st.autoLockMinutes > 0) {
+        setAutoLockMinutes(st.autoLockMinutes);
+      }
       const lockedMs = normalizeTimestampMs(st.lockedUntil);
       const remaining = lockedMs > Date.now() ? Math.ceil((lockedMs - Date.now()) / 1000) : 0;
       setLockoutSecs(remaining);
@@ -192,10 +171,9 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         setEntries(list);
         await Promise.all([
           refreshTotpCodes(list),
-          api.vault
-            .getHealth()
-            .then(setHealth)
-            .catch(() => {}),
+          api.vault.getHealth().then(setHealth).catch((err) => {
+            showToast(err instanceof Error ? err.message : t('vault.healthTitle'), 'error');
+          }),
         ]);
       } else {
         setEntries([]);
@@ -206,7 +184,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     } catch (err) {
       setError(err instanceof Error ? err.message : t('vault.loading'));
     }
-  }, [api, refreshTotpCodes, t]);
+  }, [api, refreshTotpCodes, settings.vaultAutoLockMinutes, showToast, t]);
 
   useEffect(() => {
     loadVault();
@@ -253,74 +231,28 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     return () => window.clearInterval(timer);
   }, [status?.unlocked, hasTotpEntries, entries, refreshTotpCodes]);
 
-  const masterStrength = useMemo(() => scorePasswordStrength(masterPassword), [masterPassword]);
-
-  const genEntropyBits = useMemo(() => {
-    let pool = 0;
-    if (genLower) pool += 26;
-    if (genUpper) pool += 26;
-    if (genNumbers) pool += 10;
-    if (genSymbols) pool += 22;
-    if (pool === 0) pool = 26;
-    return Math.round(genLength * Math.log2(pool));
-  }, [genLength, genLower, genUpper, genNumbers, genSymbols]);
-
-  const handleSetup = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSetup = async (masterPassword: string): Promise<boolean> => {
     setError('');
-    if (masterPassword.length < MIN_MASTER_PASSWORD_LENGTH) {
-      setError(`≥ ${MIN_MASTER_PASSWORD_LENGTH} (${masterPassword.length}/${MIN_MASTER_PASSWORD_LENGTH})`);
-      return;
-    }
-    if (masterPassword !== confirmPassword) {
-      setError(`${t('vault.masterPlaceholder')} ≠ ${t('vault.confirmPlaceholder')}`);
-      return;
-    }
     setBusy(true);
     try {
       const ok = await api.vault.setup(masterPassword);
       if (ok) {
-        setMasterPassword('');
-        setConfirmPassword('');
         await loadVault();
-        showToast(t('vault.title'), 'success');
-      } else {
-        setError(t('vault.createTitle'));
+        showToast(t('vault.createdToast'), 'success');
+        return true;
       }
+      setError(t('vault.createTitle'));
+      return false;
     } catch (err) {
       setError(err instanceof Error ? err.message : t('vault.createTitle'));
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const handleUnlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (lockoutSecs > 0) return;
-    setError('');
-    setBusy(true);
-    try {
-      const ok = await api.vault.unlock(masterPassword);
-      if (ok) {
-        setMasterPassword('');
-        await loadVault();
-      } else {
-        const st = await api.vault.getStatus().catch(() => null);
-        if (st) {
-          setStatus(st);
-          const lockedMs = normalizeTimestampMs(st.lockedUntil);
-          const remaining = lockedMs > Date.now() ? Math.ceil((lockedMs - Date.now()) / 1000) : 0;
-          setLockoutSecs(remaining);
-          if (remaining > 0) {
-            setError(t('vault.lockedOut', { secs: remaining }));
-          } else {
-            setError(t('vault.unlockTitle'));
-          }
-        } else {
-          setError(t('vault.unlockTitle'));
-        }
-      }
-    } catch (err) {
+  const applyLockoutError = useCallback(
+    async (fallbackMsg: string) => {
       const st = await api.vault.getStatus().catch(() => null);
       if (st) {
         setStatus(st);
@@ -329,12 +261,30 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         setLockoutSecs(remaining);
         if (remaining > 0) {
           setError(t('vault.lockedOut', { secs: remaining }));
-        } else {
-          setError(err instanceof Error ? err.message : t('vault.unlockTitle'));
+          return;
         }
-      } else {
-        setError(err instanceof Error ? err.message : t('vault.unlockTitle'));
       }
+      setError(fallbackMsg);
+    },
+    [api, t]
+  );
+
+  const handleUnlock = async (masterPassword: string): Promise<boolean> => {
+    if (lockoutSecs > 0) return false;
+    setError('');
+    setBusy(true);
+    try {
+      const ok = await api.vault.unlock(masterPassword);
+      if (ok) {
+        await loadVault();
+        showToast(t('vault.unlockedToast'), 'success');
+        return true;
+      }
+      await applyLockoutError(t('vault.wrongMaster'));
+      return false;
+    } catch (err) {
+      await applyLockoutError(err instanceof Error ? err.message : t('vault.unlockTitle'));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -444,7 +394,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     try {
       await api.vault.lock();
       await loadVault();
-      showToast(t('vault.lock'), 'info');
+      showToast(t('vault.lockedToast'), 'info');
     } catch (err) {
       setActionError(err instanceof Error ? err.message : t('vault.lock'));
     }
@@ -452,14 +402,18 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
 
   useEffect(() => {
     if (!status?.unlocked) return;
-    let timer = window.setTimeout(() => {
-      api.vault.lock().then(() => loadVault()).catch(() => {});
-    }, autoLockMinutes * 60_000);
+    const triggerAutoLock = () => {
+      api.vault
+        .lock()
+        .then(() => loadVault())
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : t('vault.lock'), 'error');
+        });
+    };
+    let timer = window.setTimeout(triggerAutoLock, autoLockMinutes * 60_000);
     const resetTimer = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        api.vault.lock().then(() => loadVault()).catch(() => {});
-      }, autoLockMinutes * 60_000);
+      timer = window.setTimeout(triggerAutoLock, autoLockMinutes * 60_000);
     };
     window.addEventListener('pointerdown', resetTimer);
     window.addEventListener('keydown', resetTimer);
@@ -468,7 +422,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       window.removeEventListener('pointerdown', resetTimer);
       window.removeEventListener('keydown', resetTimer);
     };
-  }, [status?.unlocked, autoLockMinutes, api, loadVault]);
+  }, [status?.unlocked, autoLockMinutes, api, loadVault, showToast, t]);
 
   const copySecret = async (text: string, label: string) => {
     try {
@@ -478,7 +432,9 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         window.clearTimeout(clipboardClearTimerRef.current);
       }
       clipboardClearTimerRef.current = window.setTimeout(() => {
-        navigator.clipboard.writeText('').catch(() => {});
+        navigator.clipboard.writeText('').catch(() => {
+          showToast(t('common.actionFailed'), 'error');
+        });
         clipboardClearTimerRef.current = null;
       }, 30_000);
     } catch {
@@ -518,24 +474,6 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     );
   }, [entries, search]);
 
-  // Build deduplicated list of entries needing attention for the Health tab
-  const healthIssueItems = useMemo(() => {
-    if (!health) return [];
-    const weakSet = new Set(health.weakIds ?? []);
-    const reusedSet = new Set(health.reusedIds ?? []);
-    const oldSet = new Set(health.oldIds ?? []);
-    return entries
-      .map((entry) => {
-        const tags: Array<{ key: string; tone: string }> = [];
-        if (weakSet.has(entry.id)) tags.push({ key: 'vault.healthWeak', tone: 'rose' });
-        if (reusedSet.has(entry.id)) tags.push({ key: 'vault.healthReused', tone: 'amber' });
-        if (oldSet.has(entry.id)) tags.push({ key: 'vault.healthOld', tone: 'orange' });
-        if (!entry.hasTotp) tags.push({ key: 'vault.healthMissingTotp', tone: 'cyan' });
-        return { entry, tags };
-      })
-      .filter((item) => item.tags.length > 0);
-  }, [entries, health]);
-
   if (!status) {
     return (
       <div className="h-full flex items-center justify-center bg-chrome-bg text-chrome-muted text-[13px]">
@@ -544,130 +482,26 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     );
   }
 
-  // Setup or Unlock screen
   if (!status.initialized || !status.unlocked) {
-    const isSetup = !status.initialized;
-    const strengthColors = [
-      'bg-chrome-elevated',
-      'bg-rose-500',
-      'bg-amber-400',
-      'bg-cyan-400',
-      'bg-emerald-400',
-    ];
     return (
-      <div className="h-full flex items-center justify-center bg-chrome-bg text-chrome p-6 overflow-y-auto">
-        <div className="surface-popover w-full max-w-sm rounded-2xl bg-chrome-surface border border-chrome p-6 space-y-4">
-          <div className="flex flex-col items-center text-center space-y-2">
-            <div className="w-12 h-12 rounded-2xl bg-accent-soft flex items-center justify-center">
-              <KeyRound className="w-6 h-6 text-accent" />
-            </div>
-            <h1 className="text-lg font-bold">
-              {isSetup ? t('vault.createTitle') : t('vault.unlockTitle')}
-            </h1>
-            <p className="text-[12px] text-chrome-muted">{t('vault.desc')}</p>
-          </div>
-
-          {lockoutSecs > 0 && (
-            <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/40 text-[var(--aether-danger-fg)] text-[12px]">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
-              <span className="tabular-nums">{t('vault.lockedOut', { secs: lockoutSecs })}</span>
-            </div>
-          )}
-
-          <form onSubmit={isSetup ? handleSetup : handleUnlock} className="space-y-3">
-            <div className="relative">
-              <input
-                type={showMaster ? 'text' : 'password'}
-                autoFocus
-                required
-                disabled={busy || lockoutSecs > 0}
-                value={masterPassword}
-                onChange={(e) => setMasterPassword(e.target.value)}
-                placeholder={t('vault.masterPlaceholder')}
-                className="w-full px-3 py-2 pr-9 rounded-xl bg-chrome-bg border border-chrome text-[13px] outline-none focus:border-accent disabled:opacity-50"
-              />
-              <button
-                type="button"
-                onClick={() => setShowMaster((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
-              >
-                {showMaster ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-
-            {isSetup && (
-              <>
-                {/* Live Strength Indicator & 10+ char counter */}
-                <div className="space-y-1.5">
-                  <div className="grid grid-cols-4 gap-1">
-                    {[1, 2, 3, 4].map((seg) => (
-                      <div
-                        key={seg}
-                        className={`h-1.5 rounded-full transition-colors ${
-                          masterStrength.level >= seg
-                            ? strengthColors[masterStrength.level]
-                            : 'bg-chrome-elevated'
-                        }`}
-                      />
-                    ))}
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
-                    <span
-                      className={
-                        masterPassword.length >= MIN_MASTER_PASSWORD_LENGTH
-                          ? 'text-emerald-400'
-                          : 'text-amber-400'
-                      }
-                    >
-                      {masterPassword.length} / {MIN_MASTER_PASSWORD_LENGTH}+
-                    </span>
-                    <span className="font-mono">{masterStrength.bits} bits</span>
-                  </div>
-                </div>
-
-                <input
-                  type={showMaster ? 'text' : 'password'}
-                  required
-                  disabled={busy}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder={t('vault.confirmPlaceholder')}
-                  className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[13px] outline-none focus:border-accent"
-                />
-              </>
-            )}
-
-            {error && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/30 text-[12px] text-[var(--aether-danger-fg)]">
-                <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={
-                busy ||
-                lockoutSecs > 0 ||
-                (isSetup && masterPassword.length < MIN_MASTER_PASSWORD_LENGTH)
-              }
-              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-accent text-white text-[13px] font-semibold hover:opacity-90 disabled:opacity-50"
-            >
-              <Unlock className="w-4 h-4" />
-              {isSetup ? t('vault.initBtn') : t('vault.unlockBtn')}
-            </button>
-          </form>
-        </div>
-      </div>
+      <VaultUnlockScreen
+        isSetup={!status.initialized}
+        busy={busy}
+        lockoutSecs={lockoutSecs}
+        error={error}
+        onSetError={setError}
+        onSetup={handleSetup}
+        onUnlock={handleUnlock}
+      />
     );
   }
 
   const scoreColor =
     (health?.score ?? 100) >= 85
-      ? 'text-emerald-400'
+      ? 'text-[var(--aether-success-fg)]'
       : (health?.score ?? 100) >= 60
-        ? 'text-amber-400'
-        : 'text-rose-400';
+        ? 'text-[var(--aether-warning-fg)]'
+        : 'text-[var(--aether-danger-fg)]';
 
   return (
     <div className={`h-full flex flex-col bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-8'}`}>
@@ -678,20 +512,21 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h1 className="text-lg font-bold flex items-center gap-2">
-              <ShieldCheck className="w-5 h-5 text-emerald-400" />
+              <ShieldCheck className="w-5 h-5 text-[var(--aether-success-fg)]" />
               {t('vault.title')}
             </h1>
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-chrome-muted tabular-nums">
-              <span>
-                AES-256-GCM • {entries.length}
-              </span>
+              <span>AES-256-GCM • {entries.length}</span>
               <span>•</span>
-              <label className="inline-flex items-center gap-1.5">
+              <label
+                className="inline-flex items-center gap-1.5"
+                title={t('vault.autoLockBackendNote')}
+              >
                 <span>{t('vault.autoLock')}:</span>
                 <select
                   aria-label={t('vault.autoLock')}
                   value={autoLockMinutes}
-                  onChange={(e) => {
+                  onChange={async (e) => {
                     const next = Number(e.target.value);
                     setAutoLockMinutes(next);
                     try {
@@ -699,7 +534,14 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                     } catch {
                       // ignore
                     }
-                    showToast(`${t('vault.autoLock')}: ${next} ${t('common.min')}`, 'info');
+                    try {
+                      const updated = await api.vault.setAutoLock(next);
+                      setStatus(updated);
+                      await api.settings.update({ vaultAutoLockMinutes: next });
+                      showToast(`${t('vault.autoLock')}: ${next} ${t('common.min')}`, 'info');
+                    } catch {
+                      showToast(t('common.actionFailed'), 'error');
+                    }
                   }}
                   className="px-1.5 py-0.5 rounded-md bg-chrome-surface border border-chrome text-[11px] text-chrome"
                 >
@@ -711,6 +553,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                 </select>
               </label>
             </div>
+            <p className="text-[10px] text-chrome-muted mt-0.5">{t('vault.autoLockBackendNote')}</p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -737,10 +580,18 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
             <button
               type="button"
               onClick={openNewForm}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent text-white text-[12px] font-medium hover:opacity-90"
+              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium hover:opacity-90"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('common.add')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setChangeMasterOpen(true)}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px]"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              {t('vault.changeMaster')}
             </button>
             <button
               type="button"
@@ -762,6 +613,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
             </div>
             <button
               type="button"
+              aria-label={t('common.close')}
               onClick={() => setActionError('')}
               className="p-0.5 rounded hover:bg-rose-500/20"
             >
@@ -806,541 +658,139 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
           </button>
         </div>
 
-        {/* Password Generator Drawer */}
         {generatorOpen && (
-          <div className="surface-popover rounded-2xl bg-chrome-surface border border-accent/60 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[13px] font-semibold">
-                <Sliders className="w-4 h-4 text-accent" />
-                <span>{t('vault.generate')}</span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold ${
-                    genEntropyBits >= 80
-                      ? 'bg-emerald-500/15 text-emerald-400'
-                      : genEntropyBits >= 55
-                        ? 'bg-amber-500/15 text-amber-400'
-                        : 'bg-rose-500/15 text-rose-400'
-                  }`}
-                >
-                  {genEntropyBits} bits
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setGeneratorOpen(false)}
-                className="p-1 rounded hover:bg-chrome-hover text-chrome-muted"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <div className="flex-1 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome font-mono text-[13px] select-all truncate">
-                {generatedPreview || '—'}
-              </div>
-              <button
-                type="button"
-                onClick={() => handleGenerate(showForm)}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[12px] font-semibold shrink-0"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                {t('vault.generate')}
-              </button>
-              {generatedPreview && (
-                <button
-                  type="button"
-                  onClick={() => copySecret(generatedPreview, t('vault.password'))}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-accent text-white text-[12px] font-semibold shrink-0"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  {t('common.copy')}
-                </button>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-4 text-[11px] text-chrome-muted">
-              <label className="flex items-center gap-2">
-                <span>
-                  {t('vault.length')}: <strong className="text-chrome tabular-nums">{genLength}</strong>
-                </span>
-                <input
-                  type="range"
-                  min={8}
-                  max={64}
-                  value={genLength}
-                  onChange={(e) => setGenLength(Number(e.target.value))}
-                  className="accent-[var(--aether-accent)]"
-                />
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={genUpper}
-                  onChange={(e) => setGenUpper(e.target.checked)}
-                  className="accent-[var(--aether-accent)]"
-                />
-                A–Z
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={genLower}
-                  onChange={(e) => setGenLower(e.target.checked)}
-                  className="accent-[var(--aether-accent)]"
-                />
-                a–z
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={genNumbers}
-                  onChange={(e) => setGenNumbers(e.target.checked)}
-                  className="accent-[var(--aether-accent)]"
-                />
-                {t('vault.numbers')} (0–9)
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={genSymbols}
-                  onChange={(e) => setGenSymbols(e.target.checked)}
-                  className="accent-[var(--aether-accent)]"
-                />
-                {t('vault.symbols')} (!@#)
-              </label>
-            </div>
-          </div>
+          <Suspense fallback={null}>
+            <VaultGeneratorDrawer
+              genLength={genLength}
+              genUpper={genUpper}
+              genLower={genLower}
+              genNumbers={genNumbers}
+              genSymbols={genSymbols}
+              generatedPreview={generatedPreview}
+              showForm={showForm}
+              onChangeLength={setGenLength}
+              onChangeUpper={setGenUpper}
+              onChangeLower={setGenLower}
+              onChangeNumbers={setGenNumbers}
+              onChangeSymbols={setGenSymbols}
+              onGenerate={handleGenerate}
+              onCopy={copySecret}
+              onClose={() => setGeneratorOpen(false)}
+            />
+          </Suspense>
         )}
 
-        {/* Password Health Dashboard Tab */}
         {view === 'health' && (
-          <div className="flex-1 overflow-y-auto space-y-4">
-            <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <div className="text-[11px] uppercase tracking-wider text-chrome-muted">
-                    {t('vault.healthScore')}
-                  </div>
-                  <div className={`text-4xl font-bold tabular-nums ${scoreColor}`}>
-                    {health ? `${health.score}/100` : '—'}
-                  </div>
-                </div>
-                <div className="flex-1 min-w-[200px] max-w-md space-y-1.5">
-                  <div className="h-2.5 rounded-full bg-chrome-bg overflow-hidden border border-chrome">
-                    <div
-                      className={`h-full transition-[width] duration-150 ${
-                        (health?.score ?? 100) >= 85
-                          ? 'bg-emerald-400'
-                          : (health?.score ?? 100) >= 60
-                            ? 'bg-amber-400'
-                            : 'bg-rose-500'
-                      }`}
-                      style={{ width: `${health?.score ?? 0}%` }}
-                    />
-                  </div>
-                  <div className="text-[11px] text-chrome-muted">
-                    {health && health.score >= 95 && healthIssueItems.length === 0
-                      ? t('vault.healthClean')
-                      : `${entries.length} · ${health?.totpEnabledCount ?? entries.filter((e) => e.hasTotp).length} ${t('vault.totpBadge')}`}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                <HealthStat
-                  label={t('vault.healthWeak')}
-                  count={health?.weakCount ?? 0}
-                  tone="rose"
-                />
-                <HealthStat
-                  label={t('vault.healthShort')}
-                  count={health?.shortCount ?? 0}
-                  tone="amber"
-                />
-                <HealthStat
-                  label={t('vault.healthReused')}
-                  count={health?.reusedCount ?? 0}
-                  tone="orange"
-                />
-                <HealthStat
-                  label={t('vault.healthOld')}
-                  count={health?.oldCount ?? 0}
-                  tone="amber"
-                />
-                <HealthStat
-                  label={t('vault.healthMissingTotp')}
-                  count={health?.missingTotpCount ?? 0}
-                  tone="cyan"
-                />
-              </div>
-            </div>
-
-            {healthIssueItems.length === 0 ? (
-              <div className="surface-specular rounded-2xl bg-[var(--aether-success-bg)] border border-emerald-500/30 p-6 flex items-center gap-3 text-[var(--aether-success-fg)]">
-                <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
-                <div className="text-[13px] font-medium">{t('vault.healthClean')}</div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {healthIssueItems.map(({ entry, tags }) => (
-                  <div
-                    key={entry.id}
-                    className="p-3.5 rounded-xl bg-chrome-surface border border-chrome flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[13px] font-semibold truncate">{entry.title}</div>
-                      <div className="text-[11px] text-chrome-muted truncate">
-                        {entry.username} • {entry.origin}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5 mt-1.5">
-                        {tags.map((tag) => (
-                          <span
-                            key={tag.key}
-                            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
-                              tag.tone === 'rose'
-                                ? 'bg-rose-500/15 text-rose-400'
-                                : tag.tone === 'cyan'
-                                  ? 'bg-cyan-500/15 text-cyan-400'
-                                  : 'bg-amber-500/15 text-amber-400'
-                            }`}
-                          >
-                            {t(tag.key)}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => openEditForm(entry.id)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent-soft text-accent hover:opacity-90 text-[12px] font-medium shrink-0"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                      {t('common.edit')}
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <Suspense fallback={null}>
+            <VaultHealthPanel
+              entries={entries}
+              health={health}
+              scoreColor={scoreColor}
+              onEditEntry={openEditForm}
+            />
+          </Suspense>
         )}
 
-        {/* Credentials Tab */}
         {view === 'entries' && (
           <>
-            {/* Search */}
             <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
-              <Search className="w-4 h-4 text-chrome-muted" />
+              <Search className="w-4 h-4 text-chrome-muted shrink-0" />
               <input
+                aria-label={t('vault.searchPlaceholder')}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={t('vault.searchPlaceholder')}
                 className="flex-1 bg-transparent text-[13px] outline-none placeholder:text-chrome-muted"
               />
+              {search.length > 0 && (
+                <button
+                  type="button"
+                  aria-label={t('common.close')}
+                  title={t('common.close')}
+                  onClick={() => setSearch('')}
+                  className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
-            {/* Add/Edit Form with Notes, TOTP Secret & Password Generator */}
             {showForm && (
-              <form
-                onSubmit={handleSaveEntry}
-                className="surface-specular p-4 rounded-2xl bg-chrome-surface border border-accent space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="text-[13px] font-semibold">
-                    {editId ? t('vault.editEntry') : t('vault.newEntry')}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowForm(false)}
-                    className="p-1 rounded hover:bg-chrome-hover text-chrome-muted"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    required
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder={t('vault.siteTitle')}
-                    className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-                  />
-                  <input
-                    value={origin}
-                    onChange={(e) => setOrigin(e.target.value)}
-                    placeholder={t('vault.origin')}
-                    className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-                  />
-                  <input
-                    required
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder={t('vault.username')}
-                    className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-                  />
-                  <div className="flex gap-1.5">
-                    <div className="relative flex-1">
-                      <input
-                        required
-                        type={showFormPassword ? 'text' : 'password'}
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder={t('vault.password')}
-                        className="w-full px-3 py-1.5 pr-8 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowFormPassword((v) => !v)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
-                      >
-                        {showFormPassword ? (
-                          <EyeOff className="w-3.5 h-3.5" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleGenerate(true)}
-                      title={t('vault.generate')}
-                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] font-medium shrink-0"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      {t('vault.generate')}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Optional TOTP 2FA Secret & Notes */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    value={totpSecret}
-                    onChange={(e) => setTotpSecret(e.target.value)}
-                    placeholder={t('vault.totpSecret')}
-                    className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
-                  />
-                  <input
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder={t('notes.title')}
-                    className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-                  />
-                </div>
-
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowForm(false)}
-                    className="px-3 py-1.5 rounded-lg bg-chrome-elevated text-[12px]"
-                  >
-                    {t('common.cancel')}
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-3.5 py-1.5 rounded-lg bg-accent text-white text-[12px] font-semibold"
-                  >
-                    {t('vault.saveEncrypted')}
-                  </button>
-                </div>
-              </form>
+              <Suspense fallback={null}>
+                <VaultEntryForm
+                  editId={editId}
+                  title={title}
+                  origin={origin}
+                  username={username}
+                  password={password}
+                  showFormPassword={showFormPassword}
+                  notes={notes}
+                  totpSecret={totpSecret}
+                  onChangeTitle={setTitle}
+                  onChangeOrigin={setOrigin}
+                  onChangeUsername={setUsername}
+                  onChangePassword={setPassword}
+                  onToggleShowFormPassword={() => setShowFormPassword((v) => !v)}
+                  onChangeNotes={setNotes}
+                  onChangeTotpSecret={setTotpSecret}
+                  onGeneratePassword={() => handleGenerate(true)}
+                  onSubmit={handleSaveEntry}
+                  onCancel={() => setShowForm(false)}
+                />
+              </Suspense>
             )}
 
-            {/* Credentials List */}
             <div className="flex-1 overflow-y-auto space-y-2">
               {filtered.length === 0 ? (
                 <div className="text-center py-12 text-chrome-muted text-[13px]">
                   {t('vault.empty')}
                 </div>
               ) : (
-                filtered.map((entry) => {
-                  const totp = totpMap[entry.id];
-                  const totpPeriod = totp?.period || 30;
-                  const totpPct = totp
-                    ? Math.max(0, Math.min(100, (totp.remainingSecs / totpPeriod) * 100))
-                    : 0;
-
-                  return (
-                    <div
+                <Suspense fallback={null}>
+                  {filtered.map((entry) => (
+                    <VaultEntryCard
                       key={entry.id}
-                      className="p-3.5 rounded-xl bg-chrome-surface border border-chrome space-y-2.5"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[13px] font-semibold truncate">
-                              {entry.title}
-                            </span>
-                            {entry.hasTotp && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-semibold shrink-0">
-                                {t('vault.totpBadge')}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-chrome-muted truncate">
-                            {entry.username} • {entry.origin}
-                          </div>
-                          {entry.notes && (
-                            <div className="mt-1 flex items-center gap-1 text-[11px] text-chrome-muted truncate">
-                              <FileText className="w-3 h-3 shrink-0 opacity-70" />
-                              <span className="truncate">{entry.notes}</span>
-                            </div>
-                          )}
-                          {revealed[entry.id] && (
-                            <div className="mt-1.5 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome font-mono text-[12px] text-emerald-400 select-text inline-block">
-                              {revealed[entry.id]}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            title={`${t('common.copy')} ${t('vault.userBtn')}`}
-                            onClick={() => copySecret(entry.username, t('vault.userBtn'))}
-                            className="px-2 py-1 rounded-lg bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[11px]"
-                          >
-                            {t('vault.userBtn')}
-                          </button>
-                          <button
-                            type="button"
-                            title={`${t('common.copy')} ${t('vault.passBtn')}`}
-                            onClick={async () => {
-                              try {
-                                const full = await api.vault.get(entry.id);
-                                if (full) await copySecret(full.password, t('vault.passBtn'));
-                              } catch (err) {
-                                setActionError(
-                                  err instanceof Error ? err.message : t('vault.password')
-                                );
-                              }
-                            }}
-                            className="flex items-center gap-1 px-2 py-1 rounded-lg bg-accent-soft text-accent hover:opacity-90 text-[11px] font-medium"
-                          >
-                            <Copy className="w-3 h-3" />
-                            {t('vault.passBtn')}
-                          </button>
-                          <button
-                            type="button"
-                            title={t('common.edit')}
-                            onClick={() => openEditForm(entry.id)}
-                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            title={t('vault.password')}
-                            onClick={() => toggleReveal(entry.id)}
-                            className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                          >
-                            {revealed[entry.id] ? (
-                              <EyeOff className="w-3.5 h-3.5" />
-                            ) : (
-                              <Eye className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          {confirmDeleteId === entry.id ? (
-                            <div className="inline-flex items-center gap-1 ml-1">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  setConfirmDeleteId(null);
-                                  await handleDeleteEntry(entry.id);
-                                }}
-                                className="px-2 py-1 rounded-lg bg-rose-600 text-white hover:bg-rose-500 text-[11px] font-semibold"
-                              >
-                                {t('vault.confirmDelete')}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(null)}
-                                className="px-2 py-1 rounded-lg bg-chrome-elevated hover:bg-chrome-hover text-[11px]"
-                              >
-                                {t('common.cancel')}
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              aria-label={t('common.delete')}
-                              title={t('common.delete')}
-                              onClick={() => setConfirmDeleteId(entry.id)}
-                              className="p-1.5 rounded-lg hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)]"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Live 6-digit TOTP 2FA bar */}
-                      {entry.hasTotp && totp && (
-                        <div className="flex items-center justify-between gap-3 pt-2 border-t border-chrome">
-                          <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <span className="text-[11px] text-chrome-muted shrink-0">
-                              {t('vault.totpCode')}
-                            </span>
-                            <span className="font-mono text-[15px] font-bold tracking-widest text-accent tabular-nums">
-                              {formatTotpDisplay(totp.code)}
-                            </span>
-                            <div className="flex-1 max-w-[140px] space-y-0.5">
-                              <div className="h-1.5 rounded-full bg-chrome-bg overflow-hidden">
-                                <div
-                                  className={`h-full transition-[width] duration-300 ${
-                                    totp.remainingSecs <= 5 ? 'bg-rose-400' : 'bg-emerald-400'
-                                  }`}
-                                  style={{ width: `${totpPct}%` }}
-                                />
-                              </div>
-                            </div>
-                            <span className="inline-flex items-center gap-1 text-[10px] font-mono text-chrome-muted tabular-nums shrink-0">
-                              <Clock className="w-3 h-3" />
-                              {t('vault.totpExpires', { secs: totp.remainingSecs })}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => copySecret(totp.code, t('vault.totpCode'))}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[11px] font-medium shrink-0"
-                          >
-                            <Copy className="w-3 h-3" />
-                            {t('vault.totpCopy')}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
+                      entry={entry}
+                      totp={totpMap[entry.id]}
+                      revealedPassword={revealed[entry.id]}
+                      confirmingDelete={confirmDeleteId === entry.id}
+                      onCopyUsername={() => copySecret(entry.username, t('vault.userBtn'))}
+                      onCopyPassword={async () => {
+                        try {
+                          const full = await api.vault.get(entry.id);
+                          if (full) await copySecret(full.password, t('vault.passBtn'));
+                        } catch (err) {
+                          setActionError(
+                            err instanceof Error ? err.message : t('vault.password')
+                          );
+                        }
+                      }}
+                      onCopyTotp={(code) => copySecret(code, t('vault.totpCode'))}
+                      onEdit={() => openEditForm(entry.id)}
+                      onToggleReveal={() => toggleReveal(entry.id)}
+                      onRequestDelete={() => setConfirmDeleteId(entry.id)}
+                      onConfirmDelete={async () => {
+                        setConfirmDeleteId(null);
+                        await handleDeleteEntry(entry.id);
+                      }}
+                      onCancelDelete={() => setConfirmDeleteId(null)}
+                    />
+                  ))}
+                </Suspense>
               )}
             </div>
           </>
         )}
       </div>
-    </div>
-  );
-};
 
-const HealthStat: React.FC<{
-  label: string;
-  count: number;
-  tone: 'rose' | 'amber' | 'orange' | 'cyan';
-}> = ({ label, count, tone }) => {
-  const toneClass =
-    count === 0
-      ? 'text-emerald-400'
-      : tone === 'rose'
-        ? 'text-rose-400'
-        : tone === 'cyan'
-          ? 'text-cyan-400'
-          : tone === 'orange'
-            ? 'text-orange-400'
-            : 'text-amber-400';
-
-  return (
-    <div className="p-3 rounded-xl bg-chrome-bg border border-chrome space-y-1">
-      <div className={`text-lg font-bold tabular-nums ${toneClass}`}>{count}</div>
-      <div className="text-[11px] text-chrome-muted leading-tight">{label}</div>
+      {changeMasterOpen && (
+        <Suspense fallback={null}>
+          <VaultChangePasswordModal
+            open={changeMasterOpen}
+            onClose={() => setChangeMasterOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

@@ -1,15 +1,25 @@
-import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Maximize2, RotateCcw, X } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Maximize2, Minimize2, RotateCcw, X } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
+import {
+  eventToKeyCombo,
+  resolveEffectiveShortcuts,
+  type ShortcutActionId,
+} from '@shared/shortcuts';
+import type { AetherAPI } from '@shared/ipc';
 import {
   BrowserProvider,
   useAppUpdate,
+  useBookmarks,
+  useOmniboxOverlay,
+  useOmniboxOverlayDispatch,
   useOverlay,
   usePermissionPrompt,
   useSettings,
   useStatusBar,
-  useTabs,
+  useTabsCore,
   useToast,
+  useWindowState,
 } from './store/useBrowserStore';
 import { I18nProvider, useI18n } from './i18n';
 import { Titlebar } from './components/Titlebar';
@@ -18,27 +28,67 @@ import { BookmarksBar } from './components/BookmarksBar';
 import { SplitViewBar } from './components/SplitViewBar';
 import { VerticalTabBar } from './components/VerticalTabBar';
 import { Sidebar } from './components/Sidebar';
-import { TabContextMenu } from './components/TabContextMenu';
-import { TranslatePopover } from './components/TranslatePopover';
-import { BoostPopover } from './components/BoostPopover';
-import { FocusTimerPopover } from './components/FocusTimerPopover';
-import { TabSearchPopover } from './components/TabSearchPopover';
-import { FindBar } from './components/FindBar';
-import { PermissionPromptBanner } from './components/PermissionPromptBanner';
-import { UpdateBanner } from './components/UpdateBanner';
-import { ReaderOverlay } from './components/ReaderOverlay';
 import { ToastContainer } from './components/ToastContainer';
-import { SiteInfoPopover } from './components/popovers/SiteInfoPopover';
-import { ShieldPopover } from './components/popovers/ShieldPopover';
-import { EcoPopover } from './components/popovers/EcoPopover';
-import { WorkspacePopover } from './components/popovers/WorkspacePopover';
-import { BrowserMenuPopover } from './components/popovers/BrowserMenuPopover';
-import { MediaHubPopover } from './components/popovers/MediaHubPopover';
-import { PasswordPopover } from './components/popovers/PasswordPopover';
-import { ScreenshotPopover } from './components/popovers/ScreenshotPopover';
 import { InternalPageRouter } from './components/pages/InternalPageRouter';
 import { isInternalUrl } from './utils/format';
 
+const TabContextMenu = lazy(() =>
+  import('./components/TabContextMenu').then((m) => ({ default: m.TabContextMenu }))
+);
+const TranslatePopover = lazy(() =>
+  import('./components/TranslatePopover').then((m) => ({ default: m.TranslatePopover }))
+);
+const BoostPopover = lazy(() =>
+  import('./components/BoostPopover').then((m) => ({ default: m.BoostPopover }))
+);
+const FocusTimerPopover = lazy(() =>
+  import('./components/FocusTimerPopover').then((m) => ({ default: m.FocusTimerPopover }))
+);
+const TabSearchPopover = lazy(() =>
+  import('./components/TabSearchPopover').then((m) => ({ default: m.TabSearchPopover }))
+);
+const FindBar = lazy(() =>
+  import('./components/FindBar').then((m) => ({ default: m.FindBar }))
+);
+const PermissionPromptBanner = lazy(() =>
+  import('./components/PermissionPromptBanner').then((m) => ({
+    default: m.PermissionPromptBanner,
+  }))
+);
+const UpdateBanner = lazy(() =>
+  import('./components/UpdateBanner').then((m) => ({ default: m.UpdateBanner }))
+);
+const ReaderOverlay = lazy(() =>
+  import('./components/ReaderOverlay').then((m) => ({ default: m.ReaderOverlay }))
+);
+const SiteInfoPopover = lazy(() =>
+  import('./components/popovers/SiteInfoPopover').then((m) => ({ default: m.SiteInfoPopover }))
+);
+const ShieldPopover = lazy(() =>
+  import('./components/popovers/ShieldPopover').then((m) => ({ default: m.ShieldPopover }))
+);
+const EcoPopover = lazy(() =>
+  import('./components/popovers/EcoPopover').then((m) => ({ default: m.EcoPopover }))
+);
+const WorkspacePopover = lazy(() =>
+  import('./components/popovers/WorkspacePopover').then((m) => ({ default: m.WorkspacePopover }))
+);
+const BrowserMenuPopover = lazy(() =>
+  import('./components/popovers/BrowserMenuPopover').then((m) => ({
+    default: m.BrowserMenuPopover,
+  }))
+);
+const MediaHubPopover = lazy(() =>
+  import('./components/popovers/MediaHubPopover').then((m) => ({ default: m.MediaHubPopover }))
+);
+const PasswordPopover = lazy(() =>
+  import('./components/popovers/PasswordPopover').then((m) => ({ default: m.PasswordPopover }))
+);
+const ScreenshotPopover = lazy(() =>
+  import('./components/popovers/ScreenshotPopover').then((m) => ({
+    default: m.ScreenshotPopover,
+  }))
+);
 const QrCodeModal = lazy(() =>
   import('./components/QrCodeModal').then((m) => ({ default: m.QrCodeModal }))
 );
@@ -50,6 +100,9 @@ const ClearDataModal = lazy(() =>
 );
 const CommandPalette = lazy(() =>
   import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const RegionCaptureOverlay = lazy(() =>
+  import('./components/RegionCaptureOverlay').then((m) => ({ default: m.RegionCaptureOverlay }))
 );
 
 /** Isolated StatusBar pill so link-hover updates never re-render the browser shell. */
@@ -66,26 +119,202 @@ const StatusBarPill: React.FC = () => {
   );
 };
 
+interface OverlayCutoutSyncProps {
+  api: AetherAPI;
+  showInternalPage: boolean;
+  hasReaderContent: boolean;
+  hasRegionCapture: boolean;
+  hasStaticFloatingUi: boolean;
+  showBookmarksBar: boolean;
+  overlayRegionRef: React.RefObject<HTMLDivElement | null>;
+  bookmarksRegionRef: React.RefObject<HTMLDivElement | null>;
+  toolbarRegionRef: React.RefObject<HTMLDivElement | null>;
+  radiusCacheRef: React.MutableRefObject<WeakMap<HTMLElement, number>>;
+}
+
+/** Isolated cutout observer so Omnibox dropdown flips never re-render BrowserShell. */
+const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
+  ({
+    api,
+    showInternalPage,
+    hasReaderContent,
+    hasRegionCapture,
+    hasStaticFloatingUi,
+    showBookmarksBar,
+    overlayRegionRef,
+    bookmarksRegionRef,
+    toolbarRegionRef,
+    radiusCacheRef,
+  }) => {
+    const { omniboxDropdownOpen } = useOmniboxOverlay();
+    const lastCutoutSigRef = useRef<string>('');
+    const hasActiveFloatingUi = hasStaticFloatingUi || omniboxDropdownOpen;
+
+    useEffect(() => {
+      if (showInternalPage || hasReaderContent || hasRegionCapture) {
+        if (lastCutoutSigRef.current !== 'empty') {
+          lastCutoutSigRef.current = 'empty';
+          api.window.setOverlayCutouts([], false).catch(() => {});
+        }
+        return;
+      }
+
+      let rafId = 0;
+      const observedCutouts = new Set<HTMLElement>();
+      const ro =
+        typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync()) : null;
+
+      const collectCutoutNodes = (): HTMLElement[] => {
+        const nodes: HTMLElement[] = [];
+        const regions: Array<HTMLDivElement | null> = [
+          overlayRegionRef.current,
+          showBookmarksBar ? bookmarksRegionRef.current : null,
+          toolbarRegionRef.current,
+        ];
+        for (const region of regions) {
+          if (!region) continue;
+          region.querySelectorAll<HTMLElement>('[data-aether-cutout="true"]').forEach((el) => {
+            nodes.push(el);
+          });
+        }
+        return nodes;
+      };
+
+      const syncCutouts = () => {
+        rafId = 0;
+        const nodes = collectCutoutNodes();
+        const activeSet = new Set<HTMLElement>(nodes);
+
+        if (ro) {
+          for (const prevEl of observedCutouts) {
+            if (!activeSet.has(prevEl)) {
+              ro.unobserve(prevEl);
+              observedCutouts.delete(prevEl);
+            }
+          }
+          for (const el of nodes) {
+            if (!observedCutouts.has(el)) {
+              ro.observe(el);
+              observedCutouts.add(el);
+            }
+          }
+        }
+
+        const rects: Array<{ x: number; y: number; width: number; height: number; radius: number }> =
+          [];
+        let interactive = false;
+
+        for (const el of nodes) {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          let radius = radiusCacheRef.current.get(el);
+          if (radius === undefined) {
+            radius = Math.round(
+              parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '0') || 0
+            );
+            radiusCacheRef.current.set(el, radius);
+          }
+          rects.push({
+            x: Math.round(r.left),
+            y: Math.round(r.top),
+            width: Math.round(r.width),
+            height: Math.round(r.height),
+            radius,
+          });
+          if (el.dataset.cutoutInteractive === 'true') {
+            interactive = true;
+          }
+        }
+
+        const sig =
+          rects.length === 0
+            ? 'empty'
+            : `${rects.map((c) => `${c.x},${c.y},${c.width},${c.height},${c.radius}`).join('|')}#${interactive ? 1 : 0}`;
+
+        if (sig !== lastCutoutSigRef.current) {
+          lastCutoutSigRef.current = sig;
+          api.window.setOverlayCutouts(rects, interactive).catch(() => {});
+        }
+      };
+
+      function scheduleSync() {
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(syncCutouts);
+        }
+      }
+
+      scheduleSync();
+
+      const mo = new MutationObserver(scheduleSync);
+      if (overlayRegionRef.current) {
+        mo.observe(
+          overlayRegionRef.current,
+          hasActiveFloatingUi
+            ? {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['style', 'class', 'data-aether-cutout', 'data-cutout-interactive'],
+              }
+            : {
+                childList: true,
+                subtree: true,
+              }
+        );
+      }
+      if (showBookmarksBar && bookmarksRegionRef.current) {
+        mo.observe(bookmarksRegionRef.current, { childList: true, subtree: true });
+      }
+      if (toolbarRegionRef.current) {
+        mo.observe(toolbarRegionRef.current, { childList: true, subtree: true });
+      }
+
+      window.addEventListener('resize', scheduleSync);
+      return () => {
+        if (rafId) window.cancelAnimationFrame(rafId);
+        mo.disconnect();
+        ro?.disconnect();
+        observedCutouts.clear();
+        window.removeEventListener('resize', scheduleSync);
+      };
+    }, [
+      api,
+      showInternalPage,
+      hasReaderContent,
+      hasRegionCapture,
+      hasActiveFloatingUi,
+      omniboxDropdownOpen,
+      showBookmarksBar,
+      overlayRegionRef,
+      bookmarksRegionRef,
+      toolbarRegionRef,
+      radiusCacheRef,
+    ]);
+
+    return null;
+  }
+);
+
 const BrowserShell: React.FC = () => {
   const { api, settings } = useSettings();
+  const { windowState } = useWindowState();
   const {
     workspaceTabs,
     activeTab,
     activeTabId,
     splitView,
-    windowState,
-    bookmarks,
     uncleanShutdown,
     dismissCrashBanner,
     toggleReaderMode,
     openInternalPage,
-    refreshBookmarks,
-  } = useTabs();
+  } = useTabsCore();
+  const { bookmarks, refreshBookmarks } = useBookmarks();
+  const { omniboxDropdownOpenRef } = useOmniboxOverlayDispatch();
   const {
     sidebarPanel,
+    setSidebarPanel,
     verticalTabsCollapsed,
     activePopover,
-    omniboxDropdownOpen,
     commandPaletteOpen,
     findBarOpen,
     clearDataModalOpen,
@@ -94,6 +323,7 @@ const BrowserShell: React.FC = () => {
     visualSwitcherOpen,
     setVisualSwitcherOpen,
     qrModalOpen,
+    regionCaptureOpen,
     readerContent,
     tabContextMenu,
     focusOmnibox,
@@ -101,7 +331,6 @@ const BrowserShell: React.FC = () => {
     setCommandPaletteOpen,
     setFindBarOpen,
     setClearDataModalOpen,
-    toggleSidebarPanel,
     closeAllOverlays,
     autofillState,
   } = useOverlay();
@@ -126,6 +355,7 @@ const BrowserShell: React.FC = () => {
   const bookmarksRegionRef = useRef<HTMLDivElement>(null);
   const radiusCacheRef = useRef(new WeakMap<HTMLElement, number>());
   const [gestureHud, setGestureHud] = useState<string | null>(null);
+  const [showFullscreenHint, setShowFullscreenHint] = useState(false);
   const gestureRef = useRef<{
     active: boolean;
     startX: number;
@@ -147,7 +377,6 @@ const BrowserShell: React.FC = () => {
   }, [api]);
 
   useEffect(() => {
-    syncInsets();
     const el = viewportRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => syncInsets());
@@ -157,6 +386,10 @@ const BrowserShell: React.FC = () => {
       ro.disconnect();
       window.removeEventListener('resize', syncInsets);
     };
+  }, [syncInsets]);
+
+  useEffect(() => {
+    syncInsets();
   }, [
     syncInsets,
     settings.tabLayout,
@@ -171,220 +404,241 @@ const BrowserShell: React.FC = () => {
     windowState.isFullScreen,
   ]);
 
-  const hasAnyOverlay =
+  const hasStaticOverlay =
     activePopover !== 'none' ||
-    omniboxDropdownOpen ||
     commandPaletteOpen ||
     findBarOpen ||
     clearDataModalOpen ||
     visualSwitcherOpen ||
     qrModalOpen ||
+    regionCaptureOpen ||
     readerContent !== null ||
     tabContextMenu !== null;
+
+  const findBarOpenRef = useRef(findBarOpen);
+  findBarOpenRef.current = findBarOpen;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const zenDragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      zenDragCleanupRef.current?.();
+    };
+  }, []);
 
   // Execute named shortcut actions (from either DOM keydown or native Rust IPC)
   const runShortcut = useCallback(
     async (shortcutId: string) => {
-      if (shortcutId.startsWith('tab.select-') || shortcutId.startsWith('tab.index.')) {
-        const prefix = shortcutId.startsWith('tab.select-') ? 'tab.select-' : 'tab.index.';
-        const n = Number(shortcutId.slice(prefix.length));
-        if (n >= 1 && n <= 9) {
-          const target =
-            n === 9 ? workspaceTabs[workspaceTabs.length - 1] : workspaceTabs[n - 1];
-          if (target) await api.tabs.activate(target.id);
+      try {
+        if (shortcutId.startsWith('tab.select-') || shortcutId.startsWith('tab.index.')) {
+          const prefix = shortcutId.startsWith('tab.select-') ? 'tab.select-' : 'tab.index.';
+          const n = Number(shortcutId.slice(prefix.length));
+          if (n >= 1 && n <= 9) {
+            const target =
+              n === 9 ? workspaceTabs[workspaceTabs.length - 1] : workspaceTabs[n - 1];
+            if (target) await api.tabs.activate(target.id);
+          }
+          return;
         }
-        return;
-      }
 
-      switch (shortcutId) {
-        case 'tab.new':
-          await api.tabs.create({ activate: true });
-          focusOmnibox();
-          break;
-        case 'tab.close':
-          if (activeTab && !activeTab.isPinned) await api.tabs.close(activeTab.id);
-          break;
-        case 'tab.reopen': {
-          const restored = await api.tabs.reopenClosed();
-          if (restored) showToast(`${t('tabs.reopenClosed')}: ${restored.title || restored.url}`, 'info');
-          break;
-        }
-        case 'tab.next': {
-          if (workspaceTabs.length < 2 || !activeTabId) break;
-          const idx = workspaceTabs.findIndex((tab) => tab.id === activeTabId);
-          const next = workspaceTabs[(idx + 1) % workspaceTabs.length];
-          if (next) await api.tabs.activate(next.id);
-          break;
-        }
-        case 'tab.prev': {
-          if (workspaceTabs.length < 2 || !activeTabId) break;
-          const idx = workspaceTabs.findIndex((tab) => tab.id === activeTabId);
-          const prev = workspaceTabs[(idx - 1 + workspaceTabs.length) % workspaceTabs.length];
-          if (prev) await api.tabs.activate(prev.id);
-          break;
-        }
-        case 'tab.hibernateAll': {
-          const count = await api.tabs.hibernateInactive();
-          showToast(
-            count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
-            'success'
-          );
-          break;
-        }
-        case 'nav.focusOmnibox':
-        case 'nav.focus-omnibox':
-          focusOmnibox();
-          break;
-        case 'nav.reload':
-          if (activeTabId) await api.tabs.reload(activeTabId, false);
-          break;
-        case 'nav.hardReload':
-          if (activeTabId) await api.tabs.reload(activeTabId, true);
-          break;
-        case 'nav.back':
-          if (activeTabId) await api.tabs.goBack(activeTabId);
-          break;
-        case 'nav.forward':
-          if (activeTabId) await api.tabs.goForward(activeTabId);
-          break;
-        case 'nav.home':
-          if (activeTabId) {
-            await api.tabs.navigate(activeTabId, settings.homepageUrl || INTERNAL_NEW_TAB_URL);
+        switch (shortcutId) {
+          case 'tab.new':
+            await api.tabs.create({ activate: true });
+            focusOmnibox();
+            break;
+          case 'tab.close':
+            if (activeTab && !activeTab.isPinned) await api.tabs.close(activeTab.id);
+            break;
+          case 'tab.reopen': {
+            const restored = await api.tabs.reopenClosed();
+            if (restored) showToast(`${t('tabs.reopenClosed')}: ${restored.title || restored.url}`, 'info');
+            break;
           }
-          break;
-        case 'nav.stop':
-          if (activeTabId) await api.tabs.stop(activeTabId);
-          break;
-        case 'nav.escape':
-          if (hasAnyOverlay) {
-            closeAllOverlays(activeTabId);
-          } else if (currentPrompt) {
-            await respondPermissionPrompt('deny', false);
-          } else if (activeTab?.isLoading && activeTabId) {
-            await api.tabs.stop(activeTabId);
+          case 'tab.next': {
+            if (workspaceTabs.length < 2 || !activeTabId) break;
+            const idx = workspaceTabs.findIndex((tab) => tab.id === activeTabId);
+            const next = workspaceTabs[(idx + 1) % workspaceTabs.length];
+            if (next) await api.tabs.activate(next.id);
+            break;
           }
-          break;
-        case 'view.commandPalette':
-          setCommandPaletteOpen(true);
-          break;
-        case 'view.splitView':
-          if (splitView.enabled) {
-            await api.splitView.disable();
-            showToast(t('split.exit'), 'info');
-          } else {
-            await api.splitView.enable();
-            showToast(t('toolbar.splitView'), 'info');
+          case 'tab.prev': {
+            if (workspaceTabs.length < 2 || !activeTabId) break;
+            const idx = workspaceTabs.findIndex((tab) => tab.id === activeTabId);
+            const prev = workspaceTabs[(idx - 1 + workspaceTabs.length) % workspaceTabs.length];
+            if (prev) await api.tabs.activate(prev.id);
+            break;
           }
-          break;
-        case 'view.sidebar':
-          toggleSidebarPanel('bookmarks');
-          break;
-        case 'view.bookmarksBar':
-          await api.settings.update({ showBookmarksBar: !settings.showBookmarksBar });
-          break;
-        case 'view.verticalTabs':
-          await api.settings.update({
-            tabLayout: settings.tabLayout === 'vertical' ? 'horizontal' : 'vertical',
-          });
-          break;
-        case 'view.readerMode':
-        case 'tools.readerMode':
-          await toggleReaderMode();
-          break;
-        case 'view.zoomIn':
-          if (activeTab) {
-            const z = Math.min(MAX_ZOOM_FACTOR, Number((activeTab.zoomFactor + 0.1).toFixed(2)));
-            await api.tabs.setZoom(activeTab.id, z);
-            showToast(`${t('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
+          case 'tab.hibernateAll': {
+            const count = await api.tabs.hibernateInactive();
+            showToast(
+              count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
+              'success'
+            );
+            break;
           }
-          break;
-        case 'view.zoomOut':
-          if (activeTab) {
-            const z = Math.max(MIN_ZOOM_FACTOR, Number((activeTab.zoomFactor - 0.1).toFixed(2)));
-            await api.tabs.setZoom(activeTab.id, z);
-            showToast(`${t('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
-          }
-          break;
-        case 'view.zoomReset':
-          if (activeTabId) {
-            await api.tabs.setZoom(activeTabId, 1);
-            showToast(`${t('menu.zoom')} 100%`, 'info');
-          }
-          break;
-        case 'window.fullscreen':
-          await api.window.toggleFullScreen();
-          break;
-        case 'app.settings':
-        case 'view.settings':
-          await openInternalPage('settings');
-          break;
-        case 'tools.findInPage':
-          setFindBarOpen(true);
-          break;
-        case 'tools.devTools':
-          if (activeTabId) await api.tabs.toggleDevTools(activeTabId);
-          break;
-        case 'tools.downloads':
-          await openInternalPage('downloads');
-          break;
-        case 'tools.history':
-          await openInternalPage('history');
-          break;
-        case 'tools.viewSource':
-          if (activeTab && !isInternalUrl(activeTab.url)) {
-            await api.tabs.create({ url: `view-source:${activeTab.url}`, activate: true });
-          }
-          break;
-        case 'tools.bookmark': {
-          if (!activeTab || isInternalUrl(activeTab.url)) break;
-          const existing = bookmarks.find((b) => b.url === activeTab.url);
-          if (existing) {
-            await api.bookmarks.remove(existing.id);
-            showToast(t('toolbar.removeBookmark'), 'info');
-          } else {
-            await api.bookmarks.add({
-              title: activeTab.title || activeTab.url,
-              url: activeTab.url,
-              favicon: activeTab.favicon,
-              folder: 'Bookmarks Bar',
+          case 'nav.focusOmnibox':
+          case 'nav.focus-omnibox':
+            focusOmnibox();
+            break;
+          case 'nav.reload':
+            if (activeTabId) await api.tabs.reload(activeTabId, false);
+            break;
+          case 'nav.hardReload':
+            if (activeTabId) await api.tabs.reload(activeTabId, true);
+            break;
+          case 'nav.back':
+            if (activeTabId) await api.tabs.goBack(activeTabId);
+            break;
+          case 'nav.forward':
+            if (activeTabId) await api.tabs.goForward(activeTabId);
+            break;
+          case 'nav.home':
+            if (activeTabId) {
+              await api.tabs.navigate(activeTabId, settings.homepageUrl || INTERNAL_NEW_TAB_URL);
+            }
+            break;
+          case 'nav.stop':
+            if (activeTabId) await api.tabs.stop(activeTabId);
+            break;
+          case 'nav.escape':
+            if (hasStaticOverlay || omniboxDropdownOpenRef.current) {
+              closeAllOverlays(activeTabId);
+            } else if (currentPrompt) {
+              await respondPermissionPrompt('deny', false);
+            } else if (activeTab?.isLoading && activeTabId) {
+              await api.tabs.stop(activeTabId);
+            }
+            break;
+          case 'view.commandPalette':
+            setCommandPaletteOpen(true);
+            break;
+          case 'view.splitView':
+            if (splitView.enabled) {
+              await api.splitView.disable();
+              showToast(t('split.exit'), 'info');
+            } else {
+              await api.splitView.enable();
+              showToast(t('toolbar.splitView'), 'info');
+            }
+            break;
+          case 'view.sidebar':
+            setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'bookmarks');
+            break;
+          case 'view.bookmarksBar':
+            await api.settings.update({ showBookmarksBar: !settings.showBookmarksBar });
+            break;
+          case 'view.verticalTabs':
+            await api.settings.update({
+              tabLayout: settings.tabLayout === 'vertical' ? 'horizontal' : 'vertical',
             });
-            showToast(t('toolbar.bookmarkPage'), 'success');
+            break;
+          case 'view.readerMode':
+          case 'tools.readerMode':
+            await toggleReaderMode();
+            break;
+          case 'view.zoomIn':
+            if (activeTab) {
+              const z = Math.min(MAX_ZOOM_FACTOR, Number((activeTab.zoomFactor + 0.1).toFixed(2)));
+              await api.tabs.setZoom(activeTab.id, z);
+              showToast(`${t('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
+            }
+            break;
+          case 'view.zoomOut':
+            if (activeTab) {
+              const z = Math.max(MIN_ZOOM_FACTOR, Number((activeTab.zoomFactor - 0.1).toFixed(2)));
+              await api.tabs.setZoom(activeTab.id, z);
+              showToast(`${t('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
+            }
+            break;
+          case 'view.zoomReset':
+            if (activeTabId) {
+              await api.tabs.setZoom(activeTabId, 1);
+              showToast(`${t('menu.zoom')} 100%`, 'info');
+            }
+            break;
+          case 'window.fullscreen':
+            await api.window.toggleFullScreen();
+            break;
+          case 'app.settings':
+          case 'view.settings':
+            await openInternalPage('settings');
+            break;
+          case 'tools.findInPage':
+            if (findBarOpenRef.current) {
+              window.dispatchEvent(new CustomEvent('aether:focus-findbar'));
+            } else {
+              setFindBarOpen(true);
+            }
+            break;
+          case 'tools.devTools':
+            if (activeTabId) await api.tabs.toggleDevTools(activeTabId);
+            break;
+          case 'tools.downloads':
+            await openInternalPage('downloads');
+            break;
+          case 'tools.history':
+            await openInternalPage('history');
+            break;
+          case 'tools.viewSource':
+            if (activeTab && !isInternalUrl(activeTab.url)) {
+              await api.tabs.create({ url: `view-source:${activeTab.url}`, activate: true });
+            }
+            break;
+          case 'tools.bookmark': {
+            if (!activeTab || isInternalUrl(activeTab.url)) break;
+            const existing = bookmarks.find((b) => b.url === activeTab.url);
+            if (existing) {
+              await api.bookmarks.remove(existing.id);
+              showToast(t('toolbar.removeBookmark'), 'info');
+            } else {
+              await api.bookmarks.add({
+                title: activeTab.title || activeTab.url,
+                url: activeTab.url,
+                favicon: activeTab.favicon,
+                folder: 'Bookmarks Bar',
+              });
+              showToast(t('toolbar.bookmarkPage'), 'success');
+            }
+            await refreshBookmarks();
+            break;
           }
-          await refreshBookmarks();
-          break;
+          case 'tools.print':
+            if (activeTabId) await api.tabs.print(activeTabId);
+            break;
+          case 'tools.screenshot':
+            setActivePopover('screenshot');
+            break;
+          case 'privacy.privateTab':
+            await api.tabs.create({ isPrivate: true, activate: true });
+            focusOmnibox();
+            break;
+          case 'privacy.shieldPanel':
+          case 'security.shieldPopover':
+            setActivePopover('shield');
+            break;
+          case 'tab.search':
+            setActivePopover('tab-search');
+            break;
+          case 'privacy.clear-data':
+            setClearDataModalOpen(true);
+            break;
+          case 'ui.toggle-zen-mode':
+            setZenMode(!zenMode);
+            break;
+          case 'tab.visual-switcher':
+            setVisualSwitcherOpen(!visualSwitcherOpen);
+            break;
+          case 'nav.copy-clean-url':
+            if (activeTab && activeTabId) {
+              await api.tabs.copyCleanUrl(activeTabId, activeTab.url);
+              showToast(t('qr.copiedClean'), 'success');
+            }
+            break;
         }
-        case 'tools.print':
-          if (activeTabId) await api.tabs.print(activeTabId);
-          break;
-        case 'tools.screenshot':
-          setActivePopover('screenshot');
-          break;
-        case 'privacy.privateTab':
-          await api.tabs.create({ isPrivate: true, activate: true });
-          focusOmnibox();
-          break;
-        case 'privacy.shieldPanel':
-        case 'security.shieldPopover':
-          setActivePopover('shield');
-          break;
-        case 'tab.search':
-          setActivePopover('tab-search');
-          break;
-        case 'privacy.clear-data':
-          setClearDataModalOpen(true);
-          break;
-        case 'ui.toggle-zen-mode':
-          setZenMode(!zenMode);
-          break;
-        case 'tab.visual-switcher':
-          setVisualSwitcherOpen(!visualSwitcherOpen);
-          break;
-        case 'nav.copy-clean-url':
-          if (activeTab && activeTabId) {
-            await api.tabs.copyCleanUrl(activeTabId, activeTab.url);
-            showToast(t('qr.copiedClean'), 'success');
-          }
-          break;
+      } catch (err) {
+        console.warn('[App] Shortcut failed:', shortcutId, err);
+        showToast(t('common.actionFailed'), 'error');
       }
     },
     [
@@ -397,7 +651,9 @@ const BrowserShell: React.FC = () => {
       settings.showBookmarksBar,
       settings.homepageUrl,
       bookmarks,
-      hasAnyOverlay,
+      hasStaticOverlay,
+      omniboxDropdownOpenRef,
+      sidebarPanel,
       zenMode,
       visualSwitcherOpen,
       focusOmnibox,
@@ -407,7 +663,7 @@ const BrowserShell: React.FC = () => {
       setClearDataModalOpen,
       setZenMode,
       setVisualSwitcherOpen,
-      toggleSidebarPanel,
+      setSidebarPanel,
       toggleReaderMode,
       openInternalPage,
       refreshBookmarks,
@@ -419,183 +675,112 @@ const BrowserShell: React.FC = () => {
     ]
   );
 
-  // Subscribe to shortcuts forwarded by native Rust WebView2
+  const runShortcutRef = useRef(runShortcut);
+  runShortcutRef.current = runShortcut;
+  const escapeContextRef = useRef({
+    hasStaticOverlay,
+    hasPrompt: Boolean(currentPrompt),
+    isLoading: Boolean(activeTab?.isLoading),
+  });
+  escapeContextRef.current = {
+    hasStaticOverlay,
+    hasPrompt: Boolean(currentPrompt),
+    isLoading: Boolean(activeTab?.isLoading),
+  };
+
+  // Subscribe to shortcuts forwarded by native Rust WebView2 (bound once per api)
   useEffect(() => {
     return api.on.shortcutTriggered((shortcutId) => {
-      runShortcut(shortcutId);
+      void runShortcutRef.current(shortcutId);
     });
-  }, [api, runShortcut]);
+  }, [api]);
 
-  // Global keyboard listener inside renderer chrome (collision-free)
+  const comboToActionMap = useMemo(() => {
+    const resolved = resolveEffectiveShortcuts(settings.shortcutOverrides);
+    const map = new Map<string, ShortcutActionId>();
+    for (const [actionId, combo] of Object.entries(resolved) as Array<[ShortcutActionId, string]>) {
+      if (combo) map.set(combo, actionId);
+    }
+    return map;
+  }, [settings.shortcutOverrides]);
+  const comboToActionMapRef = useRef(comboToActionMap);
+  comboToActionMapRef.current = comboToActionMap;
+
+  // Global keyboard listener inside renderer chrome (bound once, supports custom shortcut overrides)
   useEffect(() => {
+    const dispatch = (id: string) => {
+      void runShortcutRef.current(id);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented) return;
       const ctrl = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
+      if (e.key === 'Escape') {
+        const esc = escapeContextRef.current;
+        if (esc.hasStaticOverlay || omniboxDropdownOpenRef.current || esc.hasPrompt || esc.isLoading) {
+          e.preventDefault();
+          dispatch('nav.escape');
+        }
+        return;
+      }
+
+      const combo = eventToKeyCombo(e);
+      if (combo) {
+        const customAction = comboToActionMapRef.current.get(combo);
+        if (customAction) {
+          e.preventDefault();
+          dispatch(customAction);
+          return;
+        }
+      }
+
+      // Secondary fixed/alias shortcuts that do not conflict with custom overrides
       if (e.key === 'F5') {
         e.preventDefault();
-        runShortcut(ctrl ? 'nav.hardReload' : 'nav.reload');
+        dispatch(ctrl ? 'nav.hardReload' : 'nav.reload');
         return;
       }
       if (e.key === 'F6') {
         e.preventDefault();
-        runShortcut('nav.focusOmnibox');
+        dispatch('nav.focusOmnibox');
         return;
       }
-      if (e.key === 'F11') {
+      if (e.altKey && !ctrl && key === 'd') {
         e.preventDefault();
-        runShortcut('window.fullscreen');
+        dispatch('nav.focusOmnibox');
         return;
-      }
-      if (e.key === 'F12') {
-        e.preventDefault();
-        runShortcut('tools.devTools');
-        return;
-      }
-      if (e.key === 'Escape') {
-        if (hasAnyOverlay) {
-          e.preventDefault();
-          closeAllOverlays(activeTabId);
-        } else if (activeTab?.isLoading) {
-          e.preventDefault();
-          runShortcut('nav.stop');
-        }
-        return;
-      }
-      if (e.altKey && !ctrl) {
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          runShortcut('nav.back');
-          return;
-        }
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          runShortcut('nav.forward');
-          return;
-        }
-        if (e.key === 'Home') {
-          e.preventDefault();
-          runShortcut('nav.home');
-          return;
-        }
-        if (key === 'd') {
-          e.preventDefault();
-          runShortcut('nav.focusOmnibox');
-          return;
-        }
-        if (key === 'z') {
-          e.preventDefault();
-          runShortcut('ui.toggle-zen-mode');
-          return;
-        }
       }
       if (!ctrl) return;
 
-      if (e.key === 'F4' || key === 'w') {
+      if (e.key === 'F4') {
         e.preventDefault();
-        runShortcut('tab.close');
-      } else if (key === 'c' && e.shiftKey) {
+        dispatch('tab.close');
+      } else if (key === 'p' && e.shiftKey) {
         e.preventDefault();
-        runShortcut('nav.copy-clean-url');
-      } else if (key === 'e' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('tab.hibernateAll');
-      } else if (key === 'y' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('tab.visual-switcher');
-      } else if (key === 's' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('tools.screenshot');
-      } else if (key === 'u' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('privacy.shieldPanel');
-      } else if (key === 't' && !e.shiftKey) {
-        e.preventDefault();
-        runShortcut('tab.new');
-      } else if (key === 't' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('tab.reopen');
-      } else if (key === 'l') {
-        e.preventDefault();
-        runShortcut('nav.focusOmnibox');
-      } else if (key === 'k' || (key === 'p' && e.shiftKey)) {
-        e.preventDefault();
-        runShortcut('view.commandPalette');
-      } else if (key === 'p' && !e.shiftKey) {
-        e.preventDefault();
-        runShortcut('tools.print');
-      } else if (key === 'u' && !e.shiftKey) {
-        e.preventDefault();
-        runShortcut('tools.viewSource');
+        dispatch('view.commandPalette');
       } else if (key === 'i' && e.shiftKey) {
         e.preventDefault();
-        runShortcut('tools.devTools');
-      } else if (key === 'f') {
+        dispatch('tools.devTools');
+      } else if (e.key === 'PageUp') {
         e.preventDefault();
-        runShortcut('tools.findInPage');
-      } else if (e.key === 'Tab') {
+        dispatch('tab.prev');
+      } else if (e.key === 'PageDown') {
         e.preventDefault();
-        runShortcut(e.shiftKey ? 'tab.prev' : 'tab.next');
-      } else if (key === 'h') {
+        dispatch('tab.next');
+      } else if (e.key === '+') {
         e.preventDefault();
-        runShortcut('tools.history');
-      } else if (key === 'j') {
-        e.preventDefault();
-        runShortcut('tools.downloads');
-      } else if (key === 'd') {
-        e.preventDefault();
-        runShortcut('tools.bookmark');
-      } else if (key === ',') {
-        e.preventDefault();
-        runShortcut('app.settings');
-      } else if (e.key === '\\') {
-        e.preventDefault();
-        runShortcut('view.splitView');
-      } else if (key === 'b' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('view.bookmarksBar');
-      } else if (key === 'b' && !e.shiftKey) {
-        e.preventDefault();
-        runShortcut('view.sidebar');
-      } else if (key === 'a' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('tab.search');
-      } else if (e.key === 'Delete' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('privacy.clear-data');
-      } else if (key === 'v' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('view.verticalTabs');
-      } else if (key === 'n' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('privacy.privateTab');
-      } else if (key === 'r' && e.altKey) {
-        e.preventDefault();
-        runShortcut('view.readerMode');
-      } else if (key === 'r' && e.shiftKey) {
-        e.preventDefault();
-        runShortcut('nav.hardReload');
-      } else if (key === 'r' && !e.shiftKey && !e.altKey) {
-        e.preventDefault();
-        runShortcut('nav.reload');
-      } else if (e.key === '=' || e.key === '+') {
-        e.preventDefault();
-        runShortcut('view.zoomIn');
-      } else if (e.key === '-') {
-        e.preventDefault();
-        runShortcut('view.zoomOut');
-      } else if (e.key === '0') {
-        e.preventDefault();
-        runShortcut('view.zoomReset');
+        dispatch('view.zoomIn');
       } else if (/^[1-9]$/.test(e.key)) {
         e.preventDefault();
-        runShortcut(`tab.select-${e.key}`);
+        dispatch(`tab.select-${e.key}`);
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hasAnyOverlay, activeTab?.isLoading, activeTabId, runShortcut, closeAllOverlays]);
+  }, [omniboxDropdownOpenRef]);
 
   // Optional Mouse Gestures (right-click drag when enabled in Settings)
   useEffect(() => {
@@ -606,10 +791,10 @@ const BrowserShell: React.FC = () => {
 
     const THRESHOLD = 48;
     const labelForSeq = (seq: string): string | null => {
-      if (seq === 'L') return t('gestures.back');
-      if (seq === 'R') return t('gestures.forward');
-      if (seq === 'U') return t('gestures.newTab');
-      if (seq === 'DR') return t('gestures.closeTab');
+      if (seq === 'L') return tRef.current('gestures.back');
+      if (seq === 'R') return tRef.current('gestures.forward');
+      if (seq === 'U') return tRef.current('gestures.newTab');
+      if (seq === 'DR') return tRef.current('gestures.closeTab');
       return null;
     };
 
@@ -651,10 +836,10 @@ const BrowserShell: React.FC = () => {
       const seq = g.seq;
       setGestureHud(null);
 
-      if (seq === 'L') runShortcut('nav.back');
-      else if (seq === 'R') runShortcut('nav.forward');
-      else if (seq === 'U') runShortcut('tab.new');
-      else if (seq === 'DR') runShortcut('tab.close');
+      if (seq === 'L') void runShortcutRef.current('nav.back');
+      else if (seq === 'R') void runShortcutRef.current('nav.forward');
+      else if (seq === 'U') void runShortcutRef.current('tab.new');
+      else if (seq === 'DR') void runShortcutRef.current('tab.close');
     };
 
     const onContextMenu = (e: MouseEvent) => {
@@ -674,7 +859,7 @@ const BrowserShell: React.FC = () => {
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('contextmenu', onContextMenu);
     };
-  }, [settings.mouseGesturesEnabled, runShortcut, t]);
+  }, [settings.mouseGesturesEnabled]);
 
   const handleRestoreCrash = async () => {
     try {
@@ -688,163 +873,55 @@ const BrowserShell: React.FC = () => {
   };
 
   const showInternalPage = !activeTab || isInternalUrl(activeTab.url);
+  const isPerfOpen =
+    Boolean(activeTab?.url?.toLowerCase().startsWith('aether://performance')) ||
+    activePopover === 'eco' ||
+    sidebarPanel === 'performance';
+
+  useEffect(() => {
+    api.perf.setTelemetryActive(isPerfOpen).catch(() => {});
+  }, [api, isPerfOpen]);
+
   const isFullScreen = windowState.isFullScreen;
   const hideChrome = isFullScreen;
   const edgeToEdge = isFullScreen || zenMode;
 
+  useEffect(() => {
+    if (!isFullScreen) {
+      setShowFullscreenHint(false);
+      return;
+    }
+    setShowFullscreenHint(true);
+    const timer = window.setTimeout(() => {
+      setShowFullscreenHint(false);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [isFullScreen]);
+
+  // Reset cached border-radius values when theme or density mode changes
+  useEffect(() => {
+    radiusCacheRef.current = new WeakMap<HTMLElement, number>();
+  }, [settings.theme, settings.compactMode]);
+
   // Live zero-freeze WebView2 cutout sync: scoped to overlay/toast/status/bookmarks regions
   // (never observing document.body) and caches borderRadius per element to avoid style recalcs.
-  const lastCutoutSigRef = useRef<string>('');
-  const hasActiveFloatingUi =
+  const showUpdateBanner =
+    !bannerDismissed &&
+    (updateState.status === 'available' ||
+      updateState.status === 'downloading' ||
+      updateState.status === 'ready');
+  const hasStaticFloatingUi =
     activePopover !== 'none' ||
-    omniboxDropdownOpen ||
     commandPaletteOpen ||
     clearDataModalOpen ||
     visualSwitcherOpen ||
     qrModalOpen ||
+    regionCaptureOpen ||
     tabContextMenu !== null ||
     currentPrompt !== null ||
-    (!bannerDismissed &&
-      (updateState.status === 'available' ||
-        updateState.status === 'downloading' ||
-        updateState.status === 'ready')) ||
-    gestureHud !== null;
-
-  useEffect(() => {
-    if (showInternalPage || readerContent !== null) {
-      if (lastCutoutSigRef.current !== 'empty') {
-        lastCutoutSigRef.current = 'empty';
-        api.window.setOverlayCutouts([], false).catch(() => {});
-      }
-      return;
-    }
-
-    let rafId = 0;
-    const observedCutouts = new Set<HTMLElement>();
-    const ro =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync()) : null;
-
-    const collectCutoutNodes = (): HTMLElement[] => {
-      const nodes: HTMLElement[] = [];
-      const regions: Array<HTMLDivElement | null> = [
-        overlayRegionRef.current,
-        settings.showBookmarksBar ? bookmarksRegionRef.current : null,
-        omniboxDropdownOpen ? toolbarRegionRef.current : null,
-      ];
-      for (const region of regions) {
-        if (!region) continue;
-        region.querySelectorAll<HTMLElement>('[data-aether-cutout="true"]').forEach((el) => {
-          nodes.push(el);
-        });
-      }
-      return nodes;
-    };
-
-    const syncCutouts = () => {
-      rafId = 0;
-      const nodes = collectCutoutNodes();
-      const activeSet = new Set<HTMLElement>(nodes);
-
-      if (ro) {
-        for (const prevEl of observedCutouts) {
-          if (!activeSet.has(prevEl)) {
-            ro.unobserve(prevEl);
-            observedCutouts.delete(prevEl);
-          }
-        }
-        for (const el of nodes) {
-          if (!observedCutouts.has(el)) {
-            ro.observe(el);
-            observedCutouts.add(el);
-          }
-        }
-      }
-
-      const rects: Array<{ x: number; y: number; width: number; height: number; radius: number }> =
-        [];
-      let interactive = false;
-
-      for (const el of nodes) {
-        const r = el.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) continue;
-        let radius = radiusCacheRef.current.get(el);
-        if (radius === undefined) {
-          radius = Math.round(
-            parseFloat(window.getComputedStyle(el).borderTopLeftRadius || '0') || 0
-          );
-          radiusCacheRef.current.set(el, radius);
-        }
-        rects.push({
-          x: Math.round(r.left),
-          y: Math.round(r.top),
-          width: Math.round(r.width),
-          height: Math.round(r.height),
-          radius,
-        });
-        if (el.dataset.cutoutInteractive === 'true') {
-          interactive = true;
-        }
-      }
-
-      const sig =
-        rects.length === 0
-          ? 'empty'
-          : `${rects.map((c) => `${c.x},${c.y},${c.width},${c.height},${c.radius}`).join('|')}#${interactive ? 1 : 0}`;
-
-      if (sig !== lastCutoutSigRef.current) {
-        lastCutoutSigRef.current = sig;
-        api.window.setOverlayCutouts(rects, interactive).catch(() => {});
-      }
-    };
-
-    function scheduleSync() {
-      if (!rafId) {
-        rafId = window.requestAnimationFrame(syncCutouts);
-      }
-    }
-
-    scheduleSync();
-
-    const mo = new MutationObserver(scheduleSync);
-    if (overlayRegionRef.current) {
-      mo.observe(
-        overlayRegionRef.current,
-        hasActiveFloatingUi
-          ? {
-              childList: true,
-              subtree: true,
-              attributes: true,
-              attributeFilter: ['style', 'class', 'data-aether-cutout', 'data-cutout-interactive'],
-            }
-          : {
-              childList: true,
-              subtree: true,
-            }
-      );
-    }
-    if (settings.showBookmarksBar && bookmarksRegionRef.current) {
-      mo.observe(bookmarksRegionRef.current, { childList: true, subtree: true });
-    }
-    if (omniboxDropdownOpen && toolbarRegionRef.current) {
-      mo.observe(toolbarRegionRef.current, { childList: true, subtree: true });
-    }
-
-    window.addEventListener('resize', scheduleSync);
-    return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
-      mo.disconnect();
-      ro?.disconnect();
-      observedCutouts.clear();
-      window.removeEventListener('resize', scheduleSync);
-    };
-  }, [
-    api,
-    showInternalPage,
-    readerContent,
-    hasActiveFloatingUi,
-    omniboxDropdownOpen,
-    settings.showBookmarksBar,
-  ]);
+    showUpdateBanner ||
+    gestureHud !== null ||
+    showFullscreenHint;
 
   return (
     <div
@@ -852,6 +929,18 @@ const BrowserShell: React.FC = () => {
         settings.compactMode ? 'compact-mode' : ''
       }`}
     >
+      <OverlayCutoutSync
+        api={api}
+        showInternalPage={showInternalPage}
+        hasReaderContent={readerContent !== null}
+        hasRegionCapture={regionCaptureOpen}
+        hasStaticFloatingUi={hasStaticFloatingUi}
+        showBookmarksBar={settings.showBookmarksBar}
+        overlayRegionRef={overlayRegionRef}
+        bookmarksRegionRef={bookmarksRegionRef}
+        toolbarRegionRef={toolbarRegionRef}
+        radiusCacheRef={radiusCacheRef}
+      />
       {/* True Edge-to-Edge Fullscreen hides ALL chrome; Zen Mode shows 28px strip; Normal shows full chrome */}
       {!hideChrome &&
         (zenMode ? (
@@ -862,15 +951,23 @@ const BrowserShell: React.FC = () => {
               if (target?.closest('button, .app-no-drag')) return;
               if (e.detail >= 2) {
                 e.preventDefault();
-                api.window.toggleMaximize();
+                zenDragCleanupRef.current?.();
+                zenDragCleanupRef.current = null;
+                api.window.toggleMaximize().catch(() => {
+                  showToast(t('common.actionFailed'), 'error');
+                });
                 return;
               }
               const startX = e.clientX;
               const startY = e.clientY;
+              zenDragCleanupRef.current?.();
               const cleanup = () => {
                 window.removeEventListener('mousemove', onMove);
                 window.removeEventListener('mouseup', cleanup);
                 window.removeEventListener('blur', cleanup);
+                if (zenDragCleanupRef.current === cleanup) {
+                  zenDragCleanupRef.current = null;
+                }
               };
               const onMove = (ev: MouseEvent) => {
                 if ((ev.buttons & 1) !== 1) {
@@ -882,6 +979,7 @@ const BrowserShell: React.FC = () => {
                   api.window.startDrag();
                 }
               };
+              zenDragCleanupRef.current = cleanup;
               window.addEventListener('mousemove', onMove);
               window.addEventListener('mouseup', cleanup);
               window.addEventListener('blur', cleanup);
@@ -912,7 +1010,7 @@ const BrowserShell: React.FC = () => {
               </div>
             )}
             <SplitViewBar />
-            <FindBar />
+            <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
           </>
         ))}
 
@@ -928,7 +1026,7 @@ const BrowserShell: React.FC = () => {
             <button
               type="button"
               onClick={handleRestoreCrash}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-white text-[11px] font-semibold hover:opacity-90"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
             >
               <RotateCcw className="w-3 h-3" />
               {t('crash.restoreBtn')}
@@ -964,40 +1062,37 @@ const BrowserShell: React.FC = () => {
             )}
 
             {/* Dynamic-offset Reader View mounted cleanly inside viewport */}
-            {readerContent && <ReaderOverlay />}
+            <Suspense fallback={null}>{readerContent && <ReaderOverlay />}</Suspense>
           </main>
         </div>
 
         {!edgeToEdge && <Sidebar />}
       </div>
 
-      {/* Conditionally Mounted Overlays, Popovers & Modals (Zero wasted mounts!) */}
+      {/* Conditionally Mounted & Lazy-Loaded Overlays, Popovers & Modals (Zero wasted mounts!) */}
       <div ref={overlayRegionRef} className="contents">
-        {activePopover === 'site-info' && <SiteInfoPopover />}
-        {activePopover === 'shield' && <ShieldPopover />}
-        {activePopover === 'eco' && <EcoPopover />}
-        {activePopover === 'workspace' && <WorkspacePopover />}
-        {activePopover === 'menu' && <BrowserMenuPopover />}
-        {activePopover === 'tab-search' && <TabSearchPopover />}
-        {activePopover === 'translate' && <TranslatePopover />}
-        {activePopover === 'boost' && <BoostPopover />}
-        {activePopover === 'focus-timer' && <FocusTimerPopover />}
-        {activePopover === 'media' && <MediaHubPopover />}
-        {activePopover === 'screenshot' && <ScreenshotPopover />}
-        {activePopover === 'password' && <PasswordPopover />}
         <Suspense fallback={null}>
+          {activePopover === 'site-info' && <SiteInfoPopover />}
+          {activePopover === 'shield' && <ShieldPopover />}
+          {activePopover === 'eco' && <EcoPopover />}
+          {activePopover === 'workspace' && <WorkspacePopover />}
+          {activePopover === 'menu' && <BrowserMenuPopover />}
+          {activePopover === 'tab-search' && <TabSearchPopover />}
+          {activePopover === 'translate' && <TranslatePopover />}
+          {activePopover === 'boost' && <BoostPopover />}
+          {activePopover === 'focus-timer' && <FocusTimerPopover />}
+          {activePopover === 'media' && <MediaHubPopover />}
+          {activePopover === 'screenshot' && <ScreenshotPopover />}
+          {activePopover === 'password' && <PasswordPopover />}
           {qrModalOpen && <QrCodeModal />}
+          {regionCaptureOpen && <RegionCaptureOverlay viewportRef={viewportRef} />}
           {visualSwitcherOpen && <VisualTabSwitcher />}
           {clearDataModalOpen && <ClearDataModal />}
           {commandPaletteOpen && <CommandPalette />}
+          {tabContextMenu && <TabContextMenu />}
+          {currentPrompt && <PermissionPromptBanner />}
+          {showUpdateBanner && <UpdateBanner />}
         </Suspense>
-        {tabContextMenu && <TabContextMenu />}
-
-        {/* Permission Prompt Card */}
-        <PermissionPromptBanner />
-
-        {/* GitHub Releases Auto-Update Card */}
-        <UpdateBanner />
 
         {/* Mouse Gesture HUD */}
         {gestureHud && (
@@ -1007,6 +1102,26 @@ const BrowserShell: React.FC = () => {
           >
             {gestureHud}
           </div>
+        )}
+
+        {/* Fullscreen Exit Hint Pill (auto-hides after 3.5s, clickable to exit) */}
+        {isFullScreen && showFullscreenHint && (
+          <button
+            type="button"
+            data-aether-cutout="true"
+            data-cutout-interactive="true"
+            onClick={() => {
+              setShowFullscreenHint(false);
+              api.window.toggleFullScreen().catch(() => {
+                showToast(t('common.actionFailed'), 'error');
+              });
+            }}
+            aria-label={t('fullscreen.exitHint')}
+            className="surface-popover fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome cursor-pointer"
+          >
+            <Minimize2 className="w-3.5 h-3.5 text-accent shrink-0" />
+            <span>{t('fullscreen.exitHint')}</span>
+          </button>
         )}
 
         {/* Isolated Bottom-Left Link Hover Status Pill */}

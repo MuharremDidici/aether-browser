@@ -22,13 +22,18 @@ export default defineConfig({
       input: resolve(__dirname, 'src/renderer/index.html'),
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('node_modules/react') || normalized.includes('node_modules/react-dom')) {
             return 'react-vendor';
           }
-          if (id.includes('node_modules/lucide-react')) {
+          if (normalized.includes('node_modules/lucide-react')) {
             return 'icons';
           }
-          if (id.includes('i18n/translations')) {
+          const localeMatch = normalized.match(/i18n\/locales\/(en|tr|de|fr|es)(?:\.ts)?$/);
+          if (localeMatch) {
+            return `i18n-${localeMatch[1]}`;
+          }
+          if (normalized.includes('i18n/translations')) {
             return 'i18n';
           }
           return undefined;

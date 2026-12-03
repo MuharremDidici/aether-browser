@@ -30,7 +30,9 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
       style={isSm ? { width: '32px', height: '18px' } : undefined}
     >
       <span
-        className={`block rounded-full bg-white shadow-sm transition-transform ${
+        className={`block rounded-full shadow-sm transition-transform ${
+          checked ? 'bg-[var(--aether-accent-fg)]' : 'bg-chrome-muted'
+        } ${
           isSm
             ? `w-3 h-3 ${checked ? 'translate-x-[16px]' : 'translate-x-[2px]'}`
             : `w-4 h-4 ${checked ? 'translate-x-[20px]' : 'translate-x-[3px]'}`

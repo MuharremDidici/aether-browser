@@ -1,0 +1,303 @@
+import type React from 'react';
+import type { AetherAPI } from '@shared/ipc';
+import type {
+  AppUpdateState,
+  Bookmark,
+  BrowserSettings,
+  DownloadItem,
+  FindInPageResult,
+  ReaderModeContent,
+  ScreenshotResult,
+  SidebarPanel,
+  SiteBoostConfig,
+  SplitViewState,
+  SystemMetrics,
+  Tab,
+  TabGroup,
+  TabGroupColor,
+  ThemeMode,
+  TranslateStatePayload,
+  WindowState,
+  Workspace,
+} from '@shared/types';
+import type { LanguageCode } from '../i18n/types';
+import type {
+  BlockedRequestEvent,
+  ForgetfulDomainToggleResult,
+  PermissionDecision,
+  PermissionPromptPayload,
+  ShieldStats,
+  SiteSecurityInfo,
+  VaultAutofillStatePayload,
+  VaultPasswordPromptPayload,
+} from '@shared/security-types';
+
+export type ActivePopover =
+  | 'none'
+  | 'site-info'
+  | 'shield'
+  | 'eco'
+  | 'workspace'
+  | 'menu'
+  | 'tab-search'
+  | 'translate'
+  | 'boost'
+  | 'focus-timer'
+  | 'media'
+  | 'screenshot'
+  | 'password';
+
+export interface FocusTimerState {
+  running: boolean;
+  secondsLeft: number;
+  presetMinutes: number;
+}
+
+export type ExtendedSidebarPanel = SidebarPanel | 'reading-list' | 'notes' | 'ai';
+export type ToastTone = 'info' | 'success' | 'shield' | 'error';
+
+export interface ToastItem {
+  id: number;
+  message: string;
+  tone: ToastTone;
+}
+
+export interface TabContextMenuState {
+  tabId: string;
+  x: number;
+  y: number;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Settings Context
+// ---------------------------------------------------------------------------
+
+export interface SettingsContextValue {
+  api: AetherAPI;
+  settings: BrowserSettings;
+  accentId: string;
+  setAccentId: (id: string) => void;
+  customAccentHex: string;
+  setCustomAccentHex: (hex: string) => void;
+  boosts: Record<string, SiteBoostConfig>;
+  updateSiteBoost: (origin: string, config: SiteBoostConfig, tabId?: string | null) => Promise<void>;
+  resetSiteBoost: (origin: string, tabId?: string | null) => Promise<void>;
+}
+
+export interface SettingsInternalDispatch {
+  setSettings: React.Dispatch<React.SetStateAction<BrowserSettings>>;
+  setBoosts: React.Dispatch<React.SetStateAction<Record<string, SiteBoostConfig>>>;
+  syncAccentFromSettings: (next: BrowserSettings) => void;
+  setWorkspaceThemeOverride: (
+    themeOverride?: ThemeMode | '',
+    accentOverride?: string,
+    workspaceColor?: TabGroupColor
+  ) => void;
+  langRef: React.RefObject<LanguageCode>;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Telemetry Contexts
+// ---------------------------------------------------------------------------
+
+export interface MetricsContextValue {
+  metrics: SystemMetrics | null;
+}
+
+export interface ShieldStatsContextValue {
+  shieldStats: ShieldStats;
+  recentBlocked: BlockedRequestEvent[];
+}
+
+export interface ToastActionsContextValue {
+  showToast: (msg: string, tone?: ToastTone) => void;
+  dismissToast: (id: number) => void;
+}
+
+export interface ToastListContextValue {
+  toasts: ToastItem[];
+}
+
+export interface FocusTimerContextValue {
+  focusTimer: FocusTimerState;
+  toggleFocusTimer: () => void;
+  resetFocusTimer: () => void;
+  setFocusTimerPreset: (minutes: number) => void;
+}
+
+export interface StatusBarContextValue {
+  statusBarText: string;
+}
+
+export interface TelemetryContextValue
+  extends MetricsContextValue,
+    ShieldStatsContextValue,
+    StatusBarContextValue,
+    FocusTimerContextValue,
+    ToastListContextValue,
+    ToastActionsContextValue {}
+
+export interface TelemetryInternalDispatch {
+  setMetrics: React.Dispatch<React.SetStateAction<SystemMetrics | null>>;
+  setShieldStats: React.Dispatch<React.SetStateAction<ShieldStats>>;
+  showToast: (msg: string, tone?: ToastTone) => void;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Overlay Context
+// ---------------------------------------------------------------------------
+
+export interface OmniboxOverlayContextValue {
+  omniboxDropdownOpen: boolean;
+  setOmniboxDropdownOpen: (open: boolean) => void;
+  omniboxFocusTrigger: number;
+  focusOmnibox: () => void;
+}
+
+export interface OmniboxOverlayInternalDispatch {
+  setOmniboxDropdownOpen: (open: boolean) => void;
+  focusOmnibox: () => void;
+  omniboxDropdownOpenRef: React.RefObject<boolean>;
+}
+
+export interface OverlayContextValue {
+  sidebarPanel: ExtendedSidebarPanel;
+  setSidebarPanel: (panel: ExtendedSidebarPanel) => void;
+  toggleSidebarPanel: (panel: Exclude<ExtendedSidebarPanel, 'none'>) => void;
+  verticalTabsCollapsed: boolean;
+  setVerticalTabsCollapsed: (collapsed: boolean) => void;
+  activePopover: ActivePopover;
+  setActivePopover: (popover: ActivePopover) => void;
+  focusOmnibox: () => void;
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
+  findBarOpen: boolean;
+  setFindBarOpen: (open: boolean) => void;
+  clearDataModalOpen: boolean;
+  setClearDataModalOpen: (open: boolean) => void;
+  zenMode: boolean;
+  setZenMode: (zen: boolean) => void;
+  visualSwitcherOpen: boolean;
+  setVisualSwitcherOpen: (open: boolean) => void;
+  qrModalOpen: boolean;
+  setQrModalOpen: (open: boolean) => void;
+  regionCaptureOpen: boolean;
+  setRegionCaptureOpen: (open: boolean) => void;
+  lastScreenshot: ScreenshotResult | null;
+  setLastScreenshot: (result: ScreenshotResult | null) => void;
+  readerContent: ReaderModeContent | null;
+  setReaderContent: (content: ReaderModeContent | null) => void;
+  tabContextMenu: TabContextMenuState | null;
+  setTabContextMenu: (menu: TabContextMenuState | null) => void;
+  hasOverlay: boolean;
+  passwordPrompt: VaultPasswordPromptPayload | null;
+  setPasswordPrompt: (prompt: VaultPasswordPromptPayload | null) => void;
+  autofillState: VaultAutofillStatePayload | null;
+  setAutofillState: (state: VaultAutofillStatePayload | null) => void;
+  closeAllOverlays: (activeTabId?: string | null) => void;
+}
+
+export interface OverlayInternalDispatch {
+  setActivePopover: React.Dispatch<React.SetStateAction<ActivePopover>>;
+  setCommandPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setReaderContent: React.Dispatch<React.SetStateAction<ReaderModeContent | null>>;
+  setAutofillState: React.Dispatch<React.SetStateAction<VaultAutofillStatePayload | null>>;
+  readerContentRef: React.RefObject<ReaderModeContent | null>;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Split Tab & Chrome Contexts
+// ---------------------------------------------------------------------------
+
+export interface DownloadsContextValue {
+  downloads: DownloadItem[];
+}
+
+export interface WindowStateContextValue {
+  windowState: WindowState;
+}
+
+export interface SiteSecurityContextValue {
+  activeSiteSecurity: SiteSecurityInfo | null;
+  refreshSiteSecurity: () => Promise<void>;
+}
+
+export interface BookmarksContextValue {
+  bookmarks: Bookmark[];
+  refreshBookmarks: () => Promise<void>;
+}
+
+export interface FindResultContextValue {
+  findResult: FindInPageResult | null;
+}
+
+export interface TranslateStatesContextValue {
+  translateStates: Record<string, TranslateStatePayload>;
+}
+
+export interface TabsCoreContextValue {
+  ready: boolean;
+  tabs: Tab[];
+  workspaceTabs: Tab[];
+  activeTabId: string | null;
+  activeTab: Tab | null;
+  tabGroups: TabGroup[];
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
+  activeWorkspace: Workspace | null;
+  splitView: SplitViewState;
+  uncleanShutdown: boolean;
+  dismissCrashBanner: () => void;
+  openInternalPage: (page: string) => Promise<void>;
+  toggleReaderMode: () => Promise<void>;
+  closeTabsToRight: (tabId: string) => Promise<number>;
+}
+
+export interface TabsContextValue
+  extends TabsCoreContextValue,
+    DownloadsContextValue,
+    WindowStateContextValue,
+    SiteSecurityContextValue,
+    BookmarksContextValue,
+    FindResultContextValue,
+    TranslateStatesContextValue {}
+
+// ---------------------------------------------------------------------------
+// 5. Permission Prompt & Forgetful Domain Context
+// ---------------------------------------------------------------------------
+
+export interface PermissionPromptContextValue {
+  currentPrompt: PermissionPromptPayload | null;
+  pendingCount: number;
+  respondPermissionPrompt: (decision: PermissionDecision, remember?: boolean) => Promise<void>;
+  dismissPermissionPrompt: () => void;
+  toggleForgetfulDomain: (domain: string) => Promise<ForgetfulDomainToggleResult>;
+}
+
+// ---------------------------------------------------------------------------
+// 6. App Auto-Updater Context
+// ---------------------------------------------------------------------------
+
+export interface AppUpdateContextValue {
+  updateState: AppUpdateState;
+  bannerDismissed: boolean;
+  dismissBanner: () => void;
+  checkForUpdates: () => Promise<AppUpdateState | null>;
+  downloadUpdate: () => Promise<AppUpdateState | null>;
+  installAndRestart: () => Promise<boolean>;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Backwards-Compatible Aggregated Context
+// ---------------------------------------------------------------------------
+
+export interface BrowserContextValue
+  extends Omit<SettingsContextValue, 'updateSiteBoost' | 'resetSiteBoost'>,
+    TelemetryContextValue,
+    OmniboxOverlayContextValue,
+    Omit<OverlayContextValue, 'closeAllOverlays' | 'focusOmnibox'>,
+    TabsContextValue {
+  updateSiteBoost: (origin: string, config: SiteBoostConfig) => Promise<void>;
+  resetSiteBoost: (origin: string) => Promise<void>;
+  closeAllOverlays: () => void;
+}

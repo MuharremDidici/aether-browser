@@ -181,6 +181,10 @@ pub fn parse_github_release_json(
                 continue;
             }
             let lower = name.to_ascii_lowercase();
+            let is_installer = lower.contains("setup") || lower.contains("installer");
+            if is_installer {
+                continue;
+            }
             let is_preferred = lower.starts_with("aether-browser-") && lower.ends_with("-windows-x64.exe");
             let is_fallback_exe = lower.ends_with(".exe");
             if is_preferred || (chosen_exe.is_none() && is_fallback_exe) {
@@ -321,12 +325,39 @@ fn fetch_expected_sha256(
         .ok_or_else(|| format!("SHA256SUMS.txt does not contain checksum for {asset_name}"))
 }
 
+pub fn resolve_expected_sha256_with<F>(
+    sha256_url: Option<&str>,
+    asset_name: &str,
+    strict_signature: bool,
+    fetch_fn: F,
+) -> Result<Option<String>, String>
+where
+    F: FnOnce(&str, &str) -> Result<String, String>,
+{
+    let cleaned_url = sha256_url.map(str::trim).filter(|s| !s.is_empty());
+    match (cleaned_url, strict_signature) {
+        (None, true) => Err(
+            "Strict signature verification is enabled, but this release does not provide SHA256SUMS.txt"
+                .into(),
+        ),
+        (None, false) => Ok(None),
+        (Some(url), true) => fetch_fn(url, asset_name)
+            .map(Some)
+            .map_err(|e| format!("Strict signature verification failed: {e}")),
+        (Some(url), false) => match fetch_fn(url, asset_name) {
+            Ok(hash) => Ok(Some(hash)),
+            Err(_) => Ok(None),
+        },
+    }
+}
+
 pub fn updates_dir() -> PathBuf {
     StorageManager::default_data_dir().join("updates")
 }
 
 pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     state: &AppUpdateState,
+    strict_signature: bool,
     mut on_progress: F,
 ) -> Result<AppUpdateState, String> {
     let download_url = state
@@ -352,10 +383,12 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
         .unwrap_or_else(|| "latest".into());
 
     let ua = format!("AetherBrowser/{}", state.current_version);
-    let expected_sha = match state.sha256_url.as_deref() {
-        Some(url) => Some(fetch_expected_sha256(url, asset_name, &ua)?),
-        None => None,
-    };
+    let expected_sha = resolve_expected_sha256_with(
+        state.sha256_url.as_deref(),
+        asset_name,
+        strict_signature,
+        |url, name| fetch_expected_sha256(url, name, &ua),
+    )?;
 
     let dir = updates_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating updates directory: {e}"))?;
@@ -438,6 +471,10 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
             return Err(e);
         }
     };
+    if strict_signature && !verified {
+        let _ = fs::remove_file(&part_path);
+        return Err("Strict signature verification requires a verified SHA-256 checksum".into());
+    }
 
     if final_path.exists() {
         let _ = fs::remove_file(&final_path);
@@ -663,6 +700,33 @@ mod tests {
     }
 
     #[test]
+    fn parse_github_release_json_skips_setup_installer_exe_for_portable_update() {
+        let release_json = r#"{
+            "tag_name": "v2.2.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {
+                    "name": "aether-browser-v2.2.0-windows-x64-setup.exe",
+                    "browser_download_url": "https://github.com/MuharremDidici/aether-browser/releases/download/v2.2.0/aether-browser-v2.2.0-windows-x64-setup.exe",
+                    "size": 12000000
+                },
+                {
+                    "name": "aether-browser-v2.2.0-windows-x64.exe",
+                    "browser_download_url": "https://github.com/MuharremDidici/aether-browser/releases/download/v2.2.0/aether-browser-v2.2.0-windows-x64.exe",
+                    "size": 10000000
+                }
+            ]
+        }"#;
+        let parsed = parse_github_release_json("2.1.1", release_json, 999).unwrap();
+        assert_eq!(parsed.status, "available");
+        assert_eq!(
+            parsed.asset_name.as_deref(),
+            Some("aether-browser-v2.2.0-windows-x64.exe")
+        );
+    }
+
+    #[test]
     fn verify_staged_binary_validates_mz_header_and_sha256() {
         let tmp = std::env::temp_dir().join(format!("aether-upd-test-{}.exe", std::process::id()));
         let content = b"MZ\x90\x00test-binary-payload";
@@ -690,5 +754,76 @@ mod tests {
         assert!(script.contains("move /Y \"%STG%\" \"%CUR%\""));
         assert!(script.contains("move /Y \"%OLD%\" \"%CUR%\""));
         assert!(script.contains("start \"\" \"%CUR%\""));
+    }
+
+    #[test]
+    fn strict_signature_rejects_missing_or_unparseable_sha256_while_nonstrict_falls_back() {
+        let valid_hash = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+
+        // 1. Missing sha256_url: strict rejects, non-strict falls back to None
+        let strict_missing = resolve_expected_sha256_with(
+            None,
+            "aether-browser-v2.1.1-windows-x64.exe",
+            true,
+            |_, _| Ok(valid_hash.to_string()),
+        );
+        assert!(strict_missing.is_err());
+
+        let nonstrict_missing = resolve_expected_sha256_with(
+            Some("   "),
+            "aether-browser-v2.1.1-windows-x64.exe",
+            false,
+            |_, _| Ok(valid_hash.to_string()),
+        );
+        assert_eq!(nonstrict_missing, Ok(None));
+
+        // 2. Fetch / parse failure: strict rejects, non-strict falls back to None
+        let sha_url = Some("https://github.com/MuharremDidici/aether-browser/releases/download/v2.1.1/SHA256SUMS.txt");
+        let strict_fetch_err = resolve_expected_sha256_with(
+            sha_url,
+            "aether-browser-v2.1.1-windows-x64.exe",
+            true,
+            |_, _| Err("404 Not Found".to_string()),
+        );
+        assert!(strict_fetch_err.is_err());
+
+        let nonstrict_fetch_err = resolve_expected_sha256_with(
+            sha_url,
+            "aether-browser-v2.1.1-windows-x64.exe",
+            false,
+            |_, _| Err("404 Not Found".to_string()),
+        );
+        assert_eq!(nonstrict_fetch_err, Ok(None));
+
+        // 3. Valid hash succeeds in both modes
+        assert_eq!(
+            resolve_expected_sha256_with(
+                sha_url,
+                "aether-browser-v2.1.1-windows-x64.exe",
+                true,
+                |_, _| Ok(valid_hash.to_string()),
+            ),
+            Ok(Some(valid_hash.to_string()))
+        );
+        assert_eq!(
+            resolve_expected_sha256_with(
+                sha_url,
+                "aether-browser-v2.1.1-windows-x64.exe",
+                false,
+                |_, _| Ok(valid_hash.to_string()),
+            ),
+            Ok(Some(valid_hash.to_string()))
+        );
+
+        // 4. Full download_and_verify_update rejects immediately in strict mode when sha256_url is absent
+        let mut st = AppUpdateState::idle("2.1.0");
+        st.latest_version = Some("2.1.1".into());
+        st.download_url = Some(
+            "https://github.com/MuharremDidici/aether-browser/releases/download/v2.1.1/aether-browser-v2.1.1-windows-x64.exe"
+                .into(),
+        );
+        st.sha256_url = None;
+        let res = download_and_verify_update(&st, true, |_, _, _| {});
+        assert!(res.is_err());
     }
 }

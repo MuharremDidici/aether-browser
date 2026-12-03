@@ -1,0 +1,92 @@
+import en from './locales/en';
+import type { LanguageCode, TranslationDictionary } from './types';
+
+const localeCache: Partial<Record<LanguageCode, TranslationDictionary>> = {
+  en,
+};
+
+const inFlight: Partial<Record<LanguageCode, Promise<TranslationDictionary>>> = {};
+
+export function normalizeLang(raw?: unknown): LanguageCode {
+  if (typeof raw === 'string') {
+    const code = raw.toLowerCase().slice(0, 2);
+    if (code === 'tr' || code === 'en' || code === 'de' || code === 'fr' || code === 'es') {
+      return code;
+    }
+  }
+  return 'tr';
+}
+
+export function getCachedLocale(code: LanguageCode): TranslationDictionary | undefined {
+  return localeCache[code];
+}
+
+export function resetLocaleCache(): void {
+  delete localeCache.tr;
+  delete localeCache.de;
+  delete localeCache.fr;
+  delete localeCache.es;
+  delete inFlight.tr;
+  delete inFlight.de;
+  delete inFlight.fr;
+  delete inFlight.es;
+}
+
+async function importLocaleModule(code: Exclude<LanguageCode, 'en'>): Promise<TranslationDictionary> {
+  switch (code) {
+    case 'tr': {
+      const mod = await import('./locales/tr');
+      return mod.default;
+    }
+    case 'de': {
+      const mod = await import('./locales/de');
+      return mod.default;
+    }
+    case 'fr': {
+      const mod = await import('./locales/fr');
+      return mod.default;
+    }
+    case 'es': {
+      const mod = await import('./locales/es');
+      return mod.default;
+    }
+  }
+}
+
+export async function loadLocale(code: LanguageCode): Promise<TranslationDictionary> {
+  const cached = localeCache[code];
+  if (cached) return cached;
+  if (code === 'en') return en;
+
+  const existingPromise = inFlight[code];
+  if (existingPromise) return existingPromise;
+
+  const promise = importLocaleModule(code)
+    .then((dict) => {
+      localeCache[code] = dict;
+      delete inFlight[code];
+      return dict;
+    })
+    .catch((err) => {
+      delete inFlight[code];
+      throw err;
+    });
+
+  inFlight[code] = promise;
+  return promise;
+}
+
+export function translateCached(
+  lang: LanguageCode,
+  key: string,
+  vars?: Record<string, string | number>
+): string {
+  const dict = localeCache[lang] ?? en;
+  let text = dict[key] ?? en[key] ?? key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      text = text.replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return text;
+}

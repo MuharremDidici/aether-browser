@@ -1,0 +1,178 @@
+use serde::{Deserialize, Serialize};
+
+fn default_cpu_limit_percent() -> u32 {
+    100
+}
+
+fn default_ram_limit_mb() -> u64 {
+    4096
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EcoMode {
+    Performance,
+    Balanced,
+    #[default]
+    Eco,
+    UltraEco,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceLimiterConfig {
+    #[serde(default)]
+    pub cpu_limit_enabled: bool,
+    #[serde(default = "default_cpu_limit_percent")]
+    pub cpu_limit_percent: u32,
+    #[serde(default)]
+    pub ram_limit_enabled: bool,
+    #[serde(default = "default_ram_limit_mb")]
+    pub ram_limit_mb: u64,
+    #[serde(default)]
+    pub ram_hard_limit: bool,
+    #[serde(default)]
+    pub network_limit_enabled: bool,
+    #[serde(default)]
+    pub network_download_kbps: u64,
+    #[serde(default)]
+    pub network_upload_kbps: u64,
+}
+
+impl Default for ResourceLimiterConfig {
+    fn default() -> Self {
+        Self {
+            cpu_limit_enabled: false,
+            cpu_limit_percent: default_cpu_limit_percent(),
+            ram_limit_enabled: false,
+            ram_limit_mb: default_ram_limit_mb(),
+            ram_hard_limit: false,
+            network_limit_enabled: false,
+            network_download_kbps: 0,
+            network_upload_kbps: 0,
+        }
+    }
+}
+
+impl ResourceLimiterConfig {
+    pub fn clamped(mut self) -> Self {
+        self.cpu_limit_percent = self.cpu_limit_percent.clamp(10, 100);
+        self.ram_limit_mb = self.ram_limit_mb.clamp(256, 16_384);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EcoPolicy {
+    pub mode: EcoMode,
+    pub hibernate_after_minutes: u32,
+    pub throttle_background_tabs: bool,
+    pub background_frame_rate: u32,
+    pub block_heavy_media: bool,
+    pub hardware_acceleration: bool,
+    pub aggressive_gc: bool,
+    pub suspend_audioless_background_media: bool,
+    #[serde(default)]
+    pub try_suspend_delay_secs: u64,
+    #[serde(default)]
+    pub memory_trim_enabled: bool,
+    #[serde(default)]
+    pub memory_usage_target_low: bool,
+}
+
+impl EcoPolicy {
+    pub fn for_mode(mode: EcoMode) -> Self {
+        match mode {
+            EcoMode::Performance => Self {
+                mode,
+                hibernate_after_minutes: 0,
+                throttle_background_tabs: false,
+                background_frame_rate: 60,
+                block_heavy_media: false,
+                hardware_acceleration: true,
+                aggressive_gc: false,
+                suspend_audioless_background_media: false,
+                try_suspend_delay_secs: 0,
+                memory_trim_enabled: false,
+                memory_usage_target_low: false,
+            },
+            EcoMode::Balanced => Self {
+                mode,
+                hibernate_after_minutes: 15,
+                throttle_background_tabs: true,
+                background_frame_rate: 15,
+                block_heavy_media: false,
+                hardware_acceleration: true,
+                aggressive_gc: false,
+                suspend_audioless_background_media: true,
+                try_suspend_delay_secs: 30,
+                memory_trim_enabled: true,
+                memory_usage_target_low: false,
+            },
+            EcoMode::Eco => Self {
+                mode,
+                hibernate_after_minutes: 5,
+                throttle_background_tabs: true,
+                background_frame_rate: 5,
+                block_heavy_media: false,
+                hardware_acceleration: true,
+                aggressive_gc: true,
+                suspend_audioless_background_media: true,
+                try_suspend_delay_secs: 10,
+                memory_trim_enabled: true,
+                memory_usage_target_low: true,
+            },
+            EcoMode::UltraEco => Self {
+                mode,
+                hibernate_after_minutes: 2,
+                throttle_background_tabs: true,
+                background_frame_rate: 1,
+                block_heavy_media: true,
+                hardware_acceleration: false,
+                aggressive_gc: true,
+                suspend_audioless_background_media: true,
+                try_suspend_delay_secs: 0,
+                memory_trim_enabled: true,
+                memory_usage_target_low: true,
+            },
+        }
+    }
+}
+
+impl Default for EcoPolicy {
+    fn default() -> Self {
+        Self::for_mode(EcoMode::Eco)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessMetric {
+    pub pid: u32,
+    #[serde(rename = "type")]
+    pub proc_type: String,
+    pub name: String,
+    pub cpu_percent: f32,
+    pub memory_kb: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tab_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemMetrics {
+    pub timestamp: u64,
+    pub total_cpu_percent: f32,
+    pub total_memory_mb: u64,
+    pub gpu_memory_mb: u64,
+    pub gpu_cpu_percent: f32,
+    pub active_tab_count: usize,
+    pub hibernated_tab_count: usize,
+    pub estimated_memory_saved_mb: u64,
+    pub estimated_cpu_saved_percent: f32,
+    pub eco_mode: EcoMode,
+    pub processes: Vec<ProcessMetric>,
+}

@@ -1,0 +1,265 @@
+export type ShortcutActionId =
+  | 'tab.new'
+  | 'tab.close'
+  | 'tab.reopen'
+  | 'tab.next'
+  | 'tab.prev'
+  | 'tab.search'
+  | 'tab.hibernateAll'
+  | 'tab.visual-switcher'
+  | 'nav.focusOmnibox'
+  | 'nav.reload'
+  | 'nav.hardReload'
+  | 'nav.back'
+  | 'nav.forward'
+  | 'nav.home'
+  | 'nav.copy-clean-url'
+  | 'view.commandPalette'
+  | 'view.splitView'
+  | 'view.sidebar'
+  | 'view.bookmarksBar'
+  | 'view.verticalTabs'
+  | 'view.readerMode'
+  | 'ui.toggle-zen-mode'
+  | 'view.zoomIn'
+  | 'view.zoomOut'
+  | 'view.zoomReset'
+  | 'window.fullscreen'
+  | 'app.settings'
+  | 'tools.findInPage'
+  | 'tools.devTools'
+  | 'tools.downloads'
+  | 'tools.history'
+  | 'tools.bookmark'
+  | 'tools.print'
+  | 'tools.screenshot'
+  | 'tools.viewSource'
+  | 'privacy.privateTab'
+  | 'privacy.shieldPanel'
+  | 'privacy.clear-data';
+
+export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
+  'tab.new': 'Ctrl+T',
+  'tab.close': 'Ctrl+W',
+  'tab.reopen': 'Ctrl+Shift+T',
+  'tab.next': 'Ctrl+Tab',
+  'tab.prev': 'Ctrl+Shift+Tab',
+  'tab.search': 'Ctrl+Shift+A',
+  'tab.hibernateAll': 'Ctrl+Shift+E',
+  'tab.visual-switcher': 'Ctrl+Shift+Y',
+  'nav.focusOmnibox': 'Ctrl+L',
+  'nav.reload': 'Ctrl+R',
+  'nav.hardReload': 'Ctrl+Shift+R',
+  'nav.back': 'Alt+Left',
+  'nav.forward': 'Alt+Right',
+  'nav.home': 'Alt+Home',
+  'nav.copy-clean-url': 'Ctrl+Shift+C',
+  'view.commandPalette': 'Ctrl+K',
+  'view.splitView': 'Ctrl+\\',
+  'view.sidebar': 'Ctrl+B',
+  'view.bookmarksBar': 'Ctrl+Shift+B',
+  'view.verticalTabs': 'Ctrl+Shift+V',
+  'view.readerMode': 'Ctrl+Alt+R',
+  'ui.toggle-zen-mode': 'Alt+Z',
+  'view.zoomIn': 'Ctrl+=',
+  'view.zoomOut': 'Ctrl+-',
+  'view.zoomReset': 'Ctrl+0',
+  'window.fullscreen': 'F11',
+  'app.settings': 'Ctrl+,',
+  'tools.findInPage': 'Ctrl+F',
+  'tools.devTools': 'F12',
+  'tools.downloads': 'Ctrl+J',
+  'tools.history': 'Ctrl+H',
+  'tools.bookmark': 'Ctrl+D',
+  'tools.print': 'Ctrl+P',
+  'tools.screenshot': 'Ctrl+Shift+S',
+  'tools.viewSource': 'Ctrl+U',
+  'privacy.privateTab': 'Ctrl+Shift+N',
+  'privacy.shieldPanel': 'Ctrl+Shift+U',
+  'privacy.clear-data': 'Ctrl+Shift+Delete',
+};
+
+const MODIFIER_KEYS = new Set([
+  'control',
+  'ctrl',
+  'meta',
+  'cmd',
+  'command',
+  'commandorcontrol',
+  'alt',
+  'option',
+  'shift',
+  'dead',
+  'unidentified',
+]);
+
+function normalizeMainKey(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const low = trimmed.toLowerCase();
+  if (MODIFIER_KEYS.has(low)) return '';
+
+  switch (low) {
+    case ' ':
+    case 'space':
+    case 'spacebar':
+      return 'Space';
+    case 'esc':
+    case 'escape':
+      return 'Escape';
+    case 'del':
+    case 'delete':
+      return 'Delete';
+    case 'arrowleft':
+    case 'left':
+      return 'Left';
+    case 'arrowright':
+    case 'right':
+      return 'Right';
+    case 'arrowup':
+    case 'up':
+      return 'Up';
+    case 'arrowdown':
+    case 'down':
+      return 'Down';
+    case 'pageup':
+    case 'pgup':
+      return 'PageUp';
+    case 'pagedown':
+    case 'pgdn':
+      return 'PageDown';
+    case 'home':
+      return 'Home';
+    case 'end':
+      return 'End';
+    case 'tab':
+      return 'Tab';
+    case 'enter':
+    case 'return':
+      return 'Enter';
+    case 'backspace':
+      return 'Backspace';
+    case 'insert':
+      return 'Insert';
+    case 'plus':
+      return '+';
+    default:
+      break;
+  }
+
+  if (/^f([1-9]|1[0-9]|2[0-4])$/i.test(trimmed)) {
+    return trimmed.toUpperCase();
+  }
+  if (trimmed.length === 1) {
+    return /^[a-z]$/i.test(trimmed) ? trimmed.toUpperCase() : trimmed;
+  }
+  return trimmed[0].toUpperCase() + trimmed.slice(1);
+}
+
+/**
+ * Normalizes a keyboard shortcut combo string into canonical modifier order (`Ctrl+Alt+Shift+Key`).
+ * Returns `''` if the input does not specify a valid non-modifier key.
+ */
+export function normalizeKeyCombo(combo: string): string {
+  const raw = combo.trim();
+  if (!raw) return '';
+
+  let ctrl = false;
+  let alt = false;
+  let shift = false;
+  let mainKey = '';
+
+  // Support trailing literal '+' such as "Ctrl++"
+  let working = raw;
+  if (working.endsWith('++')) {
+    mainKey = '+';
+    working = working.slice(0, -1);
+  } else if (working === '+') {
+    return '+';
+  }
+
+  const parts = working.split('+');
+  for (let i = 0; i < parts.length; i++) {
+    const token = parts[i].trim();
+    if (!token) continue;
+    const low = token.toLowerCase();
+    if (low === 'ctrl' || low === 'control' || low === 'cmd' || low === 'meta' || low === 'command' || low === 'commandorcontrol') {
+      ctrl = true;
+    } else if (low === 'alt' || low === 'option') {
+      alt = true;
+    } else if (low === 'shift') {
+      shift = true;
+    } else {
+      mainKey = normalizeMainKey(token);
+    }
+  }
+
+  if (!mainKey) return '';
+
+  const out: string[] = [];
+  if (ctrl) out.push('Ctrl');
+  if (alt) out.push('Alt');
+  if (shift) out.push('Shift');
+  out.push(mainKey);
+  return out.join('+');
+}
+
+/**
+ * Converts a DOM KeyboardEvent (or compatible key descriptor) into a normalized shortcut combo,
+ * or returns `null` when only modifier keys were pressed.
+ */
+export function eventToKeyCombo(
+  event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>
+): string | null {
+  const mainKey = normalizeMainKey(event.key);
+  if (!mainKey) return null;
+
+  const out: string[] = [];
+  if (event.ctrlKey || event.metaKey) out.push('Ctrl');
+  if (event.altKey) out.push('Alt');
+  if (event.shiftKey) out.push('Shift');
+  out.push(mainKey);
+  return out.join('+');
+}
+
+/**
+ * Merges user `shortcutOverrides` on top of `DEFAULT_SHORTCUT_BINDINGS`, normalizing combos.
+ */
+export function resolveEffectiveShortcuts(
+  overrides?: Record<string, string> | null
+): Record<ShortcutActionId, string> {
+  const resolved: Record<ShortcutActionId, string> = { ...DEFAULT_SHORTCUT_BINDINGS };
+  if (!overrides) return resolved;
+
+  for (const [actionId, rawCombo] of Object.entries(overrides)) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SHORTCUT_BINDINGS, actionId)) {
+      continue;
+    }
+    if (typeof rawCombo !== 'string') continue;
+    const normalized = normalizeKeyCombo(rawCombo);
+    if (normalized) {
+      resolved[actionId as ShortcutActionId] = normalized;
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Finds another action already bound to `combo`, or returns `null` if there is no conflict.
+ */
+export function findShortcutConflict(
+  combo: string,
+  targetActionId: ShortcutActionId,
+  bindings: Record<string, string>
+): ShortcutActionId | null {
+  const normalizedTarget = normalizeKeyCombo(combo);
+  if (!normalizedTarget) return null;
+
+  for (const [actionId, assignedCombo] of Object.entries(bindings)) {
+    if (actionId === targetActionId) continue;
+    if (normalizeKeyCombo(assignedCombo) === normalizedTarget) {
+      return actionId as ShortcutActionId;
+    }
+  }
+  return null;
+}

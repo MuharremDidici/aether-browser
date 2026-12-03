@@ -1,0 +1,172 @@
+import React from 'react';
+import {
+  Bookmark as BookmarkIcon,
+  Calculator,
+  Clock,
+  Copy,
+  Globe,
+  Search,
+  Zap,
+} from 'lucide-react';
+import { TAB_GROUP_COLORS } from '@shared/constants';
+import type { OmniboxSuggestion, Workspace } from '@shared/types';
+import { useI18n } from '../../i18n';
+import { normalizeHexColor } from '../../utils/theme';
+import { formatDisplaySubtitle, getHighlightSegments } from './omniboxUtils';
+
+interface OmniboxSuggestionsProps {
+  suggestions: OmniboxSuggestion[];
+  selectedIndex: number;
+  inputValue: string;
+  activeWorkspaceId: string;
+  workspaceMap: Map<string, Workspace>;
+  onSelect: (item: OmniboxSuggestion) => void;
+  onHover: (index: number) => void;
+}
+
+function renderHighlightedText(text: string, rawQuery: string): React.ReactNode {
+  const segments = getHighlightSegments(text, rawQuery);
+  if (segments.length === 1 && !segments[0].highlighted) {
+    return text;
+  }
+  return segments.map((seg, i) =>
+    seg.highlighted ? (
+      <strong key={i} className="font-semibold text-chrome">
+        {seg.text}
+      </strong>
+    ) : (
+      seg.text
+    )
+  );
+}
+
+function renderSuggestionIcon(type: OmniboxSuggestion['type']): React.ReactNode {
+  switch (type) {
+    case 'calculator':
+      return <Calculator className="w-4 h-4 text-[var(--aether-success-fg)]" />;
+    case 'bang':
+      return <Zap className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
+    case 'tab':
+      return <Globe className="w-4 h-4 text-accent" />;
+    case 'bookmark':
+      return <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
+    case 'history':
+      return <Clock className="w-4 h-4 text-chrome-muted" />;
+    default:
+      return <Search className="w-4 h-4 text-chrome-muted" />;
+  }
+}
+
+export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
+  suggestions,
+  selectedIndex,
+  inputValue,
+  activeWorkspaceId,
+  workspaceMap,
+  onSelect,
+  onHover,
+}) => {
+  const { t } = useI18n();
+
+  return (
+    <div
+      id="aether-omnibox-listbox"
+      role="listbox"
+      data-aether-cutout="true"
+      data-cutout-interactive="true"
+      className="surface-popover absolute left-0 right-0 top-10 z-50 rounded-2xl bg-chrome-surface border border-chrome overflow-hidden py-1.5"
+    >
+      {suggestions.map((item, idx) => {
+        const ws =
+          item.workspaceId &&
+          item.workspaceId !== activeWorkspaceId &&
+          item.type !== 'search' &&
+          item.type !== 'calculator' &&
+          item.type !== 'bang'
+            ? workspaceMap.get(item.workspaceId)
+            : undefined;
+        const wsColor = ws
+          ? normalizeHexColor(ws.accentOverride) ?? TAB_GROUP_COLORS[ws.color]?.hex ?? '#6366f1'
+          : undefined;
+
+        return (
+          <button
+            id={`aether-omnibox-opt-${idx}`}
+            key={`${item.type}-${item.url}-${idx}`}
+            type="button"
+            role="option"
+            aria-selected={idx === selectedIndex}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onSelect(item);
+            }}
+            onMouseEnter={() => onHover(idx)}
+            className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-left transition-colors ${
+              idx === selectedIndex
+                ? 'bg-accent-soft text-chrome'
+                : 'hover:bg-chrome-hover text-chrome'
+            }`}
+          >
+            <span className="shrink-0 w-4 h-4 flex items-center justify-center">
+              {item.favicon &&
+              (item.type === 'history' ||
+                item.type === 'bookmark' ||
+                item.type === 'url' ||
+                item.type === 'tab') ? (
+                <img
+                  src={item.favicon}
+                  alt=""
+                  className="w-4 h-4 rounded-sm object-contain"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                />
+              ) : (
+                renderSuggestionIcon(item.type)
+              )}
+            </span>
+
+            <div className="flex-1 min-w-0">
+              <div className="text-[13px] text-chrome/90 truncate">
+                {renderHighlightedText(item.title, inputValue)}
+              </div>
+              {item.subtitle && (
+                <div className="text-[11px] text-chrome-muted truncate">
+                  {renderHighlightedText(formatDisplaySubtitle(item.subtitle), inputValue)}
+                </div>
+              )}
+            </div>
+
+            {ws && wsColor && (
+              <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-chrome-muted shrink-0">
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: wsColor }}
+                />
+                {ws.name}
+              </span>
+            )}
+
+            {item.type === 'calculator' && (
+              <span className="flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-md bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] font-medium shrink-0">
+                <Copy className="w-3 h-3" /> {t('omnibox.copy')}
+              </span>
+            )}
+
+            {item.type === 'tab' && (
+              <span className="text-[10px] px-2 py-0.5 rounded-md bg-accent-soft text-accent font-medium shrink-0">
+                {t('omnibox.switchTab')}
+              </span>
+            )}
+
+            {item.type === 'bang' && (
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0">
+                {item.subtitle}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+};

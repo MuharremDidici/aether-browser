@@ -5,8 +5,13 @@ import type {
   CustomSearchEngine,
   FilterListInfo,
   FilterListsStatus,
+  ImportOptions,
+  ImportResult,
   PageContextMenuPayload,
   ReadingListItem,
+  ScreenshotClip,
+  ScreenshotMode,
+  ScreenshotResult,
   SessionSnapshot,
   SiteBoostConfig,
   TranslateStatePayload,
@@ -18,6 +23,7 @@ import type {
   ForgetfulDomainToggleResult,
   PermissionPromptPayload,
   PermissionPromptResponsePayload,
+  VaultBreachReport,
 } from '@shared/security-types';
 import {
   DEFAULT_BOOST_CONFIG,
@@ -32,6 +38,7 @@ import {
   normalizeContextActionResult,
   normalizeOkResult,
   normalizePdfResult,
+  normalizeScreenshotResult,
   rangeToMs,
   resetNativeTransportRefs,
   stripTrackingParamsLocal,
@@ -48,15 +55,21 @@ export type {
   FilterListsStatus,
   FolderPickResult,
   ForgetfulDomainToggleResult,
+  ImportOptions,
+  ImportResult,
   NativeIpcWindow,
   PageContextMenuPayload,
   PermissionPromptPayload,
   PermissionPromptResponsePayload,
   ReadingListItem,
+  ScreenshotClip,
+  ScreenshotMode,
+  ScreenshotResult,
   SessionSnapshot,
   SiteBoostConfig,
   TranslateStatePayload,
   UserAgentPreset,
+  VaultBreachReport,
   WebViewHostBridge,
   WebViewMessageListenerEvent,
   WebViewPostMessageEnvelope,
@@ -75,6 +88,7 @@ export {
   normalizeContextActionResult,
   normalizeOkResult,
   normalizePdfResult,
+  normalizeScreenshotResult,
   rangeToMs,
   stripTrackingParamsLocal,
 };
@@ -135,7 +149,9 @@ export const aetherExtras = {
     const invoke = getNativeInvokeRef();
     if (invoke) {
       await invoke<void>(IPC_INVOKE.TAB_TRANSLATE, tabId, targetLang);
+      return;
     }
+    await getAetherAPI().tabs.translateInPlace(tabId, targetLang);
   },
   async clearBrowsingData(options?: ClearBrowsingDataOptions): Promise<void> {
     await getAetherAPI().security.clearBrowsingData(options ?? {});
@@ -188,8 +204,13 @@ export const aetherExtras = {
       return normalizeContextActionResult(raw);
     }
     if (action === 'copy-text' && payload && typeof navigator !== 'undefined') {
-      await navigator.clipboard?.writeText(payload).catch(() => {});
-      return { ok: true };
+      if (!navigator.clipboard?.writeText) return { ok: false };
+      try {
+        await navigator.clipboard.writeText(payload);
+        return { ok: true };
+      } catch {
+        return { ok: false };
+      }
     }
     return { ok: false };
   },

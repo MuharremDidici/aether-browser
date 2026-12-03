@@ -1,327 +1,254 @@
-import React, {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import { APP_VERSION, DEFAULT_SETTINGS, DEFAULT_WORKSPACES, TAB_GROUP_COLORS } from '@shared/constants';
+import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES, TAB_GROUP_COLORS } from '@shared/constants';
 import type {
-  AppUpdateState,
   Bookmark,
   BrowserSettings,
   DownloadItem,
   FindInPageResult,
-  ReaderModeContent,
-  SidebarPanel,
   SiteBoostConfig,
   SplitViewState,
   SystemMetrics,
   Tab,
   TabGroup,
+  TabGroupColor,
+  ThemeMode,
   TranslateStatePayload,
   WindowState,
   Workspace,
 } from '@shared/types';
-import type {
-  BlockedRequestEvent,
-  ForgetfulDomainToggleResult,
-  PermissionDecision,
-  PermissionPromptPayload,
-  ShieldStats,
-  SiteSecurityInfo,
-  VaultAutofillStatePayload,
-  VaultPasswordPromptPayload,
-} from '@shared/security-types';
+import type { BlockedRequestEvent, ShieldStats, SiteSecurityInfo } from '@shared/security-types';
+import { compileBoostCss, getAetherAPI, normalizeBoostConfig } from '../services/aetherClient';
 import {
-  compileBoostCss,
-  getAetherAPI,
-  normalizeBoostConfig,
-} from '../services/aetherClient';
-import { applyThemeToDocument, getSavedAccentId, saveAccentId } from '../utils/theme';
+  applyThemeToDocument,
+  getSavedAccentId,
+  getSavedCustomAccentHex,
+  resolveThemePolarity,
+  saveAccentId,
+  saveCustomAccentHex,
+} from '../utils/theme';
+import { normalizeLang, translateCached } from '../i18n/localeCache';
+import type { LanguageCode } from '../i18n/types';
+import {
+  AppUpdateProvider,
+  OmniboxOverlayProvider,
+  OverlayProvider,
+  PermissionPromptProvider,
+} from './auxiliaryProviders';
+import {
+  BookmarksContext,
+  DEFAULT_SHIELD_STATS,
+  DownloadsContext,
+  FindResultContext,
+  FocusTimerContext,
+  MetricsContext,
+  OverlayDispatchContext,
+  SettingsContext,
+  SettingsDispatchContext,
+  ShieldStatsContext,
+  SiteSecurityContext,
+  StatusBarContext,
+  TabsCoreContext,
+  TelemetryDispatchContext,
+  ToastActionsContext,
+  ToastListContext,
+  TranslateStatesContext,
+  WindowStateContext,
+  resolveEffectiveThemeAndAccent,
+} from './contexts';
+import type {
+  BookmarksContextValue,
+  DownloadsContextValue,
+  FindResultContextValue,
+  FocusTimerContextValue,
+  FocusTimerState,
+  MetricsContextValue,
+  SettingsContextValue,
+  SettingsInternalDispatch,
+  ShieldStatsContextValue,
+  SiteSecurityContextValue,
+  StatusBarContextValue,
+  TabsCoreContextValue,
+  TelemetryInternalDispatch,
+  ToastActionsContextValue,
+  ToastItem,
+  ToastListContextValue,
+  ToastTone,
+  TranslateStatesContextValue,
+  WindowStateContextValue,
+} from './types';
 
-export type ActivePopover =
-  | 'none'
-  | 'site-info'
-  | 'shield'
-  | 'eco'
-  | 'workspace'
-  | 'menu'
-  | 'tab-search'
-  | 'translate'
-  | 'boost'
-  | 'focus-timer'
-  | 'media'
-  | 'screenshot'
-  | 'password';
-
-export interface FocusTimerState {
-  running: boolean;
-  secondsLeft: number;
-  presetMinutes: number;
-}
-
-export type ExtendedSidebarPanel = SidebarPanel | 'reading-list' | 'notes' | 'ai';
-export type ToastTone = 'info' | 'success' | 'shield' | 'error';
-
-export interface ToastItem {
-  id: number;
-  message: string;
-  tone: ToastTone;
-}
-
-export interface TabContextMenuState {
-  tabId: string;
-  x: number;
-  y: number;
-}
-
-const DEFAULT_SHIELD_STATS: ShieldStats = {
-  totalBlocked: 0,
-  adBlockCount: 0,
-  trackerBlockCount: 0,
-  cryptominerBlockCount: 0,
-  malwareBlockCount: 0,
-  httpsUpgrades: 0,
-  trackingParamsStripped: 0,
-  popupsBlocked: 0,
-  cookieBannersBlocked: 0,
-  estimatedBytesSaved: 0,
-  estimatedTimeSavedMs: 0,
-  perTabBlocked: {},
-};
-
-// ---------------------------------------------------------------------------
-// 1. Settings Context (low-frequency: theme, settings, accent, site boosts)
-// ---------------------------------------------------------------------------
-
-export interface SettingsContextValue {
-  api: AetherAPI;
-  settings: BrowserSettings;
-  accentId: string;
-  setAccentId: (id: string) => void;
-  boosts: Record<string, SiteBoostConfig>;
-  updateSiteBoost: (origin: string, config: SiteBoostConfig, tabId?: string | null) => Promise<void>;
-  resetSiteBoost: (origin: string, tabId?: string | null) => Promise<void>;
-}
-
-interface SettingsInternalDispatch {
-  setSettings: React.Dispatch<React.SetStateAction<BrowserSettings>>;
-  setBoosts: React.Dispatch<React.SetStateAction<Record<string, SiteBoostConfig>>>;
-}
-
-const SettingsContext = createContext<SettingsContextValue | null>(null);
-const SettingsDispatchContext = createContext<SettingsInternalDispatch | null>(null);
+export * from './types';
+export * from './contexts';
 
 // ---------------------------------------------------------------------------
-// 2. Split Telemetry Contexts (metrics, shieldStats, statusBar, timer, toasts)
+// Core Providers (Settings, Telemetry, Tabs)
 // ---------------------------------------------------------------------------
 
-export interface MetricsContextValue {
-  metrics: SystemMetrics | null;
+interface ErrorNotifierProps {
+  onError?: (msg: string) => void;
 }
 
-export interface ShieldStatsContextValue {
-  shieldStats: ShieldStats;
-  recentBlocked: BlockedRequestEvent[];
-}
-
-export interface ToastActionsContextValue {
-  showToast: (msg: string, tone?: ToastTone) => void;
-  dismissToast: (id: number) => void;
-}
-
-export interface ToastListContextValue {
-  toasts: ToastItem[];
-}
-
-export interface FocusTimerContextValue {
-  focusTimer: FocusTimerState;
-  toggleFocusTimer: () => void;
-  resetFocusTimer: () => void;
-  setFocusTimerPreset: (minutes: number) => void;
-}
-
-export interface StatusBarContextValue {
-  statusBarText: string;
-}
-
-export interface TelemetryContextValue
-  extends MetricsContextValue,
-    ShieldStatsContextValue,
-    StatusBarContextValue,
-    FocusTimerContextValue,
-    ToastListContextValue,
-    ToastActionsContextValue {}
-
-interface TelemetryInternalDispatch {
-  setMetrics: React.Dispatch<React.SetStateAction<SystemMetrics | null>>;
-  setShieldStats: React.Dispatch<React.SetStateAction<ShieldStats>>;
-  showToast: (msg: string, tone?: ToastTone) => void;
-}
-
-const MetricsContext = createContext<MetricsContextValue | null>(null);
-const ShieldStatsContext = createContext<ShieldStatsContextValue | null>(null);
-const ToastActionsContext = createContext<ToastActionsContextValue | null>(null);
-const ToastListContext = createContext<ToastListContextValue | null>(null);
-const FocusTimerContext = createContext<FocusTimerContextValue | null>(null);
-const StatusBarContext = createContext<StatusBarContextValue | null>(null);
-const TelemetryDispatchContext = createContext<TelemetryInternalDispatch | null>(null);
-
-// ---------------------------------------------------------------------------
-// 3. Overlay Context (UI popovers, modals, ref-counted WebView2 overlay stack)
-// ---------------------------------------------------------------------------
-
-export interface OverlayContextValue {
-  sidebarPanel: ExtendedSidebarPanel;
-  setSidebarPanel: (panel: ExtendedSidebarPanel) => void;
-  toggleSidebarPanel: (panel: Exclude<ExtendedSidebarPanel, 'none'>) => void;
-  verticalTabsCollapsed: boolean;
-  setVerticalTabsCollapsed: (collapsed: boolean) => void;
-  activePopover: ActivePopover;
-  setActivePopover: (popover: ActivePopover) => void;
-  omniboxDropdownOpen: boolean;
-  setOmniboxDropdownOpen: (open: boolean) => void;
-  omniboxFocusTrigger: number;
-  focusOmnibox: () => void;
-  commandPaletteOpen: boolean;
-  setCommandPaletteOpen: (open: boolean) => void;
-  findBarOpen: boolean;
-  setFindBarOpen: (open: boolean) => void;
-  clearDataModalOpen: boolean;
-  setClearDataModalOpen: (open: boolean) => void;
-  zenMode: boolean;
-  setZenMode: (zen: boolean) => void;
-  visualSwitcherOpen: boolean;
-  setVisualSwitcherOpen: (open: boolean) => void;
-  qrModalOpen: boolean;
-  setQrModalOpen: (open: boolean) => void;
-  readerContent: ReaderModeContent | null;
-  setReaderContent: (content: ReaderModeContent | null) => void;
-  tabContextMenu: TabContextMenuState | null;
-  setTabContextMenu: (menu: TabContextMenuState | null) => void;
-  modalOverlayCount: number;
-  modalOverlayOpen: boolean;
-  pushModalOverlay: () => void;
-  popModalOverlay: () => void;
-  setModalOverlayOpen: (open: boolean) => void;
-  hasOverlay: boolean;
-  passwordPrompt: VaultPasswordPromptPayload | null;
-  setPasswordPrompt: (prompt: VaultPasswordPromptPayload | null) => void;
-  autofillState: VaultAutofillStatePayload | null;
-  setAutofillState: (state: VaultAutofillStatePayload | null) => void;
-  closeAllOverlays: (activeTabId?: string | null) => void;
-}
-
-interface OverlayInternalDispatch {
-  setActivePopover: React.Dispatch<React.SetStateAction<ActivePopover>>;
-  setCommandPaletteOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setReaderContent: React.Dispatch<React.SetStateAction<ReaderModeContent | null>>;
-  setAutofillState: React.Dispatch<React.SetStateAction<VaultAutofillStatePayload | null>>;
-  readerContentRef: React.RefObject<ReaderModeContent | null>;
-}
-
-const OverlayContext = createContext<OverlayContextValue | null>(null);
-const OverlayDispatchContext = createContext<OverlayInternalDispatch | null>(null);
-
-// ---------------------------------------------------------------------------
-// 4. Tabs Context (tabs, groups, workspaces, splitView, bookmarks, downloads, security)
-// ---------------------------------------------------------------------------
-
-export interface TabsContextValue {
-  ready: boolean;
-  tabs: Tab[];
-  workspaceTabs: Tab[];
-  activeTabId: string | null;
-  activeTab: Tab | null;
-  tabGroups: TabGroup[];
-  workspaces: Workspace[];
-  activeWorkspaceId: string;
-  activeWorkspace: Workspace | null;
-  splitView: SplitViewState;
-  windowState: WindowState;
-  activeSiteSecurity: SiteSecurityInfo | null;
-  downloads: DownloadItem[];
-  bookmarks: Bookmark[];
-  findResult: FindInPageResult | null;
-  translateStates: Record<string, TranslateStatePayload>;
-  uncleanShutdown: boolean;
-  dismissCrashBanner: () => void;
-  refreshBookmarks: () => Promise<void>;
-  refreshSiteSecurity: () => Promise<void>;
-  openInternalPage: (page: string) => Promise<void>;
-  toggleReaderMode: () => Promise<void>;
-  closeTabsToRight: (tabId: string) => Promise<number>;
-}
-
-const TabsContext = createContext<TabsContextValue | null>(null);
-
-// ---------------------------------------------------------------------------
-// 5. Permission Prompt & Forgetful Domain Context (isolated: zero unrelated re-renders)
-// ---------------------------------------------------------------------------
-
-export interface PermissionPromptContextValue {
-  currentPrompt: PermissionPromptPayload | null;
-  pendingCount: number;
-  respondPermissionPrompt: (decision: PermissionDecision, remember?: boolean) => Promise<void>;
-  dismissPermissionPrompt: () => void;
-  toggleForgetfulDomain: (domain: string) => Promise<ForgetfulDomainToggleResult>;
-}
-
-export const PermissionPromptContext = createContext<PermissionPromptContextValue | null>(null);
-
-// ---------------------------------------------------------------------------
-// 6. App Auto-Updater Context (isolated: zero unrelated re-renders)
-// ---------------------------------------------------------------------------
-
-export interface AppUpdateContextValue {
-  updateState: AppUpdateState;
-  bannerDismissed: boolean;
-  dismissBanner: () => void;
-  checkForUpdates: () => Promise<AppUpdateState | null>;
-  downloadUpdate: () => Promise<AppUpdateState | null>;
-  installAndRestart: () => Promise<boolean>;
-}
-
-const DEFAULT_APP_UPDATE_STATE: AppUpdateState = {
-  status: 'idle',
-  currentVersion: APP_VERSION,
-  downloadedBytes: 0,
-  totalBytes: 0,
-  percent: 0,
-  sha256Verified: false,
-};
-
-const AppUpdateContext = createContext<AppUpdateContextValue | null>(null);
-
-// ---------------------------------------------------------------------------
-// Providers
-// ---------------------------------------------------------------------------
-
-const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
+const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } & ErrorNotifierProps> = ({
   api,
+  onError,
   children,
 }) => {
   const [settings, setSettings] = useState<BrowserSettings>(DEFAULT_SETTINGS);
   const [accentId, setAccentIdState] = useState<string>(() => getSavedAccentId());
+  const [customAccentHex, setCustomAccentHexState] = useState<string>(() =>
+    getSavedCustomAccentHex()
+  );
   const [boosts, setBoosts] = useState<Record<string, SiteBoostConfig>>({});
+  const [workspaceThemeOverride, setWorkspaceThemeOverrideState] = useState<{
+    themeOverride?: ThemeMode | '';
+    accentOverride?: string;
+    workspaceColor?: TabGroupColor;
+  }>({});
+  const [scheduleTick, setScheduleTick] = useState(0);
+  const langRef = useRef<LanguageCode>(normalizeLang(settings.language));
+  langRef.current = normalizeLang(settings.language);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
 
-  const setAccentId = useCallback((id: string) => {
-    setAccentIdState(id);
-    saveAccentId(id);
+  const setWorkspaceThemeOverride = useCallback(
+    (themeOverride?: ThemeMode | '', accentOverride?: string, workspaceColor?: TabGroupColor) => {
+      setWorkspaceThemeOverrideState((prev) => {
+        if (
+          prev.themeOverride === themeOverride &&
+          prev.accentOverride === accentOverride &&
+          prev.workspaceColor === workspaceColor
+        ) {
+          return prev;
+        }
+        return { themeOverride, accentOverride, workspaceColor };
+      });
+    },
+    []
+  );
+
+  const syncAccentFromSettings = useCallback((next: BrowserSettings) => {
+    if (next.accentId) {
+      setAccentIdState(next.accentId);
+      saveAccentId(next.accentId);
+    }
+    if (typeof next.customAccentHex === 'string') {
+      setCustomAccentHexState(next.customAccentHex);
+      saveCustomAccentHex(next.customAccentHex);
+    }
   }, []);
 
-  useEffect(() => {
-    return api.on.settingsUpdated((next) => setSettings(next));
-  }, [api]);
+  const setAccentId = useCallback(
+    (id: string) => {
+      setAccentIdState(id);
+      saveAccentId(id);
+      setSettings((prev) => ({ ...prev, accentId: id }));
+      api.settings.update({ accentId: id }).catch((err) => {
+        console.warn('[useBrowserStore] Failed to update accentId:', err);
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+      });
+    },
+    [api]
+  );
+
+  const setCustomAccentHex = useCallback(
+    (hex: string) => {
+      setCustomAccentHexState(hex);
+      saveCustomAccentHex(hex);
+      setSettings((prev) => ({ ...prev, customAccentHex: hex }));
+      api.settings.update({ customAccentHex: hex }).catch((err) => {
+        console.warn('[useBrowserStore] Failed to update customAccentHex:', err);
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+      });
+    },
+    [api]
+  );
 
   useEffect(() => {
+    return api.on.settingsUpdated((next) => {
+      setSettings(next);
+      syncAccentFromSettings(next);
+    });
+  }, [api, syncAccentFromSettings]);
+
+  // Lightweight 60s schedule ticker ONLY when themeScheduleEnabled is true
+  useEffect(() => {
+    if (!settings.themeScheduleEnabled) return;
+    const id = setInterval(() => {
+      setScheduleTick((n) => n + 1);
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [settings.themeScheduleEnabled]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    void scheduleTick;
     const ecoReduced = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
-    applyThemeToDocument(settings.theme, accentId, ecoReduced);
-  }, [settings.theme, settings.eco.mode, accentId]);
+    const highContrast = Boolean(settings.highContrast);
+    const { effectiveTheme, effectiveAccentId, effectiveCustomHex } =
+      resolveEffectiveThemeAndAccent(
+        settings,
+        accentId,
+        customAccentHex,
+        workspaceThemeOverride
+      );
+
+    applyThemeToDocument(
+      effectiveTheme,
+      effectiveAccentId,
+      ecoReduced,
+      effectiveCustomHex,
+      highContrast
+    );
+
+    const applyWorkspaceTint = (themeForPolarity: ThemeMode) => {
+      if (workspaceThemeOverride.accentOverride?.trim()) return;
+      const colorKey = workspaceThemeOverride.workspaceColor;
+      if (!colorKey) return;
+      const hex = TAB_GROUP_COLORS[colorKey]?.hex ?? '#6366f1';
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      const alpha = resolveThemePolarity(themeForPolarity) === 'dark' ? 0.09 : 0.06;
+      document.documentElement.style.setProperty(
+        '--aether-workspace-tint',
+        `rgba(${r}, ${g}, ${b}, ${alpha})`
+      );
+    };
+    applyWorkspaceTint(effectiveTheme);
+
+    if (
+      effectiveTheme !== 'system' ||
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onSystemThemeChange = () => {
+      applyThemeToDocument(
+        'system',
+        effectiveAccentId,
+        ecoReduced,
+        effectiveCustomHex,
+        highContrast
+      );
+      applyWorkspaceTint('system');
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onSystemThemeChange);
+      return () => mql.removeEventListener('change', onSystemThemeChange);
+    }
+    mql.addListener?.(onSystemThemeChange);
+    return () => mql.removeListener?.(onSystemThemeChange);
+  }, [
+    settings,
+    accentId,
+    customAccentHex,
+    workspaceThemeOverride,
+    scheduleTick,
+  ]);
 
   const updateSiteBoost = useCallback(
     async (origin: string, config: SiteBoostConfig, tabId?: string | null) => {
@@ -351,8 +278,8 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> 
   );
 
   const dispatch = useMemo<SettingsInternalDispatch>(
-    () => ({ setSettings, setBoosts }),
-    []
+    () => ({ setSettings, setBoosts, syncAccentFromSettings, setWorkspaceThemeOverride, langRef }),
+    [syncAccentFromSettings, setWorkspaceThemeOverride]
   );
 
   const value = useMemo<SettingsContextValue>(
@@ -361,11 +288,23 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> 
       settings,
       accentId,
       setAccentId,
+      customAccentHex,
+      setCustomAccentHex,
       boosts,
       updateSiteBoost,
       resetSiteBoost,
     }),
-    [api, settings, accentId, setAccentId, boosts, updateSiteBoost, resetSiteBoost]
+    [
+      api,
+      settings,
+      accentId,
+      setAccentId,
+      customAccentHex,
+      setCustomAccentHex,
+      boosts,
+      updateSiteBoost,
+      resetSiteBoost,
+    ]
   );
 
   return (
@@ -375,10 +314,14 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> 
   );
 };
 
-const TelemetryProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
-  api,
-  children,
-}) => {
+const TelemetryProvider: React.FC<{
+  api: AetherAPI;
+  toastRef?: React.MutableRefObject<(msg: string, tone?: ToastTone) => void>;
+  children: React.ReactNode;
+}> = ({ api, toastRef, children }) => {
+  const settingsDispatch = useContext(SettingsDispatchContext);
+  const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
+  const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [shieldStats, setShieldStats] = useState<ShieldStats>(DEFAULT_SHIELD_STATS);
   const [recentBlocked, setRecentBlocked] = useState<BlockedRequestEvent[]>([]);
@@ -390,17 +333,39 @@ const TelemetryProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }>
   });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeqRef = useRef(0);
+  const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
 
   const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const showToast = useCallback((msg: string, tone: ToastTone = 'info') => {
     const id = ++toastSeqRef.current;
     setToasts((prev) => [...prev.slice(-2), { id, message: msg, tone }]);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      toastTimersRef.current.delete(id);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 2200);
+    toastTimersRef.current.set(id, timer);
+  }, []);
+
+  if (toastRef) {
+    toastRef.current = showToast;
+  }
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        clearTimeout(timer);
+      }
+      timers.clear();
+    };
   }, []);
 
   useEffect(() => {
@@ -431,7 +396,7 @@ const TelemetryProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }>
       setFocusTimer((prev) => {
         if (!prev.running) return prev;
         if (prev.secondsLeft <= 1) {
-          showToast('Focus session complete!', 'success');
+          showToast(translateCached(langRef.current, 'timer.done'), 'success');
           return { ...prev, running: false, secondsLeft: 0 };
         }
         return { ...prev, secondsLeft: prev.secondsLeft - 1 };
@@ -503,190 +468,6 @@ const TelemetryProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }>
   );
 };
 
-const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
-  api,
-  children,
-}) => {
-  const [sidebarPanel, setSidebarPanel] = useState<ExtendedSidebarPanel>('none');
-  const [verticalTabsCollapsed, setVerticalTabsCollapsed] = useState(false);
-  const [activePopover, setActivePopover] = useState<ActivePopover>('none');
-  const [omniboxDropdownOpen, setOmniboxDropdownOpen] = useState(false);
-  const [omniboxFocusTrigger, setOmniboxFocusTrigger] = useState(0);
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [findBarOpen, setFindBarOpen] = useState(false);
-  const [clearDataModalOpen, setClearDataModalOpen] = useState(false);
-  const [zenMode, setZenMode] = useState(false);
-  const [visualSwitcherOpen, setVisualSwitcherOpen] = useState(false);
-  const [qrModalOpen, setQrModalOpen] = useState(false);
-  const [readerContent, setReaderContent] = useState<ReaderModeContent | null>(null);
-  const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
-  const [modalOverlayCount, setModalOverlayCount] = useState(0);
-  const [passwordPrompt, setPasswordPrompt] = useState<VaultPasswordPromptPayload | null>(null);
-  const [autofillState, setAutofillState] = useState<VaultAutofillStatePayload | null>(null);
-
-  const readerContentRef = useRef<ReaderModeContent | null>(readerContent);
-  readerContentRef.current = readerContent;
-
-  const pushModalOverlay = useCallback(() => {
-    setModalOverlayCount((c) => c + 1);
-  }, []);
-
-  const popModalOverlay = useCallback(() => {
-    setModalOverlayCount((c) => Math.max(0, c - 1));
-  }, []);
-
-  // Ref-counted backwards-compatible setter for modal state tracking
-  const setModalOverlayOpen = useCallback((open: boolean) => {
-    setModalOverlayCount((c) => (open ? c + 1 : Math.max(0, c - 1)));
-  }, []);
-
-  const toggleSidebarPanel = useCallback((panel: Exclude<ExtendedSidebarPanel, 'none'>) => {
-    setSidebarPanel((prev) => (prev === panel ? 'none' : panel));
-  }, []);
-
-  const focusOmnibox = useCallback(() => {
-    setOmniboxFocusTrigger((n) => n + 1);
-  }, []);
-
-  const closeAllOverlays = useCallback(
-    (activeTabId?: string | null) => {
-      setActivePopover('none');
-      setOmniboxDropdownOpen(false);
-      setCommandPaletteOpen(false);
-      setTabContextMenu(null);
-      setReaderContent(null);
-      setClearDataModalOpen(false);
-      setVisualSwitcherOpen(false);
-      setQrModalOpen(false);
-      setModalOverlayCount(0);
-      setFindBarOpen((wasOpen) => {
-        if (wasOpen && activeTabId) {
-          api.tabs.stopFind(activeTabId).catch(() => {});
-        }
-        return false;
-      });
-    },
-    [api]
-  );
-
-  useEffect(() => {
-    const unsubs = [
-      api.on.dismissOverlays(() => closeAllOverlays()),
-      api.on.vaultPasswordPrompt((payload) => {
-        setPasswordPrompt(payload);
-        if (payload) {
-          setActivePopover('password');
-        } else {
-          setActivePopover((prev) => (prev === 'password' ? 'none' : prev));
-        }
-      }),
-      api.on.vaultAutofillState((payload) => {
-        setAutofillState(payload);
-        if (payload?.showPicker && !payload.locked && payload.entries.length > 0) {
-          setActivePopover('password');
-        }
-      }),
-    ];
-    return () => unsubs.forEach((u) => u());
-  }, [api, closeAllOverlays]);
-
-  const modalOverlayOpen = modalOverlayCount > 0;
-
-  // Full-viewport overlays (Reader Mode) hide child WebView2; floating popovers/dropdowns/menus
-  // render live at 60 FPS over playing video via Win32 SetWindowRgn cutouts (`setOverlayCutouts`).
-  const hasOverlay = readerContent !== null;
-
-  useEffect(() => {
-    api.window.setOverlayVisible(hasOverlay).catch(() => {});
-  }, [api, hasOverlay]);
-
-  const dispatch = useMemo<OverlayInternalDispatch>(
-    () => ({
-      setActivePopover,
-      setCommandPaletteOpen,
-      setReaderContent,
-      setAutofillState,
-      readerContentRef,
-    }),
-    []
-  );
-
-  const value = useMemo<OverlayContextValue>(
-    () => ({
-      sidebarPanel,
-      setSidebarPanel,
-      toggleSidebarPanel,
-      verticalTabsCollapsed,
-      setVerticalTabsCollapsed,
-      activePopover,
-      setActivePopover,
-      omniboxDropdownOpen,
-      setOmniboxDropdownOpen,
-      omniboxFocusTrigger,
-      focusOmnibox,
-      commandPaletteOpen,
-      setCommandPaletteOpen,
-      findBarOpen,
-      setFindBarOpen,
-      clearDataModalOpen,
-      setClearDataModalOpen,
-      zenMode,
-      setZenMode,
-      visualSwitcherOpen,
-      setVisualSwitcherOpen,
-      qrModalOpen,
-      setQrModalOpen,
-      readerContent,
-      setReaderContent,
-      tabContextMenu,
-      setTabContextMenu,
-      modalOverlayCount,
-      modalOverlayOpen,
-      pushModalOverlay,
-      popModalOverlay,
-      setModalOverlayOpen,
-      hasOverlay,
-      passwordPrompt,
-      setPasswordPrompt,
-      autofillState,
-      setAutofillState,
-      closeAllOverlays,
-    }),
-    [
-      sidebarPanel,
-      toggleSidebarPanel,
-      verticalTabsCollapsed,
-      activePopover,
-      omniboxDropdownOpen,
-      omniboxFocusTrigger,
-      focusOmnibox,
-      commandPaletteOpen,
-      findBarOpen,
-      clearDataModalOpen,
-      zenMode,
-      visualSwitcherOpen,
-      qrModalOpen,
-      readerContent,
-      tabContextMenu,
-      modalOverlayCount,
-      modalOverlayOpen,
-      pushModalOverlay,
-      popModalOverlay,
-      setModalOverlayOpen,
-      hasOverlay,
-      passwordPrompt,
-      autofillState,
-      closeAllOverlays,
-    ]
-  );
-
-  return (
-    <OverlayDispatchContext.Provider value={dispatch}>
-      <OverlayContext.Provider value={value}>{children}</OverlayContext.Provider>
-    </OverlayDispatchContext.Provider>
-  );
-};
-
 const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   api,
   children,
@@ -694,6 +475,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   const settingsDispatch = useContext(SettingsDispatchContext)!;
   const telemetryDispatch = useContext(TelemetryDispatchContext)!;
   const overlayDispatch = useContext(OverlayDispatchContext)!;
+  const langRef = settingsDispatch.langRef;
 
   const [ready, setReady] = useState(false);
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -722,20 +504,24 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   const [translateStates, setTranslateStates] = useState<Record<string, TranslateStatePayload>>({});
   const [uncleanShutdown, setUncleanShutdown] = useState(false);
 
+  const tabsRef = useRef<Tab[]>(tabs);
+  tabsRef.current = tabs;
+
   const dismissCrashBanner = useCallback(() => setUncleanShutdown(false), []);
 
   const refreshBookmarks = useCallback(async () => {
     try {
       const list = await api.bookmarks.list();
       setBookmarks(list);
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[useBrowserStore] Failed to refresh bookmarks:', err);
+      telemetryDispatch.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
     }
-  }, [api]);
+  }, [api, telemetryDispatch]);
 
   const activeTab = useMemo(
-    () => tabs.find((t) => t.id === activeTabId) ?? null,
-    [tabs, activeTabId]
+    () => tabs.find((t) => t.id === activeTabId && t.workspaceId === activeWorkspaceId) ?? null,
+    [tabs, activeTabId, activeWorkspaceId]
   );
 
   const workspaceTabs = useMemo(
@@ -755,17 +541,22 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
 
   const activeTabIdForSec = activeTab?.id ?? null;
   const activeTabUrlForSec = activeTab?.url ?? null;
+  const secReqSeqRef = useRef(0);
+  const autofillReqSeqRef = useRef(0);
 
   const refreshSiteSecurity = useCallback(async () => {
+    const seq = ++secReqSeqRef.current;
     if (!activeTabIdForSec || !activeTabUrlForSec) {
       setActiveSiteSecurity(null);
       return;
     }
     try {
       const info = await api.security.getSiteInfo(activeTabUrlForSec, activeTabIdForSec);
-      setActiveSiteSecurity(info);
+      if (secReqSeqRef.current === seq) {
+        setActiveSiteSecurity(info);
+      }
     } catch {
-      // ignore
+      // keep previous state on transient lookup error
     }
   }, [api, activeTabIdForSec, activeTabUrlForSec]);
 
@@ -777,11 +568,21 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       try {
         const [snapshot, bms, dls, met] = await Promise.all([
           api.app.getSnapshot(),
-          api.bookmarks.list().catch(() => [] as Bookmark[]),
-          api.downloads.list().catch(() => [] as DownloadItem[]),
-          api.performance.getMetrics().catch(() => null),
+          api.bookmarks.list().catch((err) => {
+            console.warn('[useBrowserStore] Failed to load bookmarks:', err);
+            return [] as Bookmark[];
+          }),
+          api.downloads.list().catch((err) => {
+            console.warn('[useBrowserStore] Failed to load downloads:', err);
+            return [] as DownloadItem[];
+          }),
+          api.performance.getMetrics().catch((err) => {
+            console.warn('[useBrowserStore] Failed to load initial metrics:', err);
+            return null;
+          }),
         ]);
         if (!mounted) return;
+        tabsRef.current = snapshot.tabs;
         setTabs(snapshot.tabs);
         setActiveTabId(snapshot.activeTabId);
         setTabGroups(snapshot.tabGroups);
@@ -794,6 +595,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
         setBookmarks(bms);
         setDownloads(dls);
         settingsDispatch.setSettings(snapshot.settings);
+        settingsDispatch.syncAccentFromSettings(snapshot.settings);
         telemetryDispatch.setShieldStats(snapshot.shieldStats);
         if (met) telemetryDispatch.setMetrics(met);
         api.boosts
@@ -802,6 +604,8 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
           .catch((err) => {
             console.warn('[useBrowserStore] Failed to load site boosts:', err);
           });
+      } catch (err) {
+        console.warn('[useBrowserStore] Bootstrap failed:', err);
       } finally {
         if (mounted) setReady(true);
       }
@@ -811,6 +615,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
 
     const unsubs = [
       api.on.tabsUpdated((payload) => {
+        tabsRef.current = payload.tabs;
         setTabs(payload.tabs);
         setActiveTabId(payload.activeTabId);
       }),
@@ -818,6 +623,20 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       api.on.workspacesUpdated((payload) => {
         setWorkspaces(payload.workspaces);
         setActiveWorkspaceId(payload.activeWorkspaceId);
+        // Keep activeTabId consistent with the newly active workspace (null when empty)
+        setActiveTabId((prevActiveId) => {
+          const currentTabs = tabsRef.current;
+          const prevStillInWs =
+            prevActiveId &&
+            currentTabs.some(
+              (t) => t.id === prevActiveId && t.workspaceId === payload.activeWorkspaceId
+            );
+          if (prevStillInWs) return prevActiveId;
+          const firstInWs = currentTabs.find(
+            (t) => t.workspaceId === payload.activeWorkspaceId
+          );
+          return firstInWs?.id ?? null;
+        });
       }),
       api.on.splitViewUpdated((state) => setSplitView(state)),
       api.on.windowStateUpdated((state) => setWindowState(state)),
@@ -835,30 +654,35 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     };
   }, [api, settingsDispatch, telemetryDispatch]);
 
-  // Apply subtle workspace tint to the Unified Atmospheric Frame
+  // Sync per-workspace theme, accent & atmospheric tint into SettingsProvider
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const colorKey = activeWorkspace?.color ?? 'indigo';
-    const hex = TAB_GROUP_COLORS[colorKey]?.hex ?? '#6366f1';
-    const r = parseInt(hex.slice(1, 3), 16);
-    const g = parseInt(hex.slice(3, 5), 16);
-    const b = parseInt(hex.slice(5, 7), 16);
-    document.documentElement.style.setProperty(
-      '--aether-workspace-tint',
-      `rgba(${r}, ${g}, ${b}, 0.09)`
+    settingsDispatch.setWorkspaceThemeOverride(
+      activeWorkspace?.themeOverride,
+      activeWorkspace?.accentOverride,
+      activeWorkspace?.color
     );
-  }, [activeWorkspace?.color]);
+  }, [
+    settingsDispatch,
+    activeWorkspace?.themeOverride,
+    activeWorkspace?.accentOverride,
+    activeWorkspace?.color,
+  ]);
 
   // Refresh site security info and vault autofill state when active tab ID or URL changes
   useEffect(() => {
     refreshSiteSecurity();
+    const seq = ++autofillReqSeqRef.current;
     if (!activeTabIdForSec) {
       overlayDispatch.setAutofillState(null);
       return;
     }
     api.vault
       .getAutofillState(activeTabIdForSec)
-      .then((st) => overlayDispatch.setAutofillState(st))
+      .then((st) => {
+        if (autofillReqSeqRef.current === seq) {
+          overlayDispatch.setAutofillState(st);
+        }
+      })
       .catch(() => {});
   }, [activeTabIdForSec, activeTabUrlForSec, refreshSiteSecurity, api, overlayDispatch]);
 
@@ -869,7 +693,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     }
     const currentTab = activeTabRef.current;
     if (!currentTab || currentTab.url.startsWith('aether://')) {
-      telemetryDispatch.showToast('Reader Mode is available on web articles');
+      telemetryDispatch.showToast(translateCached(langRef.current, 'reader.webOnly'));
       return;
     }
     try {
@@ -877,454 +701,139 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       if (content) {
         overlayDispatch.setReaderContent(content);
       } else {
-        telemetryDispatch.showToast('Could not extract readable article from this page');
+        telemetryDispatch.showToast(translateCached(langRef.current, 'reader.extractFailed'));
       }
     } catch {
-      telemetryDispatch.showToast('Reader Mode unavailable for this page');
+      telemetryDispatch.showToast(translateCached(langRef.current, 'reader.unavailable'));
     }
   }, [api, overlayDispatch, telemetryDispatch]);
 
   const openInternalPage = useCallback(
     async (page: string) => {
-      const targetUrl = page.startsWith('aether://') ? page : `aether://${page}`;
-      const existing = workspaceTabsRef.current.find((t) => t.url === targetUrl);
-      if (existing) {
-        await api.tabs.activate(existing.id);
-      } else {
-        await api.tabs.create({ url: targetUrl, activate: true });
+      try {
+        const targetUrl = page.startsWith('aether://') ? page : `aether://${page}`;
+        const existing = workspaceTabsRef.current.find((t) => t.url === targetUrl);
+        if (existing) {
+          await api.tabs.activate(existing.id);
+        } else {
+          await api.tabs.create({ url: targetUrl, activate: true });
+        }
+        overlayDispatch.setActivePopover('none');
+        overlayDispatch.setCommandPaletteOpen(false);
+      } catch (err) {
+        console.warn('[useBrowserStore] Failed to open internal page:', page, err);
+        telemetryDispatch.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
       }
-      overlayDispatch.setActivePopover('none');
-      overlayDispatch.setCommandPaletteOpen(false);
     },
-    [api, overlayDispatch]
+    [api, overlayDispatch, telemetryDispatch]
   );
 
   const closeTabsToRight = useCallback(
-    async (tabId: string) => api.tabs.closeToRight(tabId),
-    [api]
-  );
-
-  const value = useMemo<TabsContextValue>(
-    () => ({
-      ready,
-      tabs,
-      workspaceTabs,
-      activeTabId,
-      activeTab,
-      tabGroups,
-      workspaces,
-      activeWorkspaceId,
-      activeWorkspace,
-      splitView,
-      windowState,
-      activeSiteSecurity,
-      downloads,
-      bookmarks,
-      findResult,
-      translateStates,
-      uncleanShutdown,
-      dismissCrashBanner,
-      refreshBookmarks,
-      refreshSiteSecurity,
-      openInternalPage,
-      toggleReaderMode,
-      closeTabsToRight,
-    }),
-    [
-      ready,
-      tabs,
-      workspaceTabs,
-      activeTabId,
-      activeTab,
-      tabGroups,
-      workspaces,
-      activeWorkspaceId,
-      activeWorkspace,
-      splitView,
-      windowState,
-      activeSiteSecurity,
-      downloads,
-      bookmarks,
-      findResult,
-      translateStates,
-      uncleanShutdown,
-      dismissCrashBanner,
-      refreshBookmarks,
-      refreshSiteSecurity,
-      openInternalPage,
-      toggleReaderMode,
-      closeTabsToRight,
-    ]
-  );
-
-  return <TabsContext.Provider value={value}>{children}</TabsContext.Provider>;
-};
-
-const PermissionPromptProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
-  api,
-  children,
-}) => {
-  const settingsDispatch = useContext(SettingsDispatchContext);
-  const [queue, setQueue] = useState<PermissionPromptPayload[]>([]);
-  const queueRef = useRef<PermissionPromptPayload[]>(queue);
-  queueRef.current = queue;
-
-  useEffect(() => {
-    return api.on.permissionPrompt((payload) => {
-      if (!payload?.requestId) return;
-      setQueue((prev) => {
-        if (prev.some((p) => p.requestId === payload.requestId)) return prev;
-        return [...prev, payload];
-      });
-    });
-  }, [api]);
-
-  const respondPermissionPrompt = useCallback(
-    async (decision: PermissionDecision, remember = false) => {
-      const prompt = queueRef.current[0];
-      if (!prompt) return;
-      queueRef.current = queueRef.current.slice(1);
-      setQueue((prev) => prev.filter((p) => p.requestId !== prompt.requestId));
+    async (tabId: string) => {
       try {
-        await api.security.respondPermissionPrompt({
-          requestId: prompt.requestId,
-          origin: prompt.origin,
-          permission: prompt.permission,
-          decision,
-          remember,
-        });
+        return await api.tabs.closeToRight(tabId);
       } catch (err) {
-        console.warn('[useBrowserStore] Failed to respond to permission prompt:', err);
+        console.warn('[useBrowserStore] Failed to close tabs to right:', err);
+        telemetryDispatch.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
+        return 0;
       }
     },
-    [api]
+    [api, telemetryDispatch]
   );
 
-  const dismissPermissionPrompt = useCallback(() => {
-    const prompt = queueRef.current[0];
-    if (!prompt) return;
-    queueRef.current = queueRef.current.slice(1);
-    setQueue((prev) => prev.filter((p) => p.requestId !== prompt.requestId));
-    api.security
-      .respondPermissionPrompt({
-        requestId: prompt.requestId,
-        origin: prompt.origin,
-        permission: prompt.permission,
-        decision: 'deny',
-        remember: false,
-      })
-      .catch(() => {});
-  }, [api]);
-
-  const toggleForgetfulDomain = useCallback(
-    async (domain: string): Promise<ForgetfulDomainToggleResult> => {
-      const res = await api.security.toggleForgetfulDomain(domain);
-      if (settingsDispatch) {
-        settingsDispatch.setSettings((prev) => ({
-          ...prev,
-          shield: {
-            ...prev.shield,
-            forgetfulDomains: res.forgetfulDomains,
-          },
-        }));
-      }
-      return res;
-    },
-    [api, settingsDispatch]
+  const downloadsValue = useMemo<DownloadsContextValue>(() => ({ downloads }), [downloads]);
+  const windowStateValue = useMemo<WindowStateContextValue>(
+    () => ({ windowState }),
+    [windowState]
+  );
+  const siteSecurityValue = useMemo<SiteSecurityContextValue>(
+    () => ({ activeSiteSecurity, refreshSiteSecurity }),
+    [activeSiteSecurity, refreshSiteSecurity]
+  );
+  const bookmarksValue = useMemo<BookmarksContextValue>(
+    () => ({ bookmarks, refreshBookmarks }),
+    [bookmarks, refreshBookmarks]
+  );
+  const findResultValue = useMemo<FindResultContextValue>(() => ({ findResult }), [findResult]);
+  const translateStatesValue = useMemo<TranslateStatesContextValue>(
+    () => ({ translateStates }),
+    [translateStates]
   );
 
-  const currentPrompt = queue[0] ?? null;
-  const pendingCount = queue.length;
-
-  const value = useMemo<PermissionPromptContextValue>(
+  const coreValue = useMemo<TabsCoreContextValue>(
     () => ({
-      currentPrompt,
-      pendingCount,
-      respondPermissionPrompt,
-      dismissPermissionPrompt,
-      toggleForgetfulDomain,
+      ready,
+      tabs,
+      workspaceTabs,
+      activeTabId,
+      activeTab,
+      tabGroups,
+      workspaces,
+      activeWorkspaceId,
+      activeWorkspace,
+      splitView,
+      uncleanShutdown,
+      dismissCrashBanner,
+      openInternalPage,
+      toggleReaderMode,
+      closeTabsToRight,
     }),
     [
-      currentPrompt,
-      pendingCount,
-      respondPermissionPrompt,
-      dismissPermissionPrompt,
-      toggleForgetfulDomain,
+      ready,
+      tabs,
+      workspaceTabs,
+      activeTabId,
+      activeTab,
+      tabGroups,
+      workspaces,
+      activeWorkspaceId,
+      activeWorkspace,
+      splitView,
+      uncleanShutdown,
+      dismissCrashBanner,
+      openInternalPage,
+      toggleReaderMode,
+      closeTabsToRight,
     ]
   );
 
   return (
-    <PermissionPromptContext.Provider value={value}>
-      {children}
-    </PermissionPromptContext.Provider>
+    <DownloadsContext.Provider value={downloadsValue}>
+      <WindowStateContext.Provider value={windowStateValue}>
+        <SiteSecurityContext.Provider value={siteSecurityValue}>
+          <BookmarksContext.Provider value={bookmarksValue}>
+            <FindResultContext.Provider value={findResultValue}>
+              <TranslateStatesContext.Provider value={translateStatesValue}>
+                <TabsCoreContext.Provider value={coreValue}>{children}</TabsCoreContext.Provider>
+              </TranslateStatesContext.Provider>
+            </FindResultContext.Provider>
+          </BookmarksContext.Provider>
+        </SiteSecurityContext.Provider>
+      </WindowStateContext.Provider>
+    </DownloadsContext.Provider>
   );
-};
-
-const AppUpdateProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
-  api,
-  children,
-}) => {
-  const [updateState, setUpdateState] = useState<AppUpdateState>(DEFAULT_APP_UPDATE_STATE);
-  const [bannerDismissed, setBannerDismissed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    api.updater
-      .getState()
-      .then((state) => {
-        if (active && state) setUpdateState(state);
-      })
-      .catch(() => {});
-
-    const unsub = api.on.appUpdateState((next) => {
-      setUpdateState(next);
-      if (next.status === 'available' || next.status === 'ready') {
-        setBannerDismissed(false);
-      }
-    });
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [api]);
-
-  const dismissBanner = useCallback(() => setBannerDismissed(true), []);
-
-  const checkForUpdates = useCallback(async () => {
-    setBannerDismissed(false);
-    try {
-      const next = await api.updater.check();
-      setUpdateState(next);
-      return next;
-    } catch {
-      return null;
-    }
-  }, [api]);
-
-  const downloadUpdate = useCallback(async () => {
-    setBannerDismissed(false);
-    try {
-      const next = await api.updater.download();
-      setUpdateState(next);
-      return next;
-    } catch {
-      return null;
-    }
-  }, [api]);
-
-  const installAndRestart = useCallback(async () => {
-    try {
-      const res = await api.updater.installAndRestart();
-      return Boolean(res?.ok);
-    } catch {
-      return false;
-    }
-  }, [api]);
-
-  const value = useMemo<AppUpdateContextValue>(
-    () => ({
-      updateState,
-      bannerDismissed,
-      dismissBanner,
-      checkForUpdates,
-      downloadUpdate,
-      installAndRestart,
-    }),
-    [
-      updateState,
-      bannerDismissed,
-      dismissBanner,
-      checkForUpdates,
-      downloadUpdate,
-      installAndRestart,
-    ]
-  );
-
-  return <AppUpdateContext.Provider value={value}>{children}</AppUpdateContext.Provider>;
 };
 
 export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const api = useMemo(() => getAetherAPI(), []);
+  const toastRef = useRef<(msg: string, tone?: ToastTone) => void>(() => {});
+  const handleProviderError = useCallback((msg: string) => {
+    toastRef.current(msg, 'error');
+  }, []);
 
   return (
-    <SettingsProvider api={api}>
-      <TelemetryProvider api={api}>
-        <OverlayProvider api={api}>
-          <PermissionPromptProvider api={api}>
-            <AppUpdateProvider api={api}>
-              <TabsProvider api={api}>{children}</TabsProvider>
-            </AppUpdateProvider>
-          </PermissionPromptProvider>
-        </OverlayProvider>
+    <SettingsProvider api={api} onError={handleProviderError}>
+      <TelemetryProvider api={api} toastRef={toastRef}>
+        <OmniboxOverlayProvider>
+          <OverlayProvider api={api}>
+            <PermissionPromptProvider api={api}>
+              <AppUpdateProvider api={api}>
+                <TabsProvider api={api}>{children}</TabsProvider>
+              </AppUpdateProvider>
+            </PermissionPromptProvider>
+          </OverlayProvider>
+        </OmniboxOverlayProvider>
       </TelemetryProvider>
     </SettingsProvider>
   );
 };
-
-// ---------------------------------------------------------------------------
-// Granular Hooks (Zero unnecessary re-renders!)
-// ---------------------------------------------------------------------------
-
-export function useSettings(): SettingsContextValue {
-  const ctx = useContext(SettingsContext);
-  if (!ctx) throw new Error('useSettings must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useMetrics(): MetricsContextValue {
-  const ctx = useContext(MetricsContext);
-  if (!ctx) throw new Error('useMetrics must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useShieldStats(): ShieldStatsContextValue {
-  const ctx = useContext(ShieldStatsContext);
-  if (!ctx) throw new Error('useShieldStats must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useToast(): ToastActionsContextValue {
-  const ctx = useContext(ToastActionsContext);
-  if (!ctx) throw new Error('useToast must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useToastList(): ToastListContextValue {
-  const ctx = useContext(ToastListContext);
-  if (!ctx) throw new Error('useToastList must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useFocusTimer(): FocusTimerContextValue {
-  const ctx = useContext(FocusTimerContext);
-  if (!ctx) throw new Error('useFocusTimer must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useStatusBar(): StatusBarContextValue {
-  const ctx = useContext(StatusBarContext);
-  if (!ctx) throw new Error('useStatusBar must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useTelemetry(): TelemetryContextValue {
-  const { metrics } = useMetrics();
-  const { shieldStats, recentBlocked } = useShieldStats();
-  const { statusBarText } = useStatusBar();
-  const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useFocusTimer();
-  const { toasts } = useToastList();
-  const { showToast, dismissToast } = useToast();
-
-  return useMemo<TelemetryContextValue>(
-    () => ({
-      metrics,
-      shieldStats,
-      recentBlocked,
-      statusBarText,
-      focusTimer,
-      toggleFocusTimer,
-      resetFocusTimer,
-      setFocusTimerPreset,
-      toasts,
-      showToast,
-      dismissToast,
-    }),
-    [
-      metrics,
-      shieldStats,
-      recentBlocked,
-      statusBarText,
-      focusTimer,
-      toggleFocusTimer,
-      resetFocusTimer,
-      setFocusTimerPreset,
-      toasts,
-      showToast,
-      dismissToast,
-    ]
-  );
-}
-
-export function useOverlay(): OverlayContextValue {
-  const ctx = useContext(OverlayContext);
-  if (!ctx) throw new Error('useOverlay must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useTabs(): TabsContextValue {
-  const ctx = useContext(TabsContext);
-  if (!ctx) throw new Error('useTabs must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function usePermissionPrompt(): PermissionPromptContextValue {
-  const ctx = useContext(PermissionPromptContext);
-  if (!ctx) throw new Error('usePermissionPrompt must be used inside BrowserProvider');
-  return ctx;
-}
-
-export function useAppUpdate(): AppUpdateContextValue {
-  const ctx = useContext(AppUpdateContext);
-  if (!ctx) throw new Error('useAppUpdate must be used inside BrowserProvider');
-  return ctx;
-}
-
-// ---------------------------------------------------------------------------
-// Backwards-Compatible Aggregated Hook (`useBrowser` & `useBrowserStore`)
-// ---------------------------------------------------------------------------
-
-export interface BrowserContextValue
-  extends Omit<SettingsContextValue, 'updateSiteBoost' | 'resetSiteBoost'>,
-    TelemetryContextValue,
-    Omit<OverlayContextValue, 'closeAllOverlays'>,
-    TabsContextValue {
-  updateSiteBoost: (origin: string, config: SiteBoostConfig) => Promise<void>;
-  resetSiteBoost: (origin: string) => Promise<void>;
-  closeAllOverlays: () => void;
-}
-
-export function useBrowser(): BrowserContextValue {
-  const settingsCtx = useSettings();
-  const telemetryCtx = useTelemetry();
-  const overlayCtx = useOverlay();
-  const tabsCtx = useTabs();
-
-  const updateSiteBoost = useCallback(
-    (origin: string, config: SiteBoostConfig) =>
-      settingsCtx.updateSiteBoost(origin, config, tabsCtx.activeTabId),
-    [settingsCtx, tabsCtx.activeTabId]
-  );
-
-  const resetSiteBoost = useCallback(
-    (origin: string) => settingsCtx.resetSiteBoost(origin, tabsCtx.activeTabId),
-    [settingsCtx, tabsCtx.activeTabId]
-  );
-
-  const closeAllOverlays = useCallback(
-    () => overlayCtx.closeAllOverlays(tabsCtx.activeTabId),
-    [overlayCtx, tabsCtx.activeTabId]
-  );
-
-  return useMemo<BrowserContextValue>(
-    () => ({
-      ...settingsCtx,
-      ...telemetryCtx,
-      ...overlayCtx,
-      ...tabsCtx,
-      updateSiteBoost,
-      resetSiteBoost,
-      closeAllOverlays,
-    }),
-    [
-      settingsCtx,
-      telemetryCtx,
-      overlayCtx,
-      tabsCtx,
-      updateSiteBoost,
-      resetSiteBoost,
-      closeAllOverlays,
-    ]
-  );
-}
-
-export const useBrowserStore = useBrowser;

@@ -2,6 +2,7 @@ import { IPC_EVENTS, IPC_INVOKE, type AetherAPI, type CreateTabOptions } from '@
 import type {
   AiChatMessage,
   AiChatResponse,
+  AppInstallStatus,
   AppUpdateState,
   Bookmark,
   BrowserSettings,
@@ -16,6 +17,7 @@ import type {
   FilterListsStatus,
   FindInPageResult,
   HistoryEntry,
+  ImportOptions,
   ImportResult,
   MediaSessionInfo,
   OmniboxSuggestion,
@@ -24,6 +26,8 @@ import type {
   ReaderModeContent,
   ReadingListItem,
   ResourceLimiterConfig,
+  ScreenshotClip,
+  ScreenshotMode,
   ScreenshotResult,
   SessionSnapshot,
   SiteBoostConfig,
@@ -32,6 +36,7 @@ import type {
   Tab,
   TabGroup,
   TabGroupColor,
+  ThemeMode,
   TranslateStatePayload,
   WindowState,
   Workspace,
@@ -54,6 +59,7 @@ import type {
   SiteShieldOverride,
   TotpCode,
   VaultAutofillStatePayload,
+  VaultBreachReport,
   VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
@@ -149,6 +155,21 @@ export function normalizeContextActionResult(
     };
   }
   return { ok: false };
+}
+
+export function normalizeScreenshotResult(
+  raw: Partial<ScreenshotResult> | null | undefined,
+  fallbackMode: ScreenshotMode = 'visible'
+): ScreenshotResult | null {
+  if (!raw || (!raw.savedPath && !raw.dataUrl)) return null;
+  return {
+    ok: raw.ok ?? true,
+    mode: raw.mode ?? fallbackMode,
+    dataUrl: raw.dataUrl ?? '',
+    width: typeof raw.width === 'number' ? raw.width : 0,
+    height: typeof raw.height === 'number' ? raw.height : 0,
+    savedPath: raw.savedPath,
+  };
 }
 
 export function stripTrackingParamsLocal(rawUrl: string): string {
@@ -361,6 +382,10 @@ export function createNativeRustAPI(
   return {
     app: {
       getSnapshot: () => invoke<BrowserSnapshot>(IPC_INVOKE.APP_GET_SNAPSHOT),
+      getInstallStatus: () => invoke<AppInstallStatus>(IPC_INVOKE.APP_INSTALL_STATUS),
+      installToWindows: (desktopShortcut = true) =>
+        invoke<AppInstallStatus>(IPC_INVOKE.APP_INSTALL_WINDOWS, { desktopShortcut }),
+      openDefaultApps: () => invoke<boolean>(IPC_INVOKE.APP_OPEN_DEFAULT_APPS),
     },
     window: {
       startDrag: () => {
@@ -415,6 +440,10 @@ export function createNativeRustAPI(
       stop: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_STOP, tabId),
       setZoom: (tabId: string, factor: number) =>
         invoke<number>(IPC_INVOKE.TAB_SET_ZOOM, tabId, factor),
+      setScrollY: async (tabId: string, scrollY: number) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_SET_SCROLL_Y, tabId, scrollY);
+        return Boolean(raw);
+      },
       hibernate: (tabId: string) => invoke<boolean>(IPC_INVOKE.TAB_HIBERNATE, tabId),
       wake: (tabId: string) => invoke<boolean>(IPC_INVOKE.TAB_WAKE, tabId),
       hibernateInactive: () => invoke<number>(IPC_INVOKE.TAB_HIBERNATE_INACTIVE),
@@ -425,21 +454,15 @@ export function createNativeRustAPI(
       ) => invoke<void>(IPC_INVOKE.TAB_FIND_IN_PAGE, tabId, text, options),
       stopFind: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_STOP_FIND, tabId),
       toggleDevTools: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_TOGGLE_DEVTOOLS, tabId),
-      captureScreenshot: async (tabId: string, mode?: 'visible' | 'full' | 'region') => {
+      captureScreenshot: async (tabId: string, mode?: ScreenshotMode, clip?: ScreenshotClip) => {
         const channel = mode ? IPC_INVOKE.SCREENSHOT_CAPTURE : IPC_INVOKE.TAB_CAPTURE_SCREENSHOT;
-        const raw = await invoke<Partial<ScreenshotResult> | null>(
-          channel,
-          mode ? { tabId, mode } : tabId
-        );
-        if (!raw || !raw.savedPath) return null;
-        return {
-          ok: raw.ok ?? true,
-          savedPath: raw.savedPath,
-          dataUrl: raw.dataUrl ?? '',
-          mode: raw.mode ?? mode ?? 'visible',
-          width: raw.width,
-          height: raw.height,
-        };
+        const payload = mode
+          ? clip
+            ? { tabId, mode, clip }
+            : { tabId, mode }
+          : tabId;
+        const raw = await invoke<Partial<ScreenshotResult> | null>(channel, payload);
+        return normalizeScreenshotResult(raw, mode ?? 'visible');
       },
       print: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_PRINT, tabId),
       printToPdf: async (tabId: string) => {
@@ -492,6 +515,14 @@ export function createNativeRustAPI(
         return clean;
       },
     },
+    screenshot: {
+      capture: async (mode: ScreenshotMode, clip?: ScreenshotClip) => {
+        const raw = clip
+          ? await invoke<Partial<ScreenshotResult> | null>(IPC_INVOKE.SCREENSHOT_CAPTURE, mode, clip)
+          : await invoke<Partial<ScreenshotResult> | null>(IPC_INVOKE.SCREENSHOT_CAPTURE, mode);
+        return normalizeScreenshotResult(raw, mode);
+      },
+    },
     groups: {
       create: (name: string, color: TabGroupColor, workspaceId?: string) =>
         invoke<TabGroup>(IPC_INVOKE.GROUP_CREATE, name, color, workspaceId),
@@ -507,7 +538,9 @@ export function createNativeRustAPI(
         icon: string,
         color: TabGroupColor,
         isPrivate?: boolean,
-        strictIsolation?: boolean
+        strictIsolation?: boolean,
+        themeOverride?: ThemeMode | '',
+        accentOverride?: string
       ) =>
         invoke<Workspace>(
           IPC_INVOKE.WORKSPACE_CREATE,
@@ -515,12 +548,20 @@ export function createNativeRustAPI(
           icon,
           color,
           isPrivate,
-          strictIsolation
+          strictIsolation,
+          ...(themeOverride !== undefined || accentOverride !== undefined
+            ? [themeOverride ?? '', accentOverride ?? '']
+            : [])
         ),
       switch: (workspaceId: string) => invoke<void>(IPC_INVOKE.WORKSPACE_SWITCH, workspaceId),
       update: (
         workspaceId: string,
-        patch: Partial<Pick<Workspace, 'name' | 'icon' | 'color' | 'strictIsolation'>>
+        patch: Partial<
+          Pick<
+            Workspace,
+            'name' | 'icon' | 'color' | 'strictIsolation' | 'themeOverride' | 'accentOverride'
+          >
+        >
       ) => invoke<Workspace | null>(IPC_INVOKE.WORKSPACE_UPDATE, workspaceId, patch),
       delete: (workspaceId: string) => invoke<void>(IPC_INVOKE.WORKSPACE_DELETE, workspaceId),
     },
@@ -551,6 +592,9 @@ export function createNativeRustAPI(
       query: (search?: string, limit?: number, workspaceId?: string | null) =>
         invoke<HistoryEntry[]>(IPC_INVOKE.HISTORY_QUERY, search, limit, workspaceId ?? undefined),
       delete: (id: string) => invoke<boolean>(IPC_INVOKE.HISTORY_DELETE, id),
+      deleteDomain: (domain: string) =>
+        invoke<number>(IPC_INVOKE.HISTORY_DELETE_DOMAIN, domain),
+      deleteBatch: (ids: string[]) => invoke<number>(IPC_INVOKE.HISTORY_DELETE_BATCH, ids),
       clear: (range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null) =>
         invoke<void>(IPC_INVOKE.HISTORY_CLEAR, range, workspaceId ?? undefined),
     },
@@ -559,6 +603,7 @@ export function createNativeRustAPI(
       pause: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_PAUSE, id),
       resume: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_RESUME, id),
       cancel: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_CANCEL, id),
+      delete: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_DELETE, id),
       open: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_OPEN, id),
       showInFolder: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_SHOW_IN_FOLDER, id),
       clearCompleted: () => invoke<void>(IPC_INVOKE.DOWNLOADS_CLEAR_COMPLETED),
@@ -600,6 +645,16 @@ export function createNativeRustAPI(
         return normalizeOkResult(raw);
       },
       killTab: (tabId: string) => invoke<boolean>(IPC_INVOKE.PERF_KILL_TAB, tabId),
+      setTelemetryActive: async (active: boolean) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.PERF_SET_TELEMETRY_ACTIVE, active);
+        return Boolean(raw);
+      },
+    },
+    perf: {
+      setTelemetryActive: async (active: boolean) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.PERF_SET_TELEMETRY_ACTIVE, active);
+        return Boolean(raw);
+      },
     },
     security: {
       getShieldConfig: () => invoke<ShieldConfig>(IPC_INVOKE.SECURITY_GET_SHIELD_CONFIG),
@@ -660,6 +715,14 @@ export function createNativeRustAPI(
       setup: (masterPassword: string) => invoke<boolean>(IPC_INVOKE.VAULT_SETUP, masterPassword),
       unlock: (masterPassword: string) => invoke<boolean>(IPC_INVOKE.VAULT_UNLOCK, masterPassword),
       lock: () => invoke<void>(IPC_INVOKE.VAULT_LOCK),
+      setAutoLock: (minutes: number) =>
+        invoke<VaultStatus>(IPC_INVOKE.VAULT_SET_AUTO_LOCK, minutes),
+      changeMasterPassword: (currentPassword: string, newPassword: string) =>
+        invoke<{ ok: boolean; error?: string }>(
+          IPC_INVOKE.VAULT_CHANGE_MASTER_PASSWORD,
+          currentPassword,
+          newPassword
+        ),
       list: (origin?: string) => invoke<VaultEntrySummary[]>(IPC_INVOKE.VAULT_LIST, origin),
       get: (id: string) => invoke<VaultEntry | null>(IPC_INVOKE.VAULT_GET, id),
       save: (entry: Omit<VaultEntry, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }) =>
@@ -669,6 +732,7 @@ export function createNativeRustAPI(
         invoke<string>(IPC_INVOKE.VAULT_GENERATE_PASSWORD, length, options),
       getTotp: (id: string) => invoke<TotpCode | null>(IPC_INVOKE.VAULT_TOTP, id),
       getHealth: () => invoke<VaultHealthReport>(IPC_INVOKE.VAULT_HEALTH),
+      checkBreaches: () => invoke<VaultBreachReport>(IPC_INVOKE.VAULT_CHECK_BREACHES),
       commitPrompt: (promptId: string, username?: string, title?: string) =>
         invoke<VaultCommitPromptResult>(
           IPC_INVOKE.VAULT_COMMIT_PROMPT,
@@ -767,7 +831,8 @@ export function createNativeRustAPI(
         }
         return readStorageJson<SessionSnapshot[]>(SESSIONS_STORAGE_KEY, []);
       },
-      save: async (name) => invoke<SessionSnapshot | null>(IPC_INVOKE.SESSIONS_SAVE, name),
+      save: async (name, fallbackTabs) =>
+        invoke<SessionSnapshot | null>(IPC_INVOKE.SESSIONS_SAVE, name, fallbackTabs),
       restore: async (id) => {
         await invoke<void>(IPC_INVOKE.SESSIONS_RESTORE, id);
       },
@@ -789,7 +854,16 @@ export function createNativeRustAPI(
     },
     importer: {
       detect: () => invoke<DetectedBrowser[]>(IPC_INVOKE.IMPORTER_DETECT),
-      run: (options) => invoke<ImportResult>(IPC_INVOKE.IMPORTER_RUN, options),
+      run: (
+        browserIdOrOptions: string | (ImportOptions & { browserId: string }),
+        options?: ImportOptions
+      ) => {
+        const payload =
+          typeof browserIdOrOptions === 'string'
+            ? { browserId: browserIdOrOptions, ...(options ?? {}) }
+            : browserIdOrOptions;
+        return invoke<ImportResult>(IPC_INVOKE.IMPORTER_RUN, payload);
+      },
     },
     media: {
       list: () => invoke<MediaSessionInfo[]>(IPC_INVOKE.MEDIA_LIST),

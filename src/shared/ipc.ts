@@ -1,6 +1,7 @@
 import type {
   AiChatMessage,
   AiChatResponse,
+  AppInstallStatus,
   AppUpdateState,
   Bookmark,
   BrowserSettings,
@@ -15,6 +16,7 @@ import type {
   FilterListsStatus,
   FindInPageResult,
   HistoryEntry,
+  ImportOptions,
   ImportResult,
   MediaSessionInfo,
   OmniboxSuggestion,
@@ -23,6 +25,8 @@ import type {
   ReaderModeContent,
   ReadingListItem,
   ResourceLimiterConfig,
+  ScreenshotClip,
+  ScreenshotMode,
   ScreenshotResult,
   SessionSnapshot,
   SiteBoostConfig,
@@ -31,6 +35,7 @@ import type {
   Tab,
   TabGroup,
   TabGroupColor,
+  ThemeMode,
   TranslateStatePayload,
   WindowState,
   Workspace,
@@ -53,6 +58,7 @@ import type {
   SiteShieldOverride,
   TotpCode,
   VaultAutofillStatePayload,
+  VaultBreachReport,
   VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
@@ -95,6 +101,7 @@ export const IPC_INVOKE = {
   TAB_RELOAD: 'tab:reload',
   TAB_STOP: 'tab:stop',
   TAB_SET_ZOOM: 'tab:set-zoom',
+  TAB_SET_SCROLL_Y: 'tabs:set-scroll-y',
   TAB_HIBERNATE: 'tab:hibernate',
   TAB_WAKE: 'tab:wake',
   TAB_HIBERNATE_INACTIVE: 'tab:hibernate-inactive',
@@ -152,6 +159,8 @@ export const IPC_INVOKE = {
   // History
   HISTORY_QUERY: 'history:query',
   HISTORY_DELETE: 'history:delete',
+  HISTORY_DELETE_DOMAIN: 'history:delete-domain',
+  HISTORY_DELETE_BATCH: 'history:delete-batch',
   HISTORY_CLEAR: 'history:clear',
 
   // Downloads & Dialogs
@@ -159,6 +168,7 @@ export const IPC_INVOKE = {
   DOWNLOADS_PAUSE: 'downloads:pause',
   DOWNLOADS_RESUME: 'downloads:resume',
   DOWNLOADS_CANCEL: 'downloads:cancel',
+  DOWNLOADS_DELETE: 'downloads:delete',
   DOWNLOADS_OPEN: 'downloads:open',
   DOWNLOADS_SHOW_IN_FOLDER: 'downloads:show-in-folder',
   DOWNLOADS_CLEAR_COMPLETED: 'downloads:clear-completed',
@@ -173,6 +183,7 @@ export const IPC_INVOKE = {
   PERF_UPDATE_LIMITER: 'perf:update-limiter',
   PERF_TRIM_MEMORY: 'perf:trim-memory',
   PERF_KILL_TAB: 'perf:kill-tab',
+  PERF_SET_TELEMETRY_ACTIVE: 'perf:set-telemetry-active',
 
   // Security, Shield, Filter Lists & Permissions
   SECURITY_GET_SHIELD_CONFIG: 'security:get-shield-config',
@@ -199,6 +210,8 @@ export const IPC_INVOKE = {
   VAULT_SETUP: 'vault:setup',
   VAULT_UNLOCK: 'vault:unlock',
   VAULT_LOCK: 'vault:lock',
+  VAULT_SET_AUTO_LOCK: 'vault:set-auto-lock',
+  VAULT_CHANGE_MASTER_PASSWORD: 'vault:change-master-password',
   VAULT_LIST: 'vault:list',
   VAULT_GET: 'vault:get',
   VAULT_SAVE: 'vault:save',
@@ -206,6 +219,7 @@ export const IPC_INVOKE = {
   VAULT_GENERATE_PASSWORD: 'vault:generate-password',
   VAULT_TOTP: 'vault:totp',
   VAULT_HEALTH: 'vault:health',
+  VAULT_CHECK_BREACHES: 'vault:check-breaches',
   VAULT_COMMIT_PROMPT: 'vault:commit-prompt',
   VAULT_DISMISS_PROMPT: 'vault:dismiss-prompt',
   VAULT_FILL_TAB: 'vault:fill-tab',
@@ -244,6 +258,11 @@ export const IPC_INVOKE = {
   UPDATER_CHECK: 'updater:check',
   UPDATER_DOWNLOAD: 'updater:download',
   UPDATER_INSTALL_AND_RESTART: 'updater:install-and-restart',
+
+  // Windows Installation & Default Browser Integration
+  APP_INSTALL_STATUS: 'app:install-status',
+  APP_INSTALL_WINDOWS: 'app:install-windows',
+  APP_OPEN_DEFAULT_APPS: 'app:open-default-apps',
 } as const;
 
 export const IPC_EVENTS = {
@@ -286,6 +305,9 @@ export interface CreateTabOptions {
 export interface AetherAPI {
   app: {
     getSnapshot(): Promise<BrowserSnapshot>;
+    getInstallStatus(): Promise<AppInstallStatus>;
+    installToWindows(desktopShortcut?: boolean): Promise<AppInstallStatus>;
+    openDefaultApps(): Promise<boolean>;
   };
   window: {
     startDrag(): void;
@@ -314,6 +336,7 @@ export interface AetherAPI {
     reload(tabId: string, ignoreCache?: boolean): Promise<void>;
     stop(tabId: string): Promise<void>;
     setZoom(tabId: string, factor: number): Promise<number>;
+    setScrollY(tabId: string, scrollY: number): Promise<boolean>;
     hibernate(tabId: string): Promise<boolean>;
     wake(tabId: string): Promise<boolean>;
     hibernateInactive(): Promise<number>;
@@ -326,7 +349,8 @@ export interface AetherAPI {
     toggleDevTools(tabId: string): Promise<void>;
     captureScreenshot(
       tabId: string,
-      mode?: 'visible' | 'full' | 'region'
+      mode?: ScreenshotMode,
+      clip?: ScreenshotClip
     ): Promise<ScreenshotResult | null>;
     print(tabId: string): Promise<void>;
     printToPdf(tabId: string): Promise<{ ok: boolean; path: string | null }>;
@@ -337,6 +361,9 @@ export interface AetherAPI {
     translateInPlace(tabId: string, targetLang: string): Promise<{ ok: boolean; count?: number }>;
     translateRestore(tabId: string): Promise<{ ok: boolean }>;
     copyCleanUrl(tabId: string, fallbackUrl?: string): Promise<string>;
+  };
+  screenshot: {
+    capture(mode: ScreenshotMode, clip?: ScreenshotClip): Promise<ScreenshotResult | null>;
   };
   groups: {
     create(name: string, color: TabGroupColor, workspaceId?: string): Promise<TabGroup>;
@@ -352,12 +379,19 @@ export interface AetherAPI {
       icon: string,
       color: TabGroupColor,
       isPrivate?: boolean,
-      strictIsolation?: boolean
+      strictIsolation?: boolean,
+      themeOverride?: ThemeMode | '',
+      accentOverride?: string
     ): Promise<Workspace>;
     switch(workspaceId: string): Promise<void>;
     update(
       workspaceId: string,
-      patch: Partial<Pick<Workspace, 'name' | 'icon' | 'color' | 'strictIsolation'>>
+      patch: Partial<
+        Pick<
+          Workspace,
+          'name' | 'icon' | 'color' | 'strictIsolation' | 'themeOverride' | 'accentOverride'
+        >
+      >
     ): Promise<Workspace | null>;
     delete(workspaceId: string): Promise<void>;
   };
@@ -386,6 +420,8 @@ export interface AetherAPI {
   history: {
     query(search?: string, limit?: number, workspaceId?: string | null): Promise<HistoryEntry[]>;
     delete(id: string): Promise<boolean>;
+    deleteDomain(domain: string): Promise<number>;
+    deleteBatch(ids: string[]): Promise<number>;
     clear(range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null): Promise<void>;
   };
   downloads: {
@@ -393,6 +429,7 @@ export interface AetherAPI {
     pause(id: string): Promise<boolean>;
     resume(id: string): Promise<boolean>;
     cancel(id: string): Promise<boolean>;
+    delete(id: string): Promise<boolean>;
     open(id: string): Promise<boolean>;
     showInFolder(id: string): Promise<boolean>;
     clearCompleted(): Promise<void>;
@@ -411,6 +448,10 @@ export interface AetherAPI {
     updateLimiter(patch: Partial<ResourceLimiterConfig>): Promise<ResourceLimiterConfig>;
     trimMemory(): Promise<{ ok: boolean; freedMB?: number }>;
     killTab(tabId: string): Promise<boolean>;
+    setTelemetryActive(active: boolean): Promise<boolean>;
+  };
+  perf: {
+    setTelemetryActive(active: boolean): Promise<boolean>;
   };
   security: {
     getShieldConfig(): Promise<ShieldConfig>;
@@ -440,6 +481,11 @@ export interface AetherAPI {
     setup(masterPassword: string): Promise<boolean>;
     unlock(masterPassword: string): Promise<boolean>;
     lock(): Promise<void>;
+    setAutoLock(minutes: number): Promise<VaultStatus>;
+    changeMasterPassword(
+      currentPassword: string,
+      newPassword: string
+    ): Promise<{ ok: boolean; error?: string }>;
     list(origin?: string): Promise<VaultEntrySummary[]>;
     get(id: string): Promise<VaultEntry | null>;
     save(
@@ -449,6 +495,7 @@ export interface AetherAPI {
     generatePassword(length?: number, options?: PasswordGenOptions): Promise<string>;
     getTotp(id: string): Promise<TotpCode | null>;
     getHealth(): Promise<VaultHealthReport>;
+    checkBreaches(): Promise<VaultBreachReport>;
     commitPrompt(
       promptId: string,
       username?: string,
@@ -483,12 +530,8 @@ export interface AetherAPI {
   };
   importer: {
     detect(): Promise<DetectedBrowser[]>;
-    run(options: {
-      browserId: string;
-      bookmarks?: boolean;
-      history?: boolean;
-      passwords?: boolean;
-    }): Promise<ImportResult>;
+    run(browserId: string, options?: ImportOptions): Promise<ImportResult>;
+    run(options: ImportOptions & { browserId: string }): Promise<ImportResult>;
   };
   media: {
     list(): Promise<MediaSessionInfo[]>;

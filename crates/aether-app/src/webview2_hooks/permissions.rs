@@ -78,7 +78,6 @@ mod imp {
 
     /// Resolves a deferred `PermissionRequested` prompt by `request_id` (`allow == true` -> Allow,
     /// `allow == false` -> Deny) and completes its COM deferral. Returns `false` if not found.
-    #[allow(dead_code)]
     pub fn resolve_pending_permission(request_id: &str, allow: bool) -> bool {
         let pending = pending_registry()
             .lock()
@@ -328,7 +327,6 @@ mod imp {
     ) {
     }
 
-    #[allow(dead_code)]
     pub fn resolve_pending_permission(_request_id: &str, _allow: bool) -> bool {
         false
     }

@@ -1,4 +1,7 @@
-use aether_core::models::{AppUpdateState, DownloadItem, SystemMetrics};
+use aether_core::importer::ImportedBrowserData;
+use aether_core::models::{
+    AppUpdateState, CertificateSummary, DownloadItem, SystemMetrics,
+};
 use aether_shield::FilterListStatus;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -67,6 +70,10 @@ pub enum UserEvent {
         target_lang: String,
         ipc_id: String,
         texts: Vec<String>,
+    },
+    TranslateDomExtractFailed {
+        tab_id: String,
+        ipc_id: String,
     },
     TranslateBatchReady {
         tab_id: String,
@@ -143,5 +150,34 @@ pub enum UserEvent {
         permission: String,
     },
     AppUpdateStateChanged(AppUpdateState),
+    ThemeChanged(String),
+    TabSuspendCompleted {
+        tab_id: String,
+        succeeded: bool,
+    },
+    TabCertificateUpdated {
+        tab_id: String,
+        url: String,
+        certificate: CertificateSummary,
+    },
+    TabNavigationError {
+        tab_id: String,
+        url: String,
+        kind: String,
+        code: String,
+    },
+    TabMediaStateChanged {
+        tab_id: String,
+        is_pip: bool,
+    },
+    TabScrollYChanged {
+        tab_id: String,
+        scroll_y: u32,
+    },
+    ImporterFinished {
+        ipc_id: String,
+        browser_id: String,
+        result: ImportedBrowserData,
+    },
     QuitApp,
 }
