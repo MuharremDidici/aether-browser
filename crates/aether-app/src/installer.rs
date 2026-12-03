@@ -536,7 +536,20 @@ mod win {
 pub fn get_install_status() -> InstallStatus {
     let per_user_exe = installed_exe_path();
     let machine_exe = program_files_installed_exe_path();
-    let active_installed_exe = if per_user_exe.is_file() {
+    let current_exe = std::env::current_exe().ok();
+    let running_machine = current_exe
+        .as_ref()
+        .zip(machine_exe.as_ref())
+        .map(|(cur, m)| paths_equal_ci(cur, m))
+        .unwrap_or(false);
+    let running_per_user = current_exe
+        .as_ref()
+        .map(|cur| paths_equal_ci(cur, &per_user_exe))
+        .unwrap_or(false);
+
+    let active_installed_exe = if running_machine {
+        machine_exe.clone().unwrap_or_else(|| per_user_exe.clone())
+    } else if running_per_user || per_user_exe.is_file() {
         per_user_exe.clone()
     } else if let Some(ref m_exe) = machine_exe {
         if m_exe.is_file() {
@@ -549,15 +562,7 @@ pub fn get_install_status() -> InstallStatus {
     };
 
     let installed_bin = active_installed_exe.is_file();
-    let is_running_installed = std::env::current_exe()
-        .map(|cur| {
-            paths_equal_ci(&cur, &per_user_exe)
-                || machine_exe
-                    .as_ref()
-                    .map(|m| paths_equal_ci(&cur, m))
-                    .unwrap_or(false)
-        })
-        .unwrap_or(false);
+    let is_running_installed = running_per_user || running_machine;
     let has_start_menu_shortcut = start_menu_shortcut_path()
         .map(|p| p.is_file())
         .unwrap_or(false)

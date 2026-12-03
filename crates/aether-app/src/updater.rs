@@ -520,32 +520,87 @@ pub fn cleanup_stale_update_artifacts() {
     }
 }
 
-pub fn build_windows_updater_script(pid: u32, current_exe: &Path, staged_exe: &Path) -> String {
-    let cur = current_exe.to_string_lossy();
+fn escape_batch_value(path: &Path) -> String {
+    path.to_string_lossy().replace('%', "%%")
+}
+
+pub fn build_windows_updater_script(
+    pid: u32,
+    current_exe: &Path,
+    staged_exe: &Path,
+    elevated: bool,
+    new_version: Option<&str>,
+) -> String {
+    let cur = escape_batch_value(current_exe);
     let old = format!("{cur}.old");
-    let stg = staged_exe.to_string_lossy();
+    let stg = escape_batch_value(staged_exe);
+
+    let sanitized_ver: Option<String> = new_version
+        .map(|v| {
+            v.trim()
+                .trim_start_matches(['v', 'V'])
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty());
+
+    let reg_updates = if let Some(ver) = sanitized_ver {
+        let mut lines = String::new();
+        if elevated {
+            lines.push_str(&format!(
+                "reg query \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}}_is1\" /v DisplayName >NUL 2>&1 && reg add \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}}_is1\" /v DisplayVersion /t REG_SZ /d \"{ver}\" /f >NUL 2>&1\r\n"
+            ));
+        } else {
+            lines.push_str(&format!(
+                "reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}}_is1\" /v DisplayName >NUL 2>&1 && reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}}_is1\" /v DisplayVersion /t REG_SZ /d \"{ver}\" /f >NUL 2>&1\r\n\
+                 reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AetherBrowser\" /v DisplayName >NUL 2>&1 && reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AetherBrowser\" /v DisplayVersion /t REG_SZ /d \"{ver}\" /f >NUL 2>&1\r\n"
+            ));
+        }
+        lines
+    } else {
+        String::new()
+    };
+
+    let relaunch_cmd = if elevated {
+        "explorer.exe \"%CUR%\""
+    } else {
+        "start \"\" \"%CUR%\""
+    };
+
     format!(
         "@echo off\r\n\
+chcp 65001 >NUL 2>&1\r\n\
 setlocal enableextensions\r\n\
 set \"PID={pid}\"\r\n\
 set \"CUR={cur}\"\r\n\
 set \"OLD={old}\"\r\n\
 set \"STG={stg}\"\r\n\
-for /L %%I in (1,1,30) do (\r\n\
+for /L %%I in (1,1,45) do (\r\n\
   tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL\r\n\
   if errorlevel 1 goto :replace\r\n\
-  ping -n 1 -w 500 127.0.0.1 >NUL\r\n\
+  ping -n 2 127.0.0.1 >NUL\r\n\
 )\r\n\
 :replace\r\n\
 if exist \"%OLD%\" del /F /Q \"%OLD%\" >NUL 2>&1\r\n\
-move /Y \"%CUR%\" \"%OLD%\" >NUL 2>&1\r\n\
-if errorlevel 1 goto :fail\r\n\
-move /Y \"%STG%\" \"%CUR%\" >NUL 2>&1\r\n\
+set \"MOVED_OLD=0\"\r\n\
+for /L %%R in (1,1,15) do (\r\n\
+  move /Y \"%CUR%\" \"%OLD%\" >NUL 2>&1\r\n\
+  if not errorlevel 1 (\r\n\
+    set \"MOVED_OLD=1\"\r\n\
+    goto :copy_new\r\n\
+  )\r\n\
+  ping -n 2 127.0.0.1 >NUL\r\n\
+)\r\n\
+:copy_new\r\n\
+if not \"%MOVED_OLD%\"==\"1\" goto :fail\r\n\
+copy /Y \"%STG%\" \"%CUR%\" >NUL 2>&1\r\n\
 if errorlevel 1 (\r\n\
   move /Y \"%OLD%\" \"%CUR%\" >NUL 2>&1\r\n\
   goto :fail\r\n\
 )\r\n\
-start \"\" \"%CUR%\"\r\n\
+del /F /Q \"%STG%\" >NUL 2>&1\r\n\
+{reg_updates}{relaunch_cmd}\r\n\
 del /F /Q \"%OLD%\" >NUL 2>&1\r\n\
 :fail\r\n\
 del /F /Q \"%~f0\" >NUL 2>&1\r\n"
@@ -553,8 +608,14 @@ del /F /Q \"%~f0\" >NUL 2>&1\r\n"
 }
 
 #[cfg(target_os = "windows")]
-pub fn spawn_windows_self_updater(staged_exe: &Path) -> Result<(), String> {
+pub fn spawn_windows_self_updater(
+    staged_exe: &Path,
+    new_version: Option<&str>,
+) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     if !staged_exe.exists() {
@@ -574,40 +635,76 @@ pub fn spawn_windows_self_updater(staged_exe: &Path) -> Result<(), String> {
         .parent()
         .ok_or_else(|| "Current executable has no parent directory".to_string())?;
 
-    // Probe write permission before exiting so Program Files installs fail gracefully with a clear hint
+    // Probe write permission before exiting: Program Files installs need UAC elevation
     let probe_path = exe_dir.join(format!(".aether-write-probe-{}", std::process::id()));
-    match File::create(&probe_path) {
+    let needs_elevation = match File::create(&probe_path) {
         Ok(f) => {
             drop(f);
             let _ = fs::remove_file(&probe_path);
+            false
         }
-        Err(_) => {
-            return Err(format!(
-                "Install folder is read-only ({}). Run the downloaded update manually from: {}",
-                exe_dir.display(),
-                staged_exe.display()
-            ));
-        }
-    }
+        Err(_) => true,
+    };
 
     let dir = updates_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating updates folder: {e}"))?;
     let script_path = dir.join(format!("aether-updater-{}.cmd", std::process::id()));
-    let script = build_windows_updater_script(std::process::id(), &current_exe, staged_exe);
+    let script = build_windows_updater_script(
+        std::process::id(),
+        &current_exe,
+        staged_exe,
+        needs_elevation,
+        new_version,
+    );
     fs::write(&script_path, script)
         .map_err(|e| format!("Failed writing self-updater script: {e}"))?;
 
-    std::process::Command::new("cmd.exe")
-        .args(["/C", &script_path.to_string_lossy()])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Failed launching self-updater process: {e}"))?;
+    if !needs_elevation {
+        if let Err(e) = std::process::Command::new("cmd.exe")
+            .args(["/C", "call", &script_path.to_string_lossy()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+        {
+            let _ = fs::remove_file(&script_path);
+            return Err(format!("Failed launching self-updater process: {e}"));
+        }
+    } else {
+        let verb = HSTRING::from("runas");
+        let file = HSTRING::from("cmd.exe");
+        let params = HSTRING::from(format!("/C call \"{}\"", script_path.to_string_lossy()));
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                &verb,
+                &file,
+                &params,
+                PCWSTR::null(),
+                SW_HIDE,
+            )
+        };
+        let code = res.0 as isize;
+        if code <= 32 {
+            let _ = fs::remove_file(&script_path);
+            if code == 5 {
+                return Err(
+                    "Administrator permission (UAC) was cancelled. Approve the prompt to update Aether Browser in Program Files."
+                        .into(),
+                );
+            }
+            return Err(format!(
+                "Failed launching elevated updater (ShellExecuteW code {code})"
+            ));
+        }
+    }
 
     Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn spawn_windows_self_updater(_staged_exe: &Path) -> Result<(), String> {
+pub fn spawn_windows_self_updater(
+    _staged_exe: &Path,
+    _new_version: Option<&str>,
+) -> Result<(), String> {
     Err("Self-update relaunch is only supported on Windows".into())
 }
 
@@ -747,13 +844,37 @@ mod tests {
         let script = build_windows_updater_script(
             4242,
             Path::new(r"C:\Apps\aether-browser.exe"),
-            Path::new(r"C:\Data\updates\aether-browser-2.1.1.exe"),
+            Path::new(r"C:\Data\updates\aether-browser-2.2.3.exe"),
+            false,
+            Some("v2.2.3"),
         );
         assert!(script.contains("PID=4242"));
+        assert!(script.contains("ping -n 2 127.0.0.1"));
         assert!(script.contains("move /Y \"%CUR%\" \"%OLD%\""));
-        assert!(script.contains("move /Y \"%STG%\" \"%CUR%\""));
+        assert!(script.contains("copy /Y \"%STG%\" \"%CUR%\""));
         assert!(script.contains("move /Y \"%OLD%\" \"%CUR%\""));
         assert!(script.contains("start \"\" \"%CUR%\""));
+        assert!(!script.contains("explorer.exe"));
+        assert!(script.contains(
+            r#"reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}_is1" /v DisplayVersion /t REG_SZ /d "2.2.3""#
+        ));
+    }
+
+    #[test]
+    fn build_windows_updater_script_elevated_relaunches_unelevated_and_updates_hklm() {
+        let script = build_windows_updater_script(
+            9001,
+            Path::new(r"C:\Program Files\Aether Browser\aether-browser.exe"),
+            Path::new(r"C:\Users\100%user\AppData\Local\AetherBrowser\updates\staged.exe"),
+            true,
+            Some("2.2.3"),
+        );
+        assert!(script.contains("explorer.exe \"%CUR%\""));
+        assert!(!script.contains("start \"\" \"%CUR%\""));
+        assert!(script.contains("100%%user"));
+        assert!(script.contains(
+            r#"reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}_is1" /v DisplayVersion /t REG_SZ /d "2.2.3""#
+        ));
     }
 
     #[test]

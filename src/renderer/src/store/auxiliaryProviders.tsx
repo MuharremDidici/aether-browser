@@ -412,10 +412,11 @@ export const AppUpdateProvider: React.FC<{ api: AetherAPI; children: React.React
       return Boolean(res?.ok);
     } catch (err) {
       console.warn('[useBrowserStore] Failed to install update and restart:', err);
-      telemetryDispatch?.showToast(
-        translateCached(langRef.current, 'common.actionFailed'),
-        'error'
-      );
+      const msg =
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : translateCached(langRef.current, 'common.actionFailed');
+      telemetryDispatch?.showToast(msg, 'error');
       return false;
     }
   }, [api, telemetryDispatch]);

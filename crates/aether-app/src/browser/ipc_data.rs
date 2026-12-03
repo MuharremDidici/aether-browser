@@ -728,7 +728,10 @@ impl BrowserEngine {
                 let Some(staged_path) = self.update_state.staged_path.clone() else {
                     return Some(Err("Staged update path is missing".into()));
                 };
-                match updater::spawn_windows_self_updater(Path::new(&staged_path)) {
+                match updater::spawn_windows_self_updater(
+                    Path::new(&staged_path),
+                    self.update_state.latest_version.as_deref(),
+                ) {
                     Ok(()) => {
                         self.shutdown_cleanly();
                         let _ = self.proxy.send_event(UserEvent::QuitApp);

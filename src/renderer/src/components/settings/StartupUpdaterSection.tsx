@@ -515,7 +515,7 @@ export const UpdaterAboutSection: React.FC = () => {
           </div>
         )}
 
-        {updateState.status === 'error' && updateState.error && (
+        {updateState.error && (
           <div className="px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[12px]">
             {updateState.error}
           </div>
