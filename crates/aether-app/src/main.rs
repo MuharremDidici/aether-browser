@@ -13,6 +13,7 @@ use aether_core::models::{BrowserSettings, APP_VERSION};
 use aether_core::storage::StorageManager;
 use browser::{BrowserEngine, IpcReply};
 use events::UserEvent;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -21,7 +22,17 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, WindowBuilder};
-use wry::WebViewBuilder;
+use wry::{WebContext, WebViewBuilder};
+
+fn resolve_chrome_webview_data_dir() -> PathBuf {
+    let primary = StorageManager::default_data_dir().join("webview-chrome");
+    if std::fs::create_dir_all(&primary).is_ok() {
+        return primary;
+    }
+    let fallback = std::env::temp_dir().join("aether-browser-webview-chrome");
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
 
 fn load_window_icon() -> Option<Icon> {
     const ICON_RGBA: &[u8] = include_bytes!("../../../assets/aether-icon-64.rgba");
@@ -138,7 +149,9 @@ fn main() {
     let initial_phys = window.inner_size();
 
     let ipc_proxy = proxy.clone();
-    let chrome_webview = match WebViewBuilder::new()
+    let chrome_data_dir = resolve_chrome_webview_data_dir();
+    let mut chrome_web_context = WebContext::new(Some(chrome_data_dir));
+    let chrome_webview = match WebViewBuilder::with_web_context(&mut chrome_web_context)
         .with_custom_protocol("aether".into(), |_webview_id, request| {
             assets::handle_aether_protocol(&request.uri().to_string())
         })
@@ -261,6 +274,7 @@ fn main() {
     let mut last_chrome_phys: (u32, u32) = (initial_phys.width, initial_phys.height);
 
     event_loop.run(move |event, _, control_flow| {
+        let _keep_chrome_ctx = &chrome_web_context;
         *control_flow = ControlFlow::Wait;
 
         match event {
@@ -588,4 +602,24 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chrome_webview_data_dir_is_writable_and_outside_exe_dir() {
+        let dir = resolve_chrome_webview_data_dir();
+        assert!(dir.is_dir(), "chrome webview data dir must exist");
+        assert!(dir.ends_with("webview-chrome") || dir.ends_with("aether-browser-webview-chrome"));
+        if let Ok(Some(exe_dir)) =
+            std::env::current_exe().map(|p| p.parent().map(|d| d.to_path_buf()))
+        {
+            assert_ne!(dir, exe_dir);
+        }
+        let probe = dir.join(".write_probe");
+        assert!(std::fs::write(&probe, b"ok").is_ok());
+        let _ = std::fs::remove_file(&probe);
+    }
 }

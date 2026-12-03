@@ -15,6 +15,8 @@ const ICON_NAME: &str = "aether-icon.ico";
 
 const UNINSTALL_REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AetherBrowser";
+const INNO_UNINSTALL_REG_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}_is1";
 const APP_PATHS_REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\App Paths\aether-browser.exe";
 const REGISTERED_APPS_REG_SUBKEY: &str = r"Software\RegisteredApplications";
@@ -139,6 +141,13 @@ pub fn installed_exe_path() -> PathBuf {
     default_install_dir().join(EXE_NAME)
 }
 
+fn program_files_installed_exe_path() -> Option<PathBuf> {
+    std::env::var_os("ProgramFiles")
+        .or_else(|| std::env::var_os("PROGRAMFILES"))
+        .map(PathBuf::from)
+        .map(|base| base.join(APP_DISPLAY_NAME).join(EXE_NAME))
+}
+
 fn start_menu_shortcut_path() -> Option<PathBuf> {
     let roaming = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -151,6 +160,19 @@ fn start_menu_shortcut_path() -> Option<PathBuf> {
             .join("Programs")
             .join(format!("{APP_DISPLAY_NAME}.lnk")),
     )
+}
+
+fn all_users_start_menu_shortcut_path() -> Option<PathBuf> {
+    std::env::var_os("ProgramData")
+        .or_else(|| std::env::var_os("ALLUSERSPROFILE"))
+        .map(PathBuf::from)
+        .map(|base| {
+            base.join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join(format!("{APP_DISPLAY_NAME}.lnk"))
+        })
 }
 
 fn desktop_shortcut_path() -> Option<PathBuf> {
@@ -179,8 +201,8 @@ mod win {
     };
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
-        RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD,
-        REG_SZ,
+        RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+        KEY_WRITE, REG_DWORD, REG_SZ,
     };
     use windows::Win32::UI::Shell::{
         IShellLinkW, SHChangeNotify, ShellExecuteW, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
@@ -276,18 +298,11 @@ mod win {
         Ok(())
     }
 
-    fn reg_value_exists(subkey: &str, name: Option<&str>) -> bool {
+    fn reg_value_exists(root: HKEY, subkey: &str, name: Option<&str>) -> bool {
         let sub_w = to_wide_null(subkey);
         let mut hkey = HKEY::default();
-        let status = unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(sub_w.as_ptr()),
-                Some(0),
-                KEY_READ,
-                &mut hkey,
-            )
-        };
+        let status =
+            unsafe { RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut hkey) };
         if status.is_err() {
             return false;
         }
@@ -477,8 +492,14 @@ mod win {
     }
 
     pub fn is_registered_in_registry() -> bool {
-        reg_value_exists(UNINSTALL_REG_SUBKEY, Some("DisplayName"))
-            && reg_value_exists(REGISTERED_APPS_REG_SUBKEY, Some(APP_DISPLAY_NAME))
+        let has_uninstall = reg_value_exists(HKEY_CURRENT_USER, UNINSTALL_REG_SUBKEY, Some("DisplayName"))
+            || reg_value_exists(HKEY_CURRENT_USER, INNO_UNINSTALL_REG_SUBKEY, Some("DisplayName"))
+            || reg_value_exists(HKEY_LOCAL_MACHINE, UNINSTALL_REG_SUBKEY, Some("DisplayName"))
+            || reg_value_exists(HKEY_LOCAL_MACHINE, INNO_UNINSTALL_REG_SUBKEY, Some("DisplayName"));
+        let has_registered_app =
+            reg_value_exists(HKEY_CURRENT_USER, REGISTERED_APPS_REG_SUBKEY, Some(APP_DISPLAY_NAME))
+                || reg_value_exists(HKEY_LOCAL_MACHINE, REGISTERED_APPS_REG_SUBKEY, Some(APP_DISPLAY_NAME));
+        has_uninstall && has_registered_app
     }
 
     pub fn open_default_apps() -> Result<(), String> {
@@ -513,14 +534,36 @@ mod win {
 }
 
 pub fn get_install_status() -> InstallStatus {
-    let target_exe = installed_exe_path();
-    let installed_bin = target_exe.is_file();
+    let per_user_exe = installed_exe_path();
+    let machine_exe = program_files_installed_exe_path();
+    let active_installed_exe = if per_user_exe.is_file() {
+        per_user_exe.clone()
+    } else if let Some(ref m_exe) = machine_exe {
+        if m_exe.is_file() {
+            m_exe.clone()
+        } else {
+            per_user_exe.clone()
+        }
+    } else {
+        per_user_exe.clone()
+    };
+
+    let installed_bin = active_installed_exe.is_file();
     let is_running_installed = std::env::current_exe()
-        .map(|cur| paths_equal_ci(&cur, &target_exe))
+        .map(|cur| {
+            paths_equal_ci(&cur, &per_user_exe)
+                || machine_exe
+                    .as_ref()
+                    .map(|m| paths_equal_ci(&cur, m))
+                    .unwrap_or(false)
+        })
         .unwrap_or(false);
     let has_start_menu_shortcut = start_menu_shortcut_path()
         .map(|p| p.is_file())
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || all_users_start_menu_shortcut_path()
+            .map(|p| p.is_file())
+            .unwrap_or(false);
     let has_desktop_shortcut = desktop_shortcut_path()
         .map(|p| p.is_file())
         .unwrap_or(false);
@@ -531,7 +574,7 @@ pub fn get_install_status() -> InstallStatus {
 
     InstallStatus {
         installed: installed_bin && (has_start_menu_shortcut || is_registered_browser),
-        install_path: target_exe.to_string_lossy().to_string(),
+        install_path: active_installed_exe.to_string_lossy().to_string(),
         is_running_installed,
         has_start_menu_shortcut,
         has_desktop_shortcut,
