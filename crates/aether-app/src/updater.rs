@@ -7,36 +7,66 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 pub const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/MuharremDidici/aether-browser/releases/latest";
+pub const LATEST_RELEASE_WEB_URL: &str =
+    "https://github.com/MuharremDidici/aether-browser/releases/latest";
 pub const MAX_UPDATE_BYTES: u64 = 150 * 1024 * 1024;
 const MAX_API_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_SHA_FILE_BYTES: u64 = 128 * 1024;
+const RETRY_BACKOFF: Duration = Duration::from_millis(400);
 
-fn metadata_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(6))
-            .timeout_read(Duration::from_secs(12))
-            .timeout(Duration::from_secs(15))
-            .build()
-    })
+/// Sort resolved socket addresses so IPv4 targets are attempted before IPv6.
+pub fn prefer_ipv4_addrs(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    addrs.sort_by_key(|addr| if addr.is_ipv4() { 0u8 } else { 1u8 });
+    addrs
 }
 
-fn download_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(30))
-            .timeout(Duration::from_secs(240))
-            .build()
-    })
+struct Ipv4FirstResolver;
+
+impl ureq::Resolver for Ipv4FirstResolver {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+        let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+        Ok(prefer_ipv4_addrs(addrs))
+    }
+}
+
+fn build_metadata_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .max_idle_connections(0)
+        .max_idle_connections_per_host(0)
+        .resolver(Ipv4FirstResolver)
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .timeout(Duration::from_secs(20))
+        .build()
+}
+
+fn build_redirect_probe_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .max_idle_connections(0)
+        .max_idle_connections_per_host(0)
+        .resolver(Ipv4FirstResolver)
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_read(Duration::from_secs(15))
+        .timeout(Duration::from_secs(20))
+        .build()
+}
+
+fn build_download_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .max_idle_connections(0)
+        .max_idle_connections_per_host(0)
+        .resolver(Ipv4FirstResolver)
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(30))
+        .timeout(Duration::from_secs(240))
+        .build()
 }
 
 pub fn is_allowed_release_url(raw: &str) -> bool {
@@ -218,55 +248,184 @@ pub fn parse_github_release_json(
     Ok(state)
 }
 
+/// Extract a release tag (e.g. `v2.2.5`) from a GitHub `/releases/latest` redirect `Location`.
+pub fn parse_latest_tag_from_redirect_location(location: &str) -> Option<String> {
+    let trimmed = location.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = if let Ok(url) = url::Url::parse(trimmed) {
+        if !is_allowed_release_url(trimmed) {
+            return None;
+        }
+        url.path().to_string()
+    } else if trimmed.starts_with('/') {
+        trimmed
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .to_string()
+    } else {
+        return None;
+    };
+
+    let (_, tag_part) = path.split_once("/releases/tag/")?;
+    let tag = tag_part.trim_matches('/');
+    if tag.is_empty() || tag.contains('/') || parse_semver(tag).is_none() {
+        return None;
+    }
+    Some(tag.to_string())
+}
+
+/// Build an `AppUpdateState` from a verified GitHub release tag when API metadata is unavailable.
+pub fn build_web_fallback_state(
+    current_version: &str,
+    tag_name: &str,
+    now_ms: u64,
+) -> Result<AppUpdateState, String> {
+    let tag = tag_name.trim().trim_matches('/');
+    if tag.is_empty()
+        || tag.contains('/')
+        || tag.contains('?')
+        || tag.contains('#')
+        || tag.chars().any(char::is_whitespace)
+        || parse_semver(tag).is_none()
+    {
+        return Err(format!("Invalid release tag in redirect: {tag_name}"));
+    }
+
+    let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
+    let release_url = format!("https://github.com/MuharremDidici/aether-browser/releases/tag/{tag}");
+    let asset_name = format!("aether-browser-{tag}-windows-x64.exe");
+    let download_url = format!(
+        "https://github.com/MuharremDidici/aether-browser/releases/download/{tag}/{asset_name}"
+    );
+    let sha256_url =
+        format!("https://github.com/MuharremDidici/aether-browser/releases/download/{tag}/SHA256SUMS.txt");
+
+    if !is_allowed_release_url(&release_url)
+        || !is_allowed_release_url(&download_url)
+        || !is_allowed_release_url(&sha256_url)
+    {
+        return Err("Constructed fallback release URL failed allowlist validation".into());
+    }
+
+    let newer = is_newer_version(current_version, &latest_version);
+    let mut state = AppUpdateState::idle(current_version);
+    state.latest_version = Some(latest_version);
+    state.release_name = Some(format!("Aether Browser {tag}"));
+    state.release_url = Some(release_url);
+    state.checked_at = Some(now_ms);
+    state.asset_name = Some(asset_name);
+    state.download_url = Some(download_url);
+    state.sha256_url = Some(sha256_url);
+    state.status = if newer {
+        "available".into()
+    } else {
+        "up-to-date".into()
+    };
+    Ok(state)
+}
+
+fn check_for_updates_via_web_redirect(
+    current_version: &str,
+    ua: &str,
+    now_ms: u64,
+) -> Result<AppUpdateState, String> {
+    let resp = build_redirect_probe_agent()
+        .get(LATEST_RELEASE_WEB_URL)
+        .set("User-Agent", ua)
+        .set("Connection", "close")
+        .set("Accept-Encoding", "identity")
+        .call()
+        .map_err(|e| format!("Web release fallback failed: {e}"))?;
+
+    let location = resp.header("Location").ok_or_else(|| {
+        format!(
+            "Web release fallback returned HTTP {} without Location header",
+            resp.status()
+        )
+    })?;
+    let tag = parse_latest_tag_from_redirect_location(location).ok_or_else(|| {
+        format!("Web release fallback returned unexpected redirect Location: {location}")
+    })?;
+    build_web_fallback_state(current_version, &tag, now_ms)
+}
+
 pub fn check_for_updates(current_version: &str) -> AppUpdateState {
     let now = now_millis();
     let ua = format!("AetherBrowser/{current_version}");
-    let resp = metadata_agent()
-        .get(LATEST_RELEASE_API)
-        .set("Accept", "application/vnd.github+json")
-        .set("User-Agent", &ua)
-        .call();
+    let mut last_api_error: Option<String> = None;
+    let mut should_fallback = false;
 
-    match resp {
-        Ok(response) => {
-            let mut body = String::new();
-            if let Err(e) = response
-                .into_reader()
-                .take(MAX_API_RESPONSE_BYTES)
-                .read_to_string(&mut body)
-            {
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(RETRY_BACKOFF);
+        }
+        let resp = build_metadata_agent()
+            .get(LATEST_RELEASE_API)
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", &ua)
+            .set("Connection", "close")
+            .set("Accept-Encoding", "identity")
+            .call();
+
+        match resp {
+            Ok(response) => {
+                let mut body = String::new();
+                if let Err(e) = response
+                    .into_reader()
+                    .take(MAX_API_RESPONSE_BYTES)
+                    .read_to_string(&mut body)
+                {
+                    last_api_error = Some(format!("Failed to read update metadata: {e}"));
+                    should_fallback = true;
+                    continue;
+                }
+                return match parse_github_release_json(current_version, &body, now) {
+                    Ok(state) => state,
+                    Err(e) => {
+                        let mut err = AppUpdateState::idle(current_version);
+                        err.status = "error".into();
+                        err.checked_at = Some(now);
+                        err.error = Some(e);
+                        err
+                    }
+                };
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                last_api_error = Some(format!("GitHub Releases API returned HTTP {code}"));
+                should_fallback = code == 403 || code == 429 || code >= 500;
+                break;
+            }
+            Err(e) => {
+                last_api_error = Some(format!("Update check failed: {e}"));
+                should_fallback = true;
+            }
+        }
+    }
+
+    if should_fallback {
+        match check_for_updates_via_web_redirect(current_version, &ua, now) {
+            Ok(state) => return state,
+            Err(fallback_err) => {
                 let mut err = AppUpdateState::idle(current_version);
                 err.status = "error".into();
                 err.checked_at = Some(now);
-                err.error = Some(format!("Failed to read update metadata: {e}"));
+                err.error = Some(match last_api_error {
+                    Some(api_err) => format!("{api_err}; {fallback_err}"),
+                    None => fallback_err,
+                });
                 return err;
             }
-            match parse_github_release_json(current_version, &body, now) {
-                Ok(state) => state,
-                Err(e) => {
-                    let mut err = AppUpdateState::idle(current_version);
-                    err.status = "error".into();
-                    err.checked_at = Some(now);
-                    err.error = Some(e);
-                    err
-                }
-            }
-        }
-        Err(ureq::Error::Status(code, _)) => {
-            let mut err = AppUpdateState::idle(current_version);
-            err.status = "error".into();
-            err.checked_at = Some(now);
-            err.error = Some(format!("GitHub Releases API returned HTTP {code}"));
-            err
-        }
-        Err(e) => {
-            let mut err = AppUpdateState::idle(current_version);
-            err.status = "error".into();
-            err.checked_at = Some(now);
-            err.error = Some(format!("Update check failed: {e}"));
-            err
         }
     }
+
+    let mut err = AppUpdateState::idle(current_version);
+    err.status = "error".into();
+    err.checked_at = Some(now);
+    err.error = last_api_error.or_else(|| Some("Update check failed".into()));
+    err
 }
 
 pub fn verify_staged_binary(path: &Path, expected_sha256: Option<&str>) -> Result<bool, String> {
@@ -311,18 +470,44 @@ fn fetch_expected_sha256(
     if !is_allowed_release_url(sha256_url) {
         return Err("Blocked untrusted SHA256SUMS URL".into());
     }
-    let resp = download_agent()
-        .get(sha256_url)
-        .set("User-Agent", ua)
-        .call()
-        .map_err(|e| format!("Failed downloading SHA256SUMS.txt: {e}"))?;
-    let mut body = String::new();
-    resp.into_reader()
-        .take(MAX_SHA_FILE_BYTES)
-        .read_to_string(&mut body)
-        .map_err(|e| format!("Failed reading SHA256SUMS.txt: {e}"))?;
-    parse_sha256_sums(&body, asset_name)
-        .ok_or_else(|| format!("SHA256SUMS.txt does not contain checksum for {asset_name}"))
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        if attempt > 0 {
+            std::thread::sleep(RETRY_BACKOFF);
+        }
+        let resp = build_metadata_agent()
+            .get(sha256_url)
+            .set("User-Agent", ua)
+            .set("Connection", "close")
+            .set("Accept-Encoding", "identity")
+            .call();
+        match resp {
+            Ok(response) => {
+                let mut body = String::new();
+                match response
+                    .into_reader()
+                    .take(MAX_SHA_FILE_BYTES)
+                    .read_to_string(&mut body)
+                {
+                    Ok(_) => {
+                        return parse_sha256_sums(&body, asset_name).ok_or_else(|| {
+                            format!("SHA256SUMS.txt does not contain checksum for {asset_name}")
+                        });
+                    }
+                    Err(e) => {
+                        last_err = format!("Failed reading SHA256SUMS.txt: {e}");
+                    }
+                }
+            }
+            Err(ureq::Error::Status(code, _)) => {
+                return Err(format!("Failed downloading SHA256SUMS.txt: HTTP {code}"));
+            }
+            Err(e) => {
+                last_err = format!("Failed downloading SHA256SUMS.txt: {e}");
+            }
+        }
+    }
+    Err(last_err)
 }
 
 pub fn resolve_expected_sha256_with<F>(
@@ -397,7 +582,7 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     let final_path = dir.join(format!("aether-browser-{latest_ver}.exe"));
     let _ = fs::remove_file(&part_path);
 
-    let response = download_agent()
+    let response = build_download_agent()
         .get(download_url)
         .set("User-Agent", &ua)
         .call()
@@ -946,5 +1131,91 @@ mod tests {
         st.sha256_url = None;
         let res = download_and_verify_update(&st, true, |_, _, _| {});
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn prefer_ipv4_sorts_v4_before_v6() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        let v6_a = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 443);
+        let v4_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 443);
+        let v6_b = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), 443);
+        let v4_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(140, 82, 121, 4)), 443);
+
+        let sorted = prefer_ipv4_addrs(vec![v6_a, v4_a, v6_b, v4_b]);
+        assert_eq!(sorted, vec![v4_a, v4_b, v6_a, v6_b]);
+    }
+
+    #[test]
+    fn parse_latest_tag_from_redirect_location_handles_full_and_relative_urls() {
+        assert_eq!(
+            parse_latest_tag_from_redirect_location(
+                "https://github.com/MuharremDidici/aether-browser/releases/tag/v2.2.5"
+            ).as_deref(),
+            Some("v2.2.5")
+        );
+        assert_eq!(
+            parse_latest_tag_from_redirect_location(
+                "https://github.com/MuharremDidici/aether-browser/releases/tag/v2.2.5?ref=latest#top"
+            ).as_deref(),
+            Some("v2.2.5")
+        );
+        assert_eq!(
+            parse_latest_tag_from_redirect_location(
+                "/MuharremDidici/aether-browser/releases/tag/v2.2.4"
+            ).as_deref(),
+            Some("v2.2.4")
+        );
+        assert_eq!(
+            parse_latest_tag_from_redirect_location(
+                "/MuharremDidici/aether-browser/releases/tag/2.2.5/"
+            ).as_deref(),
+            Some("2.2.5")
+        );
+        assert_eq!(
+            parse_latest_tag_from_redirect_location(
+                "https://evil.example.com/MuharremDidici/aether-browser/releases/tag/v2.2.5"
+            ),
+            None
+        );
+        assert_eq!(
+            parse_latest_tag_from_redirect_location(
+                "https://github.com/MuharremDidici/aether-browser/releases/latest"
+            ),
+            None
+        );
+        assert_eq!(parse_latest_tag_from_redirect_location(""), None);
+    }
+
+    #[test]
+    fn build_web_fallback_state_detects_newer_and_up_to_date() {
+        let newer = build_web_fallback_state("2.2.4", "v2.2.5", 12345).unwrap();
+        assert_eq!(newer.status, "available");
+        assert_eq!(newer.latest_version.as_deref(), Some("2.2.5"));
+        assert_eq!(
+            newer.release_url.as_deref(),
+            Some("https://github.com/MuharremDidici/aether-browser/releases/tag/v2.2.5")
+        );
+        assert_eq!(
+            newer.asset_name.as_deref(),
+            Some("aether-browser-v2.2.5-windows-x64.exe")
+        );
+        assert_eq!(
+            newer.download_url.as_deref(),
+            Some("https://github.com/MuharremDidici/aether-browser/releases/download/v2.2.5/aether-browser-v2.2.5-windows-x64.exe")
+        );
+        assert_eq!(
+            newer.sha256_url.as_deref(),
+            Some("https://github.com/MuharremDidici/aether-browser/releases/download/v2.2.5/SHA256SUMS.txt")
+        );
+        assert_eq!(newer.checked_at, Some(12345));
+        assert!(is_allowed_release_url(newer.release_url.as_deref().unwrap()));
+        assert!(is_allowed_release_url(newer.download_url.as_deref().unwrap()));
+        assert!(is_allowed_release_url(newer.sha256_url.as_deref().unwrap()));
+
+        let same = build_web_fallback_state("2.2.5", "v2.2.5", 12345).unwrap();
+        assert_eq!(same.status, "up-to-date");
+
+        let older_tag = build_web_fallback_state("2.2.6", "v2.2.5", 12345).unwrap();
+        assert_eq!(older_tag.status, "up-to-date");
     }
 }
