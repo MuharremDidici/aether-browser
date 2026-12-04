@@ -20,6 +20,10 @@ import type {
 import type { BlockedRequestEvent, ShieldStats, SiteSecurityInfo } from '@shared/security-types';
 import { compileBoostCss, getAetherAPI, normalizeBoostConfig } from '../services/aetherClient';
 import {
+  collectDownloadNotifications,
+  seedDownloadNotificationSets,
+} from '../utils/downloads';
+import {
   applyThemeToDocument,
   getSavedAccentId,
   getSavedCustomAccentHex,
@@ -507,6 +511,10 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   });
   const [activeSiteSecurity, setActiveSiteSecurity] = useState<SiteSecurityInfo | null>(null);
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
+  const [hasUnreadDownload, setHasUnreadDownload] = useState(false);
+  const downloadsBootstrappedRef = useRef(false);
+  const notifiedStartedIdsRef = useRef<Set<string>>(new Set());
+  const notifiedTerminalIdsRef = useRef<Set<string>>(new Set());
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [findResult, setFindResult] = useState<FindInPageResult | null>(null);
   const [translateStates, setTranslateStates] = useState<Record<string, TranslateStatePayload>>({});
@@ -516,6 +524,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   tabsRef.current = tabs;
 
   const dismissCrashBanner = useCallback(() => setUncleanShutdown(false), []);
+  const clearUnreadDownload = useCallback(() => setHasUnreadDownload(false), []);
 
   const refreshBookmarks = useCallback(async () => {
     try {
@@ -601,6 +610,14 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
         setUncleanShutdown(Boolean(snapshot.uncleanShutdown));
         if (snapshot.activeSiteSecurity) setActiveSiteSecurity(snapshot.activeSiteSecurity);
         setBookmarks(bms);
+        if (!downloadsBootstrappedRef.current) {
+          seedDownloadNotificationSets(
+            dls,
+            notifiedStartedIdsRef.current,
+            notifiedTerminalIdsRef.current
+          );
+          downloadsBootstrappedRef.current = true;
+        }
         setDownloads(dls);
         settingsDispatch.setSettings(snapshot.settings);
         settingsDispatch.syncAccentFromSettings(snapshot.settings);
@@ -648,7 +665,54 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       }),
       api.on.splitViewUpdated((state) => setSplitView(state)),
       api.on.windowStateUpdated((state) => setWindowState(state)),
-      api.on.downloadsUpdated((d) => setDownloads(d)),
+      api.on.downloadsUpdated((d) => {
+        if (!downloadsBootstrappedRef.current) {
+          seedDownloadNotificationSets(
+            d,
+            notifiedStartedIdsRef.current,
+            notifiedTerminalIdsRef.current
+          );
+          downloadsBootstrappedRef.current = true;
+          setDownloads(d);
+          return;
+        }
+        const batch = collectDownloadNotifications(
+          d,
+          notifiedStartedIdsRef.current,
+          notifiedTerminalIdsRef.current
+        );
+        if (batch.clearUnread) {
+          setHasUnreadDownload(false);
+        }
+        if (batch.markUnread) {
+          setHasUnreadDownload(true);
+        }
+        for (const ev of batch.events) {
+          if (ev.type === 'started') {
+            telemetryDispatch.showToast(
+              translateCached(langRef.current, 'downloads.startedToast', {
+                name: ev.item.filename,
+              }),
+              'info'
+            );
+          } else if (ev.type === 'completed') {
+            telemetryDispatch.showToast(
+              translateCached(langRef.current, 'downloads.completedToast', {
+                name: ev.item.filename,
+              }),
+              'success'
+            );
+          } else if (ev.type === 'interrupted') {
+            telemetryDispatch.showToast(
+              translateCached(langRef.current, 'downloads.failedToast', {
+                name: ev.item.filename,
+              }),
+              'error'
+            );
+          }
+        }
+        setDownloads(d);
+      }),
       api.on.findInPageResult((r) => setFindResult(r)),
       api.on.translateState((payload) => {
         if (!payload?.tabId) return;
@@ -749,7 +813,10 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     [api, telemetryDispatch]
   );
 
-  const downloadsValue = useMemo<DownloadsContextValue>(() => ({ downloads }), [downloads]);
+  const downloadsValue = useMemo<DownloadsContextValue>(
+    () => ({ downloads, hasUnreadDownload, clearUnreadDownload }),
+    [downloads, hasUnreadDownload, clearUnreadDownload]
+  );
   const windowStateValue = useMemo<WindowStateContextValue>(
     () => ({ windowState }),
     [windowState]

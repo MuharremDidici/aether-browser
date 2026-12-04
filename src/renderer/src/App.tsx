@@ -84,6 +84,9 @@ const MediaHubPopover = lazy(() =>
 const PasswordPopover = lazy(() =>
   import('./components/popovers/PasswordPopover').then((m) => ({ default: m.PasswordPopover }))
 );
+const DownloadsPopover = lazy(() =>
+  import('./components/popovers/DownloadsPopover').then((m) => ({ default: m.DownloadsPopover }))
+);
 const ScreenshotPopover = lazy(() =>
   import('./components/popovers/ScreenshotPopover').then((m) => ({
     default: m.ScreenshotPopover,
@@ -182,6 +185,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
 
       const syncCutouts = () => {
         rafId = 0;
+        if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
         const nodes = collectCutoutNodes();
         const activeSet = new Set<HTMLElement>(nodes);
 
@@ -270,12 +274,14 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       }
 
       window.addEventListener('resize', scheduleSync);
+      document.addEventListener('visibilitychange', scheduleSync);
       return () => {
         if (rafId) window.cancelAnimationFrame(rafId);
         mo.disconnect();
         ro?.disconnect();
         observedCutouts.clear();
         window.removeEventListener('resize', scheduleSync);
+        document.removeEventListener('visibilitychange', scheduleSync);
       };
     }, [
       api,
@@ -365,9 +371,11 @@ const BrowserShell: React.FC = () => {
 
   // Sync exact native WebView2 insets whenever chrome geometry changes
   const syncInsets = useCallback(() => {
+    if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
     const el = viewportRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const top = Math.round(rect.top);
     const left = Math.round(rect.left);
     const right = Math.max(0, Math.round(window.innerWidth - rect.right));
@@ -381,9 +389,11 @@ const BrowserShell: React.FC = () => {
     const ro = new ResizeObserver(() => syncInsets());
     ro.observe(el);
     window.addEventListener('resize', syncInsets);
+    document.addEventListener('visibilitychange', syncInsets);
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', syncInsets);
+      document.removeEventListener('visibilitychange', syncInsets);
     };
   }, [syncInsets]);
 
@@ -1070,6 +1080,7 @@ const BrowserShell: React.FC = () => {
           {activePopover === 'media' && <MediaHubPopover />}
           {activePopover === 'screenshot' && <ScreenshotPopover />}
           {activePopover === 'password' && <PasswordPopover />}
+          {activePopover === 'downloads' && <DownloadsPopover />}
           {qrModalOpen && <QrCodeModal />}
           {regionCaptureOpen && <RegionCaptureOverlay viewportRef={viewportRef} />}
           {visualSwitcherOpen && <VisualTabSwitcher />}

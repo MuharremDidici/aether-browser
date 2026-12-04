@@ -202,10 +202,6 @@ impl BrowserEngine {
             .map(|t| t.is_private)
             .unwrap_or(is_private);
 
-        if item.state == "completed" && !item.save_path.is_empty() {
-            limiter::write_motw(Path::new(&item.save_path), &item.url);
-        }
-
         if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == item.id) {
             *existing = item.clone();
         } else {
@@ -843,7 +839,13 @@ impl BrowserEngine {
             "perf:trim-memory" => {
                 let visible = self.visible_tab_ids();
                 for (tid, wv) in &self.tab_webviews {
-                    if !visible.contains(tid) {
+                    let is_audible = self
+                        .tabs
+                        .iter()
+                        .find(|t| &t.id == tid)
+                        .map(|t| t.is_audible)
+                        .unwrap_or(false);
+                    if !visible.contains(tid) && !is_audible {
                         let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
                         let entry = self
                             .tab_visual_state
@@ -1060,11 +1062,13 @@ impl BrowserEngine {
             "sessions:list" => Ok(json!(self.storage.list_session_snapshots())),
             "sessions:save" => {
                 let name = arg_str(args, 0);
-                let saved_tabs = resolve_session_save_tabs(
+                let mut saved_tabs = resolve_session_save_tabs(
                     &self.tabs,
                     &self.active_workspace_id,
                     args.get(1),
                 );
+                let forgetful_domains = &self.storage.settings_ref().shield.forgetful_domains;
+                saved_tabs.retain(|t| !super::forgetful::is_url_forgetful(&t.url, forgetful_domains));
                 Ok(json!(self.storage.save_session_snapshot(name, saved_tabs)))
             }
             "sessions:restore" => {
@@ -1252,16 +1256,18 @@ impl BrowserEngine {
     pub fn persist_session_now(&mut self) {
         self.session_dirty = false;
         self.last_session_persist = Instant::now();
-        let active_is_private = self
+        let forgetful_domains = &self.storage.settings_ref().shield.forgetful_domains;
+        let active_is_private_or_forgetful = self
             .active_tab_id
             .as_deref()
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-            .map(|t| t.is_private)
+            .map(|t| t.is_private || super::forgetful::is_url_forgetful(&t.url, forgetful_domains))
             .unwrap_or(false);
 
         let closed_tabs: Vec<Tab> = self
             .closed_tabs
             .iter()
+            .filter(|c| !super::forgetful::is_url_forgetful(&c.url, forgetful_domains))
             .take(20)
             .map(|c| Tab {
                 id: Uuid::new_v4().to_string(),
@@ -1295,7 +1301,7 @@ impl BrowserEngine {
             version: 2,
             saved_at: now_millis(),
             active_workspace_id: self.active_workspace_id.clone(),
-            active_tab_id: if active_is_private {
+            active_tab_id: if active_is_private_or_forgetful {
                 None
             } else {
                 self.active_tab_id.clone()
@@ -1306,7 +1312,9 @@ impl BrowserEngine {
             tabs: self
                 .tabs
                 .iter()
-                .filter(|t| !t.is_private)
+                .filter(|t| {
+                    !t.is_private && !super::forgetful::is_url_forgetful(&t.url, forgetful_domains)
+                })
                 .map(|t| SavedTab {
                     id: t.id.clone(),
                     url: t.url.clone(),

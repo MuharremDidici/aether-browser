@@ -360,6 +360,27 @@ impl StorageManager {
         removed
     }
 
+    /// Removes all history entries whose URL host equals `domain` or is a subdomain of `domain`
+    /// (e.g. `www.instagram.com` matches `instagram.com`).
+    pub fn delete_history_matching_domain(&mut self, domain: &str) -> usize {
+        let target_host = normalize_host(domain);
+        if target_host.is_empty() {
+            return 0;
+        }
+        let suffix = format!(".{target_host}");
+        let before = self.history.len();
+        self.history.retain(|h| {
+            let host = normalize_host(&h.url);
+            host != target_host && !host.ends_with(&suffix)
+        });
+        let removed = before - self.history.len();
+        if removed > 0 {
+            self.writer
+                .schedule(self.data_dir.join("history.json"), &self.history, false);
+        }
+        removed
+    }
+
     /// Removes all history entries matching any ID in `ids`.
     pub fn delete_history_batch(&mut self, ids: &[String]) -> usize {
         if ids.is_empty() {
@@ -726,6 +747,32 @@ mod tests {
         assert_eq!(store.all_history().len(), 1);
         assert_eq!(store.all_history()[0].visit_count, 5);
         assert_eq!(store.all_history()[0].title, "Rust Updated");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_history_matching_domain_removes_root_and_subdomains() {
+        let dir = std::env::temp_dir().join(format!("aether-del-match-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        store.record_history("https://instagram.com/", "IG Root", None, None);
+        store.record_history("https://www.instagram.com/accounts/login/", "IG Login", None, None);
+        store.record_history("https://l.instagram.com/?u=x", "IG Link", None, None);
+        store.record_history("https://notinstagram.com/", "Other", None, None);
+        store.record_history("https://rust-lang.org/", "Rust", None, None);
+
+        let removed = store.delete_history_matching_domain("instagram.com");
+        assert_eq!(removed, 3);
+        let remaining: Vec<String> = store.all_history().iter().map(|h| h.url.clone()).collect();
+        assert_eq!(
+            remaining,
+            vec![
+                "https://rust-lang.org/".to_string(),
+                "https://notinstagram.com/".to_string(),
+            ]
+        );
+        assert_eq!(store.delete_history_matching_domain("   "), 0);
 
         let _ = fs::remove_dir_all(&dir);
     }

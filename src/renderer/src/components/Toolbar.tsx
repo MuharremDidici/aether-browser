@@ -25,6 +25,7 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Omnibox } from './Omnibox';
+import { computeAggregateDownloadProgress } from '../utils/downloads';
 import { formatCountdown } from '../utils/format';
 
 const FocusTimerPill: React.FC = () => {
@@ -95,60 +96,92 @@ const EcoStatusButton: React.FC = () => {
 };
 
 const DownloadsBadgeButton: React.FC = () => {
-  const { downloads } = useDownloads();
-  const { sidebarPanel, toggleSidebarPanel } = useOverlay();
+  const { downloads, hasUnreadDownload, clearUnreadDownload } = useDownloads();
+  const { activePopover, setActivePopover } = useOverlay();
   const { t } = useI18n();
 
-  const activeDownloads = useMemo(
-    () => downloads.filter((d) => d.state === 'progressing'),
+  const { activeCount, isIndeterminate, percent } = useMemo(
+    () => computeAggregateDownloadProgress(downloads),
     [downloads]
   );
+  const hasActive = activeCount > 0;
+  const isOpen = activePopover === 'downloads';
 
-  const downloadProgress = useMemo(() => {
-    if (activeDownloads.length === 0) return 0;
-    let received = 0;
-    let total = 0;
-    for (const d of activeDownloads) {
-      received += d.receivedBytes;
-      total += d.totalBytes || 1;
-    }
-    return Math.min(100, Math.round((received / total) * 100));
-  }, [activeDownloads]);
+  const tooltip = hasActive
+    ? isIndeterminate
+      ? `${t('toolbar.downloads')} (${t('downloads.activeCount', { count: activeCount })})`
+      : `${t('toolbar.downloads')} (${percent}%)`
+    : t('toolbar.downloads');
 
   return (
     <button
       type="button"
       aria-label={t('toolbar.downloads')}
-      title={t('toolbar.downloads')}
-      onClick={() => toggleSidebarPanel('downloads')}
-      className={`btn-ghost relative w-8 h-8 ${
-        sidebarPanel === 'downloads' ? 'bg-accent-soft text-accent' : ''
+      aria-expanded={isOpen}
+      title={tooltip}
+      onClick={() => {
+        clearUnreadDownload();
+        setActivePopover(isOpen ? 'none' : 'downloads');
+      }}
+      className={`btn-ghost relative h-8 ${hasActive ? 'px-1.5 gap-1' : 'w-8'} ${
+        isOpen ? 'bg-accent-soft text-accent' : ''
       }`}
     >
-      {activeDownloads.length > 0 && (
-        <svg className="absolute inset-0 w-8 h-8 -rotate-90" viewBox="0 0 32 32">
-          <circle
-            cx="16"
-            cy="16"
-            r="13"
-            fill="none"
-            stroke="currentColor"
-            strokeOpacity="0.2"
-            strokeWidth="2"
-          />
-          <circle
-            cx="16"
-            cy="16"
-            r="13"
-            fill="none"
-            stroke="var(--aether-accent)"
-            strokeWidth="2"
-            strokeDasharray={81.68}
-            strokeDashoffset={81.68 - (81.68 * downloadProgress) / 100}
-          />
-        </svg>
+      <span className="relative flex items-center justify-center w-6 h-6 shrink-0">
+        {hasActive && (
+          <svg
+            className={`absolute inset-0 w-6 h-6 ${isIndeterminate ? 'animate-spin' : '-rotate-90'}`}
+            viewBox="0 0 24 24"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="10"
+              fill="none"
+              stroke="currentColor"
+              strokeOpacity="0.2"
+              strokeWidth="2"
+            />
+            {isIndeterminate ? (
+              <circle
+                cx="12"
+                cy="12"
+                r="10"
+                fill="none"
+                stroke="var(--aether-accent)"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeDasharray="20 44"
+              />
+            ) : (
+              <circle
+                cx="12"
+                cy="12"
+                r="10"
+                fill="none"
+                stroke="var(--aether-accent)"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeDasharray={62.83}
+                strokeDashoffset={62.83 - (62.83 * percent) / 100}
+                className="transition-[stroke-dashoffset] duration-200"
+              />
+            )}
+          </svg>
+        )}
+        <Download className={`w-4 h-4 ${hasActive ? 'download-pulse text-accent' : ''}`} />
+      </span>
+      {hasActive && (
+        <span className="text-[10px] font-mono font-semibold tabular-nums text-accent">
+          {isIndeterminate ? activeCount : `${percent}%`}
+        </span>
       )}
-      <Download className="w-4 h-4" />
+      {!hasActive && hasUnreadDownload && (
+        <span
+          aria-hidden="true"
+          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--aether-success-fg)] ring-2 ring-[var(--aether-surface)]"
+        />
+      )}
     </button>
   );
 };

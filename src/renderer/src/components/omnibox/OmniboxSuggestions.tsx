@@ -22,6 +22,7 @@ interface OmniboxSuggestionsProps {
   workspaceMap: Map<string, Workspace>;
   onSelect: (item: OmniboxSuggestion) => void;
   onHover: (index: number) => void;
+  topClassName?: string;
 }
 
 function renderHighlightedText(text: string, rawQuery: string): React.ReactNode {
@@ -48,6 +49,8 @@ function renderSuggestionIcon(type: OmniboxSuggestion['type']): React.ReactNode 
       return <Zap className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
     case 'tab':
       return <Globe className="w-4 h-4 text-accent" />;
+    case 'url':
+      return <Globe className="w-4 h-4 text-accent" />;
     case 'bookmark':
       return <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
     case 'history':
@@ -65,6 +68,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
   workspaceMap,
   onSelect,
   onHover,
+  topClassName = 'top-10',
 }) => {
   const { t } = useI18n();
 
@@ -74,7 +78,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
       role="listbox"
       data-aether-cutout="true"
       data-cutout-interactive="true"
-      className="surface-popover absolute left-0 right-0 top-10 z-50 rounded-2xl bg-chrome-surface border border-chrome overflow-hidden py-1.5"
+      className={`surface-popover absolute left-0 right-0 ${topClassName} z-50 rounded-2xl bg-chrome-surface border border-chrome overflow-hidden py-1.5`}
     >
       {suggestions.map((item, idx) => {
         const ws =

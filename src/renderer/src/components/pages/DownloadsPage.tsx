@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -17,17 +17,22 @@ import {
 } from 'lucide-react';
 import { useDownloads, useSettings, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { computeItemDownloadProgress } from '../../utils/downloads';
 import { formatBytes, formatSpeed } from '../../utils/format';
 
 type DownloadFilter = 'all' | 'in-progress' | 'completed' | 'failed';
 
 export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api } = useSettings();
-  const { downloads } = useDownloads();
+  const { downloads, clearUnreadDownload } = useDownloads();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<DownloadFilter>('all');
+
+  useEffect(() => {
+    clearUnreadDownload();
+  }, [clearUnreadDownload]);
 
   const filteredDownloads = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -169,12 +174,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
             </div>
           ) : (
             filteredDownloads.map((dl) => {
-              const pct =
-                dl.totalBytes > 0
-                  ? Math.min(100, Math.round((dl.receivedBytes / dl.totalBytes) * 100))
-                  : dl.state === 'completed'
-                    ? 100
-                    : 0;
+              const { hasKnownTotal, percent: pct } = computeItemDownloadProgress(dl);
               const isFailed = dl.state === 'cancelled' || dl.state === 'interrupted';
 
               return (
@@ -314,14 +314,20 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                   {(dl.state === 'progressing' || dl.state === 'paused') && (
                     <div className="space-y-1">
                       <div className="h-1.5 rounded-full bg-chrome-bg overflow-hidden">
-                        <div
-                          className="h-full bg-accent transition-[width] duration-150"
-                          style={{ width: `${pct}%` }}
-                        />
+                        {hasKnownTotal ? (
+                          <div
+                            className="h-full bg-accent transition-[width] duration-200"
+                            style={{ width: `${pct}%` }}
+                          />
+                        ) : (
+                          <div className="h-full bg-accent aether-loading-bar" />
+                        )}
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
                         <span>
-                          {formatBytes(dl.receivedBytes)} / {formatBytes(dl.totalBytes)} ({pct}%)
+                          {hasKnownTotal
+                            ? `${formatBytes(dl.receivedBytes)} / ${formatBytes(dl.totalBytes)} (${pct}%)`
+                            : `${formatBytes(dl.receivedBytes)} · ${t('downloads.indeterminate')}`}
                         </span>
                         <span>
                           {dl.state === 'paused'

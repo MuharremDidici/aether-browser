@@ -385,6 +385,18 @@ impl BrowserEngine {
                     raw_domain,
                 );
                 if !domain.is_empty() {
+                    if enabled {
+                        self.storage.delete_history_matching_domain(&domain);
+                        let forgetful = self
+                            .storage
+                            .settings_ref()
+                            .shield
+                            .forgetful_domains
+                            .clone();
+                        self.closed_tabs
+                            .retain(|c| !super::forgetful::is_url_forgetful(&c.url, &forgetful));
+                        self.persist_session();
+                    }
                     self.emit("event:settings-updated", json!(&saved));
                 }
                 Ok(json!({

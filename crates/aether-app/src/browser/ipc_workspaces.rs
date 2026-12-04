@@ -410,13 +410,11 @@ impl BrowserEngine {
             self.sync_scheduled_themes_if_changed();
         }
         if active_doomed {
-            if let Some(next_id) = self
-                .tabs
-                .iter()
-                .find(|t| t.workspace_id == self.active_workspace_id)
-                .or_else(|| self.tabs.first())
-                .map(|t| t.id.clone())
-            {
+            if let Some(next_id) = super::tab_lifecycle::select_next_tab_in_workspace(
+                &self.tabs,
+                0,
+                &self.active_workspace_id,
+            ) {
                 self.activate_tab(&next_id, window);
             } else {
                 self.create_tab(

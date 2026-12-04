@@ -270,7 +270,7 @@ export function useTabsCore(): TabsCoreContextValue {
  */
 export function useTabs(): TabsContextValue {
   const core = useTabsCore();
-  const { downloads } = useDownloads();
+  const { downloads, hasUnreadDownload, clearUnreadDownload } = useDownloads();
   const { windowState } = useWindowState();
   const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
   const { bookmarks, refreshBookmarks } = useBookmarks();
@@ -281,6 +281,8 @@ export function useTabs(): TabsContextValue {
     () => ({
       ...core,
       downloads,
+      hasUnreadDownload,
+      clearUnreadDownload,
       windowState,
       activeSiteSecurity,
       refreshSiteSecurity,
@@ -292,6 +294,8 @@ export function useTabs(): TabsContextValue {
     [
       core,
       downloads,
+      hasUnreadDownload,
+      clearUnreadDownload,
       windowState,
       activeSiteSecurity,
       refreshSiteSecurity,

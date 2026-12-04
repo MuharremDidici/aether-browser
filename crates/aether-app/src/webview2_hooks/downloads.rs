@@ -78,6 +78,9 @@ mod imp {
     use tao::event_loop::EventLoopProxy;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2, ICoreWebView2DownloadOperation, ICoreWebView2_4,
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED,
         COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
         COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
     };
@@ -409,18 +412,38 @@ mod imp {
                                                 },
                                             );
                                         });
-                                    } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
-                                        g.state = "interrupted".into();
-                                        g.completed_at = Some(now_millis());
-                                        DOWNLOAD_OPS.with(|m| {
-                                            m.borrow_mut().remove(&id_state);
+                                    } else {
+                                        if st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                                            g.state = "progressing".into();
+                                            g.completed_at = None;
+                                        } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                                            let mut reason =
+                                                COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON(0);
+                                            let _ = op.InterruptReason(&mut reason);
+                                            if reason
+                                                == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED
+                                            {
+                                                g.state = "paused".into();
+                                            } else {
+                                                g.state = if reason
+                                                    == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED
+                                                {
+                                                    "cancelled".into()
+                                                } else {
+                                                    "interrupted".into()
+                                                };
+                                                g.completed_at = Some(now_millis());
+                                                DOWNLOAD_OPS.with(|m| {
+                                                    m.borrow_mut().remove(&id_state);
+                                                });
+                                            }
+                                        }
+                                        let _ = proxy_state.send_event(UserEvent::DownloadUpdated {
+                                            item: g.clone(),
+                                            tab_id: tab_id_state.clone(),
+                                            is_private,
                                         });
                                     }
-                                    let _ = proxy_state.send_event(UserEvent::DownloadUpdated {
-                                        item: g.clone(),
-                                        tab_id: tab_id_state.clone(),
-                                        is_private,
-                                    });
                                 }
                             }
                             Ok(())

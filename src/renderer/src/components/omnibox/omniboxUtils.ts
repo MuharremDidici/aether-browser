@@ -3,10 +3,57 @@ import type {
   Bookmark,
   CustomSearchEngine,
   OmniboxSuggestion,
+  SearchEngine,
   Tab,
   Workspace,
 } from '@shared/types';
 import { evaluateSafeMath, fuzzyMatch } from '../../utils/format';
+
+export function looksLikeUrlInput(q: string): boolean {
+  return /^(https?:\/\/|aether:\/\/|localhost(:\d+)?|\d{1,3}(\.\d{1,3}){3}|[\w-]+\.[a-z]{2,})/i.test(
+    q.trim()
+  );
+}
+
+export function buildSearchUrlForEngine(
+  engine: Pick<SearchEngine | CustomSearchEngine, 'searchUrl'>,
+  query: string
+): string {
+  const encoded = encodeURIComponent(query);
+  return engine.searchUrl.includes('{query}')
+    ? engine.searchUrl.replace('{query}', encoded)
+    : `${engine.searchUrl}${encoded}`;
+}
+
+export function shouldFetchRemoteOmniboxSuggestions(raw: string): boolean {
+  const q = raw.trim();
+  return Boolean(
+    q &&
+      !q.startsWith('!') &&
+      !q.startsWith('@') &&
+      !q.startsWith('?') &&
+      !looksLikeUrlInput(q)
+  );
+}
+
+export function shouldExecuteOmniboxSuggestion(
+  chosen: OmniboxSuggestion | undefined,
+  hasManualSelection: boolean,
+  hasInlineAutofill: boolean
+): chosen is OmniboxSuggestion {
+  if (!chosen) return false;
+  return (
+    hasManualSelection ||
+    hasInlineAutofill ||
+    chosen.type === 'url' ||
+    chosen.type === 'history' ||
+    chosen.type === 'bookmark' ||
+    chosen.type === 'calculator' ||
+    chosen.type === 'bang' ||
+    chosen.type === 'tab' ||
+    chosen.type === 'search'
+  );
+}
 
 export interface SplitUrlDisplay {
   protocol: string;
@@ -167,6 +214,26 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
     return list;
   }
 
+  const defaultEngine =
+    customSearchEngines.find((e) => e.id === defaultSearchEngineId) ??
+    SEARCH_ENGINES.find((e) => e.id === defaultSearchEngineId) ??
+    SEARCH_ENGINES[0];
+
+  if (q.startsWith('?')) {
+    const forcedQuery = q.slice(1).trim();
+    if (!forcedQuery) {
+      return list;
+    }
+    list.push({
+      type: 'search',
+      title: `${defaultEngine.name}: "${forcedQuery}"`,
+      subtitle: defaultEngine.name,
+      url: buildSearchUrlForEngine(defaultEngine, forcedQuery),
+      score: 1500,
+    });
+    return list;
+  }
+
   const looksLikeMath =
     q.startsWith('=') || /^[0-9().\s]+[+\-*/%^][0-9().+\-*/%^\s]+$/.test(q);
   if (looksLikeMath) {
@@ -261,12 +328,7 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
     }
   }
 
-  const defaultEngine =
-    customSearchEngines.find((e) => e.id === defaultSearchEngineId) ??
-    SEARCH_ENGINES.find((e) => e.id === defaultSearchEngineId) ??
-    SEARCH_ENGINES[0];
-  const looksLikeUrl =
-    /^(https?:\/\/|aether:\/\/|localhost(:\d+)?|\d{1,3}(\.\d{1,3}){3}|[\w-]+\.[a-z]{2,})/i.test(q);
+  const looksLikeUrl = looksLikeUrlInput(q);
 
   const seenKeys = new Set(list.map((s) => normalizeUrlKey(s.url)));
   let hasFallbackSearchOrDirectUrl = false;
@@ -277,6 +339,7 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
         ...r,
         title: `${defaultEngine.name}: "${q}"`,
         subtitle: defaultEngine.name,
+        url: buildSearchUrlForEngine(defaultEngine, q),
       });
       continue;
     }
@@ -295,7 +358,7 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
       type: looksLikeUrl ? 'url' : 'search',
       title: looksLikeUrl ? q : `${defaultEngine.name}: "${q}"`,
       subtitle: looksLikeUrl ? q : defaultEngine.name,
-      url: q,
+      url: looksLikeUrl ? q : buildSearchUrlForEngine(defaultEngine, q),
       score: looksLikeUrl ? 1360 : 280,
     });
   }

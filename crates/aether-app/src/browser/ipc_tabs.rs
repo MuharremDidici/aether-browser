@@ -92,9 +92,20 @@ fn build_cdp_screenshot_payload(mode: &str, file_prefix: &str, bytes_opt: Option
 impl BrowserEngine {
     // --- Event Callbacks from WebView2 ---
     pub fn on_tab_title_changed(&mut self, tab_id: &str, title: String, window: &Window) {
+        let is_forgetful = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| {
+                super::forgetful::is_url_forgetful(
+                    &t.url,
+                    &self.storage.settings_ref().shield.forgetful_domains,
+                )
+            })
+            .unwrap_or(false);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.title = title.clone();
-            if !tab.is_private {
+            if !tab.is_private && !is_forgetful {
                 self.storage.record_history_title_update(
                     &tab.url,
                     &title,
@@ -114,23 +125,36 @@ impl BrowserEngine {
     }
 
     pub fn on_tab_navigated(&mut self, tab_id: &str, url: String, window: &Window) {
-        self.password_form_tabs.remove(tab_id);
-        if self
-            .pending_password_prompt
-            .as_ref()
-            .map(|p| p.tab_id.as_str())
-            == Some(tab_id)
-        {
-            self.clear_pending_password_prompt();
-        }
         let old_url = self
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
             .map(|t| t.url.clone());
+        let new_origin = extract_origin_strict(&url);
+        let origin_changed = url.starts_with(INTERNAL_PROTOCOL)
+            || old_url
+                .as_deref()
+                .and_then(extract_origin_strict)
+                .as_ref()
+                != new_origin.as_ref();
+        if origin_changed {
+            self.password_form_tabs.remove(tab_id);
+        }
+        if let Some(ref p) = self.pending_password_prompt {
+            if p.tab_id == tab_id {
+                let clear_prompt = url.starts_with(INTERNAL_PROTOCOL)
+                    || new_origin
+                        .as_deref()
+                        .map(|no| !aether_vault::origins_match(&p.origin, no))
+                        .unwrap_or(true);
+                if clear_prompt {
+                    self.clear_pending_password_prompt();
+                }
+            }
+        }
         if let Some(ref old) = old_url {
             self.maybe_burn_origin_on_leave(tab_id, old, &url);
-            if extract_origin_strict(old) != extract_origin_strict(&url) {
+            if extract_origin_strict(old) != new_origin {
                 self.tab_certificates.remove(tab_id);
             }
             if old.split('#').next() != url.split('#').next() {
@@ -141,12 +165,16 @@ impl BrowserEngine {
             .as_deref()
             .map(|old| old.starts_with(INTERNAL_PROTOCOL) != url.starts_with(INTERNAL_PROTOCOL))
             .unwrap_or(false);
+        let is_forgetful = super::forgetful::is_url_forgetful(
+            &url,
+            &self.storage.settings_ref().shield.forgetful_domains,
+        );
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if tab.url.split('#').next() != url.split('#').next() {
                 tab.scroll_y = None;
             }
             tab.url = url.clone();
-            if !tab.is_private {
+            if !tab.is_private && !is_forgetful {
                 self.storage.record_history(
                     &url,
                     &tab.title,
@@ -211,14 +239,44 @@ impl BrowserEngine {
     }
 
     pub fn on_tab_audible_changed(&mut self, tab_id: &str, is_audible: bool) {
+        let mut changed = false;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if tab.is_audible != is_audible {
                 tab.is_audible = is_audible;
                 if is_audible {
                     tab.media_paused = false;
                 }
-                self.emit_tabs_now();
+                changed = true;
             }
+        }
+        if changed {
+            if is_audible {
+                self.pending_suspend_tabs.remove(tab_id);
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    if tab.is_suspended {
+                        if let Some(wv) = self.tab_webviews.get(tab_id) {
+                            webview2_hooks::resume_webview(wv);
+                        }
+                        tab.is_suspended = false;
+                    }
+                }
+                if let Some(wv) = self.tab_webviews.get(tab_id) {
+                    let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
+                    let policy = self.hibernation.policy();
+                    webview2_hooks::apply_background_eco_throttle(
+                        wv,
+                        false,
+                        false,
+                        policy.background_frame_rate,
+                    );
+                }
+                if let Some(state) = self.tab_visual_state.get_mut(tab_id) {
+                    state.low_memory = false;
+                }
+            } else {
+                self.apply_eco_throttle_for_tab(tab_id);
+            }
+            self.emit_tabs_now();
         }
     }
 
@@ -607,6 +665,9 @@ impl BrowserEngine {
                     let ipc_id = msg.id.clone();
                     std::thread::spawn(move || {
                         let result = translator::download_image_to_dir(&img_url, &dl_dir);
+                        if let Ok((ref saved_path, _)) = result {
+                            crate::limiter::write_motw(saved_path, &img_url);
+                        }
                         let _ = proxy.send_event(UserEvent::SaveImageFinished {
                             ipc_id,
                             tab_id,

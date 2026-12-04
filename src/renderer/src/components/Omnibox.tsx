@@ -28,6 +28,8 @@ import { OmniboxSuggestions } from './omnibox/OmniboxSuggestions';
 import {
   buildOmniboxSuggestions,
   extractCleanHost,
+  shouldExecuteOmniboxSuggestion,
+  shouldFetchRemoteOmniboxSuggestions,
   splitUrlForDisplay,
 } from './omnibox/omniboxUtils';
 
@@ -96,6 +98,8 @@ export const Omnibox: React.FC = () => {
   const selectAllOnMouseUpRef = useRef(false);
   const suppressInlineRef = useRef(false);
   const hasManualSelectionRef = useRef(false);
+  const latestRemoteQueryRef = useRef<string>('');
+  const remoteSuggestSeqRef = useRef<number>(0);
   const focusRafRef = useRef<number | null>(null);
   const focusTimerRef = useRef<number | null>(null);
   const blurTimerRef = useRef<number | null>(null);
@@ -197,18 +201,28 @@ export const Omnibox: React.FC = () => {
   useEffect(() => {
     if (!omniboxDropdownOpen) return;
     const q = inputValue.trim();
-    if (!q) {
+    if (!q || q.startsWith('?')) {
+      remoteSuggestSeqRef.current += 1;
+      latestRemoteQueryRef.current = '';
       setRemoteSuggestions([]);
       return;
     }
+    if (latestRemoteQueryRef.current !== q) {
+      setRemoteSuggestions([]);
+    }
+    const seq = ++remoteSuggestSeqRef.current;
     const timer = window.setTimeout(async () => {
       try {
         const res = await api.omnibox.suggest(q);
+        if (remoteSuggestSeqRef.current !== seq) return;
+        latestRemoteQueryRef.current = q;
         setRemoteSuggestions(res);
       } catch {
+        if (remoteSuggestSeqRef.current !== seq) return;
+        latestRemoteQueryRef.current = q;
         setRemoteSuggestions([]);
       }
-    }, 100);
+    }, 35);
     return () => window.clearTimeout(timer);
   }, [api, inputValue, omniboxDropdownOpen, activeWorkspaceId, activeWorkspace?.strictIsolation]);
 
@@ -259,6 +273,7 @@ export const Omnibox: React.FC = () => {
       /\s/.test(q) ||
       q.startsWith('!') ||
       q.startsWith('@') ||
+      q.startsWith('?') ||
       q.includes('://')
     ) {
       return null;
@@ -281,6 +296,9 @@ export const Omnibox: React.FC = () => {
     setSelectedIndex(0);
     hasManualSelectionRef.current = false;
   }, [suggestions.length, inputValue]);
+
+  const safeSelectedIndex =
+    suggestions.length > 0 ? Math.min(selectedIndex, suggestions.length - 1) : 0;
 
   const finishNavigationUi = useCallback(() => {
     cancelPendingFocus();
@@ -317,8 +335,53 @@ export const Omnibox: React.FC = () => {
   );
 
   const submitCurrentInput = useCallback(async () => {
-    const chosen = suggestions[selectedIndex];
-    if (hasManualSelectionRef.current && chosen) {
+    const raw = inputValue.trim();
+    if (!raw) {
+      finishNavigationUi();
+      return;
+    }
+
+    let activeSuggestions = suggestions;
+    if (
+      omniboxDropdownOpen &&
+      latestRemoteQueryRef.current !== raw &&
+      shouldFetchRemoteOmniboxSuggestions(raw)
+    ) {
+      const seq = ++remoteSuggestSeqRef.current;
+      try {
+        const freshRemote = await api.omnibox.suggest(raw);
+        if (remoteSuggestSeqRef.current === seq) {
+          latestRemoteQueryRef.current = raw;
+          setRemoteSuggestions(freshRemote);
+        }
+        activeSuggestions = buildOmniboxSuggestions({
+          query: inputValue,
+          bookmarks,
+          tabs,
+          activeTabId,
+          activeWorkspaceId,
+          activeWorkspace,
+          workspaceMap,
+          remoteSuggestions: freshRemote,
+          defaultSearchEngineId: settings.defaultSearchEngineId,
+          customSearchEngines: settings.customSearchEngines,
+        });
+      } catch {
+        // Fall back to already built local suggestions
+      }
+    }
+
+    const targetIndex = hasManualSelectionRef.current
+      ? Math.min(safeSelectedIndex, Math.max(0, activeSuggestions.length - 1))
+      : 0;
+    const chosen = activeSuggestions[targetIndex];
+    if (
+      shouldExecuteOmniboxSuggestion(
+        chosen,
+        hasManualSelectionRef.current,
+        Boolean(inlineAutofill)
+      )
+    ) {
       await executeSuggestion(chosen);
       return;
     }
@@ -331,15 +394,7 @@ export const Omnibox: React.FC = () => {
       }
       return;
     }
-    if (
-      chosen &&
-      (chosen.type === 'calculator' || chosen.type === 'bang' || chosen.type === 'tab')
-    ) {
-      await executeSuggestion(chosen);
-      return;
-    }
-    const raw = inputValue.trim();
-    if (!raw) {
+    if (raw.startsWith('?')) {
       finishNavigationUi();
       return;
     }
@@ -350,14 +405,22 @@ export const Omnibox: React.FC = () => {
       await api.tabs.create({ url: raw, activate: true });
     }
   }, [
+    inputValue,
     suggestions,
-    selectedIndex,
-    executeSuggestion,
+    omniboxDropdownOpen,
+    safeSelectedIndex,
     inlineAutofill,
+    executeSuggestion,
     finishNavigationUi,
     activeTabId,
     api,
-    inputValue,
+    bookmarks,
+    tabs,
+    activeWorkspaceId,
+    activeWorkspace,
+    workspaceMap,
+    settings.defaultSearchEngineId,
+    settings.customSearchEngines,
   ]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -397,9 +460,9 @@ export const Omnibox: React.FC = () => {
       e.preventDefault();
       isDirtyRef.current = true;
       setInputValue(inlineAutofill.host);
-    } else if (e.key === 'Tab' && omniboxDropdownOpen && suggestions[selectedIndex]) {
+    } else if (e.key === 'Tab' && omniboxDropdownOpen && suggestions[safeSelectedIndex]) {
       e.preventDefault();
-      const s = suggestions[selectedIndex];
+      const s = suggestions[safeSelectedIndex];
       isDirtyRef.current = true;
       setInputValue(s.type === 'calculator' ? s.url : s.url || s.title);
     } else if (e.key === 'Escape') {
@@ -553,8 +616,8 @@ export const Omnibox: React.FC = () => {
             aria-expanded={omniboxDropdownOpen && suggestions.length > 0}
             aria-controls="aether-omnibox-listbox"
             aria-activedescendant={
-              omniboxDropdownOpen && suggestions[selectedIndex]
-                ? `aether-omnibox-opt-${selectedIndex}`
+              omniboxDropdownOpen && suggestions[safeSelectedIndex]
+                ? `aether-omnibox-opt-${safeSelectedIndex}`
                 : undefined
             }
             aria-label={t('omnibox.placeholder')}
@@ -690,7 +753,7 @@ export const Omnibox: React.FC = () => {
       {omniboxDropdownOpen && suggestions.length > 0 && (
         <OmniboxSuggestions
           suggestions={suggestions}
-          selectedIndex={selectedIndex}
+          selectedIndex={safeSelectedIndex}
           inputValue={inputValue}
           activeWorkspaceId={activeWorkspaceId}
           workspaceMap={workspaceMap}

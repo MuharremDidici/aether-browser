@@ -32,7 +32,9 @@ pub use process_attribution::{
     attribute_renderers_to_tabs, EnvProcessBatch, TabAttributionCandidate,
 };
 #[allow(unused_imports)]
-pub use tab_lifecycle::{close_tabs_to_right_in_list, stamp_outgoing_active_tab};
+pub use tab_lifecycle::{
+    close_tabs_to_right_in_list, select_next_tab_in_workspace, stamp_outgoing_active_tab,
+};
 #[allow(unused_imports)]
 pub use window_bounds::{clamp_window_to_monitor, compute_clamped_window_rect};
 
@@ -1252,5 +1254,47 @@ mod tests {
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].url, "https://rust-lang.org");
         assert_eq!(saved[0].title, "Rust");
+    }
+
+    #[test]
+    fn select_next_tab_in_workspace_isolates_containers_and_prefers_adjacent() {
+        use super::select_next_tab_in_workspace;
+        let personal_1 = dummy_tab("p1", "ws-default", false, 100);
+        let work_1 = dummy_tab("w1", "ws-work", false, 200);
+        let container_left = dummy_tab("c-left", "ws-ig", false, 300);
+        let container_right = dummy_tab("c-right", "ws-ig", false, 400);
+        let personal_2 = dummy_tab("p2", "ws-default", false, 500);
+
+        // Removing the only tab in ws-ig when other workspaces have tabs must return None
+        // (never jump to ws-default or ws-work).
+        let remaining_only_other_ws = vec![personal_1.clone(), work_1.clone(), personal_2.clone()];
+        assert_eq!(
+            select_next_tab_in_workspace(&remaining_only_other_ws, 1, "ws-ig"),
+            None
+        );
+
+        // Removing middle tab in ws-ig prefers adjacent right tab in ws-ig, ignoring closer
+        // tabs from other workspaces.
+        let remaining_both = vec![
+            personal_1.clone(),
+            container_left.clone(),
+            work_1.clone(),
+            container_right.clone(),
+        ];
+        assert_eq!(
+            select_next_tab_in_workspace(&remaining_both, 2, "ws-ig").as_deref(),
+            Some("c-right")
+        );
+
+        // When no tab exists to the right in ws-ig, falls back to closest left tab in ws-ig.
+        assert_eq!(
+            select_next_tab_in_workspace(&remaining_both, 4, "ws-ig").as_deref(),
+            Some("c-right")
+        );
+        let remaining_left_only = vec![personal_1, container_left, work_1, personal_2];
+        assert_eq!(
+            select_next_tab_in_workspace(&remaining_left_only, 3, "ws-ig").as_deref(),
+            Some("c-left")
+        );
     }
 }

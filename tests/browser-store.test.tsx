@@ -215,7 +215,7 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
         { value: coreSnap },
         React.createElement(
           DownloadsContext.Provider,
-          { value: { downloads: customDownloads } },
+          { value: { downloads: customDownloads, hasUnreadDownload: false, clearUnreadDownload: () => {} } },
           React.createElement(
             BookmarksContext.Provider,
             { value: { bookmarks: customBookmarks, refreshBookmarks: async () => {} } },

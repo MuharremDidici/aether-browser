@@ -45,7 +45,8 @@ export type ActivePopover =
   | 'focus-timer'
   | 'media'
   | 'screenshot'
-  | 'password';
+  | 'password'
+  | 'downloads';
 
 export interface FocusTimerState {
   running: boolean;
@@ -211,6 +212,8 @@ export interface OverlayInternalDispatch {
 
 export interface DownloadsContextValue {
   downloads: DownloadItem[];
+  hasUnreadDownload: boolean;
+  clearUnreadDownload: () => void;
 }
 
 export interface WindowStateContextValue {

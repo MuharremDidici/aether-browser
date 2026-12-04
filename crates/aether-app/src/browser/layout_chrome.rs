@@ -126,8 +126,20 @@ impl BrowserEngine {
         }
     }
 
+    pub fn notify_visible_webviews_moved(&self) {
+        for tid in self.visible_tab_ids() {
+            if let Some(wv) = self.tab_webviews.get(&tid) {
+                webview2_hooks::notify_parent_position_changed(wv);
+            }
+        }
+    }
+
     pub fn layout_webviews(&mut self, window: &Window) {
-        let size = window.inner_size().to_logical::<i32>(window.scale_factor());
+        let phys = window.inner_size();
+        if window.is_minimized() || phys.width == 0 || phys.height == 0 {
+            return;
+        }
+        let size = phys.to_logical::<i32>(window.scale_factor());
 
         let visible_ids: Vec<String> = if self.overlay_visible {
             Vec::new()
@@ -138,21 +150,24 @@ impl BrowserEngine {
         let low_bg_target = self.hibernation.policy().memory_usage_target_low;
 
         for (id, wv) in &self.tab_webviews {
-            let is_internal = self
-                .tabs
-                .iter()
-                .find(|t| &t.id == id)
+            let tab_info = self.tabs.iter().find(|t| &t.id == id);
+            let is_internal = tab_info
                 .map(|t| t.url.starts_with(INTERNAL_PROTOCOL))
                 .unwrap_or(true);
+            let is_audible = tab_info.map(|t| t.is_audible).unwrap_or(false);
             if !visible_ids.contains(id) || is_internal {
                 let prev = self.tab_visual_state.get(id).copied();
                 if prev.map(|s| s.visible) != Some(false) {
                     let _ = wv.set_visible(false);
                 }
-                let want_low = low_bg_target && !self.overlay_visible && !is_internal;
+                let want_low =
+                    low_bg_target && !self.overlay_visible && !is_internal && !is_audible;
                 let next_low = if want_low && prev.map(|s| s.low_memory) != Some(true) {
                     let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
                     true
+                } else if !want_low && prev.map(|s| s.low_memory) == Some(true) {
+                    let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
+                    false
                 } else {
                     prev.map(|s| s.low_memory).unwrap_or(false)
                 };
@@ -203,6 +218,7 @@ impl BrowserEngine {
                             if prev.map(|s| s.visible) != Some(true) {
                                 let _ = wv.set_visible(true);
                             }
+                            webview2_hooks::notify_parent_position_changed(wv);
                             self.tab_visual_state.insert(
                                 active_id,
                                 WebViewVisualState {
@@ -239,6 +255,9 @@ impl BrowserEngine {
     }
 
     fn show_tab_at(&mut self, tab_id: &str, rect: aether_core::layout::Rect, scale: f64) {
+        if rect.width <= 0 || rect.height <= 0 {
+            return;
+        }
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
@@ -271,6 +290,7 @@ impl BrowserEngine {
             if prev.map(|s| s.visible) != Some(true) {
                 let _ = wv.set_visible(true);
             }
+            webview2_hooks::notify_parent_position_changed(wv);
             self.tab_visual_state.insert(
                 tab_id.to_string(),
                 WebViewVisualState {
@@ -611,6 +631,12 @@ impl BrowserEngine {
                 Ok(json!(st))
             }
             "window:set-insets" => {
+                if window.is_minimized()
+                    || window.inner_size().width == 0
+                    || window.inner_size().height == 0
+                {
+                    return Some(Ok(Value::Null));
+                }
                 let Some(v) = args.first() else {
                     return Some(Err("Invalid ChromeLayoutInsets payload: missing insets".into()));
                 };

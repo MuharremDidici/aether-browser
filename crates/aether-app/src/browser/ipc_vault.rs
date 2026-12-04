@@ -280,12 +280,24 @@ impl BrowserEngine {
         let (entries, auto_filled) = if status.unlocked && !tab.is_private {
             let list = self.vault.list(Some(&origin));
             let mut filled = false;
-            if !focused && list.len() == 1 {
+            if list.len() == 1 {
                 if let (Some(entry), Some(wv)) =
                     (self.vault.get(&list[0].id), self.tab_webviews.get(&tab_id))
                 {
-                    webview2_hooks::fill_credentials_in_tab(wv, &entry.username, &entry.password);
-                    filled = true;
+                    if focused {
+                        webview2_hooks::fill_credentials_in_tab_if_empty(
+                            wv,
+                            &entry.username,
+                            &entry.password,
+                        );
+                    } else {
+                        webview2_hooks::fill_credentials_in_tab(
+                            wv,
+                            &entry.username,
+                            &entry.password,
+                        );
+                        filled = true;
+                    }
                 }
             }
             (list, filled)

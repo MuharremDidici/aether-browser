@@ -202,14 +202,29 @@ pub(crate) fn extract_domain_host_from_url(raw_url: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn is_host_forgetful(host: &str, forgetful_domains: &[String]) -> bool {
+pub(crate) fn matched_forgetful_domain(host: &str, forgetful_domains: &[String]) -> Option<String> {
     if host.is_empty() || forgetful_domains.is_empty() {
-        return false;
+        return None;
     }
-    forgetful_domains.iter().any(|entry| {
+    forgetful_domains.iter().find_map(|entry| {
         let d = normalize_domain_host(entry);
-        !d.is_empty() && (host == d || host.ends_with(&format!(".{d}")))
+        if !d.is_empty() && (host == d || host.ends_with(&format!(".{d}"))) {
+            Some(d)
+        } else {
+            None
+        }
     })
+}
+
+pub(crate) fn is_host_forgetful(host: &str, forgetful_domains: &[String]) -> bool {
+    matched_forgetful_domain(host, forgetful_domains).is_some()
+}
+
+pub(crate) fn is_url_forgetful(raw_url: &str, forgetful_domains: &[String]) -> bool {
+    let Some(host) = extract_domain_host_from_url(raw_url) else {
+        return false;
+    };
+    is_host_forgetful(&host, forgetful_domains)
 }
 
 pub(crate) fn should_burn_domain_for_tabs(
@@ -314,14 +329,28 @@ impl super::BrowserEngine {
             .or_else(|| self.tab_webviews.values().next())
     }
 
-    pub(crate) fn burn_forgetful_origins_for_closing_tabs(&self, closing_tab_ids: &[String]) {
+    pub(crate) fn burn_forgetful_origins_for_closing_tabs(&mut self, closing_tab_ids: &[String]) {
         let origins = self.collect_origins_to_burn_on_close(closing_tab_ids);
+        let forgetful = self.storage.settings_ref().shield.forgetful_domains.clone();
         if origins.is_empty() {
             return;
         }
         let closing_set: HashSet<&str> = closing_tab_ids.iter().map(String::as_str).collect();
+        let mut domains_to_scrub: Vec<String> = Vec::new();
         for origin in origins {
             let origin_host = extract_domain_host_from_url(&origin);
+            let matched_root = origin_host
+                .as_deref()
+                .and_then(|h| matched_forgetful_domain(h, &forgetful));
+            if let Some(ref root) = matched_root {
+                if !domains_to_scrub.contains(root) {
+                    domains_to_scrub.push(root.clone());
+                }
+            } else if let Some(ref h) = origin_host {
+                if !domains_to_scrub.contains(h) {
+                    domains_to_scrub.push(h.clone());
+                }
+            }
             let preferred_tab_id = self
                 .tabs
                 .iter()
@@ -335,11 +364,27 @@ impl super::BrowserEngine {
                 .unwrap_or("");
             if let Some(wv) = self.pick_webview_for_origin_burn(preferred_tab_id, &closing_set) {
                 let _ = crate::webview2_hooks::clear_origin_storage_cdp(wv, &origin);
+                if let Some(ref root) = matched_root {
+                    if origin_host.as_deref() != Some(root.as_str()) {
+                        let root_origin = format!("https://{root}");
+                        let _ = crate::webview2_hooks::clear_origin_storage_cdp(wv, &root_origin);
+                    }
+                }
             }
         }
+        for domain in domains_to_scrub {
+            self.storage.delete_history_matching_domain(&domain);
+        }
+        self.closed_tabs
+            .retain(|c| !is_url_forgetful(&c.url, &forgetful));
     }
 
-    pub(crate) fn maybe_burn_origin_on_leave(&self, tab_id: &str, old_url: &str, new_url: &str) {
+    pub(crate) fn maybe_burn_origin_on_leave(
+        &mut self,
+        tab_id: &str,
+        old_url: &str,
+        new_url: &str,
+    ) {
         let is_private = self
             .tabs
             .iter()
@@ -361,10 +406,22 @@ impl super::BrowserEngine {
         let Some(old_origin) = extract_origin_strict(old_url) else {
             return;
         };
+        let forgetful = self.storage.settings_ref().shield.forgetful_domains.clone();
+        let matched_root = matched_forgetful_domain(&old_host, &forgetful);
         let empty = HashSet::new();
         if let Some(wv) = self.pick_webview_for_origin_burn(tab_id, &empty) {
             let _ = crate::webview2_hooks::clear_origin_storage_cdp(wv, &old_origin);
+            if let Some(ref root) = matched_root {
+                if old_host != *root {
+                    let root_origin = format!("https://{root}");
+                    let _ = crate::webview2_hooks::clear_origin_storage_cdp(wv, &root_origin);
+                }
+            }
         }
+        let scrub_domain = matched_root.as_deref().unwrap_or(&old_host);
+        self.storage.delete_history_matching_domain(scrub_domain);
+        self.closed_tabs
+            .retain(|c| !is_url_forgetful(&c.url, &forgetful));
     }
 }
 
@@ -528,5 +585,20 @@ mod tests {
         assert!(prefs_file.exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_url_forgetful_matches_root_and_subdomains() {
+        let domains = vec!["instagram.com".to_string(), "Bank.Example".to_string()];
+        assert!(super::is_url_forgetful("https://instagram.com/", &domains));
+        assert!(super::is_url_forgetful(
+            "https://www.instagram.com/accounts/login/",
+            &domains
+        ));
+        assert!(super::is_url_forgetful("https://l.instagram.com/?u=1", &domains));
+        assert!(super::is_url_forgetful("http://app.bank.example/home", &domains));
+        assert!(!super::is_url_forgetful("https://notinstagram.com/", &domains));
+        assert!(!super::is_url_forgetful("aether://history", &domains));
+        assert!(!super::is_url_forgetful("https://www.instagram.com/", &[]));
     }
 }

@@ -100,16 +100,32 @@ mod imp {
     }
 
     /// Injects saved credentials into the active page's visible login form (top frame only),
-    /// using `HTMLInputElement.prototype` native value setter so React/Vue/SPA controlled inputs
-    /// pick up the values without triggering spurious user-input tracking.
+    /// using `HTMLInputElement.prototype` native value setter and resetting React `_valueTracker`
+    /// so React/Vue/SPA controlled inputs pick up the values without triggering user-input tracking.
     pub fn fill_credentials_in_tab(webview: &WebView, username: &str, password: &str) {
+        fill_credentials_in_tab_impl(webview, username, password, false);
+    }
+
+    /// Safe auto-fill variant used on field focus: only populates empty username/password inputs.
+    pub fn fill_credentials_in_tab_if_empty(webview: &WebView, username: &str, password: &str) {
+        fill_credentials_in_tab_impl(webview, username, password, true);
+    }
+
+    fn fill_credentials_in_tab_impl(
+        webview: &WebView,
+        username: &str,
+        password: &str,
+        only_if_empty: bool,
+    ) {
         let user_json = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".into());
         let pass_json = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".into());
+        let only_if_empty_js = if only_if_empty { "true" } else { "false" };
         let script = format!(
             r#"(() => {{
   if (window !== window.top) return false;
   const USERNAME = {user_json};
   const PASSWORD = {pass_json};
+  const ONLY_IF_EMPTY = {only_if_empty_js};
   const isVisible = (el) => {{
     if (!el || el.disabled || el.readOnly) return false;
     const style = window.getComputedStyle(el);
@@ -117,21 +133,47 @@ mod imp {
     const r = el.getBoundingClientRect();
     return r.width > 4 && r.height > 4;
   }};
+  const collectInputs = (root) => {{
+    const res = [];
+    const walk = (node) => {{
+      if (!node || !node.querySelectorAll) return;
+      const direct = node.querySelectorAll('input');
+      for (let i = 0; i < direct.length; i++) res.push(direct[i]);
+      const all = node.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {{
+        if (all[i].shadowRoot) walk(all[i].shadowRoot);
+      }}
+    }};
+    walk(root || document);
+    return res;
+  }};
   const setNativeValue = (el, val) => {{
     if (!el || val == null) return false;
+    const strVal = String(val);
+    if (ONLY_IF_EMPTY && el.value && el.value.length > 0) return false;
+    const prevVal = el.value;
     const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
     if (desc && typeof desc.set === 'function') {{
-      desc.set.call(el, String(val));
+      desc.set.call(el, strVal);
     }} else {{
-      el.value = String(val);
+      el.value = strVal;
     }}
+    try {{
+      if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {{
+        el._valueTracker.setValue(prevVal === strVal ? '' : prevVal);
+      }}
+    }} catch (_) {{}}
     try {{ el.__aetherAutofilledAt = Date.now(); }} catch (_) {{}}
-    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    try {{
+      el.dispatchEvent(new InputEvent('input', {{ bubbles: true, cancelable: true, data: strVal, inputType: 'insertText' }}));
+    }} catch (_) {{
+      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    }}
     el.dispatchEvent(new Event('change', {{ bubbles: true }}));
     return true;
   }};
 
-  const allInputs = Array.from(document.querySelectorAll('input')).filter(isVisible);
+  const allInputs = collectInputs(document).filter(isVisible);
   const passInputs = allInputs.filter((el) => (el.type || '').toLowerCase() === 'password');
   const activeEl = document.activeElement;
   let targetPass = (activeEl && activeEl.tagName === 'INPUT' && (activeEl.type || '').toLowerCase() === 'password')
@@ -140,6 +182,9 @@ mod imp {
         const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
         return ac !== 'new-password';
       }}) || passInputs[0] || null;
+  if (ONLY_IF_EMPTY && targetPass && targetPass.value && targetPass.value.length > 0) {{
+    return false;
+  }}
 
   const isUsernameLike = (el) => {{
     const t = (el.type || 'text').toLowerCase();
@@ -148,12 +193,12 @@ mod imp {
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
     if (ac.includes('username') || ac.includes('email')) return true;
     const hint = `${{el.name || ''}} ${{el.id || ''}} ${{el.placeholder || ''}} ${{el.getAttribute('aria-label') || ''}}`.toLowerCase();
-    return /(user|email|e-mail|mail|login|account|nick|handle|kullanici|eposta|hesap)/i.test(hint);
+    return /(user|email|e-mail|mail|login|account|nick|handle|kullanici|eposta|hesap|telefon|phone|mobile|numara)/i.test(hint);
   }};
 
   let targetUser = null;
   if (targetPass && targetPass.form) {{
-    const formInputs = Array.from(targetPass.form.querySelectorAll('input')).filter(isVisible);
+    const formInputs = collectInputs(targetPass.form).filter(isVisible);
     targetUser = formInputs.find(isUsernameLike) || null;
     if (!targetUser) {{
       const pIdx = formInputs.indexOf(targetPass);
@@ -213,18 +258,42 @@ mod imp {
     return r.width > 4 && r.height > 4;
   }};
 
-  const isPasswordInput = (el) =>
-    el && el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password';
+  const collectInputs = (root) => {{
+    const res = [];
+    const walk = (node) => {{
+      if (!node || !node.querySelectorAll) return;
+      const direct = node.querySelectorAll('input');
+      for (let i = 0; i < direct.length; i++) res.push(direct[i]);
+      const all = node.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {{
+        if (all[i].shadowRoot) walk(all[i].shadowRoot);
+      }}
+    }};
+    walk(root || document);
+    return res;
+  }};
+
+  const trackedPasswordInputs = new WeakSet();
+  const isPasswordInput = (el) => {{
+    if (!el || el.tagName !== 'INPUT') return false;
+    const t = (el.type || '').toLowerCase();
+    if (t === 'password') {{
+      trackedPasswordInputs.add(el);
+      return true;
+    }}
+    return trackedPasswordInputs.has(el);
+  }};
 
   const isUsernameLike = (el) => {{
     if (!el || el.tagName !== 'INPUT') return false;
+    if (trackedPasswordInputs.has(el)) return false;
     const t = (el.type || 'text').toLowerCase();
     if (t === 'email') return true;
     if (t !== 'text' && t !== 'tel' && t !== 'url') return false;
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
     if (ac.includes('username') || ac.includes('email')) return true;
     const hint = `${{el.name || ''}} ${{el.id || ''}} ${{el.placeholder || ''}} ${{el.getAttribute('aria-label') || ''}}`.toLowerCase();
-    return /(user|email|e-mail|mail|login|account|nick|handle|kullanici|eposta|hesap)/i.test(hint);
+    return /(user|email|e-mail|mail|login|account|nick|handle|kullanici|eposta|hesap|telefon|phone|mobile|numara)/i.test(hint);
   }};
 
   let lastUser = '';
@@ -233,6 +302,7 @@ mod imp {
   let lastSubmitSig = '';
   let lastSubmitAt = 0;
   let lastDetectedHref = '';
+  let lastFormPresent = false;
   let lastFocusNotifyAt = 0;
 
   const encodeField = (val, maxLen) => {{
@@ -277,22 +347,23 @@ mod imp {
   }};
 
   const extractCredentials = (rootEl) => {{
-    const scope = (rootEl && rootEl.querySelectorAll) ? rootEl : document;
-    const inputs = Array.from(scope.querySelectorAll('input'));
+    const inputs = collectInputs(rootEl || document);
+    const allDocInputs = rootEl ? collectInputs(document) : inputs;
     const passEl = inputs.find((el) => isPasswordInput(el) && el.value) ||
-      Array.from(document.querySelectorAll('input[type="password"]')).find((el) => el.value);
+      allDocInputs.find((el) => isPasswordInput(el) && el.value);
     const password = (passEl && passEl.value) ? passEl.value : (passEditedByUser ? lastPass : '');
     let username = '';
     if (passEl) {{
       const pool = passEl.form
-        ? Array.from(passEl.form.querySelectorAll('input'))
-        : Array.from(document.querySelectorAll('input'));
+        ? collectInputs(passEl.form)
+        : allDocInputs;
       const userEl = pool.find((el) => isUsernameLike(el) && el.value && el.value.trim());
       if (userEl) {{
         username = userEl.value.trim();
       }} else {{
         const pIdx = pool.indexOf(passEl);
         for (let i = pIdx - 1; i >= 0; i--) {{
+          if (isPasswordInput(pool[i])) continue;
           const t = (pool[i].type || 'text').toLowerCase();
           if ((t === 'text' || t === 'email' || t === 'tel') && pool[i].value && pool[i].value.trim()) {{
             username = pool[i].value.trim();
@@ -303,6 +374,20 @@ mod imp {
     }}
     if (!username && lastUser) username = lastUser;
     return {{ username, password }};
+  }};
+
+  const isSubmitControl = (btn) => {{
+    if (!btn) return false;
+    if (btn.tagName === 'INPUT') {{
+      return (btn.type || '').toLowerCase() === 'submit';
+    }}
+    if (btn.tagName === 'BUTTON') {{
+      const typeAttr = (btn.getAttribute('type') || '').toLowerCase();
+      if (typeAttr === 'submit') return true;
+      if (typeAttr === 'button' || typeAttr === 'reset') return false;
+      return !!(btn.form || (btn.closest && btn.closest('form')));
+    }}
+    return false;
   }};
 
   document.addEventListener('input', (e) => {{
@@ -318,9 +403,23 @@ mod imp {
     }}
   }}, true);
 
+  document.addEventListener('change', (e) => {{
+    const el = e.target;
+    if (!el || el.tagName !== 'INPUT') return;
+    if (isPasswordInput(el)) {{
+      if (e.isTrusted && el.value) {{
+        lastPass = el.value;
+        passEditedByUser = true;
+      }}
+    }} else if (isUsernameLike(el)) {{
+      if (el.value && el.value.trim()) lastUser = el.value.trim();
+    }}
+  }}, true);
+
   document.addEventListener('submit', (e) => {{
     const {{ username, password }} = extractCredentials(e.target);
     if (password) sendSubmitted(username, password);
+    else passEditedByUser = false;
   }}, true);
 
   document.addEventListener('keydown', (e) => {{
@@ -331,8 +430,8 @@ mod imp {
   }}, true);
 
   document.addEventListener('click', (e) => {{
-    const btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"], [role="button"]') : null;
-    if (!btn) return;
+    const btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"]') : null;
+    if (!isSubmitControl(btn)) return;
     const scope = btn.form || (btn.closest ? btn.closest('form') : null) || document;
     const {{ username, password }} = extractCredentials(scope);
     if (password && passEditedByUser) {{
@@ -343,13 +442,15 @@ mod imp {
   window.addEventListener('pagehide', () => {{
     if (passEditedByUser && lastPass) {{
       sendSubmitted(lastUser, lastPass);
+    }} else {{
+      passEditedByUser = false;
     }}
   }}, true);
 
   document.addEventListener('focusin', (e) => {{
     const el = e.target;
     if (!e.isTrusted || !el || el.tagName !== 'INPUT' || !isVisible(el)) return;
-    const hasPassOnPage = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
+    const hasPassOnPage = collectInputs(document).some((inp) => isPasswordInput(inp) && isVisible(inp));
     if (!hasPassOnPage) return;
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
     const t = (el.type || 'text').toLowerCase();
@@ -365,13 +466,48 @@ mod imp {
   const scanForPasswordForm = () => {{
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
     const href = location.href;
-    if (lastDetectedHref === href) return;
-    const hasPass = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
-    if (hasPass) {{
-      lastDetectedHref = href;
-      sendSimple('form-detected');
+    const hasPass = collectInputs(document).some((el) => isPasswordInput(el) && isVisible(el));
+    if (!hasPass) {{
+      lastFormPresent = false;
+      return;
     }}
+    if (lastDetectedHref === href && lastFormPresent) return;
+    lastDetectedHref = href;
+    lastFormPresent = true;
+    sendSimple('form-detected');
   }};
+
+  const onSpaNavigate = () => {{
+    if (passEditedByUser && lastPass) {{
+      sendSubmitted(lastUser, lastPass);
+    }} else {{
+      passEditedByUser = false;
+    }}
+    lastDetectedHref = '';
+    lastFormPresent = false;
+    setTimeout(scanForPasswordForm, 80);
+  }};
+
+  try {{
+    const origPush = history.pushState;
+    if (typeof origPush === 'function') {{
+      history.pushState = function (...args) {{
+        const ret = origPush.apply(this, args);
+        onSpaNavigate();
+        return ret;
+      }};
+    }}
+    const origReplace = history.replaceState;
+    if (typeof origReplace === 'function') {{
+      history.replaceState = function (...args) {{
+        const ret = origReplace.apply(this, args);
+        onSpaNavigate();
+        return ret;
+      }};
+    }}
+  }} catch (_) {{}}
+  window.addEventListener('popstate', onSpaNavigate);
+  window.addEventListener('hashchange', onSpaNavigate);
 
   if (document.readyState === 'loading') {{
     document.addEventListener('DOMContentLoaded', scanForPasswordForm, {{ once: true }});
@@ -723,10 +859,12 @@ mod imp {
     }
     pub fn show_selection_translation(_webview: &WebView, _translated: &str) {}
     pub fn fill_credentials_in_tab(_webview: &WebView, _username: &str, _password: &str) {}
+    pub fn fill_credentials_in_tab_if_empty(_webview: &WebView, _username: &str, _password: &str) {}
 }
 
 #[cfg(target_os = "windows")]
 pub(super) use imp::attach_page_webmessage_bridge;
 pub use imp::{
-    fill_credentials_in_tab, post_chrome_json, show_selection_translation, write_text_to_clipboard,
+    fill_credentials_in_tab, fill_credentials_in_tab_if_empty, post_chrome_json,
+    show_selection_translation, write_text_to_clipboard,
 };

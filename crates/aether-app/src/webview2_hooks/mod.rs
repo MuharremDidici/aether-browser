@@ -51,8 +51,9 @@ pub use downloads::{
 };
 #[allow(unused_imports)]
 pub use ipc_bridge::{
-    fill_credentials_in_tab, format_ipc_event_json, format_ipc_response_json, post_chrome_event,
-    post_chrome_json, show_selection_translation, write_text_to_clipboard,
+    fill_credentials_in_tab, fill_credentials_in_tab_if_empty, format_ipc_event_json,
+    format_ipc_response_json, post_chrome_event, post_chrome_json, show_selection_translation,
+    write_text_to_clipboard,
 };
 #[allow(unused_imports)]
 pub use permissions::{

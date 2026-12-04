@@ -18,14 +18,19 @@ export const PasswordPopover: React.FC = () => {
   const { showToast } = useToast();
   const { t } = useI18n();
 
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(() => passwordPrompt?.username ?? '');
   const [masterPass, setMasterPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const dialogRef = useRef<HTMLDivElement>(null);
+  const masterInputRef = useRef<HTMLInputElement>(null);
 
   useFocusTrap(activePopover === 'password', dialogRef, {
+    initialFocusRef:
+      (passwordPrompt && !passwordPrompt.vaultUnlocked) || (!passwordPrompt && autofillState?.locked)
+        ? masterInputRef
+        : undefined,
     onEscape: () => setActivePopover('none'),
   });
 
@@ -37,6 +42,33 @@ export const PasswordPopover: React.FC = () => {
     setConfirmPass('');
     setErrorMsg('');
   }, [passwordPrompt, activePopover]);
+
+  // Sync live vault status if the prompt arrived while locked and the vault was unlocked elsewhere.
+  useEffect(() => {
+    if (activePopover !== 'password' || !passwordPrompt || passwordPrompt.vaultUnlocked) {
+      return;
+    }
+    let cancelled = false;
+    api.vault
+      .getStatus()
+      .then((st) => {
+        if (cancelled) return;
+        if (
+          st.unlocked !== passwordPrompt.vaultUnlocked ||
+          st.initialized !== passwordPrompt.vaultInitialized
+        ) {
+          setPasswordPrompt({
+            ...passwordPrompt,
+            vaultUnlocked: st.unlocked,
+            vaultInitialized: st.initialized,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activePopover, api, passwordPrompt, setPasswordPrompt]);
 
   if (activePopover !== 'password') return null;
 
@@ -89,6 +121,11 @@ export const PasswordPopover: React.FC = () => {
       if (!passwordPrompt.vaultUnlocked) {
         const ok = await ensureVaultUnlocked(passwordPrompt.vaultInitialized);
         if (!ok) return;
+        setPasswordPrompt({
+          ...passwordPrompt,
+          vaultUnlocked: true,
+          vaultInitialized: true,
+        });
       }
       const res = await api.vault.commitPrompt(
         passwordPrompt.id,
@@ -101,6 +138,10 @@ export const PasswordPopover: React.FC = () => {
         showToast(t('vault.updatedToast'), 'success');
       } else if (res.action === 'saved') {
         showToast(t('vault.savedToast'), 'success');
+      } else if (res.action === 'unchanged') {
+        showToast(t('vault.savedToast'), 'info');
+      } else if (!res.ok) {
+        showToast(t('common.actionFailed'), 'error');
       }
       if (activeTabId) {
         const st = await api.vault.getAutofillState(activeTabId).catch(() => null);
@@ -136,9 +177,13 @@ export const PasswordPopover: React.FC = () => {
       const st = await api.vault.getAutofillState(activeTabId ?? undefined);
       setAutofillState(st);
       if (st.entries.length === 1 && activeTabId) {
-        await api.vault.fillTab(activeTabId, st.entries[0].id);
-        showToast(t('vault.autofilledToast'), 'shield');
-        setActivePopover('none');
+        const res = await api.vault.fillTab(activeTabId, st.entries[0].id);
+        if (res.ok) {
+          showToast(t('vault.autofilledToast'), 'shield');
+          setActivePopover('none');
+        } else {
+          showToast(t('common.actionFailed'), 'error');
+        }
       } else if (st.entries.length === 0) {
         setActivePopover('none');
         showToast(t('vault.noSiteLogins'), 'info');
@@ -152,18 +197,31 @@ export const PasswordPopover: React.FC = () => {
 
   const handleFillEntry = async (entryId: string) => {
     if (!activeTabId) return;
-    const res = await api.vault.fillTab(activeTabId, entryId);
-    if (res.ok) {
-      showToast(t('vault.autofilledToast'), 'shield');
-      setActivePopover('none');
+    try {
+      const res = await api.vault.fillTab(activeTabId, entryId);
+      if (res.ok) {
+        showToast(t('vault.autofilledToast'), 'shield');
+        setActivePopover('none');
+      } else {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     }
   };
 
   const handleCopyTotp = async (entryId: string) => {
-    const code = await api.vault.getTotp(entryId);
-    if (!code) return;
-    await navigator.clipboard.writeText(code.code);
-    showToast(`2FA: ${code.code}`, 'success');
+    try {
+      const code = await api.vault.getTotp(entryId);
+      if (!code) {
+        showToast(t('common.actionFailed'), 'error');
+        return;
+      }
+      await navigator.clipboard.writeText(code.code);
+      showToast(`2FA: ${code.code}`, 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const maskLength = Math.min(Math.max(passwordPrompt?.passwordLength ?? 10, 6), 16);
@@ -246,6 +304,7 @@ export const PasswordPopover: React.FC = () => {
                     </span>
                   </div>
                   <input
+                    ref={masterInputRef}
                     type="password"
                     autoFocus
                     value={masterPass}
@@ -316,6 +375,7 @@ export const PasswordPopover: React.FC = () => {
               <form onSubmit={handleUnlockAndFill} className="space-y-2">
                 <p className="text-[11px] text-chrome-muted">{t('vault.lockedSiteHint')}</p>
                 <input
+                  ref={masterInputRef}
                   type="password"
                   autoFocus
                   value={masterPass}

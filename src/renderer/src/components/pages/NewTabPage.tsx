@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
-import type { NtpWidgetConfig } from '@shared/types';
+import type { NtpWidgetConfig, OmniboxSuggestion } from '@shared/types';
 import {
   useBookmarks,
   useMetrics,
@@ -21,6 +21,12 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { OmniboxSuggestions } from '../omnibox/OmniboxSuggestions';
+import {
+  buildOmniboxSuggestions,
+  buildSearchUrlForEngine,
+  shouldFetchRemoteOmniboxSuggestions,
+} from '../omnibox/omniboxUtils';
 import { NtpCustomizer } from './newtab/NtpCustomizer';
 import { NtpTelemetryBar, NtpTelemetryCards } from './newtab/NtpTelemetryBar';
 import { QuickDialGrid } from './newtab/QuickDialGrid';
@@ -47,7 +53,15 @@ export const NewTabPage: React.FC = () => {
   const { metrics } = useMetrics();
   const { showToast } = useToast();
   const { setCommandPaletteOpen } = useOverlay();
-  const { activeTab, activeTabId, activeWorkspace, openInternalPage } = useTabsCore();
+  const {
+    tabs,
+    activeTab,
+    activeTabId,
+    workspaces,
+    activeWorkspaceId,
+    activeWorkspace,
+    openInternalPage,
+  } = useTabsCore();
   const { bookmarks } = useBookmarks();
   const { t } = useI18n();
 
@@ -80,6 +94,13 @@ export const NewTabPage: React.FC = () => {
   );
 
   const [query, setQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [remoteSuggestions, setRemoteSuggestions] = useState<OmniboxSuggestion[]>([]);
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const latestRemoteQueryRef = useRef<string>('');
+  const remoteSuggestSeqRef = useRef<number>(0);
+  const hasManualSelectionRef = useRef(false);
+  const searchBlurTimerRef = useRef<number | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [dials, setDials] = useState<QuickDial[]>(() => loadQuickDials());
   const [backdrop, setBackdrop] = useState<BackdropId>(() => loadBackdrop());
@@ -115,8 +136,79 @@ export const NewTabPage: React.FC = () => {
       if (noteSaveTimerRef.current !== null) {
         window.clearTimeout(noteSaveTimerRef.current);
       }
+      if (searchBlurTimerRef.current !== null) {
+        window.clearTimeout(searchBlurTimerRef.current);
+      }
     };
   }, []);
+
+  const workspaceMap = useMemo(() => {
+    const map = new Map<string, (typeof workspaces)[number]>();
+    for (const ws of workspaces) map.set(ws.id, ws);
+    return map;
+  }, [workspaces]);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!searchFocused || !q || q.startsWith('?')) {
+      remoteSuggestSeqRef.current += 1;
+      latestRemoteQueryRef.current = '';
+      setRemoteSuggestions([]);
+      return;
+    }
+    if (latestRemoteQueryRef.current !== q) {
+      setRemoteSuggestions([]);
+    }
+    const seq = ++remoteSuggestSeqRef.current;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.omnibox.suggest(q);
+        if (remoteSuggestSeqRef.current !== seq) return;
+        latestRemoteQueryRef.current = q;
+        setRemoteSuggestions(res);
+      } catch {
+        if (remoteSuggestSeqRef.current !== seq) return;
+        latestRemoteQueryRef.current = q;
+        setRemoteSuggestions([]);
+      }
+    }, 35);
+    return () => window.clearTimeout(timer);
+  }, [api, query, searchFocused, activeWorkspaceId, activeWorkspace?.strictIsolation]);
+
+  const ntpSuggestions = useMemo(() => {
+    if (!query.trim()) return [];
+    return buildOmniboxSuggestions({
+      query,
+      bookmarks,
+      tabs,
+      activeTabId,
+      activeWorkspaceId,
+      activeWorkspace,
+      workspaceMap,
+      remoteSuggestions,
+      defaultSearchEngineId: activeEngine.id,
+      customSearchEngines: allSearchEngines,
+    });
+  }, [
+    query,
+    bookmarks,
+    tabs,
+    activeTabId,
+    activeWorkspaceId,
+    activeWorkspace,
+    workspaceMap,
+    remoteSuggestions,
+    activeEngine.id,
+    allSearchEngines,
+  ]);
+
+  useEffect(() => {
+    setSelectedIndex(0);
+    hasManualSelectionRef.current = false;
+  }, [ntpSuggestions.length, query]);
+
+  const safeSelectedIndex =
+    ntpSuggestions.length > 0 ? Math.min(selectedIndex, ntpSuggestions.length - 1) : 0;
 
   useEffect(() => {
     if (!widgets.showClock) return;
@@ -201,10 +293,71 @@ export const NewTabPage: React.FC = () => {
     else api.tabs.create({ url, activate: true });
   };
 
-  const handleSearch = (e: React.FormEvent) => {
+  const executeNtpSuggestion = async (item: OmniboxSuggestion) => {
+    setSearchFocused(false);
+    if (item.type === 'calculator') {
+      try {
+        await navigator.clipboard.writeText(item.url);
+        showToast(`${t('common.copy')}: ${item.url}`, 'success');
+      } catch {
+        showToast(`= ${item.url}`, 'info');
+      }
+      return;
+    }
+    if (item.type === 'tab' && item.tabId) {
+      await api.tabs.activate(item.tabId);
+      return;
+    }
+    openUrl(item.url);
+  };
+
+  const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = query.trim();
     if (!q) return;
+
+    let activeSuggestions = ntpSuggestions;
+    if (latestRemoteQueryRef.current !== q && shouldFetchRemoteOmniboxSuggestions(q)) {
+      const seq = ++remoteSuggestSeqRef.current;
+      try {
+        const freshRemote = await api.omnibox.suggest(q);
+        if (remoteSuggestSeqRef.current === seq) {
+          latestRemoteQueryRef.current = q;
+          setRemoteSuggestions(freshRemote);
+        }
+        activeSuggestions = buildOmniboxSuggestions({
+          query,
+          bookmarks,
+          tabs,
+          activeTabId,
+          activeWorkspaceId,
+          activeWorkspace,
+          workspaceMap,
+          remoteSuggestions: freshRemote,
+          defaultSearchEngineId: activeEngine.id,
+          customSearchEngines: allSearchEngines,
+        });
+      } catch {
+        // Fall back to local suggestions
+      }
+    }
+
+    const targetIdx = hasManualSelectionRef.current
+      ? Math.min(safeSelectedIndex, Math.max(0, activeSuggestions.length - 1))
+      : 0;
+    const chosen = activeSuggestions[targetIdx];
+    if (chosen) {
+      await executeNtpSuggestion(chosen);
+      return;
+    }
+
+    if (q.startsWith('?')) {
+      const forcedTerm = q.slice(1).trim();
+      if (forcedTerm) {
+        openUrl(buildSearchUrlForEngine(activeEngine, forcedTerm));
+      }
+      return;
+    }
 
     if (isDirectUrlOrBang(q)) {
       openUrl(q);
@@ -217,18 +370,12 @@ export const NewTabPage: React.FC = () => {
       const term = kwMatch[2].trim();
       const matched = allSearchEngines.find((eng) => eng.keyword.toLowerCase() === kw);
       if (matched && term) {
-        const target = matched.searchUrl.includes('{query}')
-          ? matched.searchUrl.replace('{query}', encodeURIComponent(term))
-          : `${matched.searchUrl}${encodeURIComponent(term)}`;
-        openUrl(target);
+        openUrl(buildSearchUrlForEngine(matched, term));
         return;
       }
     }
 
-    const target = activeEngine.searchUrl.includes('{query}')
-      ? activeEngine.searchUrl.replace('{query}', encodeURIComponent(q))
-      : `${activeEngine.searchUrl}${encodeURIComponent(q)}`;
-    openUrl(target);
+    openUrl(buildSearchUrlForEngine(activeEngine, q));
   };
 
   const handleChangeDials = (next: QuickDial[]) => {
@@ -348,7 +495,7 @@ export const NewTabPage: React.FC = () => {
             </div>
           )}
 
-          <form onSubmit={handleSearch} className="max-w-xl mx-auto">
+          <form onSubmit={handleSearch} className="relative max-w-xl mx-auto">
             <div className="surface-specular flex items-center gap-2 h-12 px-3 rounded-2xl bg-chrome-surface border border-chrome focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]">
               <select
                 aria-label={t('settings.defaultSearch')}
@@ -366,7 +513,41 @@ export const NewTabPage: React.FC = () => {
               <input
                 type="text"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setSearchFocused(true);
+                }}
+                onFocus={() => {
+                  if (searchBlurTimerRef.current !== null) {
+                    window.clearTimeout(searchBlurTimerRef.current);
+                    searchBlurTimerRef.current = null;
+                  }
+                  setSearchFocused(true);
+                }}
+                onBlur={() => {
+                  if (searchBlurTimerRef.current !== null) {
+                    window.clearTimeout(searchBlurTimerRef.current);
+                  }
+                  searchBlurTimerRef.current = window.setTimeout(() => {
+                    searchBlurTimerRef.current = null;
+                    setSearchFocused(false);
+                  }, 140);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    hasManualSelectionRef.current = true;
+                    setSelectedIndex((i) =>
+                      Math.min(i + 1, Math.max(0, ntpSuggestions.length - 1))
+                    );
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    hasManualSelectionRef.current = true;
+                    setSelectedIndex((i) => Math.max(i - 1, 0));
+                  } else if (e.key === 'Escape') {
+                    setSearchFocused(false);
+                  }
+                }}
                 placeholder={t('newtab.searchPlaceholder', { engine: activeEngine.name })}
                 className="flex-1 min-w-0 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
               />
@@ -379,6 +560,21 @@ export const NewTabPage: React.FC = () => {
                 <Command className="w-3 h-3" />K
               </button>
             </div>
+            {searchFocused && query.trim().length > 0 && ntpSuggestions.length > 0 && (
+              <OmniboxSuggestions
+                topClassName="top-14"
+                suggestions={ntpSuggestions}
+                selectedIndex={safeSelectedIndex}
+                inputValue={query}
+                activeWorkspaceId={activeWorkspaceId}
+                workspaceMap={workspaceMap}
+                onSelect={(item) => void executeNtpSuggestion(item)}
+                onHover={(idx) => {
+                  hasManualSelectionRef.current = true;
+                  setSelectedIndex(idx);
+                }}
+              />
+            )}
           </form>
 
           {!onboardingDismissed && (

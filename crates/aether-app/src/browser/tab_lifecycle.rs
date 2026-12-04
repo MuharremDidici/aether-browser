@@ -36,6 +36,27 @@ pub fn stamp_outgoing_active_tab(
     }
 }
 
+/// Selects the next tab ID to activate after removing a tab at `removed_idx` within `target_ws`.
+/// Prefers the next tab to the right in `target_ws`, falling back to the closest tab to the left
+/// in `target_ws`, and never selects a tab from a different workspace.
+pub fn select_next_tab_in_workspace(
+    remaining_tabs: &[Tab],
+    removed_idx: usize,
+    target_ws: &str,
+) -> Option<String> {
+    let clamped = removed_idx.min(remaining_tabs.len());
+    remaining_tabs[clamped..]
+        .iter()
+        .find(|t| t.workspace_id == target_ws)
+        .or_else(|| {
+            remaining_tabs[..clamped]
+                .iter()
+                .rev()
+                .find(|t| t.workspace_id == target_ws)
+        })
+        .map(|t| t.id.clone())
+}
+
 /// Removes all non-pinned tabs to the right of `anchor_tab_id` within the same workspace.
 pub fn close_tabs_to_right_in_list(tabs: &mut Vec<Tab>, anchor_tab_id: &str) -> Vec<Tab> {
     let Some(anchor_idx) = tabs.iter().position(|t| t.id == anchor_tab_id) else {
@@ -72,8 +93,12 @@ impl BrowserEngine {
                         self.active_workspace_id = saved.active_workspace_id;
                     }
                     self.sync_scheduled_themes_if_changed();
+                    let forgetful_domains = &self.storage.settings_ref().shield.forgetful_domains;
                     for closed in saved.closed_tabs {
-                        if !closed.is_private && !closed.url.starts_with(INTERNAL_PROTOCOL) {
+                        if !closed.is_private
+                            && !closed.url.starts_with(INTERNAL_PROTOCOL)
+                            && !super::forgetful::is_url_forgetful(&closed.url, forgetful_domains)
+                        {
                             self.closed_tabs.push(ClosedTabEntry {
                                 url: closed.url,
                                 title: closed.title,
@@ -97,7 +122,9 @@ impl BrowserEngine {
                             .find(|w| w.id == st.workspace_id)
                             .map(|w| w.is_private)
                             .unwrap_or(false);
-                        if is_private {
+                        if is_private
+                            || super::forgetful::is_url_forgetful(&st.url, forgetful_domains)
+                        {
                             continue;
                         }
                         let is_active = saved.active_tab_id.as_deref() == Some(st.id.as_str());
@@ -413,14 +440,19 @@ impl BrowserEngine {
 
         if removed.is_private {
             self.wipe_private_context_if_empty();
-        } else if !removed.url.starts_with(INTERNAL_PROTOCOL) {
+        } else if !removed.url.starts_with(INTERNAL_PROTOCOL)
+            && !super::forgetful::is_url_forgetful(
+                &removed.url,
+                &self.storage.settings_ref().shield.forgetful_domains,
+            )
+        {
             self.closed_tabs.insert(
                 0,
                 ClosedTabEntry {
                     url: removed.url,
                     title: removed.title,
                     favicon: removed.favicon,
-                    workspace_id: removed.workspace_id,
+                    workspace_id: removed.workspace_id.clone(),
                     group_id: removed.group_id,
                     is_pinned: removed.is_pinned,
                     closed_at: now_millis(),
@@ -440,19 +472,14 @@ impl BrowserEngine {
         }
 
         if self.active_tab_id.as_deref() == Some(tab_id) {
-            if let Some(next) = self
-                .tabs
-                .iter()
-                .find(|t| t.workspace_id == self.active_workspace_id)
-                .or_else(|| self.tabs.first())
-                .map(|t| t.id.clone())
-            {
+            let target_ws = removed.workspace_id.clone();
+            if let Some(next) = select_next_tab_in_workspace(&self.tabs, idx, &target_ws) {
                 self.activate_tab(&next, window);
                 return;
             } else {
                 self.create_tab(
                     None,
-                    Some(self.active_workspace_id.clone()),
+                    Some(target_ws),
                     None,
                     true,
                     false,
@@ -539,6 +566,7 @@ impl BrowserEngine {
             }
         }
 
+        let forgetful_domains = self.storage.settings_ref().shield.forgetful_domains.clone();
         for tab in removed {
             webview2_hooks::cancel_pending_permissions_for_tab(&tab.id);
             if self.active_tab_id.as_deref() == Some(tab.id.as_str()) {
@@ -554,7 +582,9 @@ impl BrowserEngine {
             self.remove_tab_webview(&tab.id);
             if tab.is_private {
                 closed_private = true;
-            } else if !tab.url.starts_with(INTERNAL_PROTOCOL) {
+            } else if !tab.url.starts_with(INTERNAL_PROTOCOL)
+                && !super::forgetful::is_url_forgetful(&tab.url, &forgetful_domains)
+            {
                 self.closed_tabs.insert(
                     0,
                     ClosedTabEntry {
@@ -805,7 +835,13 @@ impl BrowserEngine {
         let visible = self.visible_tab_ids();
         for (tid, wv) in &self.tab_webviews {
             let is_vis = visible.contains(tid);
-            let want_low = low_bg && !is_vis;
+            let is_audible = self
+                .tabs
+                .iter()
+                .find(|t| &t.id == tid)
+                .map(|t| t.is_audible)
+                .unwrap_or(false);
+            let want_low = low_bg && !is_vis && !is_audible;
             let _ = webview2_hooks::set_memory_usage_target_low(wv, want_low);
             let entry = self
                 .tab_visual_state
@@ -830,7 +866,7 @@ impl BrowserEngine {
         };
         let policy = self.hibernation.policy();
         let is_visible = self.visible_tab_ids().iter().any(|id| id == tab_id);
-        if is_visible {
+        if is_visible || tab.is_audible {
             webview2_hooks::apply_background_eco_throttle(
                 wv,
                 false,

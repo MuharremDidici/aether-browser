@@ -822,6 +822,12 @@ const tr: TranslationDictionary = {
   "settings.savedToast": "Ayar kaydedildi",
   "vault.entriesUnit": "kayıt",
   "perf.processesUnit": "süreç",
+  "downloads.startedToast": "{name} indiriliyor",
+  "downloads.completedToast": "İndirme tamamlandı: {name}",
+  "downloads.failedToast": "İndirme başarısız: {name}",
+  "downloads.viewAll": "Tüm İndirmeleri Görüntüle",
+  "downloads.indeterminate": "İndiriliyor...",
+  "downloads.activeCount": "{count} aktif",
 };
 
 export default tr;

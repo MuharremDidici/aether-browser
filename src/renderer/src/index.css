@@ -509,6 +509,22 @@ select {
   animation: aether-indeterminate 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+@keyframes aether-download-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.06);
+  }
+}
+
+.download-pulse {
+  animation: aether-download-pulse 1.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 /* Eco mode disables animations/transitions to keep GPU near 0% */
 .eco-reduced-motion *,
 .eco-reduced-motion *::before,
@@ -520,4 +536,9 @@ select {
 .eco-reduced-motion .aether-loading-bar {
   animation: none !important;
   transform: translateX(0%);
+}
+
+.eco-reduced-motion .download-pulse {
+  animation: none !important;
+  transform: none;
 }

@@ -822,6 +822,12 @@ const es: TranslationDictionary = {
   "settings.savedToast": "Ajuste guardado",
   "vault.entriesUnit": "entradas",
   "perf.processesUnit": "procesos",
+  "downloads.startedToast": "Descargando {name}",
+  "downloads.completedToast": "Descarga completada: {name}",
+  "downloads.failedToast": "Error en la descarga: {name}",
+  "downloads.viewAll": "Ver todas las descargas",
+  "downloads.indeterminate": "Descargando...",
+  "downloads.activeCount": "{count} activa(s)",
 };
 
 export default es;

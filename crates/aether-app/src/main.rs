@@ -272,6 +272,7 @@ fn main() {
     });
 
     let mut last_chrome_phys: (u32, u32) = (initial_phys.width, initial_phys.height);
+    let mut was_minimized = window.is_minimized();
 
     event_loop.run(move |event, _, control_flow| {
         let _keep_chrome_ctx = &chrome_web_context;
@@ -280,16 +281,24 @@ fn main() {
         match event {
             Event::WindowEvent { event, .. } => match event {
                 WindowEvent::Resized(new_size) => {
-                    is_minimized.store(window.is_minimized(), Ordering::Relaxed);
-                    if new_size.width > 0 && new_size.height > 0 {
+                    let minimized = window.is_minimized();
+                    is_minimized.store(minimized, Ordering::Relaxed);
+                    if minimized || new_size.width == 0 || new_size.height == 0 {
+                        was_minimized = true;
+                    } else {
                         webview2_hooks::sync_webview_to_client_rect(
                             &chrome_webview,
                             new_size.width,
                             new_size.height,
                         );
                         last_chrome_phys = (new_size.width, new_size.height);
+                        engine.layout_webviews(&window);
+                        if was_minimized {
+                            was_minimized = false;
+                            webview2_hooks::notify_parent_position_changed(&chrome_webview);
+                            engine.notify_visible_webviews_moved();
+                        }
                     }
-                    engine.layout_webviews(&window);
                     let st = engine.window_state(&window);
                     emit_to_chrome(
                         &chrome_webview,
@@ -298,15 +307,18 @@ fn main() {
                     );
                 }
                 WindowEvent::ScaleFactorChanged { new_inner_size, .. } => {
-                    if new_inner_size.width > 0 && new_inner_size.height > 0 {
+                    if !window.is_minimized()
+                        && new_inner_size.width > 0
+                        && new_inner_size.height > 0
+                    {
                         webview2_hooks::sync_webview_to_client_rect(
                             &chrome_webview,
                             new_inner_size.width,
                             new_inner_size.height,
                         );
                         last_chrome_phys = (new_inner_size.width, new_inner_size.height);
+                        engine.layout_webviews(&window);
                     }
-                    engine.layout_webviews(&window);
                     let st = engine.window_state(&window);
                     emit_to_chrome(
                         &chrome_webview,
@@ -315,13 +327,22 @@ fn main() {
                     );
                 }
                 WindowEvent::Moved(_) => {
-                    webview2_hooks::notify_parent_position_changed(&chrome_webview);
-                    engine.notify_tabs_position_changed();
+                    if !window.is_minimized() {
+                        webview2_hooks::notify_parent_position_changed(&chrome_webview);
+                        engine.notify_tabs_position_changed();
+                    }
                 }
                 WindowEvent::Focused(focused) => {
-                    is_minimized.store(window.is_minimized(), Ordering::Relaxed);
+                    let minimized = window.is_minimized();
+                    is_minimized.store(minimized, Ordering::Relaxed);
                     if focused {
                         engine.on_window_focused();
+                        let phys = window.inner_size();
+                        if !minimized && phys.width > 0 && phys.height > 0 {
+                            was_minimized = false;
+                            engine.layout_webviews(&window);
+                            engine.notify_visible_webviews_moved();
+                        }
                     }
                     let st = engine.window_state(&window);
                     emit_to_chrome(
