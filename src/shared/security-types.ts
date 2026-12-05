@@ -279,3 +279,35 @@ export interface SecurityAuditSummary {
   shieldEnabled: boolean;
   vaultStatus: VaultStatus;
 }
+
+export type TunnelMode = 'off' | 'fast-dpi' | 'tor';
+
+export type TunnelConnectionState = 'off' | 'connecting' | 'connected' | 'error';
+
+export interface TunnelConfig {
+  mode: TunnelMode;
+  autoConnectOnStart: boolean;
+  dpiSplitSni: boolean;
+  dpiChunkSize: number;
+  blockLanInTor: boolean;
+}
+
+export interface TunnelStatus {
+  mode: TunnelMode;
+  state: TunnelConnectionState;
+  proxyPort: number;
+  torBootstrapPercent: number;
+  torStatusText: string;
+  activeConnections: number;
+  bytesProxied: number;
+  dohProvider: string;
+  lastError?: string | null;
+}
+
+export interface TunnelTestResult {
+  ok: boolean;
+  mode: TunnelMode;
+  latencyMs?: number | null;
+  dohOk: boolean;
+  message: string;
+}

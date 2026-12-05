@@ -3,6 +3,7 @@ use aether_core::models::{
     AppUpdateState, CertificateSummary, DownloadItem, SystemMetrics,
 };
 use aether_shield::FilterListStatus;
+use aether_tunnel::TunnelStatus;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -24,6 +25,7 @@ pub enum UserEvent {
     OpenNewTab {
         url: String,
         source_tab_id: String,
+        activate: bool,
     },
     TabTitleChanged {
         tab_id: String,
@@ -150,6 +152,7 @@ pub enum UserEvent {
         permission: String,
     },
     AppUpdateStateChanged(AppUpdateState),
+    TunnelStatusChanged(TunnelStatus),
     ThemeChanged(String),
     TabSuspendCompleted {
         tab_id: String,

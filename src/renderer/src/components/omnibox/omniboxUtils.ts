@@ -15,6 +15,16 @@ export function looksLikeUrlInput(q: string): boolean {
   );
 }
 
+/**
+ * Expands a single-token hostname such as `github` into `https://www.github.com` for Ctrl+Enter.
+ */
+export function expandCtrlEnterHost(raw: string): string | null {
+  const q = raw.trim();
+  if (!q || /[\s./:?!=@]/.test(q) || q.includes('://')) return null;
+  if (!/^[a-z0-9-]+$/i.test(q)) return null;
+  return `https://www.${q.toLowerCase()}.com`;
+}
+
 export function buildSearchUrlForEngine(
   engine: Pick<SearchEngine | CustomSearchEngine, 'searchUrl'>,
   query: string

@@ -1,0 +1,591 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  BrowserProvider,
+  DEFAULT_TUNNEL_CONFIG,
+  DEFAULT_TUNNEL_STATUS,
+  OverlayContext,
+  TunnelContext,
+  useOverlay,
+  useTunnel,
+  type OverlayContextValue,
+  type TunnelContextValue,
+} from '../src/renderer/src/store/useBrowserStore';
+import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
+import {
+  createNativeRustAPI,
+  createPreviewFallbackAPI,
+  resetAetherAPICache,
+} from '../src/renderer/src/services/aetherClient';
+import { IPC_EVENTS, IPC_INVOKE } from '../src/shared/ipc';
+import type { TunnelConfig, TunnelStatus, TunnelTestResult } from '../src/shared/security-types';
+import { TunnelPopover } from '../src/renderer/src/components/popovers/TunnelPopover';
+import { Toolbar } from '../src/renderer/src/components/Toolbar';
+import { PrivacySecuritySection } from '../src/renderer/src/components/settings/PrivacySecuritySection';
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const TUNNEL_SRC_DIR = path.join(REPO_ROOT, 'crates/aether-tunnel/src');
+
+function listFilesRecursive(dir: string, ext: string): string[] {
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listFilesRecursive(full, ext));
+    } else if (entry.isFile() && entry.name.endsWith(ext)) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+function stripTestModuleAndComments(rustSource: string): string {
+  const match = rustSource.match(/#\[cfg\(test\)\]\s*mod\s+[a-zA-Z0-9_]+\s*\{/);
+  const prod =
+    match && match.index !== undefined ? rustSource.slice(0, match.index) : rustSource;
+  return prod.replace(/^\s*\/\/.*$/gm, '');
+}
+
+interface MockNativeWindow {
+  ipc?: { postMessage: (msg: string) => void };
+  __aetherResolve?: (id: string, ok: boolean, payload: unknown) => void;
+  __aetherEmit?: (channel: string, payload: unknown) => void;
+}
+
+describe('Aether Tunnel Defaults & Preview Fallback API', () => {
+  beforeEach(() => {
+    resetLocaleCache();
+  });
+
+  afterEach(() => {
+    resetAetherAPICache();
+    resetLocaleCache();
+  });
+
+  it('defines secure default TunnelConfig and TunnelStatus matching Rust models', () => {
+    expect(DEFAULT_TUNNEL_CONFIG).toEqual({
+      mode: 'off',
+      autoConnectOnStart: false,
+      dpiSplitSni: true,
+      dpiChunkSize: 2,
+      blockLanInTor: true,
+    });
+
+    expect(DEFAULT_TUNNEL_STATUS).toEqual({
+      mode: 'off',
+      state: 'off',
+      proxyPort: 0,
+      torBootstrapPercent: 0,
+      torStatusText: '',
+      activeConnections: 0,
+      bytesProxied: 0,
+      dohProvider: 'cloudflare',
+      lastError: null,
+    });
+  });
+
+  it('implements mode switching, config clamping, circuit rotation, and tests in preview fallback API', async () => {
+    const api = createPreviewFallbackAPI();
+    const events: TunnelStatus[] = [];
+    const unsub = api.tunnel.onStatusChanged((s) => events.push(s));
+
+    const snapshot = await api.app.getSnapshot();
+    expect(snapshot.settings.tunnel).toEqual(DEFAULT_TUNNEL_CONFIG);
+
+    const initial = await api.tunnel.getStatus();
+    expect(initial.mode).toBe('off');
+    expect(initial.state).toBe('off');
+    expect(initial.proxyPort).toBe(0);
+
+    // Switch to Fast DPI
+    const fastDpi = await api.tunnel.setMode('fast-dpi');
+    expect(fastDpi.mode).toBe('fast-dpi');
+    expect(fastDpi.state).toBe('connected');
+    expect(fastDpi.proxyPort).toBeGreaterThan(0);
+
+    const fastTest = await api.tunnel.testConnection();
+    expect(fastTest.ok).toBe(true);
+    expect(fastTest.mode).toBe('fast-dpi');
+    expect(fastTest.dohOk).toBe(true);
+    expect(typeof fastTest.latencyMs).toBe('number');
+
+    // Switch to Tor
+    const tor = await api.tunnel.setMode('tor');
+    expect(tor.mode).toBe('tor');
+    expect(tor.state).toBe('connected');
+    expect(tor.torBootstrapPercent).toBe(100);
+
+    const rotated = await api.tunnel.newTorCircuit();
+    expect(rotated).toEqual({ ok: true });
+
+    // Update config clamps dpiChunkSize to [1, 32]
+    const updated = await api.tunnel.updateConfig({
+      dpiChunkSize: 999,
+      dpiSplitSni: false,
+      blockLanInTor: false,
+      autoConnectOnStart: true,
+    });
+    expect(updated.mode).toBe('tor');
+    const afterUpdateSnap = await api.app.getSnapshot();
+    expect(afterUpdateSnap.settings.tunnel).toEqual({
+      mode: 'tor',
+      autoConnectOnStart: true,
+      dpiSplitSni: false,
+      dpiChunkSize: 32,
+      blockLanInTor: false,
+    });
+
+    await api.tunnel.updateConfig({ dpiChunkSize: 0 });
+    expect((await api.app.getSnapshot()).settings.tunnel?.dpiChunkSize).toBe(1);
+
+    // Switch back to Off
+    const off = await api.tunnel.setMode('off');
+    expect(off.mode).toBe('off');
+    expect(off.state).toBe('off');
+    expect(off.proxyPort).toBe(0);
+    expect(await api.tunnel.newTorCircuit()).toEqual({ ok: false });
+
+    unsub();
+    expect(events.map((e) => e.mode)).toEqual(['fast-dpi', 'tor', 'tor', 'tor', 'off']);
+  });
+
+  it('wires native Rust IPC tunnel channels and tunnelStatusChanged events cleanly', async () => {
+    const posted: Array<{ id: string; channel: string; args: unknown[] }> = [];
+    const mockWin: MockNativeWindow = {};
+    const api = createNativeRustAPI(
+      {
+        postMessage(raw: string) {
+          const msg = JSON.parse(raw) as { id: string; channel: string; args: unknown[] };
+          posted.push(msg);
+          queueMicrotask(() => {
+            if (msg.channel === IPC_INVOKE.TUNNEL_NEW_TOR_CIRCUIT) {
+              mockWin.__aetherResolve?.(msg.id, true, { ok: true });
+            } else if (msg.channel === IPC_INVOKE.TUNNEL_TEST_CONNECTION) {
+              mockWin.__aetherResolve?.(msg.id, true, {
+                ok: true,
+                mode: 'fast-dpi',
+                latencyMs: 18,
+                dohOk: true,
+                message: 'Healthy',
+              });
+            } else {
+              mockWin.__aetherResolve?.(msg.id, true, {
+                ...DEFAULT_TUNNEL_STATUS,
+                mode: 'fast-dpi',
+                state: 'connected',
+                proxyPort: 50001,
+              });
+            }
+          });
+        },
+      },
+      mockWin as unknown as Window & Record<string, unknown>
+    );
+
+    const received: TunnelStatus[] = [];
+    const unsub = api.tunnel.onStatusChanged((s) => received.push(s));
+
+    await api.tunnel.getStatus();
+    await api.tunnel.setMode('fast-dpi');
+    await api.tunnel.updateConfig({ dpiChunkSize: 4 });
+    const circuit = await api.tunnel.newTorCircuit();
+    const test = await api.tunnel.testConnection();
+
+    expect(circuit).toEqual({ ok: true });
+    expect(test.ok).toBe(true);
+    expect(test.latencyMs).toBe(18);
+    expect(posted.map((p) => p.channel)).toEqual([
+      IPC_INVOKE.TUNNEL_GET_STATUS,
+      IPC_INVOKE.TUNNEL_SET_MODE,
+      IPC_INVOKE.TUNNEL_UPDATE_CONFIG,
+      IPC_INVOKE.TUNNEL_NEW_TOR_CIRCUIT,
+      IPC_INVOKE.TUNNEL_TEST_CONNECTION,
+    ]);
+    expect(posted[1].args).toEqual(['fast-dpi']);
+    expect(posted[2].args).toEqual([{ dpiChunkSize: 4 }]);
+
+    mockWin.__aetherEmit?.(IPC_EVENTS.TUNNEL_STATUS_CHANGED, {
+      ...DEFAULT_TUNNEL_STATUS,
+      mode: 'tor',
+      state: 'connecting',
+      torBootstrapPercent: 55,
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0].torBootstrapPercent).toBe(55);
+    unsub();
+  });
+});
+
+describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
+  beforeEach(() => {
+    resetLocaleCache();
+  });
+
+  afterEach(() => {
+    resetAetherAPICache();
+    resetLocaleCache();
+  });
+
+  it('throws outside BrowserProvider and exposes useTunnel() inside BrowserProvider', () => {
+    function OutsideProbe() {
+      useTunnel();
+      return null;
+    }
+    expect(() => renderToStaticMarkup(React.createElement(OutsideProbe))).toThrow(
+      'useTunnel must be used inside BrowserProvider'
+    );
+
+    function InsideProbe() {
+      const t = useTunnel();
+      return React.createElement('div', {
+        'data-mode': t.tunnelStatus.mode,
+        'data-chunk': String(t.tunnelConfig.dpiChunkSize),
+        'data-has-fns': String(
+          typeof t.setTunnelMode === 'function' &&
+            typeof t.quickToggleTunnel === 'function' &&
+            typeof t.updateTunnelConfig === 'function' &&
+            typeof t.newTorCircuit === 'function' &&
+            typeof t.testTunnelConnection === 'function'
+        ),
+      });
+    }
+
+    const html = renderToStaticMarkup(
+      React.createElement(BrowserProvider, null, React.createElement(InsideProbe))
+    );
+    expect(html).toContain('data-mode="off"');
+    expect(html).toContain('data-chunk="2"');
+    expect(html).toContain('data-has-fns="true"');
+  });
+
+  it('renders TunnelPopover with data-aether-cutout="true", power toggle, 3 mode cards, DoH selector, and test results', () => {
+    function PopoverHarness({
+      status,
+      config = DEFAULT_TUNNEL_CONFIG,
+      testResult = null,
+      open = true,
+    }: {
+      status: TunnelStatus;
+      config?: TunnelConfig;
+      testResult?: TunnelTestResult | null;
+      open?: boolean;
+    }) {
+      const overlay = useOverlay();
+      const customOverlay: OverlayContextValue = {
+        ...overlay,
+        activePopover: open ? 'tunnel' : 'none',
+      };
+      const tunnelCtx: TunnelContextValue = {
+        tunnelStatus: status,
+        tunnelConfig: config,
+        tunnelTesting: false,
+        lastTestResult: testResult,
+        setTunnelMode: async () => status,
+        quickToggleTunnel: async () => status,
+        updateTunnelConfig: async () => status,
+        newTorCircuit: async () => true,
+        testTunnelConnection: async () => testResult,
+      };
+      return React.createElement(
+        OverlayContext.Provider,
+        { value: customOverlay },
+        React.createElement(
+          TunnelContext.Provider,
+          { value: tunnelCtx },
+          React.createElement(TunnelPopover)
+        )
+      );
+    }
+
+    // Closed state renders empty
+    const closedHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(PopoverHarness, { status: DEFAULT_TUNNEL_STATUS, open: false })
+        )
+      )
+    );
+    expect(closedHtml).toBe('');
+
+    // Fast DPI + test result state
+    const fastHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(PopoverHarness, {
+            status: {
+              ...DEFAULT_TUNNEL_STATUS,
+              mode: 'fast-dpi',
+              state: 'connected',
+              proxyPort: 49152,
+              dohProvider: 'cloudflare',
+            },
+            testResult: {
+              ok: true,
+              mode: 'fast-dpi',
+              latencyMs: 37,
+              dohOk: true,
+              message: 'Fast DPI + Bootstrapped DoH healthy',
+            },
+          })
+        )
+      )
+    );
+
+    expect(fastHtml).toContain('data-aether-cutout="true"');
+    expect(fastHtml).toContain('role="dialog"');
+    expect(fastHtml).toContain('role="switch"');
+    expect(fastHtml).toContain('aria-checked="true"');
+    expect(fastHtml).toContain('role="radiogroup"');
+    // All 3 mode cards + DoH quick providers
+    expect(fastHtml).toContain('Off (Direct)');
+    expect(fastHtml).toContain('Fast Access (DoH + DPI)');
+    expect(fastHtml).toContain('Full Privacy (Tor)');
+    expect(fastHtml).toContain('Recommended');
+    expect(fastHtml).toContain('value="cloudflare"');
+    expect(fastHtml).toContain('value="quad9"');
+    expect(fastHtml).toContain('value="mullvad"');
+    expect(fastHtml).toContain('value="nextdns"');
+    expect(fastHtml).toContain('value="adguard"');
+    // Test result & trust strip
+    expect(fastHtml).toContain('37 ms');
+    expect(fastHtml).toContain('DoH OK');
+    expect(fastHtml).toContain('Fast DPI + Bootstrapped DoH healthy');
+    expect(fastHtml).toContain('127.0.0.1 Local');
+    expect(fastHtml).toContain('No Admin');
+    expect(fastHtml).toContain('Fail-Closed Tor');
+
+    // Tor bootstrapping state renders progressbar + New Tor Circuit button
+    const torHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(PopoverHarness, {
+            status: {
+              ...DEFAULT_TUNNEL_STATUS,
+              mode: 'tor',
+              state: 'connecting',
+              proxyPort: 49152,
+              torBootstrapPercent: 64,
+              torStatusText: 'Bootstrapping Tor (64%)',
+            },
+          })
+        )
+      )
+    );
+    expect(torHtml).toContain('role="progressbar"');
+    expect(torHtml).toContain('aria-valuenow="64"');
+    expect(torHtml).toContain('64%');
+    expect(torHtml).toContain('Bootstrapping Tor (64%)');
+    expect(torHtml).toContain('New Tor Circuit');
+
+    // Error state renders error message cleanly without raw HTML injection
+    const errHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(PopoverHarness, {
+            status: {
+              ...DEFAULT_TUNNEL_STATUS,
+              mode: 'tor',
+              state: 'error',
+              lastError: 'Tor unreachable <script>alert(1)</script>',
+            },
+          })
+        )
+      )
+    );
+    expect(errHtml).not.toContain('<script>alert(1)</script>');
+    expect(errHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  });
+
+  it('renders Toolbar TunnelStatusButton across off, fast-dpi, tor-connecting, and error states, and PrivacySecuritySection tunnel card', () => {
+    function ToolbarHarness({ status }: { status: TunnelStatus }) {
+      const tunnelCtx: TunnelContextValue = {
+        tunnelStatus: status,
+        tunnelConfig: DEFAULT_TUNNEL_CONFIG,
+        tunnelTesting: false,
+        lastTestResult: null,
+        setTunnelMode: async () => status,
+        quickToggleTunnel: async () => status,
+        updateTunnelConfig: async () => status,
+        newTorCircuit: async () => true,
+        testTunnelConnection: async () => null,
+      };
+      return React.createElement(
+        TunnelContext.Provider,
+        { value: tunnelCtx },
+        React.createElement(Toolbar)
+      );
+    }
+
+    const renderToolbar = (status: TunnelStatus) =>
+      renderToStaticMarkup(
+        React.createElement(
+          BrowserProvider,
+          null,
+          React.createElement(
+            I18nProvider,
+            null,
+            React.createElement(ToolbarHarness, { status })
+          )
+        )
+      );
+
+    const offToolbar = renderToolbar(DEFAULT_TUNNEL_STATUS);
+    expect(offToolbar).toContain('aria-label="Aether Tunnel"');
+    expect(offToolbar).toContain('Aether Tunnel: Off (Direct)');
+    expect(offToolbar).toContain('>Tunnel<');
+
+    const fastToolbar = renderToolbar({
+      ...DEFAULT_TUNNEL_STATUS,
+      mode: 'fast-dpi',
+      state: 'connected',
+      proxyPort: 49152,
+    });
+    expect(fastToolbar).toContain('Fast DPI');
+    expect(fastToolbar).toContain('border-emerald-500/40');
+
+    const torConnectingToolbar = renderToolbar({
+      ...DEFAULT_TUNNEL_STATUS,
+      mode: 'tor',
+      state: 'connecting',
+      torBootstrapPercent: 42,
+    });
+    expect(torConnectingToolbar).toContain('Tor 42%');
+    expect(torConnectingToolbar).toContain('animate-pulse');
+
+    const errToolbar = renderToolbar({
+      ...DEFAULT_TUNNEL_STATUS,
+      mode: 'tor',
+      state: 'error',
+      lastError: 'Tor failed',
+    });
+    expect(errToolbar).toContain('>Error<');
+    expect(errToolbar).toContain('Aether Tunnel: Connection Error');
+    expect(errToolbar).toContain('border-rose-500/45');
+
+    const privacyHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(I18nProvider, null, React.createElement(PrivacySecuritySection))
+      )
+    );
+    expect(privacyHtml).toContain('Aether Tunnel');
+    expect(privacyHtml).toContain('Auto-connect on browser startup');
+    expect(privacyHtml).toContain('TLS ClientHello SNI Record Splitting');
+    expect(privacyHtml).toContain('Block LAN &amp; Loopback in Tor mode (SSRF Guard)');
+  });
+});
+
+describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Frontend)', () => {
+  it('enforces loopback-only binding, strict TLS, Tor fail-closed 503, and zero sensitive logging in crates/aether-tunnel', () => {
+    const rustFiles = listFilesRecursive(TUNNEL_SRC_DIR, '.rs');
+    expect(rustFiles.length).toBeGreaterThanOrEqual(6);
+
+    const prodByFile = new Map<string, string>();
+    for (const file of rustFiles) {
+      const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+      const raw = fs.readFileSync(file, 'utf8');
+      prodByFile.set(rel, stripTestModuleAndComments(raw));
+    }
+
+    for (const [rel, prod] of prodByFile) {
+      // Never bind 0.0.0.0 in production code
+      expect(prod, `${rel} must never reference 0.0.0.0`).not.toContain('0.0.0.0');
+      // Never disable TLS cert validation or install custom insecure verifier
+      expect(prod, `${rel} must never disable cert validation`).not.toContain(
+        'danger_accept_invalid'
+      );
+      expect(prod, `${rel} must never define custom ServerCertVerifier`).not.toContain(
+        'ServerCertVerifier'
+      );
+      // Never log visited URLs, hostnames, or credentials
+      expect(prod, `${rel} must not use println!/eprintln!/dbg!`).not.toMatch(
+        /\b(println|eprintln|dbg)!/
+      );
+      expect(prod, `${rel} must not emit tracing/log macros`).not.toMatch(
+        /\b(tracing|log)::(info|debug|trace|warn|error)!/
+      );
+    }
+
+    const proxySrc = prodByFile.get('crates/aether-tunnel/src/proxy.rs') ?? '';
+    expect(proxySrc).toContain('SocketAddr::from(([127, 0, 0, 1], 0))');
+    expect(proxySrc).toContain('Semaphore::new(MAX_CONCURRENT_CONNECTIONS)');
+    expect(proxySrc).toContain('MAX_HEADER_BYTES');
+    expect(proxySrc).toContain('503');
+    expect(proxySrc).toContain('Service Unavailable');
+    expect(proxySrc).toContain('403');
+    expect(proxySrc).toContain('431');
+
+    const dohSrc = prodByFile.get('crates/aether-tunnel/src/doh.rs') ?? '';
+    expect(dohSrc).toContain('webpki_roots::TLS_SERVER_ROOTS');
+    expect(dohSrc).toContain('with_root_certificates');
+
+    const secSrc = prodByFile.get('crates/aether-tunnel/src/security.rs') ?? '';
+    expect(secSrc).toContain('MAX_CONCURRENT_CONNECTIONS: usize = 512');
+    expect(secSrc).toContain('MAX_HEADER_BYTES: usize = 16 * 1024');
+    expect(secSrc).toContain('parsed.scheme() != "https"');
+    expect(secSrc).toContain('"tor-state"');
+    expect(secSrc).toContain('"tor-cache"');
+
+    const torSrc = prodByFile.get('crates/aether-tunnel/src/tor.rs') ?? '';
+    expect(torSrc).toContain('allow_local_addrs(false)');
+    expect(torSrc).toContain('allow_resolving_local_addrs(false)');
+    expect(torSrc).toContain('client.connect_with_prefs((host, port)');
+  });
+
+  it('enforces strict WebView2 proxy bypass list without <-loopback> and ECH feature flag', () => {
+    const themeEcoPath = path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/theme_eco.rs');
+    const prod = stripTestModuleAndComments(fs.readFileSync(themeEcoPath, 'utf8'));
+    expect(prod).toContain('--proxy-server=http://127.0.0.1:{proxy_port}');
+    expect(prod).toContain('--proxy-bypass-list=localhost;*.localhost;aether.localhost;127.0.0.1;[::1]');
+    expect(prod).not.toContain('<-loopback>');
+    expect(prod).toContain('EncryptedClientHello');
+  });
+
+  it('enforces frontend security invariants and data-aether-cutout on TunnelPopover', () => {
+    const tunnelFiles = [
+      'src/renderer/src/components/popovers/TunnelPopover.tsx',
+      'src/renderer/src/components/Toolbar.tsx',
+      'src/renderer/src/components/settings/PrivacySecuritySection.tsx',
+      'src/renderer/src/store/auxiliaryProviders.tsx',
+    ];
+
+    for (const rel of tunnelFiles) {
+      const content = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      expect(content, `${rel} must not use dangerouslySetInnerHTML`).not.toContain(
+        'dangerouslySetInnerHTML'
+      );
+      expect(content, `${rel} must not assign innerHTML`).not.toContain('innerHTML');
+      expect(content, `${rel} must not call alert/confirm/prompt`).not.toMatch(
+        /\b(alert|confirm|prompt)\(/
+      );
+      expect(content, `${rel} must not log to console.log`).not.toContain('console.log(');
+    }
+
+    const popoverSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/src/components/popovers/TunnelPopover.tsx'),
+      'utf8'
+    );
+    expect(popoverSrc).toContain('data-aether-cutout="true"');
+  });
+});

@@ -5,13 +5,14 @@ import { useI18n } from '../i18n';
 
 export const FindBar: React.FC = () => {
   const { api } = useSettings();
-  const { activeTabId } = useTabsCore();
+  const { activeTab, activeTabId } = useTabsCore();
   const { findResult } = useFindResult();
   const { findBarOpen, setFindBarOpen } = useOverlay();
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [matchCase, setMatchCase] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const isInternal = Boolean(activeTab?.url?.startsWith('aether://'));
 
   useEffect(() => {
     if (findBarOpen) {
@@ -25,20 +26,41 @@ export const FindBar: React.FC = () => {
       inputRef.current?.focus();
       inputRef.current?.select();
     };
+    const onFindNext = () => {
+      if (!activeTabId || !query || isInternal) return;
+      api.tabs
+        .findInPage(activeTabId, query, { forward: true, matchCase, findNext: true })
+        .catch(() => {});
+    };
+    const onFindPrev = () => {
+      if (!activeTabId || !query || isInternal) return;
+      api.tabs
+        .findInPage(activeTabId, query, { forward: false, matchCase, findNext: true })
+        .catch(() => {});
+    };
     window.addEventListener('aether:focus-findbar', onFocusFindBar);
-    return () => window.removeEventListener('aether:focus-findbar', onFocusFindBar);
-  }, []);
+    window.addEventListener('aether:find-next', onFindNext);
+    window.addEventListener('aether:find-prev', onFindPrev);
+    return () => {
+      window.removeEventListener('aether:focus-findbar', onFocusFindBar);
+      window.removeEventListener('aether:find-next', onFindNext);
+      window.removeEventListener('aether:find-prev', onFindPrev);
+    };
+  }, [api, activeTabId, query, matchCase, isInternal]);
 
   useEffect(() => {
     if (!findBarOpen || !activeTabId) return;
-    if (!query) {
+    if (!query || isInternal) {
       api.tabs.stopFind(activeTabId).catch(() => {});
       return;
     }
-    api.tabs
-      .findInPage(activeTabId, query, { forward: true, matchCase, findNext: false })
-      .catch(() => {});
-  }, [api, activeTabId, query, matchCase, findBarOpen]);
+    const timer = window.setTimeout(() => {
+      api.tabs
+        .findInPage(activeTabId, query, { forward: true, matchCase, findNext: false })
+        .catch(() => {});
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [api, activeTabId, query, matchCase, findBarOpen, isInternal]);
 
   if (!findBarOpen) return null;
 
@@ -48,7 +70,7 @@ export const FindBar: React.FC = () => {
   };
 
   const findNext = (forward: boolean) => {
-    if (!activeTabId || !query) return;
+    if (!activeTabId || !query || isInternal) return;
     api.tabs
       .findInPage(activeTabId, query, { forward, matchCase, findNext: true })
       .catch(() => {});

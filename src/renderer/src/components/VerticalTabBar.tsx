@@ -13,19 +13,24 @@ import {
   Settings,
   X,
 } from 'lucide-react';
+import type { Tab } from '@shared/types';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
 import { segmentUnpinnedIntoIslands, useTabIslands } from '../store/tabIslands';
-import { aetherExtras } from '../services/aetherClient';
+import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { useTabDrag } from '../hooks/useTabDrag';
+import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import { TabItem } from './TabItem';
 
 export const VerticalTabBar: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
   const {
+    tabs,
     workspaceTabs,
     activeTabId,
     tabGroups,
+    workspaces,
     activeWorkspace,
     activeWorkspaceId,
     splitView,
@@ -34,7 +39,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   const {
     verticalTabsCollapsed,
     setVerticalTabsCollapsed,
+    activePopover,
     setActivePopover,
+    tabContextMenu,
     setTabContextMenu,
     focusOmnibox,
     closeAllOverlays,
@@ -48,8 +55,18 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   const userToggledRef = useRef(false);
   const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
   const [filter, setFilter] = useState('');
-  const [dragTabId, setDragTabId] = useState<string | null>(null);
-  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{ tab: Tab; rect: DOMRect } | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const lastHoverClosedAtRef = useRef<number>(0);
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearHoverTimer(), [clearHoverTimer]);
   const {
     ungroupedDomains,
     collapsedDomains,
@@ -77,21 +94,66 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     return () => mq.removeEventListener('change', onChange);
   }, [setVerticalTabsCollapsed]);
 
-  const handleDropOnTab = useCallback(
-    async (targetId: string) => {
-      if (dragTabId && dragTabId !== targetId) {
-        await aetherExtras.reorderTabs(dragTabId, targetId);
-      }
-      setDragTabId(null);
-      setDragOverTabId(null);
+  const handleReorder = useCallback(
+    async (fromId: string, toId: string, placeAfter: boolean) => {
+      await aetherExtras.reorderTabs(fromId, toId, placeAfter);
     },
-    [dragTabId]
+    []
   );
 
-  const handleDragEnd = useCallback(() => {
-    setDragTabId(null);
-    setDragOverTabId(null);
-  }, []);
+  const handleDetachToWindow = useCallback(
+    async (tabId: string, pos: { screenX: number; screenY: number }) => {
+      await api.tabs.detachToWindow(tabId, pos);
+    },
+    [api]
+  );
+
+  const { dragState, handleTabPointerDown } = useTabDrag({
+    orientation: 'vertical',
+    stripRef: listRef,
+    totalWindowTabCount: tabs.length,
+    onReorder: handleReorder,
+    onDetachToWindow: handleDetachToWindow,
+    onStartWindowDrag: startWindowDrag,
+  });
+
+  useEffect(() => {
+    if (dragState || activePopover !== 'none' || tabContextMenu !== null) {
+      clearHoverTimer();
+      setHoverInfo(null);
+    }
+  }, [dragState, activePopover, tabContextMenu, clearHoverTimer]);
+
+  const handleHoverStart = useCallback(
+    (tab: Tab, rect: DOMRect) => {
+      if (dragState || activePopover !== 'none' || tabContextMenu !== null) return;
+      clearHoverTimer();
+      const recentSwitch = Date.now() - lastHoverClosedAtRef.current < 160;
+      if (recentSwitch) {
+        setHoverInfo({ tab, rect });
+        return;
+      }
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        setHoverInfo({ tab, rect });
+      }, 300);
+    },
+    [dragState, activePopover, tabContextMenu, clearHoverTimer]
+  );
+
+  const handleHoverEnd = useCallback(
+    (tabId: string) => {
+      clearHoverTimer();
+      setHoverInfo((prev) => {
+        if (prev && prev.tab.id === tabId) {
+          lastHoverClosedAtRef.current = Date.now();
+          return null;
+        }
+        return prev;
+      });
+    },
+    [clearHoverTimer]
+  );
 
   const filteredTabs = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -298,11 +360,17 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 onClose={handleClose}
                 onToggleMute={handleToggleMute}
                 onContextMenu={handleContextMenu}
-                onDragStart={setDragTabId}
-                onDragEnterTab={setDragOverTabId}
-                onDropOnTab={handleDropOnTab}
-                onDragEnd={handleDragEnd}
-                isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+                onPointerDownTab={handleTabPointerDown}
+                isDragging={dragState?.tabId === tab.id}
+                dropIndicator={
+                  dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
+                    ? dragState.dropTarget.placeAfter
+                      ? 'after'
+                      : 'before'
+                    : null
+                }
+                onHoverStart={handleHoverStart}
+                onHoverEnd={handleHoverEnd}
               />
             ))}
           </div>
@@ -350,11 +418,19 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     onClose={handleClose}
                     onToggleMute={handleToggleMute}
                     onContextMenu={handleContextMenu}
-                    onDragStart={setDragTabId}
-                    onDragEnterTab={setDragOverTabId}
-                    onDropOnTab={handleDropOnTab}
-                    onDragEnd={handleDragEnd}
-                    isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+                    onPointerDownTab={handleTabPointerDown}
+                    isDragging={dragState?.tabId === tab.id}
+                    dropIndicator={
+                      dragState &&
+                      !dragState.isDetaching &&
+                      dragState.dropTarget?.targetTabId === tab.id
+                        ? dragState.dropTarget.placeAfter
+                          ? 'after'
+                          : 'before'
+                        : null
+                    }
+                    onHoverStart={handleHoverStart}
+                    onHoverEnd={handleHoverEnd}
                   />
                 ))}
             </div>
@@ -395,11 +471,17 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 onClose={handleClose}
                 onToggleMute={handleToggleMute}
                 onContextMenu={handleContextMenu}
-                onDragStart={setDragTabId}
-                onDragEnterTab={setDragOverTabId}
-                onDropOnTab={handleDropOnTab}
-                onDragEnd={handleDragEnd}
-                isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+                onPointerDownTab={handleTabPointerDown}
+                isDragging={dragState?.tabId === tab.id}
+                dropIndicator={
+                  dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
+                    ? dragState.dropTarget.placeAfter
+                      ? 'after'
+                      : 'before'
+                    : null
+                }
+                onHoverStart={handleHoverStart}
+                onHoverEnd={handleHoverEnd}
               />
             );
           }
@@ -473,11 +555,19 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     onClose={handleClose}
                     onToggleMute={handleToggleMute}
                     onContextMenu={handleContextMenu}
-                    onDragStart={setDragTabId}
-                    onDragEnterTab={setDragOverTabId}
-                    onDropOnTab={handleDropOnTab}
-                    onDragEnd={handleDragEnd}
-                    isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+                    onPointerDownTab={handleTabPointerDown}
+                    isDragging={dragState?.tabId === tab.id}
+                    dropIndicator={
+                      dragState &&
+                      !dragState.isDetaching &&
+                      dragState.dropTarget?.targetTabId === tab.id
+                        ? dragState.dropTarget.placeAfter
+                          ? 'after'
+                          : 'before'
+                        : null
+                    }
+                    onHoverStart={handleHoverStart}
+                    onHoverEnd={handleHoverEnd}
                   />
                 ))}
             </div>
@@ -558,6 +648,29 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           </div>
         )}
       </div>
+
+      {hoverInfo && !dragState && (
+        <TabHoverCard
+          tab={hoverInfo.tab}
+          anchorRect={hoverInfo.rect}
+          orientation="vertical"
+          workspace={workspaces.find((w) => w.id === hoverInfo.tab.workspaceId) ?? null}
+          isInSplit={
+            splitView.enabled &&
+            (splitView.leftTabId === hoverInfo.tab.id ||
+              splitView.rightTabId === hoverInfo.tab.id)
+          }
+        />
+      )}
+
+      {dragState?.isDetaching && (
+        <TabDragGhost
+          tab={dragState.tab}
+          clientX={dragState.clientX}
+          clientY={dragState.clientY}
+          isDetaching={dragState.isDetaching}
+        />
+      )}
     </aside>
   );
 });

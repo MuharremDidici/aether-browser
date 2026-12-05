@@ -14,7 +14,7 @@ import type {
 import type { ShieldConfig } from './security-types';
 
 export const APP_NAME = 'Aether Browser';
-export const APP_VERSION = '2.2.5';
+export const APP_VERSION = '2.3.0';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
 export const INTERNAL_ERROR_URL = 'aether://error';
 export const INTERNAL_PROTOCOL = 'aether:';

@@ -5,6 +5,10 @@ import type {
   ForgetfulDomainToggleResult,
   PermissionDecision,
   PermissionPromptPayload,
+  TunnelConfig,
+  TunnelMode,
+  TunnelStatus,
+  TunnelTestResult,
   VaultAutofillStatePayload,
   VaultPasswordPromptPayload,
 } from '@shared/security-types';
@@ -13,13 +17,17 @@ import type { LanguageCode } from '../i18n/types';
 import {
   AppUpdateContext,
   DEFAULT_APP_UPDATE_STATE,
+  DEFAULT_TUNNEL_CONFIG,
+  DEFAULT_TUNNEL_STATUS,
   OmniboxOverlayContext,
   OmniboxOverlayDispatchContext,
   OverlayContext,
   OverlayDispatchContext,
   PermissionPromptContext,
+  SettingsContext,
   SettingsDispatchContext,
   TelemetryDispatchContext,
+  TunnelContext,
 } from './contexts';
 import type {
   ActivePopover,
@@ -31,6 +39,7 @@ import type {
   OverlayInternalDispatch,
   PermissionPromptContextValue,
   TabContextMenuState,
+  TunnelContextValue,
 } from './types';
 
 export const OmniboxOverlayProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -122,9 +131,19 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
     [api, omniboxDispatch]
   );
 
+  const dismissFloatingOverlays = useCallback(() => {
+    setActivePopover('none');
+    omniboxDispatch?.setOmniboxDropdownOpen(false);
+    setCommandPaletteOpen(false);
+    setTabContextMenu(null);
+    setClearDataModalOpen(false);
+    setVisualSwitcherOpen(false);
+    setQrModalOpen(false);
+  }, [omniboxDispatch]);
+
   useEffect(() => {
     const unsubs = [
-      api.on.dismissOverlays(() => closeAllOverlays()),
+      api.on.dismissOverlays(() => dismissFloatingOverlays()),
       api.on.vaultPasswordPrompt((payload) => {
         setPasswordPrompt(payload);
         if (payload) {
@@ -441,4 +460,247 @@ export const AppUpdateProvider: React.FC<{ api: AetherAPI; children: React.React
   );
 
   return <AppUpdateContext.Provider value={value}>{children}</AppUpdateContext.Provider>;
+};
+
+export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
+  api,
+  children,
+}) => {
+  const settingsCtx = useContext(SettingsContext);
+  const settingsDispatch = useContext(SettingsDispatchContext);
+  const telemetryDispatch = useContext(TelemetryDispatchContext);
+  const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
+  const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
+
+  const [tunnelStatus, setTunnelStatus] = useState<TunnelStatus>(DEFAULT_TUNNEL_STATUS);
+  const [tunnelTesting, setTunnelTesting] = useState(false);
+  const [lastTestResult, setLastTestResult] = useState<TunnelTestResult | null>(null);
+  const lastNonOffModeRef = useRef<Exclude<TunnelMode, 'off'>>('fast-dpi');
+  const prevStateRef = useRef<TunnelStatus['state']>('off');
+
+  const tunnelConfig = useMemo<TunnelConfig>(() => {
+    const cfg = settingsCtx?.settings.tunnel;
+    if (!cfg) {
+      return {
+        ...DEFAULT_TUNNEL_CONFIG,
+        mode: tunnelStatus.mode,
+      };
+    }
+    return {
+      ...DEFAULT_TUNNEL_CONFIG,
+      ...cfg,
+    };
+  }, [settingsCtx?.settings.tunnel, tunnelStatus.mode]);
+
+  useEffect(() => {
+    if (tunnelStatus.mode !== 'off') {
+      lastNonOffModeRef.current = tunnelStatus.mode;
+    } else if (tunnelConfig.mode !== 'off') {
+      lastNonOffModeRef.current = tunnelConfig.mode;
+    }
+  }, [tunnelStatus.mode, tunnelConfig.mode]);
+
+  useEffect(() => {
+    let active = true;
+    api.tunnel
+      .getStatus()
+      .then((status) => {
+        if (!active || !status) return;
+        setTunnelStatus(status);
+        prevStateRef.current = status.state;
+        if (status.mode !== 'off') {
+          lastNonOffModeRef.current = status.mode;
+        }
+      })
+      .catch(() => {});
+
+    const unsub = api.tunnel.onStatusChanged((next) => {
+      if (!next) return;
+      const prevState = prevStateRef.current;
+      prevStateRef.current = next.state;
+      setTunnelStatus(next);
+      if (next.mode !== 'off') {
+        lastNonOffModeRef.current = next.mode;
+      }
+      if (next.mode === 'tor' && next.state === 'connected' && prevState !== 'connected') {
+        telemetryDispatch?.showToast(
+          translateCached(langRef.current, 'tunnel.toastTorConnected'),
+          'shield'
+        );
+      }
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [api, telemetryDispatch]);
+
+  const setTunnelMode = useCallback(
+    async (mode: TunnelMode): Promise<TunnelStatus | null> => {
+      try {
+        const next = await api.tunnel.setMode(mode);
+        setTunnelStatus(next);
+        prevStateRef.current = next.state;
+        if (next.mode !== 'off') {
+          lastNonOffModeRef.current = next.mode;
+        }
+        setLastTestResult(null);
+        if (settingsDispatch) {
+          settingsDispatch.setSettings((prev) => ({
+            ...prev,
+            tunnel: {
+              ...(prev.tunnel ?? DEFAULT_TUNNEL_CONFIG),
+              mode: next.mode,
+            },
+          }));
+        }
+        if (next.mode === 'off') {
+          telemetryDispatch?.showToast(
+            translateCached(langRef.current, 'tunnel.toastOff'),
+            'info'
+          );
+        } else if (next.mode === 'fast-dpi') {
+          telemetryDispatch?.showToast(
+            translateCached(langRef.current, 'tunnel.toastFastDpi'),
+            'shield'
+          );
+        } else if (next.mode === 'tor') {
+          telemetryDispatch?.showToast(
+            translateCached(
+              langRef.current,
+              next.state === 'connected' ? 'tunnel.toastTorConnected' : 'tunnel.toastTorConnecting'
+            ),
+            next.state === 'connected' ? 'shield' : 'info'
+          );
+        }
+        return next;
+      } catch {
+        telemetryDispatch?.showToast(
+          translateCached(langRef.current, 'common.actionFailed'),
+          'error'
+        );
+        return null;
+      }
+    },
+    [api, settingsDispatch, telemetryDispatch]
+  );
+
+  const quickToggleTunnel = useCallback(async (): Promise<TunnelStatus | null> => {
+    const targetMode: TunnelMode =
+      tunnelStatus.mode === 'off' ? lastNonOffModeRef.current || 'fast-dpi' : 'off';
+    return setTunnelMode(targetMode);
+  }, [setTunnelMode, tunnelStatus.mode]);
+
+  const updateTunnelConfig = useCallback(
+    async (patch: Partial<TunnelConfig>): Promise<TunnelStatus | null> => {
+      try {
+        const next = await api.tunnel.updateConfig(patch);
+        setTunnelStatus(next);
+        prevStateRef.current = next.state;
+        if (settingsDispatch) {
+          settingsDispatch.setSettings((prev) => ({
+            ...prev,
+            tunnel: {
+              ...(prev.tunnel ?? DEFAULT_TUNNEL_CONFIG),
+              ...patch,
+            },
+          }));
+        }
+        telemetryDispatch?.showToast(
+          translateCached(langRef.current, 'tunnel.toastConfigSaved'),
+          'shield'
+        );
+        return next;
+      } catch {
+        telemetryDispatch?.showToast(
+          translateCached(langRef.current, 'common.actionFailed'),
+          'error'
+        );
+        return null;
+      }
+    },
+    [api, settingsDispatch, telemetryDispatch]
+  );
+
+  const newTorCircuit = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await api.tunnel.newTorCircuit();
+      const ok = Boolean(res?.ok);
+      if (ok) {
+        telemetryDispatch?.showToast(
+          translateCached(langRef.current, 'tunnel.toastNewCircuit'),
+          'shield'
+        );
+      } else {
+        telemetryDispatch?.showToast(
+          translateCached(langRef.current, 'common.actionFailed'),
+          'error'
+        );
+      }
+      return ok;
+    } catch {
+      telemetryDispatch?.showToast(
+        translateCached(langRef.current, 'common.actionFailed'),
+        'error'
+      );
+      return false;
+    }
+  }, [api, telemetryDispatch]);
+
+  const testTunnelConnection = useCallback(async (): Promise<TunnelTestResult | null> => {
+    setTunnelTesting(true);
+    try {
+      const res = await api.tunnel.testConnection();
+      setLastTestResult(res);
+      if (res.ok) {
+        const msg =
+          typeof res.latencyMs === 'number'
+            ? translateCached(langRef.current, 'tunnel.toastTestOk', { ms: res.latencyMs })
+            : translateCached(langRef.current, 'tunnel.testSuccessNoMs');
+        telemetryDispatch?.showToast(msg, 'success');
+      } else {
+        telemetryDispatch?.showToast(
+          translateCached(langRef.current, 'tunnel.toastTestFailed'),
+          'error'
+        );
+      }
+      return res;
+    } catch {
+      telemetryDispatch?.showToast(
+        translateCached(langRef.current, 'tunnel.toastTestFailed'),
+        'error'
+      );
+      return null;
+    } finally {
+      setTunnelTesting(false);
+    }
+  }, [api, telemetryDispatch]);
+
+  const value = useMemo<TunnelContextValue>(
+    () => ({
+      tunnelStatus,
+      tunnelConfig,
+      tunnelTesting,
+      lastTestResult,
+      setTunnelMode,
+      quickToggleTunnel,
+      updateTunnelConfig,
+      newTorCircuit,
+      testTunnelConnection,
+    }),
+    [
+      tunnelStatus,
+      tunnelConfig,
+      tunnelTesting,
+      lastTestResult,
+      setTunnelMode,
+      quickToggleTunnel,
+      updateTunnelConfig,
+      newTorCircuit,
+      testTunnelConnection,
+    ]
+  );
+
+  return <TunnelContext.Provider value={value}>{children}</TunnelContext.Provider>;
 };

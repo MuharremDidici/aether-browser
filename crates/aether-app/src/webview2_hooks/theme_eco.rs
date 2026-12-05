@@ -17,16 +17,26 @@ pub fn map_theme_to_color_scheme_name(theme: &str) -> &'static str {
 
 /// Builds Chromium / WebView2 `AdditionalBrowserArguments` for:
 /// - DNS-over-HTTPS (Cloudflare / Quad9 / Mullvad / NextDNS / Custom HTTPS template)
+/// - Local Aether Tunnel HTTP proxy (`--proxy-server=http://127.0.0.1:<port>` + strict loopback bypass)
 /// - WebRTC IP leak protection (`--webrtc-ip-handling-policy=disable_non_proxied_udp`)
 /// - Disabling Google Privacy Sandbox (Topics, FLEDGE, Attribution Reporting)
-/// - Enabling Partitioned Cookies (CHIPS) & Strict Origin Isolation
+/// - Enabling Partitioned Cookies (CHIPS), Strict Origin Isolation, & EncryptedClientHello (ECH)
 /// - Disabling GPU acceleration when `hardware_accel == false` (Ultra-Eco mode)
-pub fn build_chromium_hardening_args(shield_config: &ShieldConfig, hardware_accel: bool) -> String {
+pub fn build_chromium_hardening_args(
+    shield_config: &ShieldConfig,
+    hardware_accel: bool,
+    proxy_port: u16,
+) -> String {
     let mut args: Vec<String> = vec![
         "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
         "--disable-features=InterestFeedContentSuggestions,Topics,Fledge,PrivacySandboxAdsAPIsOverride,AttributionReporting,BrowsingTopics,InterestGroupStorage,AdInterestGroupAPI,FencedFrames".to_string(),
-        "--enable-features=PartitionedCookies,StrictOriginIsolation".to_string(),
+        "--enable-features=PartitionedCookies,StrictOriginIsolation,EncryptedClientHello".to_string(),
     ];
+
+    if proxy_port > 0 {
+        args.push(format!("--proxy-server=http://127.0.0.1:{proxy_port}"));
+        args.push("--proxy-bypass-list=localhost;*.localhost;aether.localhost;127.0.0.1;[::1]".to_string());
+    }
 
     if shield_config.enabled && shield_config.doh_enabled {
         let template = match shield_config.doh_provider.trim().to_ascii_lowercase().as_str() {
@@ -459,7 +469,11 @@ pub use imp::{
 
 #[cfg(test)]
 mod tests {
-    use super::{build_background_eco_throttle_script, map_theme_to_color_scheme_name};
+    use super::{
+        build_background_eco_throttle_script, build_chromium_hardening_args,
+        map_theme_to_color_scheme_name,
+    };
+    use aether_core::models::ShieldConfig;
 
     #[test]
     fn background_eco_throttle_script_encodes_background_and_restore_states() {
@@ -484,5 +498,22 @@ mod tests {
         assert_eq!(map_theme_to_color_scheme_name("rose-pine"), "dark");
         assert_eq!(map_theme_to_color_scheme_name("forest"), "dark");
         assert_eq!(map_theme_to_color_scheme_name("system"), "auto");
+    }
+
+    #[test]
+    fn chromium_hardening_args_include_proxy_ech_and_strict_loopback_bypass() {
+        let cfg = ShieldConfig::default();
+        let with_proxy = build_chromium_hardening_args(&cfg, true, 49152);
+        assert!(with_proxy.contains("--proxy-server=http://127.0.0.1:49152"));
+        assert!(with_proxy.contains("--proxy-bypass-list=localhost;*.localhost;aether.localhost;127.0.0.1;[::1]"));
+        assert!(!with_proxy.contains("<-loopback>"));
+        assert!(with_proxy.contains("EncryptedClientHello"));
+        assert!(!with_proxy.contains("--disable-gpu"));
+
+        let without_proxy = build_chromium_hardening_args(&cfg, false, 0);
+        assert!(!without_proxy.contains("--proxy-server="));
+        assert!(!without_proxy.contains("--proxy-bypass-list="));
+        assert!(without_proxy.contains("EncryptedClientHello"));
+        assert!(without_proxy.contains("--disable-gpu"));
     }
 }

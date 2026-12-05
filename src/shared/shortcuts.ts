@@ -24,6 +24,7 @@ export type ShortcutActionId =
   | 'view.zoomIn'
   | 'view.zoomOut'
   | 'view.zoomReset'
+  | 'window.new'
   | 'window.fullscreen'
   | 'app.settings'
   | 'tools.findInPage'
@@ -64,6 +65,7 @@ export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   'view.zoomIn': 'Ctrl+=',
   'view.zoomOut': 'Ctrl+-',
   'view.zoomReset': 'Ctrl+0',
+  'window.new': 'Ctrl+N',
   'window.fullscreen': 'F11',
   'app.settings': 'Ctrl+,',
   'tools.findInPage': 'Ctrl+F',

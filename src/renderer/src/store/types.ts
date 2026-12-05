@@ -28,6 +28,10 @@ import type {
   PermissionPromptPayload,
   ShieldStats,
   SiteSecurityInfo,
+  TunnelConfig,
+  TunnelMode,
+  TunnelStatus,
+  TunnelTestResult,
   VaultAutofillStatePayload,
   VaultPasswordPromptPayload,
 } from '@shared/security-types';
@@ -37,6 +41,7 @@ export type ActivePopover =
   | 'site-info'
   | 'shield'
   | 'eco'
+  | 'tunnel'
   | 'workspace'
   | 'menu'
   | 'tab-search'
@@ -288,6 +293,22 @@ export interface AppUpdateContextValue {
   checkForUpdates: () => Promise<AppUpdateState | null>;
   downloadUpdate: () => Promise<AppUpdateState | null>;
   installAndRestart: () => Promise<boolean>;
+}
+
+// ---------------------------------------------------------------------------
+// 7. Aether Tunnel Context
+// ---------------------------------------------------------------------------
+
+export interface TunnelContextValue {
+  tunnelStatus: TunnelStatus;
+  tunnelConfig: TunnelConfig;
+  tunnelTesting: boolean;
+  lastTestResult: TunnelTestResult | null;
+  setTunnelMode: (mode: TunnelMode) => Promise<TunnelStatus | null>;
+  quickToggleTunnel: () => Promise<TunnelStatus | null>;
+  updateTunnelConfig: (patch: Partial<TunnelConfig>) => Promise<TunnelStatus | null>;
+  newTorCircuit: () => Promise<boolean>;
+  testTunnelConnection: () => Promise<TunnelTestResult | null>;
 }
 
 // ---------------------------------------------------------------------------

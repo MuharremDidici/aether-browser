@@ -3,6 +3,7 @@ import {
   BookOpen,
   Briefcase,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Globe,
@@ -14,6 +15,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import type { Tab } from '@shared/types';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import { useOverlay, useSettings, useTabsCore, useWindowState } from '../store/useBrowserStore';
 import {
@@ -23,22 +25,32 @@ import {
 } from '../store/tabIslands';
 import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { useTabDrag } from '../hooks/useTabDrag';
 import { getContrastTextColor } from '../utils/theme';
+import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import { TabItem } from './TabItem';
 
 export const Titlebar: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
   const {
+    tabs,
     workspaceTabs,
     activeTabId,
     tabGroups,
+    workspaces,
     activeWorkspace,
     activeWorkspaceId,
     splitView,
   } = useTabsCore();
   const { windowState } = useWindowState();
-  const { activePopover, setActivePopover, setTabContextMenu, focusOmnibox, closeAllOverlays } =
-    useOverlay();
+  const {
+    activePopover,
+    setActivePopover,
+    tabContextMenu,
+    setTabContextMenu,
+    focusOmnibox,
+    closeAllOverlays,
+  } = useOverlay();
 
   const { t } = useI18n();
   const tabStripRef = useRef<HTMLDivElement>(null);
@@ -46,8 +58,20 @@ export const Titlebar: React.FC = React.memo(() => {
   activeTabIdRef.current = activeTabId;
   const isHorizontal = settings.tabLayout === 'horizontal';
   const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
-  const [dragTabId, setDragTabId] = useState<string | null>(null);
-  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const [scrollState, setScrollState] = useState({ canLeft: false, canRight: false });
+  const [hoverInfo, setHoverInfo] = useState<{ tab: Tab; rect: DOMRect } | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const lastHoverClosedAtRef = useRef<number>(0);
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearHoverTimer(), [clearHoverTimer]);
+
   const {
     ungroupedDomains,
     collapsedDomains: collapsedIslands,
@@ -60,21 +84,93 @@ export const Titlebar: React.FC = React.memo(() => {
     ? TAB_GROUP_COLORS[activeWorkspace.color]?.hex ?? '#6366f1'
     : '#6366f1';
 
-  const handleDropOnTab = useCallback(
-    async (targetId: string) => {
-      if (dragTabId && dragTabId !== targetId) {
-        await aetherExtras.reorderTabs(dragTabId, targetId);
-      }
-      setDragTabId(null);
-      setDragOverTabId(null);
+  const handleReorder = useCallback(
+    async (fromId: string, toId: string, placeAfter: boolean) => {
+      await aetherExtras.reorderTabs(fromId, toId, placeAfter);
     },
-    [dragTabId]
+    []
   );
 
-  const handleDragEnd = useCallback(() => {
-    setDragTabId(null);
-    setDragOverTabId(null);
+  const handleDetachToWindow = useCallback(
+    async (tabId: string, pos: { screenX: number; screenY: number }) => {
+      await api.tabs.detachToWindow(tabId, pos);
+    },
+    [api]
+  );
+
+  const { dragState, handleTabPointerDown } = useTabDrag({
+    orientation: 'horizontal',
+    stripRef: tabStripRef,
+    totalWindowTabCount: tabs.length,
+    onReorder: handleReorder,
+    onDetachToWindow: handleDetachToWindow,
+    onStartWindowDrag: startWindowDrag,
+  });
+
+  useEffect(() => {
+    if (dragState || activePopover !== 'none' || tabContextMenu !== null) {
+      clearHoverTimer();
+      setHoverInfo(null);
+    }
+  }, [dragState, activePopover, tabContextMenu, clearHoverTimer]);
+
+  const handleHoverStart = useCallback(
+    (tab: Tab, rect: DOMRect) => {
+      if (dragState || activePopover !== 'none' || tabContextMenu !== null) return;
+      clearHoverTimer();
+      const recentSwitch = Date.now() - lastHoverClosedAtRef.current < 160;
+      if (recentSwitch) {
+        setHoverInfo({ tab, rect });
+        return;
+      }
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        setHoverInfo({ tab, rect });
+      }, 300);
+    },
+    [dragState, activePopover, tabContextMenu, clearHoverTimer]
+  );
+
+  const handleHoverEnd = useCallback(
+    (tabId: string) => {
+      clearHoverTimer();
+      setHoverInfo((prev) => {
+        if (prev && prev.tab.id === tabId) {
+          lastHoverClosedAtRef.current = Date.now();
+          return null;
+        }
+        return prev;
+      });
+    },
+    [clearHoverTimer]
+  );
+
+  const syncScrollButtons = useCallback(() => {
+    const el = tabStripRef.current;
+    if (!el) {
+      setScrollState((prev) => (prev.canLeft || prev.canRight ? { canLeft: false, canRight: false } : prev));
+      return;
+    }
+    const canLeft = el.scrollLeft > 4;
+    const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setScrollState((prev) =>
+      prev.canLeft === canLeft && prev.canRight === canRight ? prev : { canLeft, canRight }
+    );
   }, []);
+
+  useEffect(() => {
+    if (!isHorizontal) return;
+    syncScrollButtons();
+    const el = tabStripRef.current;
+    if (!el) return;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncScrollButtons) : null;
+    ro?.observe(el);
+    el.addEventListener('scroll', syncScrollButtons, { passive: true });
+    return () => {
+      ro?.disconnect();
+      el.removeEventListener('scroll', syncScrollButtons);
+    };
+  }, [isHorizontal, syncScrollButtons, workspaceTabs.length]);
 
   const groupMap = useMemo(() => {
     const map = new Map<string, (typeof tabGroups)[number]>();
@@ -173,11 +269,17 @@ export const Titlebar: React.FC = React.memo(() => {
               onClose={handleClose}
               onToggleMute={handleToggleMute}
               onContextMenu={handleContextMenu}
-              onDragStart={setDragTabId}
-              onDragEnterTab={setDragOverTabId}
-              onDropOnTab={handleDropOnTab}
-              onDragEnd={handleDragEnd}
-              isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+              onPointerDownTab={handleTabPointerDown}
+              isDragging={dragState?.tabId === tab.id}
+              dropIndicator={
+                dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
+                  ? dragState.dropTarget.placeAfter
+                    ? 'after'
+                    : 'before'
+                  : null
+              }
+              onHoverStart={handleHoverStart}
+              onHoverEnd={handleHoverEnd}
             />
           );
         }
@@ -275,11 +377,19 @@ export const Titlebar: React.FC = React.memo(() => {
                     onClose={handleClose}
                     onToggleMute={handleToggleMute}
                     onContextMenu={handleContextMenu}
-                    onDragStart={setDragTabId}
-                    onDragEnterTab={setDragOverTabId}
-                    onDropOnTab={handleDropOnTab}
-                    onDragEnd={handleDragEnd}
-                    isDragOver={dragOverTabId === it.id && dragTabId !== it.id}
+                    onPointerDownTab={handleTabPointerDown}
+                    isDragging={dragState?.tabId === it.id}
+                    dropIndicator={
+                      dragState &&
+                      !dragState.isDetaching &&
+                      dragState.dropTarget?.targetTabId === it.id
+                        ? dragState.dropTarget.placeAfter
+                          ? 'after'
+                          : 'before'
+                        : null
+                    }
+                    onHoverStart={handleHoverStart}
+                    onHoverEnd={handleHoverEnd}
                   />
                 ))}
             </div>
@@ -306,11 +416,17 @@ export const Titlebar: React.FC = React.memo(() => {
           onClose={handleClose}
           onToggleMute={handleToggleMute}
           onContextMenu={handleContextMenu}
-          onDragStart={setDragTabId}
-          onDragEnterTab={setDragOverTabId}
-          onDropOnTab={handleDropOnTab}
-          onDragEnd={handleDragEnd}
-          isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+          onPointerDownTab={handleTabPointerDown}
+          isDragging={dragState?.tabId === tab.id}
+          dropIndicator={
+            dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
+              ? dragState.dropTarget.placeAfter
+                ? 'after'
+                : 'before'
+              : null
+          }
+          onHoverStart={handleHoverStart}
+          onHoverEnd={handleHoverEnd}
         />
       );
       i++;
@@ -334,10 +450,10 @@ export const Titlebar: React.FC = React.memo(() => {
     handleClose,
     handleToggleMute,
     handleContextMenu,
-    dragTabId,
-    dragOverTabId,
-    handleDropOnTab,
-    handleDragEnd,
+    dragState,
+    handleTabPointerDown,
+    handleHoverStart,
+    handleHoverEnd,
     t,
   ]);
 
@@ -352,7 +468,7 @@ export const Titlebar: React.FC = React.memo(() => {
   const handleTitlebarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, a, [role="tab"], .app-no-drag')) return;
+    if (target?.closest('button, input, a, [role="tab"], [data-tab-id], .app-no-drag')) return;
 
     if (e.detail === 2) {
       e.preventDefault();
@@ -430,6 +546,16 @@ export const Titlebar: React.FC = React.memo(() => {
       {/* Seamless Horizontal Tab Strip (+ button right next to last open tab, sticky on overflow) */}
       {isHorizontal ? (
         <div className="flex items-end flex-1 min-w-0 h-full gap-0.5">
+          {scrollState.canLeft && (
+            <button
+              type="button"
+              aria-label="Scroll tabs left"
+              onClick={() => tabStripRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
+              className="app-no-drag btn-ghost w-6 h-7 mb-[4px] shrink-0"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
           <div
             ref={tabStripRef}
             role="tablist"
@@ -454,8 +580,9 @@ export const Titlebar: React.FC = React.memo(() => {
             }}
             onWheel={(e) => {
               const el = tabStripRef.current;
-              if (!el) return;
+              if (!el || el.scrollWidth <= el.clientWidth) return;
               if (Math.abs(e.deltaY) > 0) {
+                e.preventDefault();
                 el.scrollLeft += e.deltaY;
               }
             }}
@@ -486,11 +613,17 @@ export const Titlebar: React.FC = React.memo(() => {
                 onClose={handleClose}
                 onToggleMute={handleToggleMute}
                 onContextMenu={handleContextMenu}
-                onDragStart={setDragTabId}
-                onDragEnterTab={setDragOverTabId}
-                onDropOnTab={handleDropOnTab}
-                onDragEnd={handleDragEnd}
-                isDragOver={dragOverTabId === tab.id && dragTabId !== tab.id}
+                onPointerDownTab={handleTabPointerDown}
+                isDragging={dragState?.tabId === tab.id}
+                dropIndicator={
+                  dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
+                    ? dragState.dropTarget.placeAfter
+                      ? 'after'
+                      : 'before'
+                    : null
+                }
+                onHoverStart={handleHoverStart}
+                onHoverEnd={handleHoverEnd}
               />
             ))}
 
@@ -526,6 +659,18 @@ export const Titlebar: React.FC = React.memo(() => {
               <Plus className="w-3.5 h-3.5" />
             </button>
           </div>
+          {scrollState.canRight && (
+            <button
+              type="button"
+              aria-label="Scroll tabs right"
+              onClick={() => tabStripRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
+              className="app-no-drag btn-ghost w-6 h-7 mb-[4px] shrink-0"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {/* Guaranteed window drag / double-click handle even with 50+ open tabs */}
+          <div className="min-w-[36px] h-full shrink-0" />
         </div>
       ) : (
         <div className="flex items-center gap-2 flex-1 min-w-0 px-2">
@@ -584,6 +729,29 @@ export const Titlebar: React.FC = React.memo(() => {
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {isHorizontal && hoverInfo && !dragState && (
+        <TabHoverCard
+          tab={hoverInfo.tab}
+          anchorRect={hoverInfo.rect}
+          orientation="horizontal"
+          workspace={workspaces.find((w) => w.id === hoverInfo.tab.workspaceId) ?? null}
+          isInSplit={
+            splitView.enabled &&
+            (splitView.leftTabId === hoverInfo.tab.id ||
+              splitView.rightTabId === hoverInfo.tab.id)
+          }
+        />
+      )}
+
+      {isHorizontal && dragState?.isDetaching && (
+        <TabDragGhost
+          tab={dragState.tab}
+          clientX={dragState.clientX}
+          clientY={dragState.clientY}
+          isDetaching={dragState.isDetaching}
+        />
+      )}
     </header>
   );
 });

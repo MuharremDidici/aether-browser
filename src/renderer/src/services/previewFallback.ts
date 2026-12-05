@@ -53,6 +53,10 @@ import type {
   SiteSecurityInfo,
   SiteShieldOverride,
   TotpCode,
+  TunnelConfig,
+  TunnelMode,
+  TunnelStatus,
+  TunnelTestResult,
   VaultAutofillStatePayload,
   VaultBreachEntry,
   VaultBreachReport,
@@ -112,6 +116,21 @@ function resolveNavigationTarget(input: string, settings: BrowserSettings): stri
 function clamp(val: number, min: number, max: number): number {
   if (!Number.isFinite(val)) return min;
   return Math.min(max, Math.max(min, val));
+}
+
+function normalizeTunnelMode(mode: unknown): TunnelMode {
+  if (mode === 'fast-dpi' || mode === 'tor' || mode === 'off') return mode;
+  return 'off';
+}
+
+function sanitizeTunnelConfig(cfg: TunnelConfig): TunnelConfig {
+  return {
+    mode: normalizeTunnelMode(cfg.mode),
+    autoConnectOnStart: Boolean(cfg.autoConnectOnStart),
+    dpiSplitSni: Boolean(cfg.dpiSplitSni),
+    dpiChunkSize: Math.round(clamp(Number(cfg.dpiChunkSize), 1, 32)),
+    blockLanInTor: Boolean(cfg.blockLanInTor),
+  };
 }
 
 /**
@@ -191,6 +210,25 @@ export function createPreviewFallbackAPI(): AetherAPI {
   ];
   let downloads: DownloadItem[] = [];
   let shieldConfig: ShieldConfig = structuredClone(DEFAULT_SHIELD_CONFIG);
+  let tunnelConfig: TunnelConfig = {
+    mode: 'off',
+    autoConnectOnStart: false,
+    dpiSplitSni: true,
+    dpiChunkSize: 2,
+    blockLanInTor: true,
+  };
+  settings = { ...settings, tunnel: { ...tunnelConfig } };
+  let tunnelStatus: TunnelStatus = {
+    mode: 'off',
+    state: 'off',
+    proxyPort: 0,
+    torBootstrapPercent: 0,
+    torStatusText: 'Off',
+    activeConnections: 0,
+    bytesProxied: 0,
+    dohProvider: shieldConfig.dohProvider || 'cloudflare',
+    lastError: null,
+  };
   let shieldStats: ShieldStats = {
     totalBlocked: 142,
     adBlockCount: 84,
@@ -244,6 +282,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
     metrics: new Set<(m: SystemMetrics) => void>(),
     downloads: new Set<(d: DownloadItem[]) => void>(),
     shieldStats: new Set<(s: ShieldStats) => void>(),
+    tunnelStatus: new Set<(s: TunnelStatus) => void>(),
   };
 
   const emitTabs = () => listeners.tabs.forEach((cb) => cb({ tabs: [...tabs], activeTabId }));
@@ -252,6 +291,46 @@ export function createPreviewFallbackAPI(): AetherAPI {
     listeners.workspaces.forEach((cb) => cb({ workspaces: [...workspaces], activeWorkspaceId }));
   const emitSplit = () => listeners.split.forEach((cb) => cb({ ...splitView }));
   const emitSettings = () => listeners.settings.forEach((cb) => cb({ ...settings }));
+  const emitTunnelStatus = () =>
+    listeners.tunnelStatus.forEach((cb) => cb({ ...tunnelStatus }));
+
+  const applyTunnelModeState = (mode: TunnelMode) => {
+    const valid = normalizeTunnelMode(mode);
+    tunnelConfig = { ...tunnelConfig, mode: valid };
+    settings = { ...settings, tunnel: { ...tunnelConfig } };
+    if (valid === 'off') {
+      tunnelStatus = {
+        ...tunnelStatus,
+        mode: 'off',
+        state: 'off',
+        proxyPort: 0,
+        torBootstrapPercent: 0,
+        torStatusText: 'Off',
+        lastError: null,
+      };
+    } else if (valid === 'fast-dpi') {
+      tunnelStatus = {
+        ...tunnelStatus,
+        mode: 'fast-dpi',
+        state: 'connected',
+        proxyPort: 49152,
+        torBootstrapPercent: 0,
+        torStatusText: 'Fast DPI active',
+        lastError: null,
+      };
+    } else {
+      tunnelStatus = {
+        ...tunnelStatus,
+        mode: 'tor',
+        state: 'connected',
+        proxyPort: 49152,
+        torBootstrapPercent: 100,
+        torStatusText: 'Tor circuit ready (preview)',
+        lastError: null,
+      };
+    }
+    emitTunnelStatus();
+  };
 
   const getMetrics = (): SystemMetrics => ({
     timestamp: Date.now(),
@@ -349,6 +428,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
     },
     window: {
+      async newWindow() {
+        return { ok: true };
+      },
       startDrag() {},
       async minimize() {},
       async toggleMaximize() {
@@ -520,19 +602,42 @@ export function createPreviewFallbackAPI(): AetherAPI {
         emitTabs();
         return tabs.find((t) => t.id === tabId) ?? null;
       },
-      async reorder(tabId: string, toIndexOrId: number | string) {
+      async reorder(tabId: string, toIndexOrId: number | string, placeAfter = false) {
         const fromIdx = tabs.findIndex((t) => t.id === tabId);
         if (fromIdx === -1) return;
-        const toIdx =
-          typeof toIndexOrId === 'string'
-            ? tabs.findIndex((t) => t.id === toIndexOrId)
-            : toIndexOrId;
-        if (toIdx < 0 || toIdx >= tabs.length) return;
+        const fromPinned = tabs[fromIdx].isPinned;
+        if (typeof toIndexOrId === 'string') {
+          if (toIndexOrId === tabId) return;
+          const rawToIdx = tabs.findIndex((t) => t.id === toIndexOrId);
+          if (rawToIdx === -1 || tabs[rawToIdx].isPinned !== fromPinned) return;
+          const next = [...tabs];
+          const [item] = next.splice(fromIdx, 1);
+          const adjToIdx = fromIdx < rawToIdx ? rawToIdx - 1 : rawToIdx;
+          const insertAt = placeAfter ? adjToIdx + 1 : adjToIdx;
+          next.splice(Math.min(insertAt, next.length), 0, item);
+          tabs = next;
+          emitTabs();
+          return;
+        }
+        if (toIndexOrId < 0 || toIndexOrId >= tabs.length) return;
         const next = [...tabs];
         const [item] = next.splice(fromIdx, 1);
-        next.splice(toIdx, 0, item);
+        next.splice(toIndexOrId, 0, item);
         tabs = next;
         emitTabs();
+      },
+      async detachToWindow(tabId: string) {
+        if (tabs.length <= 1) return { ok: false };
+        const idx = tabs.findIndex((t) => t.id === tabId);
+        if (idx === -1) return { ok: false };
+        const removed = tabs[idx];
+        tabs = tabs.filter((t) => t.id !== tabId);
+        if (activeTabId === tabId) {
+          const sameWs = tabs.filter((t) => t.workspaceId === removed.workspaceId);
+          activeTabId = sameWs[Math.min(idx, Math.max(0, sameWs.length - 1))]?.id ?? tabs[0]?.id ?? null;
+        }
+        emitTabs();
+        return { ok: true };
       },
       async navigate(tabId: string, input: string) {
         const url = resolveNavigationTarget(input, settings);
@@ -934,8 +1039,23 @@ export function createPreviewFallbackAPI(): AetherAPI {
             : settings.resourceLimiter,
           eco: patch.eco ? { ...settings.eco, ...patch.eco } : settings.eco,
           shield: patch.shield ? { ...settings.shield, ...patch.shield } : settings.shield,
+          tunnel: patch.tunnel
+            ? sanitizeTunnelConfig({ ...tunnelConfig, ...patch.tunnel })
+            : settings.tunnel,
         };
-        if (patch.shield) shieldConfig = settings.shield;
+        if (patch.shield) {
+          shieldConfig = settings.shield;
+          if (patch.shield.dohProvider) {
+            tunnelStatus = { ...tunnelStatus, dohProvider: patch.shield.dohProvider };
+            emitTunnelStatus();
+          }
+        }
+        if (patch.tunnel && settings.tunnel) {
+          tunnelConfig = settings.tunnel;
+          if (patch.tunnel.mode !== undefined) {
+            applyTunnelModeState(tunnelConfig.mode);
+          }
+        }
         emitSettings();
         return { ...settings };
       },
@@ -996,6 +1116,10 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async updateShieldConfig(patch: Partial<ShieldConfig>) {
         shieldConfig = { ...shieldConfig, ...patch };
         settings = { ...settings, shield: shieldConfig };
+        if (patch.dohProvider !== undefined) {
+          tunnelStatus = { ...tunnelStatus, dohProvider: patch.dohProvider || 'cloudflare' };
+          emitTunnelStatus();
+        }
         emitSettings();
         return { ...shieldConfig };
       },
@@ -1693,6 +1817,47 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return { ok: false };
       },
     },
+    tunnel: {
+      async getStatus(): Promise<TunnelStatus> {
+        return { ...tunnelStatus };
+      },
+      async setMode(mode: TunnelMode): Promise<TunnelStatus> {
+        applyTunnelModeState(mode);
+        emitSettings();
+        return { ...tunnelStatus };
+      },
+      async updateConfig(patch: Partial<TunnelConfig>): Promise<TunnelStatus> {
+        const next = sanitizeTunnelConfig({ ...tunnelConfig, ...patch });
+        tunnelConfig = next;
+        settings = { ...settings, tunnel: { ...tunnelConfig } };
+        if (patch.mode !== undefined) {
+          applyTunnelModeState(next.mode);
+        } else {
+          emitTunnelStatus();
+        }
+        emitSettings();
+        return { ...tunnelStatus };
+      },
+      async newTorCircuit(): Promise<{ ok: boolean }> {
+        return { ok: tunnelStatus.mode === 'tor' };
+      },
+      async testConnection(): Promise<TunnelTestResult> {
+        return {
+          ok: true,
+          mode: tunnelStatus.mode,
+          latencyMs: tunnelStatus.mode === 'tor' ? 240 : 28,
+          dohOk: true,
+          message:
+            tunnelStatus.mode === 'off'
+              ? 'Direct connection OK (preview)'
+              : `${tunnelStatus.mode} tunnel connection OK (preview)`,
+        };
+      },
+      onStatusChanged(cb: (status: TunnelStatus) => void) {
+        listeners.tunnelStatus.add(cb);
+        return () => listeners.tunnelStatus.delete(cb);
+      },
+    },
     on: {
       tabsUpdated(cb) {
         listeners.tabs.add(cb);
@@ -1742,6 +1907,10 @@ export function createPreviewFallbackAPI(): AetherAPI {
       vaultAutofillState: noopUnsub,
       permissionPrompt: noopUnsub,
       appUpdateState: noopUnsub,
+      tunnelStatusChanged(cb) {
+        listeners.tunnelStatus.add(cb);
+        return () => listeners.tunnelStatus.delete(cb);
+      },
     },
   };
 }

@@ -57,6 +57,10 @@ import type {
   SiteSecurityInfo,
   SiteShieldOverride,
   TotpCode,
+  TunnelConfig,
+  TunnelMode,
+  TunnelStatus,
+  TunnelTestResult,
   VaultAutofillStatePayload,
   VaultBreachReport,
   VaultCommitPromptResult,
@@ -74,6 +78,7 @@ import type {
 export const IPC_INVOKE = {
   // Bootstrap & Window
   APP_GET_SNAPSHOT: 'app:get-snapshot',
+  WINDOW_NEW: 'window:new',
   WINDOW_START_DRAG: 'window:start-drag',
   WINDOW_MINIMIZE: 'window:minimize',
   WINDOW_MAXIMIZE_TOGGLE: 'window:maximize-toggle',
@@ -95,6 +100,7 @@ export const IPC_INVOKE = {
   TAB_MUTE_TOGGLE: 'tab:mute-toggle',
   TAB_REORDER: 'tab:reorder',
   TABS_REORDER: 'tabs:reorder',
+  TAB_DETACH_TO_WINDOW: 'tab:detach-to-window',
   TAB_NAVIGATE: 'tab:navigate',
   TAB_GO_BACK: 'tab:go-back',
   TAB_GO_FORWARD: 'tab:go-forward',
@@ -263,6 +269,13 @@ export const IPC_INVOKE = {
   APP_INSTALL_STATUS: 'app:install-status',
   APP_INSTALL_WINDOWS: 'app:install-windows',
   APP_OPEN_DEFAULT_APPS: 'app:open-default-apps',
+
+  // Aether Tunnel (DPI Bypass & Embedded Tor)
+  TUNNEL_GET_STATUS: 'tunnel:get-status',
+  TUNNEL_SET_MODE: 'tunnel:set-mode',
+  TUNNEL_UPDATE_CONFIG: 'tunnel:update-config',
+  TUNNEL_NEW_TOR_CIRCUIT: 'tunnel:new-tor-circuit',
+  TUNNEL_TEST_CONNECTION: 'tunnel:test-connection',
 } as const;
 
 export const IPC_EVENTS = {
@@ -287,6 +300,7 @@ export const IPC_EVENTS = {
   VAULT_AUTOFILL_STATE: 'event:vault-autofill-state',
   PERMISSION_PROMPT: 'event:permission-prompt',
   APP_UPDATE_STATE: 'event:app-update-state',
+  TUNNEL_STATUS_CHANGED: 'event:tunnel-status-changed',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -310,6 +324,7 @@ export interface AetherAPI {
     openDefaultApps(): Promise<boolean>;
   };
   window: {
+    newWindow(options?: { url?: string; isPrivate?: boolean; workspaceId?: string }): Promise<{ ok: boolean }>;
     startDrag(): void;
     minimize(): Promise<void>;
     toggleMaximize(): Promise<WindowState>;
@@ -329,7 +344,11 @@ export interface AetherAPI {
     duplicate(tabId: string): Promise<Tab | null>;
     togglePin(tabId: string): Promise<Tab | null>;
     toggleMute(tabId: string): Promise<Tab | null>;
-    reorder(tabId: string, toIndexOrId: number | string): Promise<void>;
+    reorder(tabId: string, toIndexOrId: number | string, placeAfter?: boolean): Promise<void>;
+    detachToWindow(
+      tabId: string,
+      position?: { screenX?: number; screenY?: number }
+    ): Promise<{ ok: boolean }>;
     navigate(tabId: string, input: string): Promise<void>;
     goBack(tabId: string): Promise<void>;
     goForward(tabId: string): Promise<void>;
@@ -547,6 +566,14 @@ export interface AetherAPI {
     download(): Promise<AppUpdateState>;
     installAndRestart(): Promise<{ ok: boolean }>;
   };
+  tunnel: {
+    getStatus(): Promise<TunnelStatus>;
+    setMode(mode: TunnelMode): Promise<TunnelStatus>;
+    updateConfig(patch: Partial<TunnelConfig>): Promise<TunnelStatus>;
+    newTorCircuit(): Promise<{ ok: boolean }>;
+    testConnection(): Promise<TunnelTestResult>;
+    onStatusChanged(cb: (status: TunnelStatus) => void): () => void;
+  };
   on: {
     tabsUpdated(cb: (payload: { tabs: Tab[]; activeTabId: string | null }) => void): () => void;
     groupsUpdated(cb: (groups: TabGroup[]) => void): () => void;
@@ -571,5 +598,6 @@ export interface AetherAPI {
     vaultAutofillState(cb: (payload: VaultAutofillStatePayload) => void): () => void;
     permissionPrompt(cb: (payload: PermissionPromptPayload) => void): () => void;
     appUpdateState(cb: (state: AppUpdateState) => void): () => void;
+    tunnelStatusChanged(cb: (status: TunnelStatus) => void): () => void;
   };
 }

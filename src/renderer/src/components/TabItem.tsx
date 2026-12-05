@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Moon, Pin, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import type { Tab } from '@shared/types';
-import { formatKB, getHostname } from '../utils/format';
+import { getHostname } from '../utils/format';
 import { useI18n } from '../i18n';
 
 interface TabItemProps {
@@ -20,11 +20,11 @@ interface TabItemProps {
   onClose: (tabId: string) => void;
   onToggleMute: (tabId: string) => void;
   onContextMenu: (e: React.MouseEvent, tabId: string) => void;
-  onDragStart?: (tabId: string) => void;
-  onDropOnTab?: (targetTabId: string) => void;
-  isDragOver?: boolean;
-  onDragEnterTab?: (tabId: string) => void;
-  onDragEnd?: () => void;
+  onPointerDownTab?: (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => void;
+  isDragging?: boolean;
+  dropIndicator?: 'before' | 'after' | null;
+  onHoverStart?: (tab: Tab, rect: DOMRect) => void;
+  onHoverEnd?: (tabId: string) => void;
 }
 
 const FALLBACK_PALETTE = [
@@ -67,11 +67,11 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     onClose,
     onToggleMute,
     onContextMenu,
-    onDragStart,
-    onDropOnTab,
-    isDragOver = false,
-    onDragEnterTab,
-    onDragEnd,
+    onPointerDownTab,
+    isDragging = false,
+    dropIndicator = null,
+    onHoverStart,
+    onHoverEnd,
   }) => {
     const { t } = useI18n();
     const [faviconFailed, setFaviconFailed] = useState(false);
@@ -85,34 +85,18 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     const isSleeping = Boolean(tab.isHibernated || tab.isSuspended);
     const accentLineColor = groupColorHex || islandColorHex || workspaceColorHex;
 
-    const hostLabel = getHostname(tab.url) || tab.url;
-    const powerLabel = tab.isHibernated
-      ? t('tabs.hibernated')
-      : tab.isSuspended
-        ? t('eco.sleeping')
-        : t('common.active');
-    const audioLabel = tab.isMuted
-      ? t('tabs.stateMuted')
-      : tab.isAudible
-        ? t('tabs.stateAudio')
-        : '';
-    const stateSummary = [powerLabel, audioLabel].filter(Boolean).join(' • ');
-    const ramSummary = tab.isHibernated
-      ? ''
-      : t('tabs.ramUsage', { size: formatKB(tab.memoryKB) });
-    const hibernateTooltip = [
-      title,
-      hostLabel && hostLabel !== title ? hostLabel : '',
-      stateSummary,
-      ramSummary,
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const handleMouseDown = (e: React.MouseEvent) => {
+    const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button === 1 && !tab.isPinned) {
         e.preventDefault();
+        return;
       }
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, .tab-action-btn')) return;
+      if (!isActive) {
+        onActivate(tab.id);
+      }
+      onPointerDownTab?.(e, tab);
     };
 
     const handleAuxClick = (e: React.MouseEvent) => {
@@ -120,6 +104,14 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         e.preventDefault();
         onClose(tab.id);
       }
+    };
+
+    const handleMouseEnter = (e: React.MouseEvent<HTMLDivElement>) => {
+      onHoverStart?.(tab, e.currentTarget.getBoundingClientRect());
+    };
+
+    const handleMouseLeave = () => {
+      onHoverEnd?.(tab.id);
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -172,36 +164,23 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           role="tab"
           tabIndex={tabIndex}
           aria-selected={isActive}
-          draggable
-          title={hibernateTooltip}
-          onClick={() => onActivate(tab.id)}
+          aria-label={title}
+          data-tab-id={tab.id}
+          data-tab-pinned={tab.isPinned ? 'true' : 'false'}
           onKeyDown={handleKeyDown}
-          onMouseDown={handleMouseDown}
+          onPointerDown={handlePointerDown}
           onAuxClick={handleAuxClick}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
           onContextMenu={(e) => onContextMenu(e, tab.id)}
-          onDragStart={(e) => {
-            e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/plain', tab.id);
-            onDragStart?.(tab.id);
-          }}
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = 'move';
-            onDragEnterTab?.(tab.id);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            onDropOnTab?.(tab.id);
-          }}
-          onDragEnd={() => onDragEnd?.()}
           className={`app-no-drag group relative flex items-center gap-1.5 px-2.5 cursor-pointer transition-colors shrink-0 overflow-hidden ${
-            tab.isPinned ? 'w-9 justify-center px-0' : 'min-w-[120px] max-w-[224px] flex-1'
+            tab.isPinned ? 'w-9 justify-center px-0' : 'min-w-[76px] max-w-[220px] flex-1'
           } ${
             isActive
               ? 'tab-active-connected h-[var(--aether-tab-h,32px)] rounded-t-xl text-chrome'
               : 'h-[calc(var(--aether-tab-h,32px)-4px)] mb-[4px] rounded-lg text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
           } ${isSleeping ? 'opacity-65' : ''} ${
-            isDragOver ? 'ring-2 ring-inset ring-[var(--aether-accent)]' : ''
+            isDragging ? 'opacity-45 scale-[0.98]' : ''
           }`}
           style={
             (groupColorHex || islandColorHex) && !isActive
@@ -211,6 +190,18 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                 : undefined
           }
         >
+          {dropIndicator === 'before' && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-0 top-1 bottom-1 w-[2px] rounded-full bg-accent z-20"
+            />
+          )}
+          {dropIndicator === 'after' && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute right-0 top-1 bottom-1 w-[2px] rounded-full bg-accent z-20"
+            />
+          )}
           {/* Crisp top accent hairline on active tab (container / group / island aware) */}
           {isActive && (
             <span
@@ -286,33 +277,33 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           role="tab"
           tabIndex={tabIndex}
           aria-selected={isActive}
-          draggable
-          title={hibernateTooltip}
-          onClick={() => onActivate(tab.id)}
+          aria-label={title}
+          data-tab-id={tab.id}
+          data-tab-pinned="true"
           onKeyDown={handleKeyDown}
-          onMouseDown={handleMouseDown}
+          onPointerDown={handlePointerDown}
           onAuxClick={handleAuxClick}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
           onContextMenu={(e) => onContextMenu(e, tab.id)}
-          onDragStart={(e) => {
-            e.dataTransfer.effectAllowed = 'move';
-            e.dataTransfer.setData('text/plain', tab.id);
-            onDragStart?.(tab.id);
-          }}
-          onDragOver={(e) => {
-            e.preventDefault();
-            onDragEnterTab?.(tab.id);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            onDropOnTab?.(tab.id);
-          }}
-          onDragEnd={() => onDragEnd?.()}
-          className={`flex items-center justify-center h-11 rounded-xl cursor-pointer transition-colors border ${
+          className={`relative flex items-center justify-center h-11 rounded-xl cursor-pointer transition-colors border ${
             isActive
               ? 'bg-chrome-elevated border-accent surface-specular'
               : 'bg-chrome-bg/70 border-chrome hover:bg-chrome-hover'
-          } ${isSleeping ? 'opacity-65' : ''}`}
+          } ${isSleeping ? 'opacity-65' : ''} ${isDragging ? 'opacity-45 scale-[0.98]' : ''}`}
         >
+          {dropIndicator === 'before' && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 left-1.5 right-1.5 h-[2px] rounded-full bg-accent z-20"
+            />
+          )}
+          {dropIndicator === 'after' && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-0 left-1.5 right-1.5 h-[2px] rounded-full bg-accent z-20"
+            />
+          )}
           <div className="relative flex items-center justify-center w-5 h-5">
             {renderIcon()}
             {tab.isSuspended && !tab.isHibernated && (
@@ -329,28 +320,15 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         role="tab"
         tabIndex={tabIndex}
         aria-selected={isActive}
-        draggable
-        title={hibernateTooltip}
-        onClick={() => onActivate(tab.id)}
+        aria-label={title}
+        data-tab-id={tab.id}
+        data-tab-pinned={tab.isPinned ? 'true' : 'false'}
         onKeyDown={handleKeyDown}
-        onMouseDown={handleMouseDown}
+        onPointerDown={handlePointerDown}
         onAuxClick={handleAuxClick}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handleMouseLeave}
         onContextMenu={(e) => onContextMenu(e, tab.id)}
-        onDragStart={(e) => {
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('text/plain', tab.id);
-          onDragStart?.(tab.id);
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
-          onDragEnterTab?.(tab.id);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          onDropOnTab?.(tab.id);
-        }}
-        onDragEnd={() => onDragEnd?.()}
         className={`group relative flex items-center gap-2.5 h-9 rounded-xl px-2.5 cursor-pointer transition-colors overflow-hidden ${
           collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full'
         } ${
@@ -358,7 +336,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             ? 'bg-chrome-elevated text-chrome surface-specular ring-1 ring-inset ring-[var(--aether-border-strong)]'
             : 'text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
         } ${isSleeping ? 'opacity-65' : ''} ${
-          isDragOver ? 'border-t-2 border-accent' : ''
+          isDragging ? 'opacity-45 scale-[0.98]' : ''
         }`}
         style={
           (groupColorHex || islandColorHex) && !collapsed
@@ -370,6 +348,18 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                 : undefined
         }
       >
+        {dropIndicator === 'before' && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-2 right-2 h-[2px] rounded-full bg-accent z-20"
+          />
+        )}
+        {dropIndicator === 'after' && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-0 left-2 right-2 h-[2px] rounded-full bg-accent z-20"
+          />
+        )}
         <div className="relative flex items-center justify-center w-4 h-4 shrink-0">
           {renderIcon()}
           {tab.isSuspended && !tab.isHibernated && (

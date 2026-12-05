@@ -122,6 +122,12 @@ pub(super) unsafe fn attach_context_menu_handler(
                     );
                     add_cmd(
                         &mut top_idx,
+                        "Open Link in New Window",
+                        "open-link-window",
+                        link.clone(),
+                    );
+                    add_cmd(
+                        &mut top_idx,
                         "Open link in Split View",
                         "open-link-split",
                         link.clone(),

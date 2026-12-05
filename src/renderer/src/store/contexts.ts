@@ -7,7 +7,7 @@ import type {
   ThemeMode,
   Workspace,
 } from '@shared/types';
-import type { ShieldStats } from '@shared/security-types';
+import type { ShieldStats, TunnelConfig, TunnelStatus } from '@shared/security-types';
 import { resolveScheduledTheme } from '../utils/theme';
 import type {
   AppUpdateContextValue,
@@ -34,6 +34,7 @@ import type {
   ToastActionsContextValue,
   ToastListContextValue,
   TranslateStatesContextValue,
+  TunnelContextValue,
   WindowStateContextValue,
 } from './types';
 
@@ -59,6 +60,26 @@ export const DEFAULT_APP_UPDATE_STATE: AppUpdateState = {
   totalBytes: 0,
   percent: 0,
   sha256Verified: false,
+};
+
+export const DEFAULT_TUNNEL_CONFIG: TunnelConfig = {
+  mode: 'off',
+  autoConnectOnStart: false,
+  dpiSplitSni: true,
+  dpiChunkSize: 2,
+  blockLanInTor: true,
+};
+
+export const DEFAULT_TUNNEL_STATUS: TunnelStatus = {
+  mode: 'off',
+  state: 'off',
+  proxyPort: 0,
+  torBootstrapPercent: 0,
+  torStatusText: '',
+  activeConnections: 0,
+  bytesProxied: 0,
+  dohProvider: 'cloudflare',
+  lastError: null,
 };
 
 /**
@@ -119,6 +140,7 @@ export const TabsCoreContext = createContext<TabsCoreContextValue | null>(null);
 
 export const PermissionPromptContext = createContext<PermissionPromptContextValue | null>(null);
 export const AppUpdateContext = createContext<AppUpdateContextValue | null>(null);
+export const TunnelContext = createContext<TunnelContextValue | null>(null);
 
 // ---------------------------------------------------------------------------
 // Granular Slice Hooks
@@ -316,6 +338,12 @@ export function usePermissionPrompt(): PermissionPromptContextValue {
 export function useAppUpdate(): AppUpdateContextValue {
   const ctx = useContext(AppUpdateContext);
   if (!ctx) throw new Error('useAppUpdate must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useTunnel(): TunnelContextValue {
+  const ctx = useContext(TunnelContext);
+  if (!ctx) throw new Error('useTunnel must be used inside BrowserProvider');
   return ctx;
 }
 

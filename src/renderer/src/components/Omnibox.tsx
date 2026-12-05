@@ -27,6 +27,7 @@ import {
 import { OmniboxSuggestions } from './omnibox/OmniboxSuggestions';
 import {
   buildOmniboxSuggestions,
+  expandCtrlEnterHost,
   extractCleanHost,
   shouldExecuteOmniboxSuggestion,
   shouldFetchRemoteOmniboxSuggestions,
@@ -96,6 +97,8 @@ export const Omnibox: React.FC = () => {
   const isDirtyRef = useRef(false);
   const lastSyncedUrlRef = useRef<string>('');
   const selectAllOnMouseUpRef = useRef(false);
+  const mouseDownXRef = useRef<number | null>(null);
+  const suppressNextDropdownRef = useRef(false);
   const suppressInlineRef = useRef(false);
   const hasManualSelectionRef = useRef(false);
   const latestRemoteQueryRef = useRef<string>('');
@@ -103,6 +106,16 @@ export const Omnibox: React.FC = () => {
   const focusRafRef = useRef<number | null>(null);
   const focusTimerRef = useRef<number | null>(null);
   const blurTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return api.on.dismissOverlays(() => {
+      setBookmarkPopoverOpen(false);
+      setOmniboxDropdownOpen(false);
+      if (!isDirtyRef.current) {
+        setIsEditing(false);
+      }
+    });
+  }, [api, setOmniboxDropdownOpen]);
 
   const cancelPendingFocus = useCallback(() => {
     if (focusRafRef.current !== null) {
@@ -174,6 +187,8 @@ export const Omnibox: React.FC = () => {
       lastSyncedUrlRef.current = url;
       setInputValue(isNewTab ? '' : url);
       if (isNewTab) {
+        suppressNextDropdownRef.current = true;
+        setOmniboxDropdownOpen(false);
         focusInputReliably(false);
       }
       return;
@@ -311,7 +326,7 @@ export const Omnibox: React.FC = () => {
   }, [cancelPendingFocus, setOmniboxDropdownOpen]);
 
   const executeSuggestion = useCallback(
-    async (item: OmniboxSuggestion) => {
+    async (item: OmniboxSuggestion, openInNewTab = false) => {
       finishNavigationUi();
       if (item.type === 'calculator') {
         try {
@@ -325,7 +340,7 @@ export const Omnibox: React.FC = () => {
 
       if (item.type === 'tab' && item.tabId) {
         await api.tabs.activate(item.tabId);
-      } else if (activeTabId) {
+      } else if (!openInNewTab && activeTabId) {
         await api.tabs.navigate(activeTabId, item.url);
       } else {
         await api.tabs.create({ url: item.url, activate: true });
@@ -334,94 +349,98 @@ export const Omnibox: React.FC = () => {
     [api, activeTabId, finishNavigationUi, showToast, t]
   );
 
-  const submitCurrentInput = useCallback(async () => {
-    const raw = inputValue.trim();
-    if (!raw) {
-      finishNavigationUi();
-      return;
-    }
+  const submitCurrentInput = useCallback(
+    async (opts?: { openInNewTab?: boolean }) => {
+      const openInNewTab = Boolean(opts?.openInNewTab);
+      const raw = inputValue.trim();
+      if (!raw) {
+        finishNavigationUi();
+        return;
+      }
 
-    let activeSuggestions = suggestions;
-    if (
-      omniboxDropdownOpen &&
-      latestRemoteQueryRef.current !== raw &&
-      shouldFetchRemoteOmniboxSuggestions(raw)
-    ) {
-      const seq = ++remoteSuggestSeqRef.current;
-      try {
-        const freshRemote = await api.omnibox.suggest(raw);
-        if (remoteSuggestSeqRef.current === seq) {
-          latestRemoteQueryRef.current = raw;
-          setRemoteSuggestions(freshRemote);
+      let activeSuggestions = suggestions;
+      if (
+        omniboxDropdownOpen &&
+        latestRemoteQueryRef.current !== raw &&
+        shouldFetchRemoteOmniboxSuggestions(raw)
+      ) {
+        const seq = ++remoteSuggestSeqRef.current;
+        try {
+          const freshRemote = await api.omnibox.suggest(raw);
+          if (remoteSuggestSeqRef.current === seq) {
+            latestRemoteQueryRef.current = raw;
+            setRemoteSuggestions(freshRemote);
+          }
+          activeSuggestions = buildOmniboxSuggestions({
+            query: inputValue,
+            bookmarks,
+            tabs,
+            activeTabId,
+            activeWorkspaceId,
+            activeWorkspace,
+            workspaceMap,
+            remoteSuggestions: freshRemote,
+            defaultSearchEngineId: settings.defaultSearchEngineId,
+            customSearchEngines: settings.customSearchEngines,
+          });
+        } catch {
+          // Fall back to already built local suggestions
         }
-        activeSuggestions = buildOmniboxSuggestions({
-          query: inputValue,
-          bookmarks,
-          tabs,
-          activeTabId,
-          activeWorkspaceId,
-          activeWorkspace,
-          workspaceMap,
-          remoteSuggestions: freshRemote,
-          defaultSearchEngineId: settings.defaultSearchEngineId,
-          customSearchEngines: settings.customSearchEngines,
-        });
-      } catch {
-        // Fall back to already built local suggestions
       }
-    }
 
-    const targetIndex = hasManualSelectionRef.current
-      ? Math.min(safeSelectedIndex, Math.max(0, activeSuggestions.length - 1))
-      : 0;
-    const chosen = activeSuggestions[targetIndex];
-    if (
-      shouldExecuteOmniboxSuggestion(
-        chosen,
-        hasManualSelectionRef.current,
-        Boolean(inlineAutofill)
-      )
-    ) {
-      await executeSuggestion(chosen);
-      return;
-    }
-    if (inlineAutofill) {
-      finishNavigationUi();
-      if (activeTabId) {
-        await api.tabs.navigate(activeTabId, inlineAutofill.url);
-      } else {
-        await api.tabs.create({ url: inlineAutofill.url, activate: true });
+      const targetIndex = hasManualSelectionRef.current
+        ? Math.min(safeSelectedIndex, Math.max(0, activeSuggestions.length - 1))
+        : 0;
+      const chosen = activeSuggestions[targetIndex];
+      if (
+        shouldExecuteOmniboxSuggestion(
+          chosen,
+          hasManualSelectionRef.current,
+          Boolean(inlineAutofill)
+        )
+      ) {
+        await executeSuggestion(chosen, openInNewTab);
+        return;
       }
-      return;
-    }
-    if (raw.startsWith('?')) {
+      if (inlineAutofill) {
+        finishNavigationUi();
+        if (!openInNewTab && activeTabId) {
+          await api.tabs.navigate(activeTabId, inlineAutofill.url);
+        } else {
+          await api.tabs.create({ url: inlineAutofill.url, activate: true });
+        }
+        return;
+      }
+      if (raw.startsWith('?')) {
+        finishNavigationUi();
+        return;
+      }
       finishNavigationUi();
-      return;
-    }
-    finishNavigationUi();
-    if (activeTabId) {
-      await api.tabs.navigate(activeTabId, raw);
-    } else {
-      await api.tabs.create({ url: raw, activate: true });
-    }
-  }, [
-    inputValue,
-    suggestions,
-    omniboxDropdownOpen,
-    safeSelectedIndex,
-    inlineAutofill,
-    executeSuggestion,
-    finishNavigationUi,
-    activeTabId,
-    api,
-    bookmarks,
-    tabs,
-    activeWorkspaceId,
-    activeWorkspace,
-    workspaceMap,
-    settings.defaultSearchEngineId,
-    settings.customSearchEngines,
-  ]);
+      if (!openInNewTab && activeTabId) {
+        await api.tabs.navigate(activeTabId, raw);
+      } else {
+        await api.tabs.create({ url: raw, activate: true });
+      }
+    },
+    [
+      inputValue,
+      suggestions,
+      omniboxDropdownOpen,
+      safeSelectedIndex,
+      inlineAutofill,
+      executeSuggestion,
+      finishNavigationUi,
+      activeTabId,
+      api,
+      bookmarks,
+      tabs,
+      activeWorkspaceId,
+      activeWorkspace,
+      workspaceMap,
+      settings.defaultSearchEngineId,
+      settings.customSearchEngines,
+    ]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -437,9 +456,24 @@ export const Omnibox: React.FC = () => {
 
     if (e.key === 'Enter') {
       e.preventDefault();
-      void submitCurrentInput();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const expanded = expandCtrlEnterHost(inputValue);
+        if (expanded) {
+          finishNavigationUi();
+          if (!e.shiftKey && activeTabId) {
+            void api.tabs.navigate(activeTabId, expanded);
+          } else {
+            void api.tabs.create({ url: expanded, activate: true });
+          }
+          return;
+        }
+      }
+      void submitCurrentInput({ openInNewTab: e.altKey });
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
+      if (!omniboxDropdownOpen) {
+        setOmniboxDropdownOpen(true);
+      }
       hasManualSelectionRef.current = true;
       setSelectedIndex((i) => Math.min(i + 1, Math.max(0, suggestions.length - 1)));
     } else if (e.key === 'ArrowUp') {
@@ -632,13 +666,24 @@ export const Omnibox: React.FC = () => {
               setIsEditing(true);
               setOmniboxDropdownOpen(true);
             }}
+            onMouseDown={(e) => {
+              mouseDownXRef.current = e.clientX;
+              if (!omniboxDropdownOpen) {
+                suppressNextDropdownRef.current = false;
+                setOmniboxDropdownOpen(true);
+              }
+            }}
             onFocus={(e) => {
               if (blurTimerRef.current !== null) {
                 window.clearTimeout(blurTimerRef.current);
                 blurTimerRef.current = null;
               }
               setIsEditing(true);
-              setOmniboxDropdownOpen(true);
+              if (suppressNextDropdownRef.current) {
+                suppressNextDropdownRef.current = false;
+              } else {
+                setOmniboxDropdownOpen(true);
+              }
               setActivePopover('none');
               setBookmarkPopoverOpen(false);
               if (!isDirtyRef.current && e.target.value) {
@@ -647,8 +692,13 @@ export const Omnibox: React.FC = () => {
               }
             }}
             onMouseUp={(e) => {
+              const moved =
+                mouseDownXRef.current !== null && Math.abs(e.clientX - mouseDownXRef.current) >= 4;
+              mouseDownXRef.current = null;
               if (selectAllOnMouseUpRef.current) {
-                e.preventDefault();
+                if (!moved) {
+                  e.preventDefault();
+                }
                 selectAllOnMouseUpRef.current = false;
               }
             }}

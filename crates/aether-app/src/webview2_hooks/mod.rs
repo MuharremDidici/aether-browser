@@ -314,7 +314,7 @@ mod imp {
     use windows::Win32::System::Com::IStream;
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+        GetKeyState, VK_CONTROL, VK_MBUTTON, VK_MENU, VK_SHIFT,
     };
     use wry::WebViewExtWindows;
 
@@ -396,6 +396,9 @@ mod imp {
             (false, false, true, 0x5A) => Some(("ui.toggle-zen-mode", true)),
             (true, true, false, 0x2E) => Some(("privacy.clear-data", true)),
             (true, true, false, 0x4E) => Some(("privacy.privateTab", true)),
+            (true, false, false, 0x4E) => Some(("window.new", true)),
+            (false, false, false, 0x72) => Some(("tools.findNext", true)),
+            (false, true, false, 0x72) => Some(("tools.findPrev", true)),
             (true, false, false, 0x09) => Some(("tab.next", true)),
             (true, false, false, 0x22) => Some(("tab.next", true)),
             (true, true, false, 0x09) => Some(("tab.prev", true)),
@@ -1384,9 +1387,14 @@ mod imp {
                             .unwrap_or(raw_url);
                         let _ = args.SetHandled(true);
                         if clean_url != "about:blank" {
+                            let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                            let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                            let middle = (GetKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                            let open_in_background = (ctrl || middle) && !shift;
                             let _ = proxy_nw.send_event(UserEvent::OpenNewTab {
                                 url: clean_url,
                                 source_tab_id: tab_id_nw.clone(),
+                                activate: !open_in_background,
                             });
                         }
                     }

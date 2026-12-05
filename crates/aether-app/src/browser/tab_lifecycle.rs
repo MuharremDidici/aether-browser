@@ -57,6 +57,62 @@ pub fn select_next_tab_in_workspace(
         .map(|t| t.id.clone())
 }
 
+/// Computes the insertion index for a new tab so pinned tabs stay grouped at the start of their
+/// workspace, and link/duplicate tabs open right next to their `parent_tab_id` (and any prior
+/// consecutive children opened from that parent).
+pub fn compute_tab_insert_index(
+    tabs: &[Tab],
+    workspace_id: &str,
+    is_pinned: bool,
+    parent_tab_id: Option<&str>,
+) -> usize {
+    if is_pinned {
+        let mut last_ws_pinned = None;
+        let mut first_ws_tab = None;
+        for (idx, t) in tabs.iter().enumerate() {
+            if t.workspace_id == workspace_id {
+                if first_ws_tab.is_none() {
+                    first_ws_tab = Some(idx);
+                }
+                if t.is_pinned {
+                    last_ws_pinned = Some(idx);
+                }
+            }
+        }
+        return last_ws_pinned
+            .map(|i| i + 1)
+            .or(first_ws_tab)
+            .unwrap_or(tabs.len());
+    }
+
+    if let Some(pid) = parent_tab_id {
+        if let Some(parent_idx) = tabs
+            .iter()
+            .position(|t| t.id == pid && t.workspace_id == workspace_id)
+        {
+            let mut idx = if tabs[parent_idx].is_pinned {
+                let mut i = parent_idx + 1;
+                while i < tabs.len() && tabs[i].workspace_id == workspace_id && tabs[i].is_pinned {
+                    i += 1;
+                }
+                i
+            } else {
+                parent_idx + 1
+            };
+            while idx < tabs.len()
+                && tabs[idx].workspace_id == workspace_id
+                && !tabs[idx].is_pinned
+                && tabs[idx].parent_tab_id.as_deref() == Some(pid)
+            {
+                idx += 1;
+            }
+            return idx;
+        }
+    }
+
+    tabs.len()
+}
+
 /// Removes all non-pinned tabs to the right of `anchor_tab_id` within the same workspace.
 pub fn close_tabs_to_right_in_list(tabs: &mut Vec<Tab>, anchor_tab_id: &str) -> Vec<Tab> {
     let Some(anchor_idx) = tabs.iter().position(|t| t.id == anchor_tab_id) else {
@@ -232,6 +288,150 @@ impl BrowserEngine {
         }
     }
 
+    pub fn init_detached_window_tab(
+        &mut self,
+        window: &Window,
+        payload: Option<super::DetachedWindowPayload>,
+    ) {
+        let p = payload.unwrap_or_default();
+        let ws_id = p
+            .workspace_id
+            .filter(|id| self.workspaces.iter().any(|w| w.id == *id))
+            .unwrap_or_else(|| self.active_workspace_id.clone());
+        let url = p.url.filter(|u| !u.trim().is_empty());
+
+        let created = self.create_tab(
+            url,
+            Some(ws_id),
+            None,
+            true,
+            false,
+            p.is_private,
+            None,
+            window,
+        );
+
+        let mut changed = false;
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == created.id) {
+            if let Some(title) = p.title.filter(|s| !s.trim().is_empty()) {
+                if tab.url != INTERNAL_NEW_TAB_URL {
+                    tab.title = title;
+                    changed = true;
+                }
+            }
+            if let Some(muted) = p.is_muted {
+                tab.is_muted = muted;
+                if muted {
+                    if let Some(wv) = self.tab_webviews.get(&created.id) {
+                        webview2_hooks::set_webview_muted(wv, true);
+                    }
+                }
+                changed = true;
+            }
+            if let Some(zoom) = p.zoom_factor {
+                let clamped = zoom.clamp(0.25, 3.0);
+                if (clamped - tab.zoom_factor).abs() > 0.01 {
+                    tab.zoom_factor = clamped;
+                    if let Some(wv) = self.tab_webviews.get(&created.id) {
+                        webview2_hooks::set_zoom_factor(wv, clamped);
+                    }
+                    changed = true;
+                }
+            }
+            if let Some(scroll_y) = p.scroll_y {
+                tab.scroll_y = Some(scroll_y);
+            }
+        }
+        if changed {
+            self.sync_window_title(window);
+            self.emit_tabs_now();
+        }
+    }
+
+    pub fn detach_tab_to_window(
+        &mut self,
+        tab_id: &str,
+        screen_pos: Option<(i32, i32)>,
+        window: &Window,
+    ) -> Result<bool, String> {
+        if self.tabs.len() <= 1 {
+            return Ok(false);
+        }
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+            return Ok(false);
+        };
+        let pos = screen_pos.or_else(super::get_cursor_screen_pos);
+        let payload = super::DetachedWindowPayload {
+            url: Some(tab.url),
+            title: Some(tab.title),
+            workspace_id: Some(tab.workspace_id),
+            is_private: Some(tab.is_private),
+            is_muted: Some(tab.is_muted),
+            zoom_factor: Some(tab.zoom_factor),
+            scroll_y: tab.scroll_y,
+            screen_x: pos.map(|(x, _)| x),
+            screen_y: pos.map(|(_, y)| y),
+            width: None,
+            height: None,
+        };
+        self.spawn_new_browser_window(&payload, window)?;
+        self.remove_detached_tab(tab_id, window);
+        Ok(true)
+    }
+
+    fn remove_detached_tab(&mut self, tab_id: &str, window: &Window) {
+        if self.active_tab_id.as_deref() == Some(tab_id) {
+            self.exit_html_fullscreen_if_active(window);
+        }
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return;
+        };
+        webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
+        let removed = self.tabs.remove(idx);
+        self.password_form_tabs.remove(tab_id);
+        self.remove_tab_webview(tab_id);
+        if let Ok(mut guard) = self.shield.lock() {
+            guard.prune_tab(tab_id);
+        }
+        if removed.is_private {
+            self.wipe_private_context_if_empty();
+        }
+        if self.split_view.enabled
+            && (self.split_view.left_tab_id.as_deref() == Some(tab_id)
+                || self.split_view.right_tab_id.as_deref() == Some(tab_id))
+        {
+            self.split_view.enabled = false;
+            self.split_view.left_tab_id = None;
+            self.split_view.right_tab_id = None;
+            self.emit("event:split-view-updated", json!(self.split_view));
+        }
+
+        if self.active_tab_id.as_deref() == Some(tab_id) {
+            let target_ws = removed.workspace_id;
+            if let Some(next) = select_next_tab_in_workspace(&self.tabs, idx, &target_ws) {
+                self.activate_tab(&next, window);
+                return;
+            } else {
+                self.create_tab(
+                    None,
+                    Some(target_ws),
+                    None,
+                    true,
+                    false,
+                    None,
+                    None,
+                    window,
+                );
+                return;
+            }
+        }
+
+        self.layout_webviews(window);
+        self.sync_telemetry_active();
+        self.emit_tabs_now();
+        self.persist_session();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn create_tab(
         &mut self,
@@ -320,7 +520,13 @@ impl BrowserEngine {
 
         let id = tab.id.clone();
         let now = now_millis();
-        self.tabs.push(tab.clone());
+        let insert_idx = compute_tab_insert_index(
+            &self.tabs,
+            &ws_id,
+            is_pinned,
+            tab.parent_tab_id.as_deref(),
+        );
+        self.tabs.insert(insert_idx, tab.clone());
         if !resolved_url.starts_with(INTERNAL_PROTOCOL) {
             self.ensure_tab_webview(&id, &resolved_url, window);
         }
@@ -353,7 +559,13 @@ impl BrowserEngine {
         tab
     }
 
-    pub fn open_new_tab_from_link(&mut self, url: String, source_tab_id: &str, window: &Window) {
+    pub fn open_new_tab_from_link(
+        &mut self,
+        url: String,
+        source_tab_id: &str,
+        activate: bool,
+        window: &Window,
+    ) {
         let (ws_id, grp_id, is_priv) = self
             .tabs
             .iter()
@@ -370,7 +582,7 @@ impl BrowserEngine {
             Some(url),
             ws_id,
             grp_id,
-            true,
+            activate,
             false,
             is_priv,
             Some(source_tab_id.to_string()),
@@ -475,6 +687,9 @@ impl BrowserEngine {
             let target_ws = removed.workspace_id.clone();
             if let Some(next) = select_next_tab_in_workspace(&self.tabs, idx, &target_ws) {
                 self.activate_tab(&next, window);
+                return;
+            } else if self.is_secondary_window && self.tabs.is_empty() {
+                let _ = self.proxy.send_event(UserEvent::RequestExit);
                 return;
             } else {
                 self.create_tab(

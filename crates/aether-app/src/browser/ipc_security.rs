@@ -291,6 +291,16 @@ impl BrowserEngine {
                             .lock()
                             .map(|mut s| s.update_config(next.clone()))
                             .unwrap_or(next);
+                        if applied.doh_provider != current_cfg.doh_provider
+                            || applied.doh_custom_url != current_cfg.doh_custom_url
+                        {
+                            if let Some(ref tunnel) = self.tunnel {
+                                let _ = tunnel.update_doh(
+                                    applied.doh_provider.clone(),
+                                    applied.doh_custom_url.clone(),
+                                );
+                            }
+                        }
                         self.refresh_all_tab_shields();
                         let mut settings = self.storage.settings();
                         settings.shield = applied.clone();

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  AppWindow,
   Bookmark as BookmarkIcon,
   BookMarked,
   BookOpen,
@@ -110,6 +111,14 @@ export const CommandPalette: React.FC = () => {
           await api.tabs.create({ activate: true });
           focusOmnibox();
         },
+      },
+      {
+        id: 'cmd-new-window',
+        label: t('menu.newWindow'),
+        category: cmdCat,
+        shortcut: 'Ctrl+N',
+        icon: <AppWindow className="w-4 h-4" />,
+        run: () => api.window.newWindow(),
       },
       {
         id: 'cmd-private-tab',

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   APP_NAME,
@@ -22,9 +24,9 @@ import {
 import { IPC_EVENTS, IPC_INVOKE } from '../src/shared/ipc';
 
 describe('Shared v2 Constants & Rust Model Parity', () => {
-  it('defines Aether Browser v2.2.5 identity constants', () => {
+  it('defines Aether Browser v2.3.0 identity constants', () => {
     expect(APP_NAME).toBe('Aether Browser');
-    expect(APP_VERSION).toBe('2.2.5');
+    expect(APP_VERSION).toBe('2.3.0');
     expect(INTERNAL_NEW_TAB_URL).toBe('aether://newtab');
     expect(INTERNAL_PROTOCOL).toBe('aether:');
     expect(MIN_ZOOM_FACTOR).toBeLessThan(1.0);
@@ -184,5 +186,25 @@ describe('IPC Channel Registry', () => {
     for (const ev of values) {
       expect(ev.startsWith('event:')).toBe(true);
     }
+  });
+});
+
+describe('Installer Data Preservation', () => {
+  it('preserves user profile, bookmarks, vault, and settings across installs and upgrades', () => {
+    const issPath = path.resolve(__dirname, '../installer/aether-setup.iss');
+    const iss = fs.readFileSync(issPath, 'utf8');
+
+    expect(iss).toContain('#define AppVersion "2.3.0"');
+    expect(iss).toContain('UsePreviousAppDir=yes');
+    expect(iss).toContain('UsePreviousPrivileges=yes');
+    expect(iss).toContain('UsePreviousTasks=yes');
+    expect(iss).toContain('UsePreviousLanguage=yes');
+    expect(iss).toContain('runasoriginaluser');
+    expect(iss).toContain('PrepareToInstall');
+
+    // Must never delete %APPDATA%\AetherBrowser user data on install or uninstall
+    expect(iss).not.toMatch(/\{userappdata\}\\AetherBrowser/i);
+    expect(iss).not.toMatch(/\{localappdata\}\\AetherBrowser/i);
+    expect(iss).not.toContain('[InstallDelete]');
   });
 });

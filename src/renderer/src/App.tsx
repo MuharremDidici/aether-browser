@@ -70,6 +70,9 @@ const ShieldPopover = lazy(() =>
 const EcoPopover = lazy(() =>
   import('./components/popovers/EcoPopover').then((m) => ({ default: m.EcoPopover }))
 );
+const TunnelPopover = lazy(() =>
+  import('./components/popovers/TunnelPopover').then((m) => ({ default: m.TunnelPopover }))
+);
 const WorkspacePopover = lazy(() =>
   import('./components/popovers/WorkspacePopover').then((m) => ({ default: m.WorkspacePopover }))
 );
@@ -274,6 +277,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       }
 
       window.addEventListener('resize', scheduleSync);
+      window.addEventListener('aether:sync-cutouts', scheduleSync);
       document.addEventListener('visibilitychange', scheduleSync);
       return () => {
         if (rafId) window.cancelAnimationFrame(rafId);
@@ -281,6 +285,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         ro?.disconnect();
         observedCutouts.clear();
         window.removeEventListener('resize', scheduleSync);
+        window.removeEventListener('aether:sync-cutouts', scheduleSync);
         document.removeEventListener('visibilitychange', scheduleSync);
       };
     }, [
@@ -429,10 +434,13 @@ const BrowserShell: React.FC = () => {
   const tRef = useRef(t);
   tRef.current = t;
   const zenDragCleanupRef = useRef<(() => void) | null>(null);
+  const splitDragCleanupRef = useRef<(() => void) | null>(null);
+  const [draggingSplitRatio, setDraggingSplitRatio] = useState<number | null>(null);
 
   useEffect(() => {
     return () => {
       zenDragCleanupRef.current?.();
+      splitDragCleanupRef.current?.();
     };
   }, []);
 
@@ -566,6 +574,9 @@ const BrowserShell: React.FC = () => {
               showToast(`${t('menu.zoom')} 100%`, 'info');
             }
             break;
+          case 'window.new':
+            await api.window.newWindow();
+            break;
           case 'window.fullscreen':
             await api.window.toggleFullScreen();
             break;
@@ -576,6 +587,20 @@ const BrowserShell: React.FC = () => {
           case 'tools.findInPage':
             if (findBarOpenRef.current) {
               window.dispatchEvent(new CustomEvent('aether:focus-findbar'));
+            } else {
+              setFindBarOpen(true);
+            }
+            break;
+          case 'tools.findNext':
+            if (findBarOpenRef.current) {
+              window.dispatchEvent(new CustomEvent('aether:find-next'));
+            } else {
+              setFindBarOpen(true);
+            }
+            break;
+          case 'tools.findPrev':
+            if (findBarOpenRef.current) {
+              window.dispatchEvent(new CustomEvent('aether:find-prev'));
             } else {
               setFindBarOpen(true);
             }
@@ -746,6 +771,11 @@ const BrowserShell: React.FC = () => {
       }
 
       // Secondary fixed/alias shortcuts that do not conflict with custom overrides
+      if (e.key === 'F3') {
+        e.preventDefault();
+        dispatch(e.shiftKey ? 'tools.findPrev' : 'tools.findNext');
+        return;
+      }
       if (e.key === 'F5') {
         e.preventDefault();
         dispatch(ctrl ? 'nav.hardReload' : 'nav.reload');
@@ -790,6 +820,21 @@ const BrowserShell: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [omniboxDropdownOpenRef]);
+
+  // Global mouse side back/forward buttons inside chrome UI
+  useEffect(() => {
+    const onMouseUpSide = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        void runShortcutRef.current('nav.back');
+      } else if (e.button === 4) {
+        e.preventDefault();
+        void runShortcutRef.current('nav.forward');
+      }
+    };
+    window.addEventListener('mouseup', onMouseUpSide);
+    return () => window.removeEventListener('mouseup', onMouseUpSide);
+  }, []);
 
   // Optional Mouse Gestures (right-click drag when enabled in Settings)
   useEffect(() => {
@@ -1057,6 +1102,72 @@ const BrowserShell: React.FC = () => {
               <div className="relative w-full h-full bg-chrome-bg overflow-hidden" />
             )}
 
+            {splitView.enabled && !edgeToEdge && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t('split.dragToResize')}
+                title={t('split.dragToResize')}
+                onDoubleClick={() => {
+                  setDraggingSplitRatio(null);
+                  void api.splitView.setRatio(0.5);
+                }}
+                onPointerDown={(e) => {
+                  if (e.button !== 0) return;
+                  const vp = viewportRef.current;
+                  if (!vp) return;
+                  e.preventDefault();
+                  splitDragCleanupRef.current?.();
+                  let raf = 0;
+                  let pendingRatio = splitView.ratio;
+                  const flushRatio = () => {
+                    raf = 0;
+                    void api.splitView.setRatio(pendingRatio);
+                  };
+                  const onMove = (ev: PointerEvent) => {
+                    const rect = vp.getBoundingClientRect();
+                    if (rect.width <= 0) return;
+                    const raw = (ev.clientX - rect.left) / rect.width;
+                    pendingRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
+                    setDraggingSplitRatio(pendingRatio);
+                    if (!raf) {
+                      raf = window.requestAnimationFrame(flushRatio);
+                    }
+                  };
+                  const cleanup = () => {
+                    if (raf) {
+                      window.cancelAnimationFrame(raf);
+                      raf = 0;
+                    }
+                    window.removeEventListener('pointermove', onMove, true);
+                    window.removeEventListener('pointerup', onUp, true);
+                    window.removeEventListener('pointercancel', onUp, true);
+                    window.removeEventListener('blur', onUp);
+                    if (splitDragCleanupRef.current === cleanup) {
+                      splitDragCleanupRef.current = null;
+                    }
+                    setDraggingSplitRatio(null);
+                  };
+                  const onUp = () => {
+                    const finalR = pendingRatio;
+                    cleanup();
+                    void api.splitView.setRatio(finalR);
+                  };
+                  splitDragCleanupRef.current = cleanup;
+                  window.addEventListener('pointermove', onMove, true);
+                  window.addEventListener('pointerup', onUp, true);
+                  window.addEventListener('pointercancel', onUp, true);
+                  window.addEventListener('blur', onUp);
+                }}
+                className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 transition-colors"
+                style={{
+                  left: `calc(${(draggingSplitRatio ?? splitView.ratio) * 100}% - 3px)`,
+                }}
+              >
+                <span className="w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors" />
+              </div>
+            )}
+
             {/* Dynamic-offset Reader View mounted cleanly inside viewport */}
             <Suspense fallback={null}>{readerContent && <ReaderOverlay />}</Suspense>
           </main>
@@ -1067,10 +1178,12 @@ const BrowserShell: React.FC = () => {
 
       {/* Conditionally Mounted & Lazy-Loaded Overlays, Popovers & Modals (Zero wasted mounts!) */}
       <div ref={overlayRegionRef} className="contents">
+        <div id="aether-floating-layer" className="contents" />
         <Suspense fallback={null}>
           {activePopover === 'site-info' && <SiteInfoPopover />}
           {activePopover === 'shield' && <ShieldPopover />}
           {activePopover === 'eco' && <EcoPopover />}
+          {activePopover === 'tunnel' && <TunnelPopover />}
           {activePopover === 'workspace' && <WorkspacePopover />}
           {activePopover === 'menu' && <BrowserMenuPopover />}
           {activePopover === 'tab-search' && <TabSearchPopover />}

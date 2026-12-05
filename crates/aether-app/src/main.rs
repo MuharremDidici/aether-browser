@@ -11,8 +11,12 @@ mod webview2_hooks;
 
 use aether_core::models::{BrowserSettings, APP_VERSION};
 use aether_core::storage::StorageManager;
+use aether_tunnel::{
+    TunnelManager, TunnelMode, TunnelRuntimeConfig, DEFAULT_PREFERRED_PROXY_PORT,
+};
 use browser::{BrowserEngine, IpcReply};
 use events::UserEvent;
+use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -24,12 +28,21 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, WindowBuilder};
 use wry::{WebContext, WebViewBuilder};
 
-fn resolve_chrome_webview_data_dir() -> PathBuf {
-    let primary = StorageManager::default_data_dir().join("webview-chrome");
+fn chrome_args_fingerprint(chrome_args: &str) -> String {
+    let digest = Sha256::digest(chrome_args.as_bytes());
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    )
+}
+
+fn resolve_chrome_webview_data_dir(chrome_args: &str) -> PathBuf {
+    let suffix = chrome_args_fingerprint(chrome_args);
+    let primary = StorageManager::default_data_dir().join(format!("webview-chrome-{suffix}"));
     if std::fs::create_dir_all(&primary).is_ok() {
         return primary;
     }
-    let fallback = std::env::temp_dir().join("aether-browser-webview-chrome");
+    let fallback = std::env::temp_dir().join(format!("aether-browser-webview-chrome-{suffix}"));
     let _ = std::fs::create_dir_all(&fallback);
     fallback
 }
@@ -91,28 +104,49 @@ fn emit_to_chrome(chrome_webview: &wry::WebView, channel: &str, payload: &serde_
     let _ = chrome_webview.evaluate_script(&js);
 }
 
-fn configure_webview2_browser_args() {
-    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some() {
-        return;
-    }
-    let settings_path = StorageManager::default_data_dir().join("settings.json");
+fn load_startup_settings() -> (PathBuf, BrowserSettings) {
+    let data_dir = StorageManager::default_data_dir();
+    let settings_path = data_dir.join("settings.json");
     let settings: BrowserSettings = std::fs::read_to_string(&settings_path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
+    (data_dir, settings)
+}
 
-    let args = webview2_hooks::build_chromium_hardening_args(
-        &settings.shield,
-        settings.eco.hardware_acceleration,
-    );
-    if !args.is_empty() {
+fn apply_webview2_browser_args(args: &str, external_override: bool) {
+    if external_override {
+        return;
+    }
+    if args.is_empty() {
+        std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
+    } else {
         std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", args);
     }
 }
 
 fn main() {
-    let Some(startup_urls) = installer::handle_cli_action_if_needed() else {
+    let external_webview2_args = std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some();
+    let Some(launch_opts) = installer::handle_cli_action_if_needed() else {
         return;
+    };
+    let startup_urls = launch_opts.startup_urls;
+    let is_secondary_window = launch_opts.new_window;
+    let parent_tunnel_port: Option<u16> = if is_secondary_window {
+        let raw = std::env::var(browser::PARENT_TUNNEL_PORT_ENV).ok();
+        std::env::remove_var(browser::PARENT_TUNNEL_PORT_ENV);
+        raw.and_then(|s| s.trim().parse::<u16>().ok())
+            .filter(|p| *p > 0)
+    } else {
+        std::env::remove_var(browser::PARENT_TUNNEL_PORT_ENV);
+        None
+    };
+    let detached_payload: Option<browser::DetachedWindowPayload> = if is_secondary_window {
+        let raw = std::env::var(browser::LAUNCH_PAYLOAD_ENV).ok();
+        std::env::remove_var(browser::LAUNCH_PAYLOAD_ENV);
+        raw.and_then(|s| serde_json::from_str::<browser::DetachedWindowPayload>(&s).ok())
+    } else {
+        None
     };
 
     // Clean up any leftover self-update scripts / .old binaries from a prior update
@@ -121,11 +155,56 @@ fn main() {
     // Sweep any stale ephemeral private profile dirs left behind by a prior crash
     let _ = limiter::sweep_orphan_private_profiles();
 
-    // Configure Chromium hardening / DoH / WebRTC / GPU flags before any WebView2 environment spawns
-    configure_webview2_browser_args();
-
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+
+    let (data_dir, startup_settings) = load_startup_settings();
+    let clean_tunnel_cfg = startup_settings.tunnel.clone().sanitized();
+    let initial_tunnel_mode = if clean_tunnel_cfg.auto_connect_on_start {
+        TunnelMode::parse_str(&clean_tunnel_cfg.mode).unwrap_or(TunnelMode::Off)
+    } else {
+        TunnelMode::Off
+    };
+    let runtime_tunnel_cfg = TunnelRuntimeConfig {
+        mode: initial_tunnel_mode.as_str().to_string(),
+        auto_connect_on_start: clean_tunnel_cfg.auto_connect_on_start,
+        dpi_split_sni: clean_tunnel_cfg.dpi_split_sni,
+        dpi_chunk_size: clean_tunnel_cfg.dpi_chunk_size,
+        block_lan_in_tor: clean_tunnel_cfg.block_lan_in_tor,
+    };
+    let preferred_port = if parent_tunnel_port.is_none() {
+        Some(DEFAULT_PREFERRED_PROXY_PORT)
+    } else {
+        None
+    };
+    let tunnel_proxy = proxy.clone();
+    let tunnel_manager = TunnelManager::start_with_preferred_port(
+        &data_dir,
+        initial_tunnel_mode,
+        runtime_tunnel_cfg,
+        startup_settings.shield.doh_provider.clone(),
+        startup_settings.shield.doh_custom_url.clone(),
+        Arc::new(move |status| {
+            let _ = tunnel_proxy.send_event(UserEvent::TunnelStatusChanged(status));
+        }),
+        preferred_port,
+    )
+    .ok()
+    .map(Arc::new);
+    let tunnel_proxy_port = tunnel_manager
+        .as_ref()
+        .map(|mgr| mgr.proxy_port())
+        .unwrap_or(0);
+    let effective_tab_proxy_port = parent_tunnel_port.unwrap_or(tunnel_proxy_port);
+
+    // Chrome UI (`aether://localhost`) must never be routed through the tunnel proxy and uses a
+    // flag-fingerprinted profile directory so stale/other instances never trigger ERROR_INVALID_STATE.
+    let chrome_args = webview2_hooks::build_chromium_hardening_args(
+        &startup_settings.shield,
+        startup_settings.eco.hardware_acceleration,
+        0,
+    );
+    apply_webview2_browser_args(&chrome_args, external_webview2_args);
 
     let window = match WindowBuilder::new()
         .with_title("Aether Browser")
@@ -145,11 +224,33 @@ fn main() {
         }
     };
 
-    browser::clamp_window_to_monitor(&window, false);
+    if let Some(ref payload) = detached_payload {
+        if let (Some(sx), Some(sy)) = (payload.screen_x, payload.screen_y) {
+            browser::position_window_at_point(&window, sx, sy, payload.width, payload.height);
+        } else {
+            if let Ok(pos) = window.outer_position() {
+                window.set_outer_position(tao::dpi::PhysicalPosition::new(
+                    pos.x.saturating_add(32),
+                    pos.y.saturating_add(32),
+                ));
+            }
+            browser::clamp_window_to_monitor(&window, false);
+        }
+    } else if is_secondary_window {
+        if let Ok(pos) = window.outer_position() {
+            window.set_outer_position(tao::dpi::PhysicalPosition::new(
+                pos.x.saturating_add(32),
+                pos.y.saturating_add(32),
+            ));
+        }
+        browser::clamp_window_to_monitor(&window, false);
+    } else {
+        browser::clamp_window_to_monitor(&window, false);
+    }
     let initial_phys = window.inner_size();
 
     let ipc_proxy = proxy.clone();
-    let chrome_data_dir = resolve_chrome_webview_data_dir();
+    let chrome_data_dir = resolve_chrome_webview_data_dir(&chrome_args);
     let mut chrome_web_context = WebContext::new(Some(chrome_data_dir));
     let chrome_webview = match WebViewBuilder::with_web_context(&mut chrome_web_context)
         .with_custom_protocol("aether".into(), |_webview_id, request| {
@@ -195,14 +296,32 @@ fn main() {
     // Hook global browser keyboard shortcuts on the Chrome UI WebView as well
     webview2_hooks::attach_accelerator_keys(&chrome_webview, proxy.clone());
 
-    let mut engine = BrowserEngine::new(proxy.clone());
+    // Now that the Chrome UI WebView has been created without a proxy, apply the Aether Tunnel
+    // loopback proxy flags for all content tab WebView2 environments created next.
+    let tab_args = webview2_hooks::build_chromium_hardening_args(
+        &startup_settings.shield,
+        startup_settings.eco.hardware_acceleration,
+        effective_tab_proxy_port,
+    );
+    apply_webview2_browser_args(&tab_args, external_webview2_args);
+
+    let mut engine = BrowserEngine::new_with_mode(
+        proxy.clone(),
+        is_secondary_window,
+        tunnel_manager.clone(),
+    );
     let initial_theme = engine.effective_theme_for_workspace(&engine.active_workspace_id);
     webview2_hooks::set_preferred_color_scheme(&chrome_webview, &initial_theme);
-    engine.restore_or_create_initial_tab(&window);
-    engine.open_startup_urls(&window, &startup_urls);
+    if is_secondary_window {
+        engine.init_detached_window_tab(&window, detached_payload);
+        engine.open_startup_urls(&window, &startup_urls);
+    } else {
+        engine.restore_or_create_initial_tab(&window);
+        engine.open_startup_urls(&window, &startup_urls);
+    }
     engine.refresh_chrome_process_pids(&chrome_webview);
 
-    if engine.auto_check_updates_enabled() {
+    if !is_secondary_window && engine.auto_check_updates_enabled() {
         let upd_proxy = proxy.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(8));
@@ -355,6 +474,9 @@ fn main() {
                     engine.shutdown_cleanly();
                     *control_flow = ControlFlow::Exit;
                 }
+                WindowEvent::Destroyed => {
+                    engine.shutdown_cleanly();
+                }
                 _ => {}
             },
             Event::UserEvent(user_event) => match user_event {
@@ -396,8 +518,12 @@ fn main() {
                 UserEvent::ShortcutTriggered(shortcut_id) => {
                     engine.handle_shortcut(&shortcut_id, &window);
                 }
-                UserEvent::OpenNewTab { url, source_tab_id } => {
-                    engine.open_new_tab_from_link(url, &source_tab_id, &window);
+                UserEvent::OpenNewTab {
+                    url,
+                    source_tab_id,
+                    activate,
+                } => {
+                    engine.open_new_tab_from_link(url, &source_tab_id, activate, &window);
                 }
                 UserEvent::TabTitleChanged { tab_id, title } => {
                     engine.on_tab_title_changed(&tab_id, title, &window);
@@ -581,6 +707,9 @@ fn main() {
                 UserEvent::AppUpdateStateChanged(state) => {
                     engine.on_app_update_state_changed(state);
                 }
+                UserEvent::TunnelStatusChanged(status) => {
+                    engine.on_tunnel_status_changed(status);
+                }
                 UserEvent::ThemeChanged(theme) => {
                     webview2_hooks::set_preferred_color_scheme(&chrome_webview, &theme);
                 }
@@ -631,9 +760,18 @@ mod tests {
 
     #[test]
     fn chrome_webview_data_dir_is_writable_and_outside_exe_dir() {
-        let dir = resolve_chrome_webview_data_dir();
+        let dir = resolve_chrome_webview_data_dir("--enable-features=EncryptedClientHello");
         assert!(dir.is_dir(), "chrome webview data dir must exist");
-        assert!(dir.ends_with("webview-chrome") || dir.ends_with("aether-browser-webview-chrome"));
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        assert!(
+            name.starts_with("webview-chrome-") || name.starts_with("aether-browser-webview-chrome-"),
+            "unexpected chrome webview dir name: {name}"
+        );
+        let dir_other = resolve_chrome_webview_data_dir("--disable-gpu");
+        assert_ne!(dir, dir_other);
         if let Ok(Some(exe_dir)) =
             std::env::current_exe().map(|p| p.parent().map(|d| d.to_path_buf()))
         {
@@ -642,5 +780,7 @@ mod tests {
         let probe = dir.join(".write_probe");
         assert!(std::fs::write(&probe, b"ok").is_ok());
         let _ = std::fs::remove_file(&probe);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir_other);
     }
 }

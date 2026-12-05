@@ -1249,11 +1249,18 @@ impl BrowserEngine {
 
     /// Marks session state dirty; flushed after `SESSION_SAVE_DEBOUNCE` (~2s) and on shutdown.
     pub fn persist_session(&mut self) {
+        if self.is_secondary_window {
+            return;
+        }
         self.session_dirty = true;
         self.mark_coalesced_dirty();
     }
 
     pub fn persist_session_now(&mut self) {
+        if self.is_secondary_window {
+            self.session_dirty = false;
+            return;
+        }
         self.session_dirty = false;
         self.last_session_persist = Instant::now();
         let forgetful_domains = &self.storage.settings_ref().shield.forgetful_domains;

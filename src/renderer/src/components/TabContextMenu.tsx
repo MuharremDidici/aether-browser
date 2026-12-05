@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  AppWindow,
   Columns2,
   Copy,
   ExternalLink,
   FolderPlus,
   Layers,
+  Link2,
   Moon,
   Pin,
   RotateCcw,
@@ -42,6 +44,7 @@ export const TabContextMenu: React.FC = () => {
   const [groupName, setGroupName] = useState('');
   const [groupColor, setGroupColor] = useState<TabGroupColor>('indigo');
   const [showContainers, setShowContainers] = useState(false);
+  const [clampedPos, setClampedPos] = useState<{ left: number; top: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useFocusTrap(Boolean(tabContextMenu), menuRef, {
@@ -53,8 +56,19 @@ export const TabContextMenu: React.FC = () => {
       setCreatingGroup(false);
       setGroupName('');
       setShowContainers(false);
+      setClampedPos(null);
     }
   }, [tabContextMenu]);
+
+  useLayoutEffect(() => {
+    if (!tabContextMenu || !menuRef.current) return;
+    const r = menuRef.current.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left = Math.max(8, Math.min(tabContextMenu.x, vw - r.width - 8));
+    const top = Math.max(8, Math.min(tabContextMenu.y, vh - r.height - 8));
+    setClampedPos({ left, top });
+  }, [tabContextMenu, showContainers, creatingGroup]);
 
   if (!tabContextMenu) return null;
   const tab = tabs.find((x) => x.id === tabContextMenu.tabId);
@@ -93,8 +107,8 @@ export const TabContextMenu: React.FC = () => {
     }
   };
 
-  const menuX = Math.min(tabContextMenu.x, window.innerWidth - 240);
-  const menuY = Math.min(tabContextMenu.y, window.innerHeight - 400);
+  const menuX = clampedPos?.left ?? Math.max(8, Math.min(tabContextMenu.x, window.innerWidth - 248));
+  const menuY = clampedPos?.top ?? Math.max(8, Math.min(tabContextMenu.y, window.innerHeight - 400));
 
   const handleCloseOthers = async () => {
     const others = workspaceTabs.filter((x) => x.id !== tab.id && !x.isPinned);
@@ -246,6 +260,33 @@ export const TabContextMenu: React.FC = () => {
           onClick={() => {
             api.splitView.enable(undefined, tab.id);
             close();
+          }}
+        />
+        <MenuItem
+          icon={<AppWindow className="w-3.5 h-3.5" />}
+          label={t('tabs.moveToNewWindow')}
+          disabled={tabs.length <= 1}
+          onClick={async () => {
+            try {
+              await api.tabs.detachToWindow(tab.id);
+              close();
+            } catch {
+              showToast(t('common.actionFailed'), 'error');
+            }
+          }}
+        />
+        <MenuItem
+          icon={<Link2 className="w-3.5 h-3.5" />}
+          label={t('tabs.copyUrl')}
+          disabled={!canBookmark}
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(tab.url);
+              showToast(t('tabs.copiedUrl'), 'success');
+              close();
+            } catch {
+              showToast(t('common.actionFailed'), 'error');
+            }
           }}
         />
 

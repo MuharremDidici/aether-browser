@@ -39,8 +39,17 @@ pub struct InstallStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupLaunchOptions {
+    pub startup_urls: Vec<String>,
+    pub new_window: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
-    RunNormal { startup_urls: Vec<String> },
+    RunNormal {
+        startup_urls: Vec<String>,
+        new_window: bool,
+    },
     Install { silent: bool, desktop_shortcut: bool },
     Uninstall { silent: bool },
     RegisterBrowser,
@@ -56,6 +65,7 @@ where
     let mut silent = false;
     let mut desktop_shortcut = true;
     let mut register_browser = false;
+    let mut new_window = false;
     let mut startup_urls = Vec::new();
 
     for raw in args.into_iter().skip(1) {
@@ -77,6 +87,7 @@ where
                 silent = true;
             }
             "--register-browser" => register_browser = true,
+            "--new-window" => new_window = true,
             "--silent" => silent = true,
             _ if arg.starts_with('-') => {}
             _ => {
@@ -97,7 +108,10 @@ where
     } else if register_browser {
         CliAction::RegisterBrowser
     } else {
-        CliAction::RunNormal { startup_urls }
+        CliAction::RunNormal {
+            startup_urls,
+            new_window,
+        }
     }
 }
 
@@ -678,11 +692,17 @@ pub fn open_windows_default_apps_settings() -> Result<(), String> {
     }
 }
 
-/// Processes CLI installer flags (`--install`, `--uninstall`, `--register-browser`)
-/// before starting the GUI. Returns `Some(startup_urls)` if normal browser startup should proceed.
-pub fn handle_cli_action_if_needed() -> Option<Vec<String>> {
+/// Processes CLI installer flags (`--install`, `--uninstall`, `--register-browser`, `--new-window`)
+/// before starting the GUI. Returns `Some(StartupLaunchOptions)` if normal browser startup should proceed.
+pub fn handle_cli_action_if_needed() -> Option<StartupLaunchOptions> {
     match parse_cli_args(std::env::args()) {
-        CliAction::RunNormal { startup_urls } => Some(startup_urls),
+        CliAction::RunNormal {
+            startup_urls,
+            new_window,
+        } => Some(StartupLaunchOptions {
+            startup_urls,
+            new_window,
+        }),
         CliAction::Install {
             silent,
             desktop_shortcut,
@@ -800,7 +820,15 @@ mod tests {
                 startup_urls: vec![
                     "https://example.com/path?a=1".to_string(),
                     "aether://settings".to_string()
-                ]
+                ],
+                new_window: false,
+            }
+        );
+        assert_eq!(
+            parse_cli_args(["aether-browser.exe", "--new-window", "https://rust-lang.org"]),
+            CliAction::RunNormal {
+                startup_urls: vec!["https://rust-lang.org".to_string()],
+                new_window: true,
             }
         );
     }

@@ -47,6 +47,7 @@ export const ShortcutsSection: React.FC = () => {
         category: t('settings.scCatTabs'),
         items: [
           { id: 'tab.new', label: t('settings.scNewTab') },
+          { id: 'window.new', label: t('settings.scNewWindow') },
           { id: 'tab.close', label: t('settings.scCloseTab') },
           { id: 'tab.reopen', label: t('settings.scReopenTab') },
           { id: 'tab.next', label: `${t('settings.scNextPrev')} (→)` },

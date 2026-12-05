@@ -6,6 +6,7 @@ import {
   usePermissionPrompt,
   useSettings,
   useToast,
+  useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -34,6 +35,7 @@ export const PrivacySecuritySection: React.FC = () => {
   const { showToast } = useToast();
   const { setClearDataModalOpen } = useOverlay();
   const { toggleForgetfulDomain } = usePermissionPrompt();
+  const { tunnelConfig, updateTunnelConfig } = useTunnel();
   const { t } = useI18n();
 
   const userAgentPreset: UserAgentPreset = settings.userAgentPreset ?? 'default';
@@ -122,6 +124,55 @@ export const PrivacySecuritySection: React.FC = () => {
   return (
     <>
       <SectionTitle title={t('settings.privacy')} desc={t('settings.privacyDesc')} />
+
+      {/* Aether Tunnel (Fast DPI & Tor) */}
+      <SettingCard title={t('tunnel.settingsTitle')}>
+        <p className="text-[12px] text-chrome-muted -mt-1">{t('tunnel.settingsDesc')}</p>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+            <div className="min-w-0">
+              <div>{t('tunnel.autoConnectOnStart')}</div>
+              <div className="text-[11px] text-chrome-muted">{t('tunnel.autoConnectOnStartDesc')}</div>
+            </div>
+            <ToggleSwitch
+              ariaLabel={t('tunnel.autoConnectOnStart')}
+              checked={Boolean(tunnelConfig.autoConnectOnStart)}
+              onChange={(v) => {
+                void updateTunnelConfig({ autoConnectOnStart: v });
+              }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+            <div className="min-w-0">
+              <div>{t('tunnel.dpiSplitSni')}</div>
+              <div className="text-[11px] text-chrome-muted">{t('tunnel.dpiSplitSniDesc')}</div>
+            </div>
+            <ToggleSwitch
+              ariaLabel={t('tunnel.dpiSplitSni')}
+              checked={Boolean(tunnelConfig.dpiSplitSni)}
+              onChange={(v) => {
+                void updateTunnelConfig({ dpiSplitSni: v });
+              }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
+            <div className="min-w-0">
+              <div>{t('tunnel.blockLanInTor')}</div>
+              <div className="text-[11px] text-chrome-muted">{t('tunnel.blockLanInTorDesc')}</div>
+            </div>
+            <ToggleSwitch
+              ariaLabel={t('tunnel.blockLanInTor')}
+              checked={Boolean(tunnelConfig.blockLanInTor)}
+              onChange={(v) => {
+                void updateTunnelConfig({ blockLanInTor: v });
+              }}
+            />
+          </div>
+        </div>
+        <p className="text-[11px] text-[var(--aether-info-fg)] bg-[var(--aether-info-bg)] border border-chrome rounded-xl px-3 py-2">
+          {t('tunnel.settingsLiveDohNote')}
+        </p>
+      </SettingCard>
 
       {/* DNS-over-HTTPS (DoH) */}
       <SettingCard title={t('doh.title')}>

@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import {
   Activity,
+  AppWindow,
   Bookmark,
   BookMarked,
   Camera,
@@ -96,6 +97,15 @@ export const BrowserMenuPopover: React.FC = () => {
             close();
             await api.tabs.create({ activate: true });
             focusOmnibox();
+          }}
+        />
+        <MenuBtn
+          icon={<AppWindow className="w-4 h-4" />}
+          label={t('menu.newWindow')}
+          shortcut="Ctrl+N"
+          onClick={async () => {
+            close();
+            await api.window.newWindow();
           }}
         />
         <MenuBtn

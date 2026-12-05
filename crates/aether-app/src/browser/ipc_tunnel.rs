@@ -1,0 +1,264 @@
+use super::{arg_str, merge_json_object_patch, BrowserEngine, IpcMessage, IpcReply};
+use crate::events::UserEvent;
+use aether_core::models::TunnelConfig;
+use aether_tunnel::{TunnelConnectionState, TunnelMode, TunnelRuntimeConfig, TunnelStatus};
+use serde_json::{json, Value};
+
+/// Validates and maps a mode string strictly against the allowed tunnel modes.
+pub(crate) fn parse_allowed_tunnel_mode(raw: &str) -> Result<TunnelMode, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" => Ok(TunnelMode::Off),
+        "fast-dpi" => Ok(TunnelMode::FastDpi),
+        "tor" => Ok(TunnelMode::Tor),
+        _ => Err("Invalid tunnel mode; expected 'off', 'fast-dpi', or 'tor'".to_string()),
+    }
+}
+
+/// Extracts and validates the tunnel mode from IPC arguments (`"fast-dpi"` or `{ mode: "fast-dpi" }`).
+pub(crate) fn parse_tunnel_mode_arg(args: &[Value]) -> Result<TunnelMode, String> {
+    let raw = match args.first() {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Object(map)) => map
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string(),
+        _ => arg_str(args, 0),
+    };
+    parse_allowed_tunnel_mode(&raw)
+}
+
+/// Converts persisted `aether_core::models::TunnelConfig` into `aether_tunnel::TunnelRuntimeConfig`.
+pub(crate) fn to_runtime_config(cfg: &TunnelConfig) -> TunnelRuntimeConfig {
+    let clean = cfg.clone().sanitized();
+    TunnelRuntimeConfig {
+        mode: clean.mode,
+        auto_connect_on_start: clean.auto_connect_on_start,
+        dpi_split_sni: clean.dpi_split_sni,
+        dpi_chunk_size: clean.dpi_chunk_size,
+        block_lan_in_tor: clean.block_lan_in_tor,
+    }
+}
+
+/// Merges a partial JSON patch into `TunnelConfig`, validates mode allow-list, and clamps bounds.
+pub(crate) fn parse_tunnel_config_update(
+    current: &TunnelConfig,
+    patch: Option<&Value>,
+) -> Result<(TunnelConfig, bool), String> {
+    let mode_in_patch = patch
+        .and_then(|v| v.as_object())
+        .and_then(|obj| obj.get("mode"))
+        .is_some();
+
+    if let Some(mode_val) = patch
+        .and_then(|v| v.as_object())
+        .and_then(|obj| obj.get("mode"))
+    {
+        let mode_str = mode_val
+            .as_str()
+            .ok_or_else(|| "Invalid TunnelConfig.mode: expected string".to_string())?;
+        parse_allowed_tunnel_mode(mode_str)?;
+    }
+
+    let mut cur = serde_json::to_value(current).unwrap_or_else(|_| json!({}));
+    merge_json_object_patch(&mut cur, patch, "TunnelConfig")?;
+    let parsed = serde_json::from_value::<TunnelConfig>(cur)
+        .map_err(|e| format!("Invalid TunnelConfig payload: {e}"))?;
+    Ok((parsed.sanitized(), mode_in_patch))
+}
+
+impl BrowserEngine {
+    pub fn on_tunnel_status_changed(&mut self, status: TunnelStatus) {
+        self.emit("event:tunnel-status-changed", json!(status));
+    }
+
+    pub(super) fn handle_ipc_tunnel_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "tunnel:test-connection" => {
+                let Some(tunnel) = self.tunnel.clone() else {
+                    return Some(IpcReply::Immediate(
+                        msg.id.clone(),
+                        false,
+                        json!("Tunnel engine is unavailable"),
+                    ));
+                };
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                if let Err(err) = std::thread::Builder::new()
+                    .name("aether-tunnel-test".into())
+                    .spawn(move || {
+                        let result = tunnel.test_connection();
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: true,
+                            payload: json!(result),
+                        });
+                    })
+                {
+                    return Some(IpcReply::Immediate(
+                        msg.id.clone(),
+                        false,
+                        json!(format!("Failed to start tunnel test thread: {err}")),
+                    ));
+                }
+                Some(IpcReply::Deferred)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn handle_ipc_tunnel(
+        &mut self,
+        channel: &str,
+        args: &[Value],
+    ) -> Option<Result<Value, String>> {
+        let res = match channel {
+            "tunnel:get-status" => {
+                if let Some(ref tunnel) = self.tunnel {
+                    Ok(json!(tunnel.status()))
+                } else {
+                    let settings = self.storage.settings_ref();
+                    Ok(json!(TunnelStatus {
+                        mode: TunnelMode::Off,
+                        state: TunnelConnectionState::Off,
+                        proxy_port: 0,
+                        tor_bootstrap_percent: 0,
+                        tor_status_text: "Unavailable".into(),
+                        active_connections: 0,
+                        bytes_proxied: 0,
+                        doh_provider: settings.shield.doh_provider.clone(),
+                        last_error: Some("Tunnel engine is unavailable".into()),
+                    }))
+                }
+            }
+            "tunnel:set-mode" => match parse_tunnel_mode_arg(args) {
+                Ok(mode) => {
+                    let Some(ref tunnel) = self.tunnel else {
+                        return Some(Err("Tunnel engine is unavailable".into()));
+                    };
+                    match tunnel.set_mode(mode) {
+                        Ok(status) => {
+                            let mut settings = self.storage.settings();
+                            settings.tunnel.mode = mode.as_str().to_string();
+                            let saved = self.storage.update_settings(settings);
+                            self.emit("event:settings-updated", json!(saved));
+                            Ok(json!(status))
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+                Err(err) => Err(err),
+            },
+            "tunnel:update-config" => {
+                let mut settings = self.storage.settings();
+                match parse_tunnel_config_update(&settings.tunnel, args.first()) {
+                    Ok((next_cfg, mode_in_patch)) => {
+                        let Some(ref tunnel) = self.tunnel else {
+                            return Some(Err("Tunnel engine is unavailable".into()));
+                        };
+                        let mode_changed = next_cfg.mode != settings.tunnel.mode;
+                        let runtime_cfg = to_runtime_config(&next_cfg);
+                        let mut status = tunnel.update_config(runtime_cfg);
+                        if mode_in_patch || mode_changed {
+                            match parse_allowed_tunnel_mode(&next_cfg.mode) {
+                                Ok(mode) => match tunnel.set_mode(mode) {
+                                    Ok(next_status) => status = next_status,
+                                    Err(err) => return Some(Err(err)),
+                                },
+                                Err(err) => return Some(Err(err)),
+                            }
+                        }
+                        settings.tunnel = next_cfg;
+                        let saved = self.storage.update_settings(settings);
+                        self.emit("event:settings-updated", json!(saved));
+                        Ok(json!(status))
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            "tunnel:new-tor-circuit" => {
+                let Some(ref tunnel) = self.tunnel else {
+                    return Some(Err("Tunnel engine is unavailable".into()));
+                };
+                match tunnel.new_tor_circuit() {
+                    Ok(()) => Ok(json!({ "ok": true })),
+                    Err(err) => Err(err),
+                }
+            }
+            _ => return None,
+        };
+        Some(res)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_tunnel_mode_arg_validates_allow_list() {
+        assert_eq!(parse_tunnel_mode_arg(&[json!("off")]).unwrap(), TunnelMode::Off);
+        assert_eq!(
+            parse_tunnel_mode_arg(&[json!("fast-dpi")]).unwrap(),
+            TunnelMode::FastDpi
+        );
+        assert_eq!(
+            parse_tunnel_mode_arg(&[json!({ "mode": "TOR" })]).unwrap(),
+            TunnelMode::Tor
+        );
+        assert!(parse_tunnel_mode_arg(&[json!("socks5")]).is_err());
+        assert!(parse_tunnel_mode_arg(&[json!("fastdpi")]).is_err());
+        assert!(parse_tunnel_mode_arg(&[]).is_err());
+    }
+
+    #[test]
+    fn parse_tunnel_config_update_clamps_chunk_size_and_rejects_bad_mode() {
+        let base = TunnelConfig::default();
+
+        let (updated, mode_in_patch) = parse_tunnel_config_update(
+            &base,
+            Some(&json!({
+                "autoConnectOnStart": true,
+                "dpiSplitSni": false,
+                "dpiChunkSize": 128,
+                "blockLanInTor": false
+            })),
+        )
+        .unwrap();
+        assert!(!mode_in_patch);
+        assert_eq!(updated.mode, "off");
+        assert!(updated.auto_connect_on_start);
+        assert!(!updated.dpi_split_sni);
+        assert_eq!(updated.dpi_chunk_size, 32);
+        assert!(!updated.block_lan_in_tor);
+
+        let (low_clamped, mode_set) = parse_tunnel_config_update(
+            &base,
+            Some(&json!({ "mode": "fast-dpi", "dpiChunkSize": 0 })),
+        )
+        .unwrap();
+        assert!(mode_set);
+        assert_eq!(low_clamped.mode, "fast-dpi");
+        assert_eq!(low_clamped.dpi_chunk_size, 1);
+
+        assert!(parse_tunnel_config_update(&base, Some(&json!({ "mode": "direct" }))).is_err());
+        assert!(parse_tunnel_config_update(&base, Some(&json!({ "mode": 123 }))).is_err());
+    }
+
+    #[test]
+    fn to_runtime_config_preserves_sanitized_fields() {
+        let cfg = TunnelConfig {
+            mode: "fast-dpi".into(),
+            auto_connect_on_start: true,
+            dpi_split_sni: false,
+            dpi_chunk_size: 999,
+            block_lan_in_tor: false,
+        };
+        let rt = to_runtime_config(&cfg);
+        assert_eq!(rt.mode, "fast-dpi");
+        assert!(rt.auto_connect_on_start);
+        assert!(!rt.dpi_split_sni);
+        assert_eq!(rt.dpi_chunk_size, 32);
+        assert!(!rt.block_lan_in_tor);
+    }
+}

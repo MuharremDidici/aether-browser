@@ -38,6 +38,7 @@ import {
   OmniboxOverlayProvider,
   OverlayProvider,
   PermissionPromptProvider,
+  TunnelProvider,
 } from './auxiliaryProviders';
 import {
   BookmarksContext,
@@ -903,7 +904,9 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
           <OverlayProvider api={api}>
             <PermissionPromptProvider api={api}>
               <AppUpdateProvider api={api}>
-                <TabsProvider api={api}>{children}</TabsProvider>
+                <TunnelProvider api={api}>
+                  <TabsProvider api={api}>{children}</TabsProvider>
+                </TunnelProvider>
               </AppUpdateProvider>
             </PermissionPromptProvider>
           </OverlayProvider>

@@ -58,6 +58,10 @@ import type {
   SiteSecurityInfo,
   SiteShieldOverride,
   TotpCode,
+  TunnelConfig,
+  TunnelMode,
+  TunnelStatus,
+  TunnelTestResult,
   VaultAutofillStatePayload,
   VaultBreachReport,
   VaultCommitPromptResult,
@@ -388,6 +392,8 @@ export function createNativeRustAPI(
       openDefaultApps: () => invoke<boolean>(IPC_INVOKE.APP_OPEN_DEFAULT_APPS),
     },
     window: {
+      newWindow: async (options?: { url?: string; isPrivate?: boolean; workspaceId?: string }) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.WINDOW_NEW, options ?? {})),
       startDrag: () => {
         try {
           ipc.postMessage(
@@ -429,8 +435,15 @@ export function createNativeRustAPI(
       duplicate: (tabId: string) => invoke<Tab | null>(IPC_INVOKE.TAB_DUPLICATE, tabId),
       togglePin: (tabId: string) => invoke<Tab | null>(IPC_INVOKE.TAB_PIN_TOGGLE, tabId),
       toggleMute: (tabId: string) => invoke<Tab | null>(IPC_INVOKE.TAB_MUTE_TOGGLE, tabId),
-      reorder: (tabId: string, toIndexOrId: number | string) =>
-        invoke<void>(IPC_INVOKE.TAB_REORDER, tabId, toIndexOrId),
+      reorder: (tabId: string, toIndexOrId: number | string, placeAfter = false) =>
+        invoke<void>(IPC_INVOKE.TAB_REORDER, tabId, toIndexOrId, placeAfter),
+      detachToWindow: async (
+        tabId: string,
+        position?: { screenX?: number; screenY?: number }
+      ) =>
+        normalizeOkResult(
+          await invoke<unknown>(IPC_INVOKE.TAB_DETACH_TO_WINDOW, tabId, position ?? {})
+        ),
       navigate: (tabId: string, input: string) =>
         invoke<void>(IPC_INVOKE.TAB_NAVIGATE, tabId, input),
       goBack: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_GO_BACK, tabId),
@@ -885,6 +898,16 @@ export function createNativeRustAPI(
       installAndRestart: () =>
         invoke<{ ok: boolean }>(IPC_INVOKE.UPDATER_INSTALL_AND_RESTART),
     },
+    tunnel: {
+      getStatus: () => invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_GET_STATUS),
+      setMode: (mode: TunnelMode) => invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_SET_MODE, mode),
+      updateConfig: (patch: Partial<TunnelConfig>) =>
+        invoke<TunnelStatus>(IPC_INVOKE.TUNNEL_UPDATE_CONFIG, patch),
+      newTorCircuit: async () =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.TUNNEL_NEW_TOR_CIRCUIT)),
+      testConnection: () => invoke<TunnelTestResult>(IPC_INVOKE.TUNNEL_TEST_CONNECTION),
+      onStatusChanged: (cb) => subscribe<TunnelStatus>(IPC_EVENTS.TUNNEL_STATUS_CHANGED, cb),
+    },
     on: {
       tabsUpdated: (cb) =>
         subscribe<{ tabs: Tab[]; activeTabId: string | null }>(IPC_EVENTS.TABS_UPDATED, cb),
@@ -918,6 +941,8 @@ export function createNativeRustAPI(
         subscribe<PermissionPromptPayload>(IPC_EVENTS.PERMISSION_PROMPT, cb),
       appUpdateState: (cb) =>
         subscribe<AppUpdateState>(IPC_EVENTS.APP_UPDATE_STATE, cb),
+      tunnelStatusChanged: (cb) =>
+        subscribe<TunnelStatus>(IPC_EVENTS.TUNNEL_STATUS_CHANGED, cb),
     },
   };
 }

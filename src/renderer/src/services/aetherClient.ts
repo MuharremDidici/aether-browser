@@ -131,8 +131,8 @@ export function startWindowDrag(): void {
  * so existing Wave 1 components continue to compile and benefit from normalized IPC results.
  */
 export const aetherExtras = {
-  async reorderTabs(fromId: string, toId: string): Promise<void> {
-    await getAetherAPI().tabs.reorder(fromId, toId);
+  async reorderTabs(fromId: string, toId: string, placeAfter = false): Promise<void> {
+    await getAetherAPI().tabs.reorder(fromId, toId, placeAfter);
   },
   async getClosedTabs(): Promise<ClosedTabEntry[]> {
     return getAetherAPI().tabs.getClosed();

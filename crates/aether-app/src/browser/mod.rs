@@ -4,6 +4,7 @@ mod ipc_media_ai;
 mod ipc_security;
 mod ipc_tab_groups;
 mod ipc_tabs;
+mod ipc_tunnel;
 mod ipc_vault;
 mod ipc_workspaces;
 mod layout_chrome;
@@ -26,6 +27,8 @@ pub use ipc_vault::{
     classify_password_prompt, extract_origin_strict, should_auto_show_autofill_picker,
 };
 #[allow(unused_imports)]
+pub use ipc_tabs::{reorder_tab_in_list, toggle_pin_and_reposition};
+#[allow(unused_imports)]
 pub use layout_chrome::resolve_split_fallback_right;
 #[allow(unused_imports)]
 pub use process_attribution::{
@@ -33,10 +36,14 @@ pub use process_attribution::{
 };
 #[allow(unused_imports)]
 pub use tab_lifecycle::{
-    close_tabs_to_right_in_list, select_next_tab_in_workspace, stamp_outgoing_active_tab,
+    close_tabs_to_right_in_list, compute_tab_insert_index, select_next_tab_in_workspace,
+    stamp_outgoing_active_tab,
 };
 #[allow(unused_imports)]
-pub use window_bounds::{clamp_window_to_monitor, compute_clamped_window_rect};
+pub use window_bounds::{
+    clamp_window_to_monitor, compute_clamped_window_rect, compute_detached_window_rect,
+    get_cursor_screen_pos, position_window_at_point,
+};
 
 use crate::events::UserEvent;
 use crate::limiter::CpuLimiter;
@@ -50,9 +57,10 @@ use aether_core::models::{
 use aether_core::storage::StorageManager;
 use aether_core::telemetry::{ProcessRole, TelemetryCollector};
 use aether_shield::ShieldEngine;
+use aether_tunnel::TunnelManager;
 use aether_vault::PasswordVault;
 use ipc_workspaces::resolve_effective_theme_for_workspace;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -70,6 +78,24 @@ pub(super) const SELECTION_OPEN_COOLDOWN: Duration = Duration::from_millis(450);
 pub(super) const MAX_SELECTION_TEXT_LEN: usize = 8192;
 pub(super) const SHIELD_SNAPSHOT_FILE: &str = "shield.snapshot";
 pub(super) const AI_EXTRACT_PREFIX: &str = "__aether_ai__:";
+pub const LAUNCH_PAYLOAD_ENV: &str = "AETHER_LAUNCH_PAYLOAD";
+pub const PARENT_TUNNEL_PORT_ENV: &str = "AETHER_PARENT_TUNNEL_PORT";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachedWindowPayload {
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub workspace_id: Option<String>,
+    pub is_private: Option<bool>,
+    pub is_muted: Option<bool>,
+    pub zoom_factor: Option<f64>,
+    pub scroll_y: Option<u32>,
+    pub screen_x: Option<i32>,
+    pub screen_y: Option<i32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
 
 #[derive(Debug, Deserialize)]
 pub(super) struct IpcMessage {
@@ -196,6 +222,7 @@ pub struct BrowserEngine {
     pub storage: StorageManager,
     pub hibernation: HibernationEngine,
     pub shield: Arc<Mutex<ShieldEngine>>,
+    pub tunnel: Option<Arc<TunnelManager>>,
     pub vault: PasswordVault,
 
     pub tabs: Vec<Tab>,
@@ -214,6 +241,7 @@ pub struct BrowserEngine {
     pub(super) was_maximized_before_fs: bool,
     pub downloads: Vec<DownloadItem>,
     pub unclean_shutdown: bool,
+    pub is_secondary_window: bool,
     pub(super) crash_session_tabs: Vec<SavedTab>,
 
     pub(super) tab_webviews: HashMap<String, WebView>,
@@ -262,12 +290,26 @@ pub struct BrowserEngine {
 }
 
 impl BrowserEngine {
+    #[allow(dead_code)]
     pub fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
+        Self::new_with_mode(proxy, false, None)
+    }
+
+    pub fn new_with_mode(
+        proxy: EventLoopProxy<UserEvent>,
+        is_secondary_window: bool,
+        tunnel: Option<Arc<TunnelManager>>,
+    ) -> Self {
         let data_dir = StorageManager::default_data_dir();
         let mut storage = StorageManager::new(data_dir.clone());
-        let unclean_shutdown = storage.was_unclean_shutdown();
-        let crash_session_tabs = storage.session().map(|s| s.tabs).unwrap_or_default();
-        storage.mark_session_active();
+        let (unclean_shutdown, crash_session_tabs) = if is_secondary_window {
+            (false, Vec::new())
+        } else {
+            let unclean = storage.was_unclean_shutdown();
+            let crash_tabs = storage.session().map(|s| s.tabs).unwrap_or_default();
+            storage.mark_session_active();
+            (unclean, crash_tabs)
+        };
 
         let settings = storage.settings();
         let hibernation = HibernationEngine::new(settings.eco.clone());
@@ -401,6 +443,7 @@ impl BrowserEngine {
             storage,
             hibernation,
             shield,
+            tunnel,
             vault,
             tabs: Vec::new(),
             active_tab_id: None,
@@ -418,6 +461,7 @@ impl BrowserEngine {
             was_maximized_before_fs: false,
             downloads,
             unclean_shutdown,
+            is_secondary_window,
             crash_session_tabs,
             tab_webviews: HashMap::new(),
             tab_visual_state: HashMap::new(),
@@ -498,12 +542,58 @@ impl BrowserEngine {
     }
 
     pub fn shutdown_cleanly(&mut self) {
-        self.persist_session_now();
+        if !self.is_secondary_window {
+            self.persist_session_now();
+        }
         let all_tab_ids: Vec<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
         self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
         self.vault.lock();
+        if let Some(ref tunnel) = self.tunnel {
+            tunnel.shutdown();
+        }
         self.cleanup_private_profile();
-        self.storage.mark_session_clean_exit();
+        if !self.is_secondary_window {
+            self.storage.mark_session_clean_exit();
+        }
+    }
+
+    /// Spawns a new independent Aether Browser window process with optional detached tab payload.
+    pub fn spawn_new_browser_window(
+        &self,
+        payload: &DetachedWindowPayload,
+        source_window: &Window,
+    ) -> Result<bool, String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to locate executable: {e}"))?;
+
+        let mut clean_payload = payload.clone();
+        if let Some(raw_url) = clean_payload.url.take() {
+            clean_payload.url = self.sanitize_and_validate_url(raw_url);
+        }
+        if (clean_payload.width.is_none() || clean_payload.height.is_none())
+            && !source_window.is_minimized()
+        {
+            let size = source_window.inner_size();
+            if size.width > 0 && size.height > 0 {
+                clean_payload.width.get_or_insert(size.width);
+                clean_payload.height.get_or_insert(size.height);
+            }
+        }
+
+        let payload_json = serde_json::to_string(&clean_payload)
+            .map_err(|e| format!("Failed to serialize window payload: {e}"))?;
+
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--new-window")
+            .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+            .env(LAUNCH_PAYLOAD_ENV, payload_json);
+        if let Some(port) = self.tunnel.as_ref().map(|t| t.proxy_port()).filter(|p| *p > 0) {
+            cmd.env(PARENT_TUNNEL_PORT_ENV, port.to_string());
+        }
+        cmd.spawn()
+            .map_err(|e| format!("Failed to launch new browser window: {e}"))?;
+
+        Ok(true)
     }
 
     pub fn snapshot(&self, window: &Window) -> BrowserSnapshot {
@@ -708,6 +798,9 @@ impl BrowserEngine {
         if let Some(reply) = self.handle_ipc_security_deferred(&msg) {
             return Some(reply);
         }
+        if let Some(reply) = self.handle_ipc_tunnel_deferred(&msg) {
+            return Some(reply);
+        }
         if let Some(reply) = self.handle_ipc_vault_deferred(&msg) {
             return Some(reply);
         }
@@ -741,6 +834,9 @@ impl BrowserEngine {
             return res;
         }
         if let Some(res) = self.handle_ipc_security(channel, args, window) {
+            return res;
+        }
+        if let Some(res) = self.handle_ipc_tunnel(channel, args) {
             return res;
         }
         if let Some(res) = self.handle_ipc_vault(channel, args) {
@@ -1296,5 +1392,89 @@ mod tests {
             select_next_tab_in_workspace(&remaining_left_only, 3, "ws-ig").as_deref(),
             Some("c-left")
         );
+    }
+
+    #[test]
+    fn compute_tab_insert_index_opens_adjacent_after_parent_and_keeps_pinned_grouped() {
+        use super::compute_tab_insert_index;
+        let pinned = dummy_tab("pin1", "ws-default", true, 10);
+        let t1 = dummy_tab("t1", "ws-default", false, 20);
+        let mut t1_child = dummy_tab("t1-c1", "ws-default", false, 25);
+        t1_child.parent_tab_id = Some("t1".into());
+        let t2 = dummy_tab("t2", "ws-default", false, 30);
+
+        let tabs = vec![pinned, t1, t1_child, t2];
+
+        // Opening another child from t1 inserts after t1-c1 (index 3), before t2
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-default", false, Some("t1")),
+            3
+        );
+        // Opening a normal unpinned tab without parent appends at end (index 4)
+        assert_eq!(compute_tab_insert_index(&tabs, "ws-default", false, None), 4);
+        // Opening a pinned tab inserts right after existing pinned tabs (index 1)
+        assert_eq!(compute_tab_insert_index(&tabs, "ws-default", true, None), 1);
+    }
+
+    #[test]
+    fn toggle_pin_and_reorder_preserve_pinned_boundary_and_place_after() {
+        use super::{reorder_tab_in_list, toggle_pin_and_reposition};
+        let mut tabs = vec![
+            dummy_tab("t1", "ws-default", false, 10),
+            dummy_tab("t2", "ws-default", false, 20),
+            dummy_tab("t3", "ws-default", false, 30),
+        ];
+
+        // Pinning t3 moves it to index 0 (ahead of unpinned tabs)
+        let pinned = toggle_pin_and_reposition(&mut tabs, "t3").unwrap();
+        assert!(pinned.is_pinned);
+        assert_eq!(
+            tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t3", "t1", "t2"]
+        );
+
+        // Unpinning t3 places it at the pinned/unpinned boundary (index 0 since no other pinned tabs)
+        let unpinned = toggle_pin_and_reposition(&mut tabs, "t3").unwrap();
+        assert!(!unpinned.is_pinned);
+        assert_eq!(
+            tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t3", "t1", "t2"]
+        );
+
+        // Reorder t3 after t2 -> [t1, t2, t3]
+        assert!(reorder_tab_in_list(&mut tabs, "t3", Ok("t2"), true));
+        assert_eq!(
+            tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t1", "t2", "t3"]
+        );
+
+        // Pin t1, then verify pinned t1 cannot be reordered into unpinned t2
+        toggle_pin_and_reposition(&mut tabs, "t1");
+        assert!(!reorder_tab_in_list(&mut tabs, "t1", Ok("t2"), true));
+    }
+
+    #[test]
+    fn detached_window_payload_serializes_and_deserializes_camel_case() {
+        use super::DetachedWindowPayload;
+        let payload = DetachedWindowPayload {
+            url: Some("https://example.com".into()),
+            title: Some("Example".into()),
+            workspace_id: Some("ws-default".into()),
+            is_private: Some(false),
+            is_muted: Some(true),
+            zoom_factor: Some(1.25),
+            scroll_y: Some(420),
+            screen_x: Some(320),
+            screen_y: Some(180),
+            width: Some(1280),
+            height: Some(820),
+        };
+        let json_str = serde_json::to_string(&payload).unwrap();
+        assert!(json_str.contains("\"workspaceId\":\"ws-default\""));
+        assert!(json_str.contains("\"screenX\":320"));
+        let decoded: DetachedWindowPayload = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(decoded.url.as_deref(), Some("https://example.com"));
+        assert_eq!(decoded.scroll_y, Some(420));
+        assert_eq!(decoded.is_muted, Some(true));
     }
 }

@@ -7,6 +7,54 @@ fn default_doh_provider() -> String {
     "cloudflare".into()
 }
 
+fn default_tunnel_mode() -> String {
+    "off".into()
+}
+
+fn default_dpi_chunk_size() -> u16 {
+    2
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TunnelConfig {
+    #[serde(default = "default_tunnel_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub auto_connect_on_start: bool,
+    #[serde(default = "default_true")]
+    pub dpi_split_sni: bool,
+    #[serde(default = "default_dpi_chunk_size")]
+    pub dpi_chunk_size: u16,
+    #[serde(default = "default_true")]
+    pub block_lan_in_tor: bool,
+}
+
+impl Default for TunnelConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_tunnel_mode(),
+            auto_connect_on_start: false,
+            dpi_split_sni: true,
+            dpi_chunk_size: default_dpi_chunk_size(),
+            block_lan_in_tor: true,
+        }
+    }
+}
+
+impl TunnelConfig {
+    /// Clamps and allow-lists tunnel configuration fields.
+    pub fn sanitized(mut self) -> Self {
+        let normalized = self.mode.trim().to_ascii_lowercase();
+        self.mode = match normalized.as_str() {
+            "off" | "fast-dpi" | "tor" => normalized,
+            _ => default_tunnel_mode(),
+        };
+        self.dpi_chunk_size = self.dpi_chunk_size.clamp(1, 32);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteShieldOverride {
@@ -443,5 +491,34 @@ mod tests {
             parsed_forgetful.forgetful_domains,
             vec!["bank.example".to_string(), "news.example".to_string()]
         );
+    }
+
+    #[test]
+    fn tunnel_config_defaults_and_sanitization() {
+        let cfg = TunnelConfig::default();
+        assert_eq!(cfg.mode, "off");
+        assert!(!cfg.auto_connect_on_start);
+        assert!(cfg.dpi_split_sni);
+        assert_eq!(cfg.dpi_chunk_size, 2);
+        assert!(cfg.block_lan_in_tor);
+
+        let parsed = serde_json::from_str::<TunnelConfig>(
+            r#"{"mode":"TOR","autoConnectOnStart":true,"dpiSplitSni":false,"dpiChunkSize":99,"blockLanInTor":false}"#,
+        )
+        .unwrap()
+        .sanitized();
+        assert_eq!(parsed.mode, "tor");
+        assert!(parsed.auto_connect_on_start);
+        assert!(!parsed.dpi_split_sni);
+        assert_eq!(parsed.dpi_chunk_size, 32);
+        assert!(!parsed.block_lan_in_tor);
+
+        let invalid = serde_json::from_str::<TunnelConfig>(
+            r#"{"mode":"invalid-mode","dpiChunkSize":0}"#,
+        )
+        .unwrap()
+        .sanitized();
+        assert_eq!(invalid.mode, "off");
+        assert_eq!(invalid.dpi_chunk_size, 1);
     }
 }

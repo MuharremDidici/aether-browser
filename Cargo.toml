@@ -4,11 +4,12 @@ members = [
   "crates/aether-core",
   "crates/aether-shield",
   "crates/aether-vault",
+  "crates/aether-tunnel",
   "crates/aether-app",
 ]
 
 [workspace.package]
-version = "2.2.5"
+version = "2.3.0"
 edition = "2021"
 license = "MIT"
 

@@ -1,4 +1,21 @@
-import type { ShieldConfig, ShieldStats, SiteSecurityInfo } from './security-types';
+import type {
+  ShieldConfig,
+  ShieldStats,
+  SiteSecurityInfo,
+  TunnelConfig,
+  TunnelConnectionState,
+  TunnelMode,
+  TunnelStatus,
+  TunnelTestResult,
+} from './security-types';
+
+export type {
+  TunnelConfig,
+  TunnelConnectionState,
+  TunnelMode,
+  TunnelStatus,
+  TunnelTestResult,
+};
 
 export type EcoMode = 'performance' | 'balanced' | 'eco' | 'ultra-eco';
 export type ThemeMode =
@@ -452,6 +469,7 @@ export interface BrowserSettings {
   resourceLimiter: ResourceLimiterConfig;
   eco: EcoPolicy;
   shield: ShieldConfig;
+  tunnel?: TunnelConfig;
   autoCheckUpdates?: boolean;
   strictUpdateSignature: boolean;
   vaultAutoLockMinutes?: number;

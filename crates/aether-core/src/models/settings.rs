@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use super::{default_true, EcoPolicy, ResourceLimiterConfig, ShieldConfig, INTERNAL_NEW_TAB_URL};
+use super::{
+    default_true, EcoPolicy, ResourceLimiterConfig, ShieldConfig, TunnelConfig,
+    INTERNAL_NEW_TAB_URL,
+};
 
 fn default_new_tab_page() -> String {
     "aether".into()
@@ -230,6 +233,8 @@ pub struct BrowserSettings {
     pub eco: EcoPolicy,
     pub shield: ShieldConfig,
     #[serde(default)]
+    pub tunnel: TunnelConfig,
+    #[serde(default)]
     pub mouse_gestures_enabled: bool,
     #[serde(default = "default_true")]
     pub auto_tab_islands: bool,
@@ -290,6 +295,7 @@ impl Default for BrowserSettings {
             user_agent_preset: default_user_agent_preset(),
             eco: EcoPolicy::default(),
             shield: ShieldConfig::default(),
+            tunnel: TunnelConfig::default(),
             mouse_gestures_enabled: false,
             auto_tab_islands: true,
             ai_provider: default_ai_provider(),
@@ -519,6 +525,11 @@ mod tests {
         assert!(parsed.shield.block_ads);
         assert_eq!(parsed.vault_auto_lock_minutes, 15);
         assert!(parsed.shortcut_overrides.is_empty());
+        assert_eq!(parsed.tunnel.mode, "off");
+        assert!(!parsed.tunnel.auto_connect_on_start);
+        assert!(parsed.tunnel.dpi_split_sni);
+        assert_eq!(parsed.tunnel.dpi_chunk_size, 2);
+        assert!(parsed.tunnel.block_lan_in_tor);
 
         let minimal: BrowserSettings = serde_json::from_str(r#"{"showBookmarksBar": true}"#).unwrap();
         assert!(minimal.show_bookmarks_bar);

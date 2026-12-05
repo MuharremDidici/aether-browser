@@ -3,7 +3,7 @@
 ; Start Menu Search shortcut, Desktop shortcut, Installed Apps uninstall entry, and Default Browser registration.
 
 #ifndef AppVersion
-  #define AppVersion "2.2.3"
+  #define AppVersion "2.3.0"
 #endif
 #ifndef OutputDirPath
   #define OutputDirPath "..\release"
@@ -33,6 +33,10 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
+UsePreviousPrivileges=yes
+UsePreviousLanguage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\assets\aether-icon.ico
@@ -105,4 +109,17 @@ Type: files; Name: "{app}\aether-browser.exe.tmp"
 Type: files; Name: "{app}\aether-updater-*.cmd"
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Result := '';
+  if Exec('taskkill.exe', '/IM aether-browser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+  begin
+    Sleep(1500);
+    Exec('taskkill.exe', '/F /IM aether-browser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+end;

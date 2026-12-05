@@ -89,6 +89,73 @@ fn build_cdp_screenshot_payload(mode: &str, file_prefix: &str, bytes_opt: Option
     }
 }
 
+pub fn toggle_pin_and_reposition(
+    tabs: &mut Vec<aether_core::models::Tab>,
+    tab_id: &str,
+) -> Option<aether_core::models::Tab> {
+    let idx = tabs.iter().position(|t| t.id == tab_id)?;
+    let mut tab = tabs.remove(idx);
+    tab.is_pinned = !tab.is_pinned;
+    let ws = tab.workspace_id.clone();
+
+    let mut last_ws_pinned = None;
+    let mut first_ws_unpinned = None;
+    for (i, t) in tabs.iter().enumerate() {
+        if t.workspace_id == ws {
+            if t.is_pinned {
+                last_ws_pinned = Some(i);
+            } else if first_ws_unpinned.is_none() {
+                first_ws_unpinned = Some(i);
+            }
+        }
+    }
+    let insert_idx = last_ws_pinned
+        .map(|i| i + 1)
+        .or(first_ws_unpinned)
+        .unwrap_or(tabs.len());
+    tabs.insert(insert_idx, tab.clone());
+    Some(tab)
+}
+
+pub fn reorder_tab_in_list(
+    tabs: &mut Vec<aether_core::models::Tab>,
+    from_id: &str,
+    to_id_or_idx: Result<&str, usize>,
+    place_after: bool,
+) -> bool {
+    let Some(from_idx) = tabs.iter().position(|t| t.id == from_id) else {
+        return false;
+    };
+    let from_pinned = tabs[from_idx].is_pinned;
+    let target_idx = match to_id_or_idx {
+        Ok(to_id) => {
+            if to_id == from_id {
+                return false;
+            }
+            let Some(raw_to_idx) = tabs.iter().position(|t| t.id == to_id) else {
+                return false;
+            };
+            if tabs[raw_to_idx].is_pinned != from_pinned {
+                return false;
+            }
+            let item = tabs.remove(from_idx);
+            let adj_to_idx = if from_idx < raw_to_idx {
+                raw_to_idx - 1
+            } else {
+                raw_to_idx
+            };
+            let insert_at = if place_after { adj_to_idx + 1 } else { adj_to_idx };
+            tabs.insert(insert_at.min(tabs.len()), item);
+            return true;
+        }
+        Err(idx) => idx,
+    };
+    let item = tabs.remove(from_idx);
+    let clamped = target_idx.min(tabs.len());
+    tabs.insert(clamped, item);
+    true
+}
+
 impl BrowserEngine {
     // --- Event Callbacks from WebView2 ---
     pub fn on_tab_title_changed(&mut self, tab_id: &str, title: String, window: &Window) {
@@ -397,7 +464,24 @@ impl BrowserEngine {
         match action.as_str() {
             "open-link-tab" => {
                 if !payload.is_empty() {
-                    self.open_new_tab_from_link(payload, &tab_id, window);
+                    self.open_new_tab_from_link(payload, &tab_id, false, window);
+                }
+            }
+            "open-link-window" => {
+                if !payload.is_empty() {
+                    let (ws_id, is_priv) = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .map(|t| (Some(t.workspace_id.clone()), Some(t.is_private)))
+                        .unwrap_or((None, None));
+                    let win_payload = super::DetachedWindowPayload {
+                        url: Some(payload),
+                        workspace_id: ws_id,
+                        is_private: is_priv,
+                        ..Default::default()
+                    };
+                    let _ = self.spawn_new_browser_window(&win_payload, window);
                 }
             }
             "copy-link" => {
@@ -798,10 +882,7 @@ impl BrowserEngine {
             }
             "tab:pin-toggle" => {
                 let id = arg_str(args, 0);
-                let updated = self.tabs.iter_mut().find(|t| t.id == id).map(|t| {
-                    t.is_pinned = !t.is_pinned;
-                    t.clone()
-                });
+                let updated = toggle_pin_and_reposition(&mut self.tabs, &id);
                 self.emit_tabs_now();
                 self.persist_session();
                 Ok(json!(updated))
@@ -822,21 +903,47 @@ impl BrowserEngine {
             }
             "tab:reorder" | "tabs:reorder" => {
                 let from_id = arg_str(args, 0);
-                if let Some(from_idx) = self.tabs.iter().position(|t| t.id == from_id) {
-                    let target_idx = if let Some(to_id) = args.get(1).and_then(|v| v.as_str()) {
-                        self.tabs.iter().position(|t| t.id == to_id)
-                    } else {
-                        args.get(1).and_then(|v| v.as_u64()).map(|n| n as usize)
-                    };
-                    if let Some(to_idx) = target_idx {
-                        let item = self.tabs.remove(from_idx);
-                        let clamped = to_idx.min(self.tabs.len());
-                        self.tabs.insert(clamped, item);
-                        self.emit_tabs_now();
-                        self.persist_session();
-                    }
+                let place_after = args.get(2).and_then(|v| v.as_bool()).unwrap_or(false);
+                let changed = if let Some(to_id) = args.get(1).and_then(|v| v.as_str()) {
+                    reorder_tab_in_list(&mut self.tabs, &from_id, Ok(to_id), place_after)
+                } else if let Some(to_idx) = args.get(1).and_then(|v| v.as_u64()).map(|n| n as usize)
+                {
+                    reorder_tab_in_list(&mut self.tabs, &from_id, Err(to_idx), place_after)
+                } else {
+                    false
+                };
+                if changed {
+                    self.emit_tabs_now();
+                    self.persist_session();
                 }
                 Ok(Value::Null)
+            }
+            "tab:detach-to-window" => {
+                let (tab_id, screen_pos) =
+                    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                        let tid = obj
+                            .get("tabId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let sx = obj.get("screenX").and_then(|v| v.as_i64()).map(|n| n as i32);
+                        let sy = obj.get("screenY").and_then(|v| v.as_i64()).map(|n| n as i32);
+                        (tid, sx.zip(sy))
+                    } else {
+                        let tid = arg_str(args, 0);
+                        let pos_obj = args.get(1).and_then(|v| v.as_object());
+                        let sx = pos_obj
+                            .and_then(|o| o.get("screenX"))
+                            .and_then(|v| v.as_i64())
+                            .map(|n| n as i32);
+                        let sy = pos_obj
+                            .and_then(|o| o.get("screenY"))
+                            .and_then(|v| v.as_i64())
+                            .map(|n| n as i32);
+                        (tid, sx.zip(sy))
+                    };
+                self.detach_tab_to_window(&tab_id, screen_pos, window)
+                    .map(|ok| json!({ "ok": ok }))
             }
             "tabs:get-closed" => Ok(json!(self.closed_tabs)),
             "tab:pip" => {
@@ -989,8 +1096,12 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
             "tab:stop-find" => {
-                if let Some(wv) = self.tab_webviews.get(&arg_str(args, 0)) {
+                let id = arg_str(args, 0);
+                if let Some(wv) = self.tab_webviews.get(&id) {
                     webview2_hooks::stop_find(wv);
+                }
+                if !self.overlay_visible && self.active_tab_id.as_deref() == Some(id.as_str()) {
+                    self.focus_active_tab();
                 }
                 Ok(Value::Null)
             }
@@ -1081,7 +1192,24 @@ impl BrowserEngine {
             }
             "open-link-tab" => {
                 if !payload.is_empty() {
-                    self.open_new_tab_from_link(payload, &tab_id, window);
+                    self.open_new_tab_from_link(payload, &tab_id, false, window);
+                }
+            }
+            "open-link-window" => {
+                if !payload.is_empty() {
+                    let (ws_id, is_priv) = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .map(|t| (Some(t.workspace_id.clone()), Some(t.is_private)))
+                        .unwrap_or((None, None));
+                    let win_payload = super::DetachedWindowPayload {
+                        url: Some(payload),
+                        workspace_id: ws_id,
+                        is_private: is_priv,
+                        ..Default::default()
+                    };
+                    let _ = self.spawn_new_browser_window(&win_payload, window);
                 }
             }
             "open-link-private" => {

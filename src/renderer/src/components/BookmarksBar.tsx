@@ -33,6 +33,13 @@ export const BookmarksBar: React.FC = React.memo(() => {
     onEscape: () => setCtxMenu(null),
   });
 
+  useEffect(() => {
+    return api.on.dismissOverlays(() => {
+      setOverflowOpen(false);
+      setCtxMenu(null);
+    });
+  }, [api]);
+
   const allBarBookmarks = bookmarks.filter((b) => b.folder === 'Bookmarks Bar' || !b.folder);
   const [visibleCount, setVisibleCount] = useState<number>(allBarBookmarks.length);
 

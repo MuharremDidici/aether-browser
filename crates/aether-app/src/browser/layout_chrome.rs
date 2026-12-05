@@ -240,7 +240,7 @@ impl BrowserEngine {
                 size.height,
                 self.insets,
                 self.split_view.ratio,
-                4,
+                6,
             );
             if let Some(left_id) = self.split_view.left_tab_id.clone() {
                 self.show_tab_at(&left_id, split.left, scale);
@@ -339,7 +339,7 @@ impl BrowserEngine {
                 size.height,
                 self.insets,
                 self.split_view.ratio,
-                4,
+                6,
             );
             for (opt_id, rect) in [
                 (&self.split_view.left_tab_id, split.left),
@@ -453,18 +453,52 @@ impl BrowserEngine {
         }
     }
 
-    pub fn on_tab_webview_focused(&mut self, _tab_id: String, window: &Window) {
+    pub fn on_tab_webview_focused(&mut self, tab_id: String, window: &Window) {
         if self.overlay_interactive {
             self.overlay_interactive = false;
             self.overlay_cutouts.clear();
             self.apply_cutouts_to_visible(window);
             self.emit("event:dismiss-overlays", Value::Null);
         }
+        if self.split_view.enabled {
+            let next_pane = if self.split_view.left_tab_id.as_deref() == Some(tab_id.as_str()) {
+                Some("left")
+            } else if self.split_view.right_tab_id.as_deref() == Some(tab_id.as_str()) {
+                Some("right")
+            } else {
+                None
+            };
+            if let Some(pane) = next_pane {
+                let changed = self.split_view.active_pane != pane
+                    || self.active_tab_id.as_deref() != Some(tab_id.as_str());
+                if changed {
+                    let now = aether_core::models::now_millis();
+                    super::stamp_outgoing_active_tab(
+                        &mut self.tabs,
+                        self.active_tab_id.as_deref(),
+                        &tab_id,
+                        now,
+                    );
+                    self.split_view.active_pane = pane.into();
+                    self.active_tab_id = Some(tab_id.clone());
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        t.last_active_at = now;
+                    }
+                    self.sync_window_title(window);
+                    self.emit("event:split-view-updated", json!(self.split_view));
+                    self.emit_tabs_now();
+                    self.emit_autofill_state_for_active_tab(false);
+                }
+            }
+        }
     }
 
     /// Handles global native shortcuts intercepted via `add_AcceleratorKeyPressed`.
     pub fn handle_shortcut(&mut self, shortcut_id: &str, window: &Window) {
         match shortcut_id {
+            "window.new" => {
+                let _ = self.spawn_new_browser_window(&super::DetachedWindowPayload::default(), window);
+            }
             "window.fullscreen" => {
                 if self.html_fullscreen || self.f11_fullscreen || window.fullscreen().is_some() {
                     if self.html_fullscreen {
@@ -589,6 +623,23 @@ impl BrowserEngine {
         window: &Window,
     ) -> Option<Result<Value, String>> {
         let res = match channel {
+            "window:new" => {
+                let opts = args.first().and_then(|v| v.as_object());
+                let payload = super::DetachedWindowPayload {
+                    url: opts
+                        .and_then(|o| o.get("url"))
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    is_private: opts.and_then(|o| o.get("isPrivate")).and_then(|v| v.as_bool()),
+                    workspace_id: opts
+                        .and_then(|o| o.get("workspaceId"))
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
+                    ..Default::default()
+                };
+                self.spawn_new_browser_window(&payload, window)
+                    .map(|ok| json!({ "ok": ok }))
+            }
             "window:start-drag" => {
                 let _ = window.drag_window();
                 Ok(Value::Null)
@@ -750,7 +801,32 @@ impl BrowserEngine {
             }
             "split:set-active-pane" => {
                 let pane = arg_str(args, 0);
-                self.split_view.active_pane = if pane == "right" { "right" } else { "left" }.into();
+                let normalized = if pane == "right" { "right" } else { "left" };
+                self.split_view.active_pane = normalized.into();
+                let target_tab_id = if normalized == "right" {
+                    self.split_view.right_tab_id.clone()
+                } else {
+                    self.split_view.left_tab_id.clone()
+                };
+                if let Some(tid) = target_tab_id {
+                    let now = aether_core::models::now_millis();
+                    super::stamp_outgoing_active_tab(
+                        &mut self.tabs,
+                        self.active_tab_id.as_deref(),
+                        &tid,
+                        now,
+                    );
+                    self.active_tab_id = Some(tid.clone());
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tid) {
+                        t.last_active_at = now;
+                    }
+                    self.sync_window_title(window);
+                    self.emit_tabs_now();
+                    self.emit_autofill_state_for_active_tab(false);
+                    if !self.overlay_visible {
+                        self.focus_active_tab();
+                    }
+                }
                 self.emit("event:split-view-updated", json!(self.split_view));
                 Ok(json!(self.split_view))
             }

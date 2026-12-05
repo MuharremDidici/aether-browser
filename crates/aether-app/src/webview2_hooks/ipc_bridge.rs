@@ -652,7 +652,16 @@ mod imp {
   let timer = null;
   const schedule = () => {{ clearTimeout(timer); timer = setTimeout(showPill, 80); }};
   document.addEventListener('mouseup', schedule, true);
-  document.addEventListener('keyup', (e) => {{ if (e.shiftKey) schedule(); }}, true);
+  document.addEventListener('keyup', (e) => {{
+    if (e.key === 'Escape') {{ removePill(); return; }}
+    if (e.shiftKey) schedule();
+  }}, true);
+  document.addEventListener('copy', () => {{ setTimeout(removePill, 150); }}, true);
+  document.addEventListener('selectionchange', () => {{
+    if (!host) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) removePill();
+  }}, true);
   document.addEventListener('mousedown', (e) => {{ if (host && e.target !== host) removePill(); }}, true);
   document.addEventListener('scroll', removePill, true);
 }})();"#

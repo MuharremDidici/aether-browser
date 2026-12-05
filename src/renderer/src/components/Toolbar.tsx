@@ -5,6 +5,7 @@ import {
   Camera,
   Columns2,
   Download,
+  GlobeLock,
   Headphones,
   Leaf,
   MoreHorizontal,
@@ -22,6 +23,7 @@ import {
   useOverlay,
   useSettings,
   useTabsCore,
+  useTunnel,
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Omnibox } from './Omnibox';
@@ -91,6 +93,73 @@ const EcoStatusButton: React.FC = () => {
             : ecoDotColors[settings.eco.mode] ?? 'bg-[var(--aether-success-fg)]'
         }`}
       />
+    </button>
+  );
+};
+
+const TunnelStatusButton: React.FC = () => {
+  const { tunnelStatus } = useTunnel();
+  const { activePopover, setActivePopover } = useOverlay();
+  const { t } = useI18n();
+
+  const isOpen = activePopover === 'tunnel';
+  const isError = tunnelStatus.state === 'error';
+  const isTor = tunnelStatus.mode === 'tor';
+  const isFastDpi = tunnelStatus.mode === 'fast-dpi';
+  const isTorConnecting = isTor && tunnelStatus.state === 'connecting';
+  const torPercent = Math.max(
+    0,
+    Math.min(100, Math.round(tunnelStatus.torBootstrapPercent ?? 0))
+  );
+
+  const label = isError
+    ? t('tunnel.errorShort')
+    : isTor
+      ? isTorConnecting
+        ? t('tunnel.torConnectingShort', { percent: torPercent })
+        : t('tunnel.torShort')
+      : isFastDpi
+        ? t('tunnel.fastDpiShort')
+        : t('tunnel.offShort');
+
+  const tooltip = isError
+    ? t('tunnel.tooltipError')
+    : isTor
+      ? t('tunnel.tooltipTor')
+      : isFastDpi
+        ? t('tunnel.tooltipFastDpi')
+        : t('tunnel.tooltipOff');
+
+  const pillClasses = isError
+    ? 'border-rose-500/45 bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+    : isTor
+      ? 'border-violet-500/45 bg-violet-500/15 text-violet-300'
+      : isFastDpi
+        ? 'border-emerald-500/40 bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+        : isOpen
+          ? 'border-accent bg-accent-soft text-accent'
+          : 'border-chrome bg-chrome-bg text-chrome-muted hover:text-chrome hover:bg-chrome-hover';
+
+  const dotClasses = isError
+    ? 'bg-[var(--aether-danger-fg)]'
+    : isTor
+      ? `bg-violet-400 ${isTorConnecting ? 'animate-pulse' : ''}`
+      : isFastDpi
+        ? 'bg-[var(--aether-success-fg)]'
+        : 'bg-chrome-muted/50';
+
+  return (
+    <button
+      type="button"
+      aria-label={t('tunnel.title')}
+      aria-expanded={isOpen}
+      title={tooltip}
+      onClick={() => setActivePopover(isOpen ? 'none' : 'tunnel')}
+      className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-full border text-[11px] font-medium transition-colors shrink-0 ${pillClasses}`}
+    >
+      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClasses}`} />
+      <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting ? 'animate-pulse' : ''}`} />
+      <span className="hidden lg:inline tabular-nums leading-none">{label}</span>
     </button>
   );
 };
@@ -223,10 +292,19 @@ export const Toolbar: React.FC = React.memo(() => {
         </NavButton>
         <NavButton
           label={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
-          onClick={() => {
+          onClick={(e) => {
             if (!activeTabId) return;
             if (activeTab?.isLoading) api.tabs.stop(activeTabId);
-            else api.tabs.reload(activeTabId);
+            else api.tabs.reload(activeTabId, e.shiftKey || e.ctrlKey || e.metaKey);
+          }}
+          onMouseDown={(e) => {
+            if (e.button === 1) e.preventDefault();
+          }}
+          onAuxClick={(e) => {
+            if (e.button === 1 && activeTabId) {
+              e.preventDefault();
+              void api.tabs.duplicate(activeTabId);
+            }
           }}
         >
           {activeTab?.isLoading ? (
@@ -295,6 +373,9 @@ export const Toolbar: React.FC = React.memo(() => {
           <Camera className="w-4 h-4" />
         </NavButton>
 
+        {/* Aether Tunnel (Fast DPI / Tor) */}
+        <TunnelStatusButton />
+
         {/* Eco & Resource Limiter */}
         <EcoStatusButton />
 
@@ -361,15 +442,19 @@ const NavButton: React.FC<{
   disabled?: boolean;
   active?: boolean;
   className?: string;
-  onClick: () => void;
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onMouseDown?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onAuxClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   children: React.ReactNode;
-}> = ({ label, disabled, active, className = '', onClick, children }) => (
+}> = ({ label, disabled, active, className = '', onClick, onMouseDown, onAuxClick, children }) => (
   <button
     type="button"
     aria-label={label}
     title={label}
     disabled={disabled}
     onClick={onClick}
+    onMouseDown={onMouseDown}
+    onAuxClick={onAuxClick}
     className={`btn-ghost w-8 h-8 ${className} ${
       disabled
         ? 'opacity-30 cursor-not-allowed'

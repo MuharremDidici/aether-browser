@@ -1,0 +1,377 @@
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aether_tunnel::dpi::reassemble_tls_handshake_records;
+use aether_tunnel::{
+    TunnelConnectionState, TunnelManager, TunnelMode, TunnelRuntimeConfig, TunnelStatus,
+};
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "aether-tunnel-it-{label}-{}-{nanos}",
+        std::process::id()
+    ))
+}
+
+fn build_test_client_hello(hostname: &str) -> Vec<u8> {
+    let host_bytes = hostname.as_bytes();
+    let sni_entry_len = 1 + 2 + host_bytes.len();
+    let sni_ext_payload_len = 2 + sni_entry_len;
+
+    let mut ext = Vec::new();
+    ext.extend_from_slice(&0x0000u16.to_be_bytes());
+    ext.extend_from_slice(&(sni_ext_payload_len as u16).to_be_bytes());
+    ext.extend_from_slice(&(sni_entry_len as u16).to_be_bytes());
+    ext.push(0x00);
+    ext.extend_from_slice(&(host_bytes.len() as u16).to_be_bytes());
+    ext.extend_from_slice(host_bytes);
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&[0x03, 0x03]);
+    body.extend_from_slice(&[0x55; 32]);
+    body.push(0);
+    body.extend_from_slice(&2u16.to_be_bytes());
+    body.extend_from_slice(&[0x13, 0x01]);
+    body.push(1);
+    body.push(0);
+    body.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+    body.extend_from_slice(&ext);
+
+    let hs_len = body.len();
+    let mut hs = Vec::with_capacity(4 + hs_len);
+    hs.push(0x01);
+    hs.push(((hs_len >> 16) & 0xff) as u8);
+    hs.push(((hs_len >> 8) & 0xff) as u8);
+    hs.push((hs_len & 0xff) as u8);
+    hs.extend_from_slice(&body);
+
+    let mut record = Vec::with_capacity(5 + hs.len());
+    record.push(0x16);
+    record.extend_from_slice(&[0x03, 0x01]);
+    record.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+    record.extend_from_slice(&hs);
+    record
+}
+
+fn read_http_response_head(stream: &mut TcpStream) -> String {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut tmp).expect("read from proxy");
+        assert!(n > 0, "unexpected EOF before HTTP response headers");
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            return String::from_utf8_lossy(&buf[..pos]).into_owned();
+        }
+    }
+}
+
+#[test]
+fn loopback_proxy_off_mode_round_trip_connect_and_plain_http() {
+    let data_dir = unique_temp_dir("off");
+    let statuses: Arc<Mutex<Vec<TunnelStatus>>> = Arc::new(Mutex::new(Vec::new()));
+    let statuses_cb = Arc::clone(&statuses);
+
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(move |st| {
+            statuses_cb.lock().unwrap().push(st);
+        }),
+    )
+    .expect("TunnelManager::start in Off mode");
+
+    let proxy_port = mgr.proxy_port();
+    assert_ne!(proxy_port, 0);
+    assert_eq!(mgr.status().mode, TunnelMode::Off);
+    assert_eq!(mgr.status().state, TunnelConnectionState::Off);
+
+    // 1. CONNECT echo server on 127.0.0.1:0
+    let echo_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let echo_port = echo_listener.local_addr().unwrap().port();
+    let echo_handle = std::thread::spawn(move || {
+        let (mut conn, _) = echo_listener.accept().unwrap();
+        let mut buf = [0u8; 64];
+        let n = conn.read(&mut buf).unwrap();
+        conn.write_all(&buf[..n]).unwrap();
+        conn.flush().unwrap();
+    });
+
+    let mut client = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(client, "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n")
+        .unwrap();
+    let head = read_http_response_head(&mut client);
+    assert!(head.starts_with("HTTP/1.1 200 "), "unexpected head: {head}");
+
+    client.write_all(b"hello-off-tunnel").unwrap();
+    client.flush().unwrap();
+    let mut echoed = [0u8; 16];
+    client.read_exact(&mut echoed).unwrap();
+    assert_eq!(&echoed, b"hello-off-tunnel");
+    drop(client);
+    echo_handle.join().unwrap();
+
+    // 2. Plain HTTP proxy request round-trip
+    let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let http_port = http_listener.local_addr().unwrap().port();
+    let http_handle = std::thread::spawn(move || {
+        let (mut conn, _) = http_listener.accept().unwrap();
+        let req = read_http_response_head(&mut conn);
+        assert!(req.starts_with("GET /ping HTTP/1.1"));
+        assert!(!req.to_ascii_lowercase().contains("proxy-connection"));
+        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong")
+            .unwrap();
+        conn.flush().unwrap();
+    });
+
+    let mut http_client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    http_client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        http_client,
+        "GET http://127.0.0.1:{http_port}/ping HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nProxy-Connection: keep-alive\r\n\r\n"
+    )
+    .unwrap();
+    let mut full_resp = String::new();
+    http_client.read_to_string(&mut full_resp).unwrap();
+    assert!(full_resp.ends_with("\r\n\r\npong"));
+    http_handle.join().unwrap();
+
+    assert!(mgr.status().bytes_proxied > 0);
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn loopback_proxy_fast_dpi_splits_tls_sni_and_round_trips() {
+    let data_dir = unique_temp_dir("fast-dpi");
+    let cfg = TunnelRuntimeConfig {
+        mode: "fast-dpi".into(),
+        auto_connect_on_start: false,
+        dpi_split_sni: true,
+        dpi_chunk_size: 2,
+        block_lan_in_tor: true,
+    };
+
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::FastDpi,
+        cfg,
+        "quad9",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start in FastDpi mode");
+
+    assert_eq!(mgr.status().mode, TunnelMode::FastDpi);
+    assert_eq!(mgr.status().state, TunnelConnectionState::Connected);
+    assert_eq!(mgr.status().doh_provider, "quad9");
+
+    let sni_host = "censored-test-domain.example";
+    let hello = build_test_client_hello(sni_host);
+    let expected_handshake = hello[5..].to_vec();
+    let expected_wire_len = hello.len() + 5; // 2 TLS records => +5 bytes record header
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_port = server.local_addr().unwrap().port();
+    let server_handle = std::thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut received = Vec::with_capacity(expected_wire_len);
+        while received.len() < expected_wire_len {
+            let mut buf = [0u8; 256];
+            let n = conn.read(&mut buf).unwrap();
+            assert!(n > 0);
+            received.extend_from_slice(&buf[..n]);
+        }
+
+        // First TLS record must NOT contain the contiguous full SNI string
+        let first_len = u16::from_be_bytes([received[3], received[4]]) as usize;
+        assert!(
+            !received[5..5 + first_len]
+                .windows(sni_host.len())
+                .any(|w| w == sni_host.as_bytes()),
+            "SNI hostname should be split across TLS records"
+        );
+
+        let reassembled = reassemble_tls_handshake_records(&received).expect("valid TLS framing");
+        assert_eq!(reassembled, expected_handshake);
+
+        conn.write_all(b"SERVER_OK").unwrap();
+        conn.flush().unwrap();
+    });
+
+    let mut client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT 127.0.0.1:{server_port} HTTP/1.1\r\nHost: 127.0.0.1:{server_port}\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_http_response_head(&mut client);
+    assert!(head.starts_with("HTTP/1.1 200 "), "unexpected head: {head}");
+
+    client.write_all(&hello).unwrap();
+    client.flush().unwrap();
+
+    let mut ack = [0u8; 9];
+    client.read_exact(&mut ack).unwrap();
+    assert_eq!(&ack, b"SERVER_OK");
+
+    server_handle.join().unwrap();
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn tor_mode_enforces_fail_closed_503_and_blocks_lan_ssrf_targets() {
+    let data_dir = unique_temp_dir("tor-fail-closed");
+
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+
+    // Switch to Tor mode; Tor is not bootstrapped yet so public targets MUST fail closed with 503
+    let status = mgr.set_mode(TunnelMode::Tor).expect("set_mode(Tor)");
+    assert_eq!(status.mode, TunnelMode::Tor);
+    assert!(matches!(
+        status.state,
+        TunnelConnectionState::Connecting | TunnelConnectionState::Error
+    ));
+
+    // Even if a local listener exists on 127.0.0.1, Tor mode with block_lan_in_tor=true MUST reject it (403)
+    let lan_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let lan_port = lan_listener.local_addr().unwrap().port();
+
+    for target in [
+        format!("127.0.0.1:{lan_port}"),
+        "localhost:8080".to_string(),
+        "192.168.1.10:443".to_string(),
+        "169.254.169.254:80".to_string(),
+        "printer.local:80".to_string(),
+        "[::1]:8080".to_string(),
+    ] {
+        let mut client =
+            TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(client, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").unwrap();
+        let head = read_http_response_head(&mut client);
+        assert!(
+            head.starts_with("HTTP/1.1 403 "),
+            "expected 403 Forbidden for LAN/SSRF target {target}, got: {head}"
+        );
+    }
+
+    // Public domain MUST fail closed with 503 Service Unavailable (never fall back to direct/FastDpi)
+    let mut public_client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    public_client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        public_client,
+        "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+    )
+    .unwrap();
+    let public_head = read_http_response_head(&mut public_client);
+    assert!(
+        public_head.starts_with("HTTP/1.1 503 "),
+        "expected fail-closed 503 Service Unavailable in Tor mode, got: {public_head}"
+    );
+
+    // Circuit rotation succeeds cleanly
+    mgr.new_tor_circuit().expect("new_tor_circuit");
+
+    // test_connection in unbootstrapped Tor mode returns ok=false
+    let test_res = mgr.test_connection();
+    assert!(!test_res.ok);
+    assert_eq!(test_res.mode, TunnelMode::Tor);
+
+    drop(lan_listener);
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn proxy_hardening_rejects_oversized_headers_and_invalid_connect() {
+    let data_dir = unique_temp_dir("hardening");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig {
+            dpi_chunk_size: 200, // should clamp to 32
+            ..TunnelRuntimeConfig::default()
+        },
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+
+    assert_eq!(mgr.config().dpi_chunk_size, 32);
+
+    // Reject invalid CONNECT target
+    let mut bad_connect =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    bad_connect
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        bad_connect,
+        "CONNECT user@evil.com:443 HTTP/1.1\r\nHost: evil.com\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_http_response_head(&mut bad_connect);
+    assert!(head.starts_with("HTTP/1.1 400 "), "got: {head}");
+
+    // Reject oversized >16 KiB HTTP header
+    let mut big_hdr =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    big_hdr
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let padding = "A".repeat(17 * 1024);
+    write!(
+        big_hdr,
+        "CONNECT example.com:443 HTTP/1.1\r\nX-Pad: {padding}\r\n\r\n"
+    )
+    .unwrap();
+    let big_head = read_http_response_head(&mut big_hdr);
+    assert!(big_head.starts_with("HTTP/1.1 431 "), "got: {big_head}");
+
+    // Validate custom DoH rejection via update_doh
+    assert!(mgr.update_doh("custom", "http://insecure.example/dns-query").is_err());
+    assert!(mgr
+        .update_doh("custom", "https://dns.example.org/dns-query")
+        .is_ok());
+    assert_eq!(mgr.status().doh_provider, "custom");
+
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
