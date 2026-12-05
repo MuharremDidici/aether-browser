@@ -80,6 +80,51 @@ pub(super) const SHIELD_SNAPSHOT_FILE: &str = "shield.snapshot";
 pub(super) const AI_EXTRACT_PREFIX: &str = "__aether_ai__:";
 pub const LAUNCH_PAYLOAD_ENV: &str = "AETHER_LAUNCH_PAYLOAD";
 pub const PARENT_TUNNEL_PORT_ENV: &str = "AETHER_PARENT_TUNNEL_PORT";
+pub const ACTIVE_PROXY_FILE: &str = "active-proxy.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveProxyRecord {
+    pub pid: u32,
+    pub port: u16,
+}
+
+pub fn active_proxy_record_path(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join(ACTIVE_PROXY_FILE)
+}
+
+pub fn read_active_proxy_record(data_dir: &std::path::Path) -> Option<ActiveProxyRecord> {
+    let raw = std::fs::read_to_string(active_proxy_record_path(data_dir)).ok()?;
+    serde_json::from_str::<ActiveProxyRecord>(&raw)
+        .ok()
+        .filter(|r| r.pid > 0 && r.port > 0)
+}
+
+pub fn write_active_proxy_record(data_dir: &std::path::Path, pid: u32, port: u16) {
+    if pid == 0 || port == 0 {
+        return;
+    }
+    let path = active_proxy_record_path(data_dir);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let rec = ActiveProxyRecord { pid, port };
+    if let Ok(json) = serde_json::to_string(&rec) {
+        let tmp = data_dir.join(format!("{ACTIVE_PROXY_FILE}.{pid}.tmp"));
+        if std::fs::write(&tmp, json).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::copy(&tmp, &path);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+pub fn clear_active_proxy_file_if_owned(data_dir: &std::path::Path, expected_pid: u32) {
+    if let Some(rec) = read_active_proxy_record(data_dir) {
+        if rec.pid == expected_pid {
+            let _ = std::fs::remove_file(active_proxy_record_path(data_dir));
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -243,6 +288,8 @@ pub struct BrowserEngine {
     pub unclean_shutdown: bool,
     pub is_secondary_window: bool,
     pub(super) crash_session_tabs: Vec<SavedTab>,
+    pub(super) effective_proxy_port: u16,
+    pub(super) shutdown_done: bool,
 
     pub(super) tab_webviews: HashMap<String, WebView>,
     pub(super) tab_visual_state: HashMap<String, WebViewVisualState>,
@@ -438,6 +485,7 @@ impl BrowserEngine {
             ask_where_to_save: settings.ask_where_to_save,
         }));
         let block_heavy_media = Arc::new(AtomicBool::new(settings.eco.block_heavy_media));
+        let initial_proxy_port = tunnel.as_ref().map(|t| t.proxy_port()).unwrap_or(0);
 
         Self {
             storage,
@@ -463,6 +511,8 @@ impl BrowserEngine {
             unclean_shutdown,
             is_secondary_window,
             crash_session_tabs,
+            effective_proxy_port: initial_proxy_port,
+            shutdown_done: false,
             tab_webviews: HashMap::new(),
             tab_visual_state: HashMap::new(),
             tab_certificates: HashMap::new(),
@@ -541,19 +591,39 @@ impl BrowserEngine {
         self.chrome_process_pids = webview2_hooks::get_webview_process_pids(chrome_webview);
     }
 
+    pub fn set_effective_proxy_port(&mut self, port: u16) {
+        if port > 0 {
+            self.effective_proxy_port = port;
+        }
+    }
+
     pub fn shutdown_cleanly(&mut self) {
+        if self.shutdown_done {
+            return;
+        }
+        self.shutdown_done = true;
+
         if !self.is_secondary_window {
             self.persist_session_now();
         }
         let all_tab_ids: Vec<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
         self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
         self.vault.lock();
+
+        // Release child WebView2 instances before shutting down the local tunnel proxy.
+        self.tab_webviews.clear();
+        self.workspace_contexts.clear();
+        self.private_web_context = None;
+
         if let Some(ref tunnel) = self.tunnel {
             tunnel.shutdown();
         }
+        clear_active_proxy_file_if_owned(self.storage.data_dir(), std::process::id());
         self.cleanup_private_profile();
         if !self.is_secondary_window {
             self.storage.mark_session_clean_exit();
+        } else {
+            self.storage.flush();
         }
     }
 
@@ -587,8 +657,13 @@ impl BrowserEngine {
         cmd.arg("--new-window")
             .env_remove("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
             .env(LAUNCH_PAYLOAD_ENV, payload_json);
-        if let Some(port) = self.tunnel.as_ref().map(|t| t.proxy_port()).filter(|p| *p > 0) {
-            cmd.env(PARENT_TUNNEL_PORT_ENV, port.to_string());
+        let shared_port = if self.effective_proxy_port > 0 {
+            self.effective_proxy_port
+        } else {
+            self.tunnel.as_ref().map(|t| t.proxy_port()).unwrap_or(0)
+        };
+        if shared_port > 0 {
+            cmd.env(PARENT_TUNNEL_PORT_ENV, shared_port.to_string());
         }
         cmd.spawn()
             .map_err(|e| format!("Failed to launch new browser window: {e}"))?;

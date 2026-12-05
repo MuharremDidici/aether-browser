@@ -65,6 +65,98 @@ impl Drop for ActiveConnGuard {
 /// sharing profile directories keep stable `--proxy-server` arguments across windows.
 pub const DEFAULT_PREFERRED_PROXY_PORT: u16 = 47189;
 
+async fn wait_for_shutdown(rx: &mut watch::Receiver<bool>) {
+    while !*rx.borrow() {
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Spawns the accept loop for a bound `127.0.0.1` listener, cancelling active relay tasks
+/// immediately when `shutdown_rx` becomes `true`.
+pub fn spawn_listener_accept_loop(
+    listener: TcpListener,
+    state: Arc<ProxySharedState>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) {
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown_rx) => {
+                    break;
+                }
+                accept_res = listener.accept() => {
+                    match accept_res {
+                        Ok((stream, _peer)) => {
+                            let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
+                                let mut s = stream;
+                                let _ = write_http_error(
+                                    &mut s,
+                                    503,
+                                    "Service Unavailable",
+                                    "Too many concurrent connections",
+                                ).await;
+                                continue;
+                            };
+
+                            let conn_state = Arc::clone(&state);
+                            let mut conn_shutdown = shutdown_rx.clone();
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let _guard = ActiveConnGuard::enter(Arc::clone(&conn_state));
+                                tokio::select! {
+                                    _ = wait_for_shutdown(&mut conn_shutdown) => {}
+                                    _ = handle_client(stream, conn_state) => {}
+                                }
+                            });
+                        }
+                        Err(_) => {
+                            if *shutdown_rx.borrow() || state.shutting_down.load(Ordering::Acquire) {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// Polls every 1.5s to adopt `port` on `127.0.0.1` once a prior browser instance exits and
+/// releases it, seamlessly taking over shared loopback proxy traffic for existing tabs.
+pub fn spawn_standby_port_adoption(
+    port: u16,
+    state: Arc<ProxySharedState>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    on_adopted: Arc<dyn Fn(u16) + Send + Sync>,
+) {
+    if port == 0 {
+        return;
+    }
+    tokio::spawn(async move {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        loop {
+            tokio::select! {
+                _ = wait_for_shutdown(&mut shutdown_rx) => break,
+                _ = tokio::time::sleep(Duration::from_millis(1500)) => {
+                    if *shutdown_rx.borrow() || state.shutting_down.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Ok(listener) = TcpListener::bind(addr).await {
+                        on_adopted(port);
+                        spawn_listener_accept_loop(listener, state, shutdown_rx);
+                        break;
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Binds the local loopback proxy strictly on `127.0.0.1:0` and spawns the accept loop.
 pub async fn start_loopback_proxy(
     state: Arc<ProxySharedState>,
@@ -77,7 +169,7 @@ pub async fn start_loopback_proxy(
 /// provided and falling back to an ephemeral port (`127.0.0.1:0`) if that port is already in use.
 pub async fn start_loopback_proxy_with_preferred_port(
     state: Arc<ProxySharedState>,
-    mut shutdown_rx: watch::Receiver<bool>,
+    shutdown_rx: watch::Receiver<bool>,
     preferred_port: Option<u16>,
 ) -> Result<u16, String> {
     let listener = match preferred_port.filter(|p| *p > 0) {
@@ -106,48 +198,7 @@ pub async fn start_loopback_proxy_with_preferred_port(
         .map_err(|e| format!("failed to read proxy local address: {e}"))?
         .port();
 
-    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
-
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
-                accept_res = listener.accept() => {
-                    match accept_res {
-                        Ok((stream, _peer)) => {
-                            let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
-                                let mut s = stream;
-                                let _ = write_http_error(
-                                    &mut s,
-                                    503,
-                                    "Service Unavailable",
-                                    "Too many concurrent connections",
-                                ).await;
-                                continue;
-                            };
-
-                            let conn_state = Arc::clone(&state);
-                            tokio::spawn(async move {
-                                let _permit = permit;
-                                let _guard = ActiveConnGuard::enter(Arc::clone(&conn_state));
-                                let _ = handle_client(stream, conn_state).await;
-                            });
-                        }
-                        Err(_) => {
-                            if *shutdown_rx.borrow() || state.shutting_down.load(Ordering::Acquire) {
-                                break;
-                            }
-                            tokio::time::sleep(Duration::from_millis(25)).await;
-                        }
-                    }
-                }
-            }
-        }
-    });
+    spawn_listener_accept_loop(listener, state, shutdown_rx);
 
     Ok(port)
 }

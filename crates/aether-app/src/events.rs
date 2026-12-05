@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 #[derive(Debug)]
 pub enum UserEvent {
+    StartupInit,
     IpcRequest(String),
     ResolveIpc {
         id: String,

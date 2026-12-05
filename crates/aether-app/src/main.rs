@@ -17,16 +17,72 @@ use aether_tunnel::{
 use browser::{BrowserEngine, IpcReply};
 use events::UserEvent;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Icon, WindowBuilder};
 use wry::{WebContext, WebViewBuilder};
+
+fn arm_exit_watchdog() {
+    static WATCHDOG_ARMED: AtomicBool = AtomicBool::new(false);
+    if WATCHDOG_ARMED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("aether-exit-watchdog".into())
+        .spawn(|| {
+            thread::sleep(Duration::from_secs(2));
+            std::process::exit(0);
+        });
+}
+
+fn probe_tcp_loopback(port: u16) -> bool {
+    if port == 0 {
+        return false;
+    }
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
+fn discover_live_aether_proxy_port(data_dir: &Path) -> Option<u16> {
+    let current_pid = std::process::id();
+    let record = browser::read_active_proxy_record(data_dir);
+
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+
+    if let Some(rec) = record {
+        if rec.pid != current_pid && rec.port > 0 {
+            let pid_alive = sys.process(Pid::from_u32(rec.pid)).is_some();
+            if pid_alive && probe_tcp_loopback(rec.port) {
+                return Some(rec.port);
+            }
+            let _ = std::fs::remove_file(browser::active_proxy_record_path(data_dir));
+        }
+    }
+
+    let another_running = sys.processes().iter().any(|(pid, proc_info)| {
+        pid.as_u32() != current_pid
+            && proc_info
+                .name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with("aether-browser")
+    });
+
+    if another_running && probe_tcp_loopback(DEFAULT_PREFERRED_PROXY_PORT) {
+        return Some(DEFAULT_PREFERRED_PROXY_PORT);
+    }
+
+    None
+}
 
 fn chrome_args_fingerprint(chrome_args: &str) -> String {
     let digest = Sha256::digest(chrome_args.as_bytes());
@@ -159,6 +215,9 @@ fn main() {
     let proxy = event_loop.create_proxy();
 
     let (data_dir, startup_settings) = load_startup_settings();
+    let shared_existing_port = parent_tunnel_port.or_else(|| discover_live_aether_proxy_port(&data_dir));
+    let effective_secondary = is_secondary_window || shared_existing_port.is_some();
+
     let clean_tunnel_cfg = startup_settings.tunnel.clone().sanitized();
     let initial_tunnel_mode = if clean_tunnel_cfg.auto_connect_on_start {
         TunnelMode::parse_str(&clean_tunnel_cfg.mode).unwrap_or(TunnelMode::Off)
@@ -172,7 +231,7 @@ fn main() {
         dpi_chunk_size: clean_tunnel_cfg.dpi_chunk_size,
         block_lan_in_tor: clean_tunnel_cfg.block_lan_in_tor,
     };
-    let preferred_port = if parent_tunnel_port.is_none() {
+    let preferred_port = if shared_existing_port.is_none() {
         Some(DEFAULT_PREFERRED_PROXY_PORT)
     } else {
         None
@@ -195,7 +254,25 @@ fn main() {
         .as_ref()
         .map(|mgr| mgr.proxy_port())
         .unwrap_or(0);
-    let effective_tab_proxy_port = parent_tunnel_port.unwrap_or(tunnel_proxy_port);
+    let effective_tab_proxy_port = shared_existing_port.unwrap_or(tunnel_proxy_port);
+
+    if let Some(shared_port) = shared_existing_port {
+        if let Some(ref mgr) = tunnel_manager {
+            let adopt_dir = data_dir.clone();
+            mgr.adopt_port_when_free(
+                shared_port,
+                Arc::new(move |adopted_port| {
+                    browser::write_active_proxy_record(
+                        &adopt_dir,
+                        std::process::id(),
+                        adopted_port,
+                    );
+                }),
+            );
+        }
+    } else if tunnel_proxy_port > 0 {
+        browser::write_active_proxy_record(&data_dir, std::process::id(), tunnel_proxy_port);
+    }
 
     // Chrome UI (`aether://localhost`) must never be routed through the tunnel proxy and uses a
     // flag-fingerprinted profile directory so stale/other instances never trigger ERROR_INVALID_STATE.
@@ -307,21 +384,17 @@ fn main() {
 
     let mut engine = BrowserEngine::new_with_mode(
         proxy.clone(),
-        is_secondary_window,
+        effective_secondary,
         tunnel_manager.clone(),
     );
+    engine.set_effective_proxy_port(effective_tab_proxy_port);
     let initial_theme = engine.effective_theme_for_workspace(&engine.active_workspace_id);
     webview2_hooks::set_preferred_color_scheme(&chrome_webview, &initial_theme);
-    if is_secondary_window {
-        engine.init_detached_window_tab(&window, detached_payload);
-        engine.open_startup_urls(&window, &startup_urls);
-    } else {
-        engine.restore_or_create_initial_tab(&window);
-        engine.open_startup_urls(&window, &startup_urls);
-    }
-    engine.refresh_chrome_process_pids(&chrome_webview);
+    let mut pending_startup_urls = Some(startup_urls);
+    let mut pending_detached_payload = detached_payload;
+    let _ = proxy.send_event(UserEvent::StartupInit);
 
-    if !is_secondary_window && engine.auto_check_updates_enabled() {
+    if !effective_secondary && engine.auto_check_updates_enabled() {
         let upd_proxy = proxy.clone();
         thread::spawn(move || {
             thread::sleep(Duration::from_secs(8));
@@ -472,6 +545,7 @@ fn main() {
                 }
                 WindowEvent::CloseRequested => {
                     engine.shutdown_cleanly();
+                    arm_exit_watchdog();
                     *control_flow = ControlFlow::Exit;
                 }
                 WindowEvent::Destroyed => {
@@ -480,8 +554,21 @@ fn main() {
                 _ => {}
             },
             Event::UserEvent(user_event) => match user_event {
+                UserEvent::StartupInit => {
+                    if let Some(urls) = pending_startup_urls.take() {
+                        if effective_secondary {
+                            engine.init_detached_window_tab(&window, pending_detached_payload.take());
+                        } else {
+                            engine.restore_or_create_initial_tab(&window);
+                        }
+                        engine.open_startup_urls(&window, &urls);
+                        engine.refresh_chrome_process_pids(&chrome_webview);
+                        engine.layout_webviews(&window);
+                    }
+                }
                 UserEvent::RequestExit => {
                     engine.shutdown_cleanly();
+                    arm_exit_watchdog();
                     *control_flow = ControlFlow::Exit;
                 }
                 UserEvent::IpcRequest(raw) => {
@@ -746,6 +833,7 @@ fn main() {
                 }
                 UserEvent::QuitApp => {
                     engine.shutdown_cleanly();
+                    arm_exit_watchdog();
                     *control_flow = ControlFlow::Exit;
                 }
             },
@@ -782,5 +870,26 @@ mod tests {
         let _ = std::fs::remove_file(&probe);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir_other);
+    }
+
+    #[test]
+    fn active_proxy_record_roundtrip_and_ownership_guard() {
+        let dir = std::env::temp_dir().join(format!("aether-proxy-rec-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        browser::write_active_proxy_record(&dir, 12345, 47189);
+        let rec = browser::read_active_proxy_record(&dir).expect("expected active proxy record");
+        assert_eq!(rec.pid, 12345);
+        assert_eq!(rec.port, 47189);
+
+        // Wrong PID must NOT clear another instance's record
+        browser::clear_active_proxy_file_if_owned(&dir, 99999);
+        assert!(browser::read_active_proxy_record(&dir).is_some());
+
+        // Owning PID cleanly removes the record
+        browser::clear_active_proxy_file_if_owned(&dir, 12345);
+        assert!(browser::read_active_proxy_record(&dir).is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

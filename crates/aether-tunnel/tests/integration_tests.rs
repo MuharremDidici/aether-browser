@@ -375,3 +375,52 @@ fn proxy_hardening_rejects_oversized_headers_and_invalid_connect() {
     mgr.shutdown();
     let _ = std::fs::remove_dir_all(&data_dir);
 }
+
+#[test]
+fn tunnel_shutdown_completes_quickly_while_keepalive_connection_is_open() {
+    let data_dir = unique_temp_dir("fast-shutdown");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+
+    // Simulate a silent upstream server holding an active CONNECT tunnel open indefinitely
+    let silent_upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let up_port = silent_upstream.local_addr().unwrap().port();
+    let hold_thread = std::thread::spawn(move || {
+        if let Ok((_sock, _)) = silent_upstream.accept() {
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    });
+
+    let mut client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT 127.0.0.1:{up_port} HTTP/1.1\r\nHost: 127.0.0.1:{up_port}\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_http_response_head(&mut client);
+    assert!(head.starts_with("HTTP/1.1 200 "), "got: {head}");
+
+    let started = std::time::Instant::now();
+    mgr.shutdown();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "TunnelManager::shutdown must not block on open keep-alive connections (took {:?})",
+        elapsed
+    );
+
+    drop(client);
+    drop(hold_thread);
+    let _ = std::fs::remove_dir_all(&data_dir);
+}

@@ -582,10 +582,27 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   useEffect(() => {
     let mounted = true;
 
+    async function fetchSnapshotWithRetry(): Promise<Awaited<ReturnType<typeof api.app.getSnapshot>>> {
+      const delays = [200, 500];
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt <= delays.length; attempt++) {
+        try {
+          return await api.app.getSnapshot();
+        } catch (err) {
+          lastErr = err;
+          if (!mounted || attempt >= delays.length) {
+            throw err;
+          }
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+        }
+      }
+      throw lastErr;
+    }
+
     async function bootstrap() {
       try {
         const [snapshot, bms, dls, met] = await Promise.all([
-          api.app.getSnapshot(),
+          fetchSnapshotWithRetry(),
           api.bookmarks.list().catch((err) => {
             console.warn('[useBrowserStore] Failed to load bookmarks:', err);
             return [] as Bookmark[];

@@ -5,8 +5,8 @@ pub mod security;
 pub mod tor;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,9 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 
 use crate::doh::{ensure_rustls_ring_provider, DohResolver};
-use crate::proxy::{start_loopback_proxy_with_preferred_port, ProxySharedState};
+use crate::proxy::{
+    spawn_standby_port_adoption, start_loopback_proxy_with_preferred_port, ProxySharedState,
+};
 use crate::tor::TorEngine;
 
 pub use crate::proxy::DEFAULT_PREFERRED_PROXY_PORT;
@@ -135,9 +137,10 @@ pub type StatusCallback = Arc<dyn Fn(TunnelStatus) + Send + Sync>;
 
 /// Owns the local loopback HTTP/1.1 proxy runtime, DoH resolver, DPI engine, and embedded Tor engine.
 pub struct TunnelManager {
-    runtime: tokio::runtime::Runtime,
+    runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    rt_handle: tokio::runtime::Handle,
     state: Arc<ProxySharedState>,
-    proxy_port: u16,
+    proxy_port: Arc<AtomicU16>,
     shutdown_tx: watch::Sender<bool>,
     shutdown_called: AtomicBool,
     on_status_cb: StatusCallback,
@@ -191,6 +194,7 @@ impl TunnelManager {
             .build()
             .map_err(|e| format!("failed to build tunnel async runtime: {e}"))?;
 
+        let rt_handle = runtime.handle().clone();
         let doh_provider_str = doh_provider.into();
         let doh_custom_str = doh_custom_url.into();
         let doh = Arc::new(DohResolver::new(&doh_provider_str, &doh_custom_str));
@@ -209,16 +213,17 @@ impl TunnelManager {
         });
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let proxy_port = runtime.block_on(start_loopback_proxy_with_preferred_port(
+        let bound_port = runtime.block_on(start_loopback_proxy_with_preferred_port(
             Arc::clone(&state),
             shutdown_rx,
             preferred_port,
         ))?;
 
         let manager = Self {
-            runtime,
+            runtime: Mutex::new(Some(runtime)),
+            rt_handle,
             state,
-            proxy_port,
+            proxy_port: Arc::new(AtomicU16::new(bound_port)),
             shutdown_tx,
             shutdown_called: AtomicBool::new(false),
             on_status_cb,
@@ -232,8 +237,28 @@ impl TunnelManager {
         Ok(manager)
     }
 
+    /// Watches `port` on `127.0.0.1` and binds it once freed by a prior owner process.
+    pub fn adopt_port_when_free(&self, port: u16, on_adopted: Arc<dyn Fn(u16) + Send + Sync>) {
+        if self.shutdown_called.load(Ordering::Acquire) || port == 0 || port == self.proxy_port() {
+            return;
+        }
+        let proxy_port_ref = Arc::clone(&self.proxy_port);
+        let state = Arc::clone(&self.state);
+        let shutdown_rx = self.shutdown_tx.subscribe();
+        let _guard = self.rt_handle.enter();
+        spawn_standby_port_adoption(
+            port,
+            state,
+            shutdown_rx,
+            Arc::new(move |adopted_port| {
+                proxy_port_ref.store(adopted_port, Ordering::Release);
+                on_adopted(adopted_port);
+            }),
+        );
+    }
+
     pub fn proxy_port(&self) -> u16 {
-        self.proxy_port
+        self.proxy_port.load(Ordering::Acquire)
     }
 
     pub fn config(&self) -> TunnelRuntimeConfig {
@@ -262,7 +287,7 @@ impl TunnelManager {
         TunnelStatus {
             mode,
             state,
-            proxy_port: self.proxy_port,
+            proxy_port: self.proxy_port(),
             tor_bootstrap_percent: tor_snap.bootstrap_percent,
             tor_status_text: tor_snap.status_text,
             active_connections: self.state.active_connections.load(Ordering::Relaxed),
@@ -345,10 +370,19 @@ impl TunnelManager {
 
     pub fn test_connection(&self) -> TunnelTestResult {
         let mode = self.state.current_mode();
-        let port = self.proxy_port;
+        if self.shutdown_called.load(Ordering::Acquire) {
+            return TunnelTestResult {
+                ok: false,
+                mode,
+                latency_ms: None,
+                doh_ok: false,
+                message: "Tunnel manager has been shut down".into(),
+            };
+        }
+        let port = self.proxy_port();
         let state = Arc::clone(&self.state);
 
-        self.runtime.block_on(async move {
+        self.rt_handle.block_on(async move {
             match mode {
                 TunnelMode::Off => {
                     let started = Instant::now();
@@ -433,12 +467,20 @@ impl TunnelManager {
             *mode = TunnelMode::Off;
         }
         self.emit_status();
+        if let Ok(mut guard) = self.runtime.lock() {
+            if let Some(rt) = guard.take() {
+                rt.shutdown_timeout(Duration::from_millis(300));
+            }
+        }
     }
 
     fn trigger_tor_bootstrap(&self) {
+        if self.shutdown_called.load(Ordering::Acquire) {
+            return;
+        }
         let state = Arc::clone(&self.state);
         let cb = Arc::clone(&self.on_status_cb);
-        let port = self.proxy_port;
+        let port_ref = Arc::clone(&self.proxy_port);
         let last_error = Arc::new(self.last_error.read().ok().and_then(|g| g.clone()));
         let notify_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let mode = state.current_mode();
@@ -459,7 +501,7 @@ impl TunnelManager {
             cb(TunnelStatus {
                 mode,
                 state: conn_state,
-                proxy_port: port,
+                proxy_port: port_ref.load(Ordering::Acquire),
                 tor_bootstrap_percent: tor_snap.bootstrap_percent,
                 tor_status_text: tor_snap.status_text,
                 active_connections: state.active_connections.load(Ordering::Relaxed),
@@ -469,9 +511,7 @@ impl TunnelManager {
             });
         });
 
-        self.state
-            .tor
-            .ensure_bootstrap(self.runtime.handle(), notify_fn);
+        self.state.tor.ensure_bootstrap(&self.rt_handle, notify_fn);
     }
 
     fn emit_status(&self) {
