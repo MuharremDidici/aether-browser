@@ -619,6 +619,11 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
             translateCached(langRef.current, 'tunnel.toastFastDpi'),
             'shield'
           );
+        } else if (next.mode === 'proxy') {
+          telemetryDispatch?.showToast(
+            translateCached(langRef.current, 'tunnel.toastProxy'),
+            'shield'
+          );
         } else if (next.mode === 'tor') {
           telemetryDispatch?.showToast(
             translateCached(

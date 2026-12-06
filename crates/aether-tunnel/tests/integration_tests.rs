@@ -170,6 +170,7 @@ fn loopback_proxy_fast_dpi_splits_tls_sni_and_round_trips() {
         dpi_chunk_size: 2,
         block_lan_in_tor: true,
         tor_exit_country: String::new(),
+        custom_proxy_url: String::new(),
     };
 
     let mgr = TunnelManager::start(
@@ -573,6 +574,7 @@ fn fast_dpi_skips_splitting_when_disabled_or_localhost_sni() {
         dpi_chunk_size: 2,
         block_lan_in_tor: true,
         tor_exit_country: String::new(),
+        custom_proxy_url: String::new(),
     };
     let mgr = TunnelManager::start(
         &data_dir,
@@ -620,6 +622,112 @@ fn fast_dpi_skips_splitting_when_disabled_or_localhost_sni() {
     assert_eq!(&ack, b"RAW_OK");
 
     server_handle.join().unwrap();
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn proxy_mode_routes_through_socks5_and_fails_closed_when_unconfigured() {
+    let data_dir = unique_temp_dir("custom-proxy");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Proxy,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("start in Proxy mode without URL");
+
+    let init_status = mgr.status();
+    assert_eq!(init_status.mode, TunnelMode::Proxy);
+    assert_eq!(init_status.state, TunnelConnectionState::Error);
+    assert!(init_status.custom_proxy_display.is_empty());
+
+    // Without custom_proxy_url, switchboard MUST fail closed with 503.
+    let mut unconf_client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    unconf_client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        unconf_client,
+        "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_http_response_head(&mut unconf_client);
+    assert!(head.starts_with("HTTP/1.1 503 "), "got: {head}");
+    drop(unconf_client);
+
+    // Start mock SOCKS5 server forwarding to a local echo TCP target.
+    let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let target_port = target_listener.local_addr().unwrap().port();
+    let target_handle = std::thread::spawn(move || {
+        let (mut conn, _) = target_listener.accept().unwrap();
+        let mut buf = [0u8; 9];
+        conn.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"KICK_PASS");
+        conn.write_all(b"OK_PROXIED").unwrap();
+        conn.flush().unwrap();
+    });
+
+    let socks_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socks_port = socks_listener.local_addr().unwrap().port();
+    let socks_handle = std::thread::spawn(move || {
+        let (mut s, _) = socks_listener.accept().unwrap();
+        let mut greet = [0u8; 3];
+        s.read_exact(&mut greet).unwrap();
+        assert_eq!(greet, [0x05, 0x01, 0x00]);
+        s.write_all(&[0x05, 0x00]).unwrap();
+
+        let mut req = [0u8; 10];
+        s.read_exact(&mut req).unwrap();
+        assert_eq!(&req[..4], &[0x05, 0x01, 0x00, 0x01]);
+        s.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+            .unwrap();
+
+        let mut up = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], target_port))).unwrap();
+        let mut payload = [0u8; 9];
+        s.read_exact(&mut payload).unwrap();
+        up.write_all(&payload).unwrap();
+        up.flush().unwrap();
+        let mut reply = [0u8; 10];
+        up.read_exact(&mut reply).unwrap();
+        s.write_all(&reply).unwrap();
+        s.flush().unwrap();
+    });
+
+    let next = mgr.update_config(TunnelRuntimeConfig {
+        mode: "proxy".into(),
+        custom_proxy_url: format!("socks5://127.0.0.1:{socks_port}"),
+        ..TunnelRuntimeConfig::default()
+    });
+    assert_eq!(next.state, TunnelConnectionState::Connected);
+    assert_eq!(
+        next.custom_proxy_display,
+        format!("socks5://127.0.0.1:{socks_port}")
+    );
+
+    let mut client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT 127.0.0.1:{target_port} HTTP/1.1\r\nHost: 127.0.0.1:{target_port}\r\n\r\n"
+    )
+    .unwrap();
+    let ok_head = read_http_response_head(&mut client);
+    assert!(ok_head.starts_with("HTTP/1.1 200 "), "got: {ok_head}");
+    client.write_all(b"KICK_PASS").unwrap();
+    client.flush().unwrap();
+    let mut out = [0u8; 10];
+    client.read_exact(&mut out).unwrap();
+    assert_eq!(&out, b"OK_PROXIED");
+
+    socks_handle.join().unwrap();
+    target_handle.join().unwrap();
     mgr.shutdown();
     let _ = std::fs::remove_dir_all(&data_dir);
 }

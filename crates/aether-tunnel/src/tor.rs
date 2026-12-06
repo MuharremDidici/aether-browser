@@ -160,6 +160,15 @@ impl TorEngine {
         next
     }
 
+    /// Invalidates the cached `IsolationToken` for `host`'s registrable site domain so the
+    /// next stream attempt builds a fresh Tor circuit instead of reusing a stalled or blocked exit.
+    pub fn invalidate_isolation_host(&self, host: &str) {
+        let key = normalize_isolation_host(host);
+        if let Ok(mut guard) = self.isolation_tokens.write() {
+            guard.remove(&key);
+        }
+    }
+
     /// Returns the deterministic per-origin `IsolationToken` for `host`, allocating one if absent.
     pub fn isolation_token_for(&self, host: &str) -> IsolationToken {
         let key = normalize_isolation_host(host);
@@ -430,26 +439,59 @@ impl TorEngine {
             .and_then(|g| g.clone())
             .ok_or_else(|| TorConnectError::NotReady("Tor client unavailable".into()))?;
 
-        let token = self.isolation_token_for(host);
-
-        let mut prefs = StreamPrefs::new();
-        prefs.set_isolation(token);
         let country_code = self.exit_country();
-        if !country_code.is_empty() {
-            if let Ok(cc) = CountryCode::from_str(&country_code) {
-                prefs.exit_country(cc);
-            }
-        }
-        if block_lan_in_tor {
-            prefs.connect_to_local_addrs(BoolOrAuto::Explicit(false));
-            prefs.resolve_local_addrs(BoolOrAuto::Explicit(false));
-        }
 
         // 3. Pass `(host, port)` directly to Arti so DNS resolution happens remotely on exit node.
-        tokio::time::timeout(TOR_CONNECT_TIMEOUT, client.connect_with_prefs((host, port), &prefs))
+        // If an exit relay fails or times out on the first try, invalidate this site's cached
+        // IsolationToken and retry once on a fresh Tor circuit.
+        let mut last_err = None;
+        for attempt in 0..2u8 {
+            let token = self.isolation_token_for(host);
+            let mut prefs = StreamPrefs::new();
+            prefs.set_isolation(token);
+            if !country_code.is_empty() {
+                if let Ok(cc) = CountryCode::from_str(&country_code) {
+                    prefs.exit_country(cc);
+                }
+            }
+            if block_lan_in_tor {
+                prefs.connect_to_local_addrs(BoolOrAuto::Explicit(false));
+                prefs.resolve_local_addrs(BoolOrAuto::Explicit(false));
+            }
+
+            let per_attempt_timeout = if attempt == 0 {
+                Duration::from_secs(15)
+            } else {
+                TOR_CONNECT_TIMEOUT
+            };
+
+            match tokio::time::timeout(
+                per_attempt_timeout,
+                client.connect_with_prefs((host, port), &prefs),
+            )
             .await
-            .map_err(|_| TorConnectError::ConnectFailed("Tor stream connect timeout".into()))?
-            .map_err(|e| TorConnectError::ConnectFailed(format!("Tor connect failed: {e}")))
+            {
+                Ok(Ok(stream)) => return Ok(stream),
+                Ok(Err(e)) => {
+                    last_err = Some(TorConnectError::ConnectFailed(format!(
+                        "Tor connect failed: {e}"
+                    )));
+                    if attempt == 0 {
+                        self.invalidate_isolation_host(host);
+                    }
+                }
+                Err(_) => {
+                    last_err = Some(TorConnectError::ConnectFailed(
+                        "Tor stream connect timeout".into(),
+                    ));
+                    if attempt == 0 {
+                        self.invalidate_isolation_host(host);
+                    }
+                }
+            }
+        }
+
+        Err(last_err.unwrap_or_else(|| TorConnectError::ConnectFailed("Tor stream connect failed".into())))
     }
 
     fn clear_bootstrap_abort(&self) {
@@ -592,6 +634,13 @@ mod tests {
         assert_eq!(*rx.borrow(), 2);
         let tok_a_after = engine.isolation_token_for("alpha.example");
         assert_ne!(tok_a1, tok_a_after);
+
+        // Invalidating one host rotates only its eTLD+1 site circuit, leaving others intact.
+        let tok_kick_before = engine.isolation_token_for("kick.com");
+        let tok_other_before = engine.isolation_token_for("example.com");
+        engine.invalidate_isolation_host("api.kick.com");
+        assert_ne!(engine.isolation_token_for("kick.com"), tok_kick_before);
+        assert_eq!(engine.isolation_token_for("example.com"), tok_other_before);
 
         assert!(engine.set_exit_country("ca"));
         assert_eq!(engine.exit_country(), "CA");

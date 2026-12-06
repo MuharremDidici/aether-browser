@@ -296,3 +296,18 @@ export function fuzzyMatch(query: string, text: string): number {
   }
   return qi === q.length ? score : 0;
 }
+
+export function isValidCustomProxyUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || /[\r\n\0\s]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
+    if (!['socks5', 'socks5h', 'http', 'https'].includes(scheme)) return false;
+    if (!parsed.hostname) return false;
+    if (parsed.port === '0') return false;
+    return true;
+  } catch {
+    return false;
+  }
+}

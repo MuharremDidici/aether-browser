@@ -1,5 +1,5 @@
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use crate::security::{
     parse_connect_target, parse_http_proxy_target, MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_BYTES,
 };
 use crate::tor::{TorConnectError, TorEngine};
+use crate::upstream::{connect_via_upstream, parse_upstream_proxy_url};
 use crate::{TunnelMode, TunnelRuntimeConfig};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -34,6 +35,7 @@ pub struct ProxySharedState {
     pub shutting_down: AtomicBool,
     pub mode_epoch: AtomicU64,
     pub mode_epoch_tx: watch::Sender<u64>,
+    pub local_proxy_port: AtomicU16,
 }
 
 impl ProxySharedState {
@@ -517,6 +519,60 @@ async fn handle_connect(
             )
             .await
         }
+        TunnelMode::Proxy => {
+            let Ok(upstream_cfg) = parse_upstream_proxy_url(&cfg.custom_proxy_url) else {
+                write_http_error(
+                    &mut client,
+                    503,
+                    "Service Unavailable",
+                    "Custom upstream proxy URL is not configured (fail-closed)",
+                )
+                .await?;
+                return Ok(());
+            };
+            let local_port = state.local_proxy_port.load(Ordering::Acquire);
+            let mut upstream = match connect_via_upstream(
+                &upstream_cfg,
+                &host,
+                port,
+                &state.doh,
+                local_port,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(_) => {
+                    write_http_error(
+                        &mut client,
+                        502,
+                        "Bad Gateway",
+                        "Upstream proxy connection failed",
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            };
+
+            client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await?;
+            if !leftover.is_empty() {
+                upstream.write_all(&leftover).await?;
+                upstream.flush().await?;
+                state
+                    .bytes_proxied
+                    .fetch_add(leftover.len() as u64, Ordering::Relaxed);
+            }
+            relay_until_mode_change(
+                &mut client,
+                &mut upstream,
+                &state.bytes_proxied,
+                &mut mode_rx,
+                initial_mode_epoch,
+                None,
+            )
+            .await
+        }
     }
 }
 
@@ -732,6 +788,58 @@ async fn handle_plain_http(
             )
             .await
         }
+        TunnelMode::Proxy => {
+            let Ok(upstream_cfg) = parse_upstream_proxy_url(&cfg.custom_proxy_url) else {
+                write_http_error(
+                    &mut client,
+                    503,
+                    "Service Unavailable",
+                    "Custom upstream proxy URL is not configured (fail-closed)",
+                )
+                .await?;
+                return Ok(());
+            };
+            let local_port = state.local_proxy_port.load(Ordering::Acquire);
+            let mut upstream = match connect_via_upstream(
+                &upstream_cfg,
+                &parsed.host,
+                parsed.port,
+                &state.doh,
+                local_port,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(_) => {
+                    write_http_error(
+                        &mut client,
+                        502,
+                        "Bad Gateway",
+                        "Upstream proxy connection failed",
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            };
+            upstream.write_all(outgoing_req.as_bytes()).await?;
+            if !leftover.is_empty() {
+                upstream.write_all(&leftover).await?;
+            }
+            upstream.flush().await?;
+            state.bytes_proxied.fetch_add(
+                (outgoing_req.len() + leftover.len()) as u64,
+                Ordering::Relaxed,
+            );
+            relay_until_mode_change(
+                &mut client,
+                &mut upstream,
+                &state.bytes_proxied,
+                &mut mode_rx,
+                initial_mode_epoch,
+                None,
+            )
+            .await
+        }
     }
 }
 
@@ -778,7 +886,7 @@ pub(crate) fn interleave_happy_eyeballs_ips(ips: &[IpAddr]) -> Vec<IpAddr> {
 }
 
 /// Connects to the first reachable address in `ips` using RFC 8305 staggered Happy Eyeballs racing.
-async fn connect_ips_happy_eyeballs(ips: &[IpAddr], port: u16) -> std::io::Result<TcpStream> {
+pub(crate) async fn connect_ips_happy_eyeballs(ips: &[IpAddr], port: u16) -> std::io::Result<TcpStream> {
     let candidates = interleave_happy_eyeballs_ips(ips);
     if candidates.is_empty() {
         return Err(std::io::Error::new(

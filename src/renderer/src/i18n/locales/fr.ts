@@ -1048,6 +1048,17 @@ const fr: TranslationDictionary = {
   "tunnel.exitCountry": "Pays de sortie Tor",
   "tunnel.exitCountryAuto": "Automatique (Le plus rapide)",
   "tunnel.exitCountryHint": "Pour les sites géo-restreints (ex. Kick), choisissez CA, CH, FI ou RO. DoH/DPI ne change pas votre pays IP.",
+  "tunnel.modeProxy": "Proxy personnalisé / VPN (SOCKS5 / HTTP)",
+  "tunnel.modeProxyDesc": "Achemine le trafic via votre proxy SOCKS5 ou HTTP/HTTPS avec DNS distant",
+  "tunnel.proxyShort": "Proxy",
+  "tunnel.tooltipProxy": "Aether Tunnel : Proxy personnalisé / VPN (SOCKS5 / HTTP)",
+  "tunnel.toastProxy": "Routage proxy personnalisé / VPN actif",
+  "tunnel.customProxyLabel": "URL du proxy SOCKS5 / HTTP(S)",
+  "tunnel.customProxyPlaceholder": "socks5://utilisateur:motdepasse@hote:1080",
+  "tunnel.customProxyHint": "Utilisez une IP proxy hors Tor pour accéder aux sites Cloudflare géo-restreints (comme Kick).",
+  "tunnel.saveCustomProxy": "Connecter",
+  "tunnel.invalidProxyUrl": "Entrez une URL de proxy valide (socks5://, socks5h://, http:// ou https://).",
+  "tunnel.torCloudflareHint": "Remarque : les sites protégés par Cloudflare (comme Kick) bloquent souvent Tor (403) ; utilisez le mode Proxy.",
 };
 
 export default fr;

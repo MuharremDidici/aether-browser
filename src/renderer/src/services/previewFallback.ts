@@ -121,8 +121,41 @@ function clamp(val: number, min: number, max: number): number {
 }
 
 function normalizeTunnelMode(mode: unknown): TunnelMode {
-  if (mode === 'doh' || mode === 'fast-dpi' || mode === 'tor' || mode === 'off') return mode;
+  if (mode === 'doh' || mode === 'fast-dpi' || mode === 'tor' || mode === 'proxy' || mode === 'off') {
+    return mode;
+  }
   return 'off';
+}
+
+function sanitizeCustomProxyUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || /[\r\n\0\s]/.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const scheme = parsed.protocol.replace(/:$/, '').toLowerCase();
+    if (!['socks5', 'socks5h', 'http', 'https'].includes(scheme)) return '';
+    if (!parsed.hostname) return '';
+    if (parsed.port === '0') return '';
+    return trimmed;
+  } catch {
+    return '';
+  }
+}
+
+function formatRedactedProxyDisplay(raw: string): string {
+  const clean = sanitizeCustomProxyUrl(raw);
+  if (!clean) return '';
+  try {
+    const parsed = new URL(clean);
+    const scheme = parsed.protocol.replace(/:$/, '').toLowerCase() === 'socks5h'
+      ? 'socks5'
+      : parsed.protocol.replace(/:$/, '').toLowerCase();
+    const defaultPort = scheme === 'socks5' ? '1080' : scheme === 'https' ? '443' : '8080';
+    return `${scheme}://${parsed.hostname}:${parsed.port || defaultPort}`;
+  } catch {
+    return '';
+  }
 }
 
 function sanitizeTunnelConfig(cfg: TunnelConfig): TunnelConfig {
@@ -134,6 +167,7 @@ function sanitizeTunnelConfig(cfg: TunnelConfig): TunnelConfig {
     dpiChunkSize: Math.round(clamp(Number(cfg.dpiChunkSize), 1, 32)),
     blockLanInTor: Boolean(cfg.blockLanInTor),
     torExitCountry: /^[A-Z]{2}$/.test(cc) ? cc : '',
+    customProxyUrl: sanitizeCustomProxyUrl(cfg.customProxyUrl),
   };
 }
 
@@ -221,6 +255,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
     dpiChunkSize: 2,
     blockLanInTor: true,
     torExitCountry: '',
+    customProxyUrl: '',
   };
   settings = { ...settings, tunnel: { ...tunnelConfig } };
   let tunnelStatus: TunnelStatus = {
@@ -243,6 +278,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
     torEngine: 'arti-embedded',
     dpiActive: false,
     torExitCountry: '',
+    customProxyDisplay: '',
   };
   let shieldStats: ShieldStats = {
     totalBlocked: 0,
@@ -412,6 +448,19 @@ export function createPreviewFallbackAPI(): AetherAPI {
         dohQueriesTotal: (tunnelStatus.dohQueriesTotal ?? 0) + 1,
         dohLastLatencyMs: 22,
         dpiActive: Boolean(tunnelConfig.dpiSplitSni),
+      };
+    } else if (valid === 'proxy') {
+      const display = formatRedactedProxyDisplay(tunnelConfig.customProxyUrl ?? '');
+      tunnelStatus = {
+        ...tunnelStatus,
+        mode: 'proxy',
+        state: display ? 'connected' : 'error',
+        proxyPort: 49152,
+        torBootstrapPercent: 0,
+        torStatusText: display ? `Custom proxy (${display})` : 'Proxy URL required',
+        lastError: display ? null : 'Configure a valid SOCKS5 or HTTP/HTTPS proxy URL',
+        dpiActive: false,
+        customProxyDisplay: display,
       };
     } else {
       tunnelStatus = {
@@ -2133,10 +2182,24 @@ export function createPreviewFallbackAPI(): AetherAPI {
         if (patch.mode !== undefined) {
           applyTunnelModeState(next.mode);
         } else {
+          const display = formatRedactedProxyDisplay(tunnelConfig.customProxyUrl ?? '');
           tunnelStatus = {
             ...tunnelStatus,
+            state:
+              tunnelStatus.mode === 'proxy'
+                ? display
+                  ? 'connected'
+                  : 'error'
+                : tunnelStatus.state,
+            lastError:
+              tunnelStatus.mode === 'proxy'
+                ? display
+                  ? null
+                  : 'Configure a valid SOCKS5 or HTTP/HTTPS proxy URL'
+                : tunnelStatus.lastError,
             dpiActive: tunnelStatus.mode === 'fast-dpi' && Boolean(tunnelConfig.dpiSplitSni),
             torExitCountry: tunnelConfig.torExitCountry ?? '',
+            customProxyDisplay: display,
           };
           emitTunnelStatus();
         }
@@ -2154,14 +2217,28 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return { ok: true };
       },
       async testConnection(): Promise<TunnelTestResult> {
+        if (tunnelStatus.mode === 'proxy' && !tunnelStatus.customProxyDisplay) {
+          return {
+            ok: false,
+            mode: 'proxy',
+            latencyMs: null,
+            dohOk: false,
+            message: 'Configure a valid SOCKS5 or HTTP/HTTPS proxy URL',
+            dohLatencyMs: null,
+            dohProvider: tunnelStatus.dohProvider,
+            proxyReachable: true,
+          };
+        }
         const latencyMs =
           tunnelStatus.mode === 'tor'
             ? 240
-            : tunnelStatus.mode === 'fast-dpi'
-              ? 28
-              : tunnelStatus.mode === 'doh'
-                ? 21
-                : 16;
+            : tunnelStatus.mode === 'proxy'
+              ? 65
+              : tunnelStatus.mode === 'fast-dpi'
+                ? 28
+                : tunnelStatus.mode === 'doh'
+                  ? 21
+                  : 16;
         const dohLatencyMs = tunnelStatus.dohEnabled ? 18 : null;
         return {
           ok: true,

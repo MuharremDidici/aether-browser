@@ -212,11 +212,13 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
   const activeTunnelModeLabel =
     tunnelStatus.mode === 'tor'
       ? t('tunnel.modeTor')
-      : tunnelStatus.mode === 'fast-dpi'
-        ? t('tunnel.modeFastDpi')
-        : tunnelStatus.mode === 'doh'
-          ? t('tunnel.modeDoh')
-          : t('tunnel.modeOff');
+      : tunnelStatus.mode === 'proxy'
+        ? t('tunnel.modeProxy')
+        : tunnelStatus.mode === 'fast-dpi'
+          ? t('tunnel.modeFastDpi')
+          : tunnelStatus.mode === 'doh'
+            ? t('tunnel.modeDoh')
+            : t('tunnel.modeOff');
 
   const dohDisplay = settings.shield.dohEnabled
     ? settings.shield.dohProvider || 'cloudflare'

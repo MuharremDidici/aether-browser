@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  Check,
   CheckCircle2,
   Flame,
   Globe,
@@ -8,6 +9,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  Server,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -25,7 +27,7 @@ import {
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatDate } from '../../utils/format';
+import { formatDate, isValidCustomProxyUrl } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
 
@@ -90,6 +92,8 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
   const [customFilterBusy, setCustomFilterBusy] = useState(false);
   const [dohCustomUrl, setDohCustomUrl] = useState(settings.shield.dohCustomUrl ?? '');
   const [dohError, setDohError] = useState('');
+  const [customProxyDraft, setCustomProxyDraft] = useState(tunnelConfig.customProxyUrl ?? '');
+  const [customProxyError, setCustomProxyError] = useState('');
   const [panicConfirm, setPanicConfirm] = useState(false);
   const [burning, setBurning] = useState(false);
   const [customFilterUrlInput, setCustomFilterUrlInput] = useState('');
@@ -105,6 +109,11 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
     setDohCustomUrl(settings.shield.dohCustomUrl ?? '');
     setDohError('');
   }, [settings.shield.dohCustomUrl]);
+
+  useEffect(() => {
+    setCustomProxyDraft(tunnelConfig.customProxyUrl ?? '');
+    setCustomProxyError('');
+  }, [tunnelConfig.customProxyUrl]);
 
   useEffect(() => {
     api.security
@@ -368,6 +377,12 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
       desc: t('tunnel.modeFastDpiDesc'),
       icon: <Zap className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />,
       recommended: true,
+    },
+    {
+      id: 'proxy',
+      label: t('tunnel.modeProxy'),
+      desc: t('tunnel.modeProxyDesc'),
+      icon: <Server className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />,
     },
     {
       id: 'tor',
@@ -650,6 +665,52 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                 void updateTunnelConfig({ blockLanInTor: v });
               }}
             />
+          </SettingRow>
+
+          <SettingRow
+            label={t('tunnel.customProxyLabel')}
+            description={t('tunnel.customProxyHint')}
+          >
+            <div className="flex flex-col items-end gap-1 max-w-xs w-full">
+              <div className="flex items-center gap-1.5 w-full">
+                <input
+                  type="text"
+                  value={customProxyDraft}
+                  onChange={(e) => {
+                    setCustomProxyDraft(e.target.value);
+                    if (customProxyError) setCustomProxyError('');
+                  }}
+                  placeholder={t('tunnel.customProxyPlaceholder')}
+                  aria-label={t('tunnel.customProxyLabel')}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono text-chrome"
+                />
+                <button
+                  type="button"
+                  disabled={!customProxyDraft.trim()}
+                  onClick={() => {
+                    const trimmed = customProxyDraft.trim();
+                    if (!isValidCustomProxyUrl(trimmed)) {
+                      setCustomProxyError(t('tunnel.invalidProxyUrl'));
+                      return;
+                    }
+                    setCustomProxyError('');
+                    void updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
+                >
+                  <Check className="w-3 h-3" />
+                  {t('tunnel.saveCustomProxy')}
+                </button>
+              </div>
+              {customProxyError && (
+                <span className="text-[11px] text-[var(--aether-danger-fg)]">{customProxyError}</span>
+              )}
+              {tunnelStatus.customProxyDisplay && (
+                <span className="text-[10.5px] font-mono text-chrome-muted">
+                  {tunnelStatus.customProxyDisplay}
+                </span>
+              )}
+            </div>
           </SettingRow>
         </div>
 

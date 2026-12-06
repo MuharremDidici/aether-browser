@@ -1048,6 +1048,17 @@ const tr: TranslationDictionary = {
   "tunnel.exitCountry": "Tor Çıkış Ülkesi",
   "tunnel.exitCountryAuto": "Otomatik (En Hızlı)",
   "tunnel.exitCountryHint": "Bölge kısıtlamalı siteler (örn. Kick) için CA, CH, FI veya RO seçin. DoH/DPI IP konumunu değiştirmez.",
+  "tunnel.modeProxy": "Özel Proxy / VPN (SOCKS5 / HTTP)",
+  "tunnel.modeProxyDesc": "Kendi SOCKS5 veya HTTP/HTTPS proxy ucunuz üzerinden sıfır DNS sızıntılı yönlendirme",
+  "tunnel.proxyShort": "Proxy",
+  "tunnel.tooltipProxy": "Aether Tüneli: Özel Proxy / VPN (SOCKS5 / HTTP)",
+  "tunnel.toastProxy": "Özel Proxy / VPN yönlendirmesi etkin",
+  "tunnel.customProxyLabel": "SOCKS5 / HTTP(S) Proxy Adresi",
+  "tunnel.customProxyPlaceholder": "socks5://kullanici:sifre@sunucu:1080",
+  "tunnel.customProxyHint": "Kick gibi Cloudflare korumalı ve bölge kısıtlamalı sitelere Tor engeline takılmadan temiz IP ile erişin.",
+  "tunnel.saveCustomProxy": "Bağlan",
+  "tunnel.invalidProxyUrl": "Geçerli bir socks5://, socks5h://, http:// veya https:// proxy URL'si girin.",
+  "tunnel.torCloudflareHint": "Not: Kick gibi Cloudflare kullanan siteler Tor çıkış düğümlerini (T1) 403 ile engelleyebilir; bu siteler için Özel Proxy modunu kullanın.",
 };
 
 export default tr;

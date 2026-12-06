@@ -118,10 +118,11 @@ const TunnelStatusButton: React.FC<{ className?: string }> = ({ className = '' }
   const isOpen = activePopover === 'tunnel';
   const isError = tunnelStatus.state === 'error';
   const isTor = tunnelStatus.mode === 'tor';
+  const isProxy = tunnelStatus.mode === 'proxy';
   const isFastDpi = tunnelStatus.mode === 'fast-dpi';
   const isDoh = tunnelStatus.mode === 'doh';
   const isTorConnecting = isTor && tunnelStatus.state === 'connecting';
-  const isActive = isError || isTor || isFastDpi || isDoh;
+  const isActive = isError || isTor || isProxy || isFastDpi || isDoh;
   const torPercent = Math.max(
     0,
     Math.min(100, Math.round(tunnelStatus.torBootstrapPercent ?? 0))
@@ -133,43 +134,51 @@ const TunnelStatusButton: React.FC<{ className?: string }> = ({ className = '' }
       ? isTorConnecting
         ? t('tunnel.torConnectingShort', { percent: torPercent })
         : t('tunnel.torShort')
-      : isFastDpi
-        ? t('tunnel.fastDpiShort')
-        : isDoh
-          ? t('tunnel.dohShort')
-          : t('tunnel.offShort');
+      : isProxy
+        ? t('tunnel.proxyShort')
+        : isFastDpi
+          ? t('tunnel.fastDpiShort')
+          : isDoh
+            ? t('tunnel.dohShort')
+            : t('tunnel.offShort');
 
   const tooltip = isError
     ? t('tunnel.tooltipError')
     : isTor
       ? t('tunnel.tooltipTor')
-      : isFastDpi
-        ? t('tunnel.tooltipFastDpi')
-        : isDoh
-          ? t('tunnel.tooltipDoh')
-          : t('tunnel.tooltipOff');
+      : isProxy
+        ? t('tunnel.tooltipProxy')
+        : isFastDpi
+          ? t('tunnel.tooltipFastDpi')
+          : isDoh
+            ? t('tunnel.tooltipDoh')
+            : t('tunnel.tooltipOff');
 
   const pillClasses = isError
     ? 'border-rose-500/45 bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] px-2.5'
     : isTor
       ? 'border-violet-600/35 dark:border-violet-400/40 bg-violet-600/10 dark:bg-violet-500/20 text-violet-800 dark:text-violet-200 hover:bg-violet-600/15 dark:hover:bg-violet-500/25 px-2.5'
-      : isFastDpi
-        ? 'border-emerald-500/40 bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] px-2.5'
-        : isDoh
-          ? 'border-sky-500/40 bg-sky-500/10 dark:bg-sky-400/15 text-sky-700 dark:text-sky-300 px-2.5'
-          : isOpen
-            ? 'border-accent bg-accent-soft text-accent px-2'
-            : 'border-chrome bg-chrome-bg/90 text-chrome-secondary hover:text-chrome hover:bg-chrome-hover hover:border-chrome-strong px-2';
+      : isProxy
+        ? 'border-amber-500/45 bg-amber-500/10 dark:bg-amber-400/15 text-amber-800 dark:text-amber-200 px-2.5'
+        : isFastDpi
+          ? 'border-emerald-500/40 bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] px-2.5'
+          : isDoh
+            ? 'border-sky-500/40 bg-sky-500/10 dark:bg-sky-400/15 text-sky-700 dark:text-sky-300 px-2.5'
+            : isOpen
+              ? 'border-accent bg-accent-soft text-accent px-2'
+              : 'border-chrome bg-chrome-bg/90 text-chrome-secondary hover:text-chrome hover:bg-chrome-hover hover:border-chrome-strong px-2';
 
   const dotClasses = isError
     ? 'bg-[var(--aether-danger-fg)]'
     : isTor
       ? `bg-violet-600 dark:bg-violet-400 ${isTorConnecting ? 'animate-pulse' : ''}`
-      : isFastDpi
-        ? 'bg-[var(--aether-success-fg)]'
-        : isDoh
-          ? 'bg-sky-500 dark:bg-sky-400'
-          : 'bg-chrome-muted/70';
+      : isProxy
+        ? 'bg-amber-500 dark:bg-amber-400'
+        : isFastDpi
+          ? 'bg-[var(--aether-success-fg)]'
+          : isDoh
+            ? 'bg-sky-500 dark:bg-sky-400'
+            : 'bg-chrome-muted/70';
 
   return (
     <button

@@ -44,6 +44,16 @@ pub fn allow_temp_cert_bypass(raw_url: &str) -> bool {
     true
 }
 
+/// Returns `true` when `NavigationCompleted` reported `COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN` (`0`)
+/// solely because the server returned an HTTP 4xx/5xx page (e.g. Cloudflare 403 challenge or 404).
+/// In that case WebView2 should display the real HTTP response instead of `aether://error`.
+pub(crate) fn should_suppress_error_page_for_http_response(
+    status_raw: i32,
+    http_status: i32,
+) -> bool {
+    status_raw == 0 && http_status >= 400
+}
+
 /// Maps a `COREWEBVIEW2_WEB_ERROR_STATUS` raw integer to `(kind, code)` for `aether://error`,
 /// returning `None` for benign cancellations/aborts during rapid redirects.
 pub(crate) fn map_web_error_status_code(status_raw: i32) -> Option<(&'static str, &'static str)> {

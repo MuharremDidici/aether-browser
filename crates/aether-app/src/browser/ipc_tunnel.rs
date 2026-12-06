@@ -11,7 +11,11 @@ pub(crate) fn parse_allowed_tunnel_mode(raw: &str) -> Result<TunnelMode, String>
         "doh" => Ok(TunnelMode::Doh),
         "fast-dpi" => Ok(TunnelMode::FastDpi),
         "tor" => Ok(TunnelMode::Tor),
-        _ => Err("Invalid tunnel mode; expected 'off', 'doh', 'fast-dpi', or 'tor'".to_string()),
+        "proxy" => Ok(TunnelMode::Proxy),
+        _ => Err(
+            "Invalid tunnel mode; expected 'off', 'doh', 'fast-dpi', 'tor', or 'proxy'"
+                .to_string(),
+        ),
     }
 }
 
@@ -39,6 +43,7 @@ pub(crate) fn to_runtime_config(cfg: &TunnelConfig) -> TunnelRuntimeConfig {
         dpi_chunk_size: clean.dpi_chunk_size,
         block_lan_in_tor: clean.block_lan_in_tor,
         tor_exit_country: clean.tor_exit_country,
+        custom_proxy_url: clean.custom_proxy_url,
     }
 }
 
@@ -140,6 +145,7 @@ impl BrowserEngine {
                         tor_engine: aether_tunnel::tor::TOR_ENGINE_ID.into(),
                         dpi_active: false,
                         tor_exit_country: String::new(),
+                        custom_proxy_display: String::new(),
                     }))
                 }
             }
@@ -234,6 +240,10 @@ mod tests {
             parse_tunnel_mode_arg(&[json!({ "mode": "TOR" })]).unwrap(),
             TunnelMode::Tor
         );
+        assert_eq!(
+            parse_tunnel_mode_arg(&[json!("proxy")]).unwrap(),
+            TunnelMode::Proxy
+        );
         assert!(parse_tunnel_mode_arg(&[json!("socks5")]).is_err());
         assert!(parse_tunnel_mode_arg(&[json!("fastdpi")]).is_err());
         assert!(parse_tunnel_mode_arg(&[]).is_err());
@@ -290,6 +300,7 @@ mod tests {
             dpi_chunk_size: 999,
             block_lan_in_tor: false,
             tor_exit_country: "fi".into(),
+            custom_proxy_url: "socks5://127.0.0.1:1080".into(),
         };
         let rt = to_runtime_config(&cfg);
         assert_eq!(rt.mode, "fast-dpi");
@@ -298,5 +309,6 @@ mod tests {
         assert_eq!(rt.dpi_chunk_size, 32);
         assert!(!rt.block_lan_in_tor);
         assert_eq!(rt.tor_exit_country, "FI");
+        assert_eq!(rt.custom_proxy_url, "socks5://127.0.0.1:1080");
     }
 }

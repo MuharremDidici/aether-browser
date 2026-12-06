@@ -69,6 +69,7 @@ export const DEFAULT_TUNNEL_CONFIG: TunnelConfig = {
   dpiChunkSize: 2,
   blockLanInTor: true,
   torExitCountry: '',
+  customProxyUrl: '',
 };
 
 export const DEFAULT_TUNNEL_STATUS: TunnelStatus = {
@@ -82,6 +83,7 @@ export const DEFAULT_TUNNEL_STATUS: TunnelStatus = {
   dohProvider: 'cloudflare',
   lastError: null,
   torExitCountry: '',
+  customProxyDisplay: '',
 };
 
 /**

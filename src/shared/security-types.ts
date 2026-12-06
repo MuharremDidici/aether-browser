@@ -282,7 +282,7 @@ export interface SecurityAuditSummary {
   vaultStatus: VaultStatus;
 }
 
-export type TunnelMode = 'off' | 'doh' | 'fast-dpi' | 'tor';
+export type TunnelMode = 'off' | 'doh' | 'fast-dpi' | 'tor' | 'proxy';
 
 export type TunnelConnectionState = 'off' | 'connecting' | 'connected' | 'error';
 
@@ -293,6 +293,7 @@ export interface TunnelConfig {
   dpiChunkSize: number;
   blockLanInTor: boolean;
   torExitCountry?: string;
+  customProxyUrl?: string;
 }
 
 export interface TunnelStatus {
@@ -315,6 +316,7 @@ export interface TunnelStatus {
   torEngine?: string;
   dpiActive?: boolean;
   torExitCountry?: string;
+  customProxyDisplay?: string;
 }
 
 export interface TunnelTestResult {

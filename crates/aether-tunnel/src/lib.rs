@@ -3,6 +3,7 @@ pub mod dpi;
 pub mod proxy;
 pub mod security;
 pub mod tor;
+pub mod upstream;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
@@ -18,6 +19,9 @@ use crate::proxy::{
     spawn_standby_port_adoption, start_loopback_proxy_with_preferred_port, ProxySharedState,
 };
 use crate::tor::{TorEngine, TOR_ENGINE_ID};
+use crate::upstream::{
+    connect_via_upstream, parse_upstream_proxy_url, sanitize_upstream_proxy_url,
+};
 
 pub use crate::proxy::DEFAULT_PREFERRED_PROXY_PORT;
 
@@ -29,6 +33,7 @@ pub enum TunnelMode {
     Doh,
     FastDpi,
     Tor,
+    Proxy,
 }
 
 impl TunnelMode {
@@ -38,6 +43,7 @@ impl TunnelMode {
             Self::Doh => "doh",
             Self::FastDpi => "fast-dpi",
             Self::Tor => "tor",
+            Self::Proxy => "proxy",
         }
     }
 
@@ -47,6 +53,7 @@ impl TunnelMode {
             "doh" => Some(Self::Doh),
             "fast-dpi" | "fastdpi" => Some(Self::FastDpi),
             "tor" => Some(Self::Tor),
+            "proxy" | "custom-proxy" | "socks5" => Some(Self::Proxy),
             _ => None,
         }
     }
@@ -93,6 +100,8 @@ pub struct TunnelRuntimeConfig {
     pub block_lan_in_tor: bool,
     #[serde(default)]
     pub tor_exit_country: String,
+    #[serde(default)]
+    pub custom_proxy_url: String,
 }
 
 impl Default for TunnelRuntimeConfig {
@@ -104,6 +113,7 @@ impl Default for TunnelRuntimeConfig {
             dpi_chunk_size: 2,
             block_lan_in_tor: true,
             tor_exit_country: String::new(),
+            custom_proxy_url: String::new(),
         }
     }
 }
@@ -121,6 +131,7 @@ impl TunnelRuntimeConfig {
         } else {
             String::new()
         };
+        self.custom_proxy_url = sanitize_upstream_proxy_url(&self.custom_proxy_url);
         self
     }
 }
@@ -157,6 +168,8 @@ pub struct TunnelStatus {
     pub dpi_active: bool,
     #[serde(default)]
     pub tor_exit_country: String,
+    #[serde(default)]
+    pub custom_proxy_display: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +201,10 @@ fn build_status(
     let doh_stats = state.doh.stats_snapshot();
     let mgr_err = last_error_lock.read().ok().and_then(|g| g.clone());
 
+    let custom_proxy_display = parse_upstream_proxy_url(&cfg.custom_proxy_url)
+        .map(|p| p.redacted_display())
+        .unwrap_or_default();
+
     let (conn_state, last_error) = match mode {
         TunnelMode::Off => (TunnelConnectionState::Off, mgr_err),
         TunnelMode::Doh | TunnelMode::FastDpi => {
@@ -204,6 +221,15 @@ fn build_status(
                 (TunnelConnectionState::Connected, None)
             } else {
                 (TunnelConnectionState::Connecting, mgr_err)
+            }
+        }
+        TunnelMode::Proxy => {
+            if let Some(err) = mgr_err {
+                (TunnelConnectionState::Error, Some(err))
+            } else if let Err(err) = parse_upstream_proxy_url(&cfg.custom_proxy_url) {
+                (TunnelConnectionState::Error, Some(err))
+            } else {
+                (TunnelConnectionState::Connected, None)
             }
         }
     };
@@ -228,6 +254,7 @@ fn build_status(
         tor_engine: TOR_ENGINE_ID.to_string(),
         dpi_active: mode == TunnelMode::FastDpi && cfg.dpi_split_sni,
         tor_exit_country: state.tor.exit_country(),
+        custom_proxy_display,
     }
 }
 
@@ -312,6 +339,7 @@ impl TunnelManager {
             shutting_down: AtomicBool::new(false),
             mode_epoch: AtomicU64::new(1),
             mode_epoch_tx,
+            local_proxy_port: AtomicU16::new(0),
         });
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -320,6 +348,7 @@ impl TunnelManager {
             shutdown_rx,
             preferred_port,
         ))?;
+        state.local_proxy_port.store(bound_port, Ordering::Release);
 
         let manager = Self {
             runtime: Mutex::new(Some(runtime)),
@@ -346,6 +375,7 @@ impl TunnelManager {
         }
         let proxy_port_ref = Arc::clone(&self.proxy_port);
         let state = Arc::clone(&self.state);
+        let state_cb = Arc::clone(&self.state);
         let shutdown_rx = self.shutdown_tx.subscribe();
         let _guard = self.rt_handle.enter();
         spawn_standby_port_adoption(
@@ -353,6 +383,9 @@ impl TunnelManager {
             state,
             shutdown_rx,
             Arc::new(move |adopted_port| {
+                state_cb
+                    .local_proxy_port
+                    .store(adopted_port, Ordering::Release);
                 proxy_port_ref.store(adopted_port, Ordering::Release);
                 on_adopted(adopted_port);
             }),
@@ -394,7 +427,9 @@ impl TunnelManager {
 
         match mode {
             TunnelMode::Tor => self.trigger_tor_bootstrap(),
-            TunnelMode::Off | TunnelMode::Doh | TunnelMode::FastDpi => self.state.tor.pause(),
+            TunnelMode::Off | TunnelMode::Doh | TunnelMode::FastDpi | TunnelMode::Proxy => {
+                self.state.tor.pause()
+            }
         }
 
         let status = self.status();
@@ -407,8 +442,15 @@ impl TunnelManager {
         // Preserve active mode in config unless caller explicitly uses `set_mode` / `update_config_and_mode`.
         sanitized.mode = self.state.current_mode().as_str().to_string();
         self.state.tor.set_exit_country(&sanitized.tor_exit_country);
-        if let Ok(mut guard) = self.state.config.write() {
+        let proxy_changed = if let Ok(mut guard) = self.state.config.write() {
+            let changed = guard.custom_proxy_url != sanitized.custom_proxy_url;
             *guard = sanitized;
+            changed
+        } else {
+            false
+        };
+        if proxy_changed && self.state.current_mode() == TunnelMode::Proxy {
+            self.state.bump_mode_epoch();
         }
         let status = self.status();
         (self.on_status_cb)(status.clone());
@@ -431,9 +473,13 @@ impl TunnelManager {
         sanitized.mode = target_mode.as_str().to_string();
         self.state.tor.set_exit_country(&sanitized.tor_exit_country);
 
-        if let Ok(mut guard) = self.state.config.write() {
+        let proxy_changed = if let Ok(mut guard) = self.state.config.write() {
+            let changed = guard.custom_proxy_url != sanitized.custom_proxy_url;
             *guard = sanitized;
-        }
+            changed
+        } else {
+            false
+        };
         if let Ok(mut guard) = self.state.mode.write() {
             *guard = target_mode;
         }
@@ -443,11 +489,15 @@ impl TunnelManager {
             }
         }
 
-        if prev_mode != target_mode {
+        if prev_mode != target_mode || (proxy_changed && target_mode == TunnelMode::Proxy) {
             self.state.bump_mode_epoch();
+        }
+        if prev_mode != target_mode {
             match target_mode {
                 TunnelMode::Tor => self.trigger_tor_bootstrap(),
-                TunnelMode::Off | TunnelMode::Doh | TunnelMode::FastDpi => self.state.tor.pause(),
+                TunnelMode::Off | TunnelMode::Doh | TunnelMode::FastDpi | TunnelMode::Proxy => {
+                    self.state.tor.pause()
+                }
             }
         } else if next_mode == Some(TunnelMode::Tor) && !self.state.tor.is_ready() {
             self.trigger_tor_bootstrap();
@@ -705,6 +755,125 @@ impl TunnelManager {
                         },
                     }
                 }
+                TunnelMode::Proxy => {
+                    let raw_proxy = state.current_config().custom_proxy_url;
+                    let upstream_cfg = match parse_upstream_proxy_url(&raw_proxy) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            return TunnelTestResult {
+                                ok: false,
+                                mode,
+                                latency_ms: None,
+                                doh_ok: false,
+                                message: e,
+                                doh_latency_ms: None,
+                                doh_provider,
+                                proxy_reachable,
+                            };
+                        }
+                    };
+                    let started = Instant::now();
+                    let local_port = state.local_proxy_port.load(Ordering::Acquire);
+                    if let Ok(stream) = connect_via_upstream(
+                        &upstream_cfg,
+                        "ip-api.com",
+                        80,
+                        &state.doh,
+                        local_port,
+                    )
+                    .await
+                    {
+                        if let Some((ip, cc, name)) = probe_ip_api_stream(stream).await {
+                            let ms = started.elapsed().as_millis() as u64;
+                            let msg = match (cc, name) {
+                                (Some(c), Some(n)) => format!("Proxy exit: {ip} ({c} · {n})"),
+                                (Some(c), None) => format!("Proxy exit: {ip} ({c})"),
+                                _ => format!("Proxy exit IP: {ip}"),
+                            };
+                            return TunnelTestResult {
+                                ok: proxy_reachable,
+                                mode,
+                                latency_ms: Some(ms),
+                                doh_ok: true,
+                                message: if proxy_reachable {
+                                    msg
+                                } else {
+                                    "Local proxy unreachable".into()
+                                },
+                                doh_latency_ms: None,
+                                doh_provider,
+                                proxy_reachable,
+                            };
+                        }
+                    }
+                    if let Ok(stream) = connect_via_upstream(
+                        &upstream_cfg,
+                        "api.ipify.org",
+                        80,
+                        &state.doh,
+                        local_port,
+                    )
+                    .await
+                    {
+                        if let Some(ip) = probe_ipify_stream(stream).await {
+                            let ms = started.elapsed().as_millis() as u64;
+                            return TunnelTestResult {
+                                ok: proxy_reachable,
+                                mode,
+                                latency_ms: Some(ms),
+                                doh_ok: true,
+                                message: if proxy_reachable {
+                                    format!("Proxy exit IP: {ip}")
+                                } else {
+                                    "Local proxy unreachable".into()
+                                },
+                                doh_latency_ms: None,
+                                doh_provider,
+                                proxy_reachable,
+                            };
+                        }
+                    }
+                    match connect_via_upstream(
+                        &upstream_cfg,
+                        "example.com",
+                        443,
+                        &state.doh,
+                        local_port,
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            let ms = started.elapsed().as_millis() as u64;
+                            TunnelTestResult {
+                                ok: proxy_reachable,
+                                mode,
+                                latency_ms: Some(ms),
+                                doh_ok: true,
+                                message: if proxy_reachable {
+                                    format!(
+                                        "Upstream proxy healthy ({})",
+                                        upstream_cfg.redacted_display()
+                                    )
+                                } else {
+                                    "Local proxy unreachable".into()
+                                },
+                                doh_latency_ms: None,
+                                doh_provider,
+                                proxy_reachable,
+                            }
+                        }
+                        Err(e) => TunnelTestResult {
+                            ok: false,
+                            mode,
+                            latency_ms: None,
+                            doh_ok: false,
+                            message: format!("Upstream proxy check failed: {e}"),
+                            doh_latency_ms: None,
+                            doh_provider,
+                            proxy_reachable,
+                        },
+                    }
+                }
             }
         })
     }
@@ -758,10 +927,19 @@ async fn probe_tor_exit_info(
     tor: &TorEngine,
     block_lan: bool,
 ) -> Option<(String, Option<String>, Option<String>)> {
+    let stream = tor.connect("ip-api.com", 80, block_lan).await.ok()?;
+    probe_ip_api_stream(stream).await
+}
+
+async fn probe_ip_api_stream<S>(
+    mut stream: S,
+) -> Option<(String, Option<String>, Option<String>)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     use std::net::IpAddr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let mut stream = tor.connect("ip-api.com", 80, block_lan).await.ok()?;
     let req = b"GET /json/?fields=status,countryCode,country,query HTTP/1.1\r\nHost: ip-api.com\r\nUser-Agent: AetherBrowser\r\nConnection: close\r\n\r\n";
     tokio::time::timeout(Duration::from_secs(8), async {
         stream.write_all(req).await?;
@@ -810,10 +988,17 @@ async fn probe_tor_exit_info(
 }
 
 async fn probe_tor_exit_ip(tor: &TorEngine, block_lan: bool) -> Option<String> {
+    let stream = tor.connect("api.ipify.org", 80, block_lan).await.ok()?;
+    probe_ipify_stream(stream).await
+}
+
+async fn probe_ipify_stream<S>(mut stream: S) -> Option<String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     use std::net::IpAddr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let mut stream = tor.connect("api.ipify.org", 80, block_lan).await.ok()?;
     let req = b"GET / HTTP/1.1\r\nHost: api.ipify.org\r\nUser-Agent: AetherBrowser\r\nConnection: close\r\n\r\n";
     tokio::time::timeout(Duration::from_secs(8), async {
         stream.write_all(req).await?;

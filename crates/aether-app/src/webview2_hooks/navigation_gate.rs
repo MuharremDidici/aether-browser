@@ -1,5 +1,7 @@
 use super::build_site_boost_script;
-use super::security_cert::map_web_error_status_code;
+use super::security_cert::{
+    map_web_error_status_code, should_suppress_error_page_for_http_response,
+};
 use crate::events::UserEvent;
 use aether_core::models::INTERNAL_ERROR_URL;
 use aether_shield::ShieldEngine;
@@ -104,7 +106,8 @@ pub(super) unsafe fn attach_navigation_handlers(
     proxy: EventLoopProxy<UserEvent>,
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_2, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
+        ICoreWebView2NavigationCompletedEventArgs2, ICoreWebView2_2,
+        COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
     };
     use webview2_com::{
         take_pwstr, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
@@ -355,6 +358,13 @@ pub(super) unsafe fn attach_navigation_handlers(
                 }
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                 let _ = args.WebErrorStatus(&mut status);
+                let mut http_status: i32 = 0;
+                if let Ok(args2) = args.cast::<ICoreWebView2NavigationCompletedEventArgs2>() {
+                    let _ = args2.HttpStatusCode(&mut http_status);
+                }
+                if should_suppress_error_page_for_http_response(status.0, http_status) {
+                    return Ok(());
+                }
                 let Some((kind, code)) = map_web_error_status_code(status.0) else {
                     return Ok(());
                 };

@@ -8,6 +8,7 @@ import {
   GlobeLock,
   Lock,
   RefreshCw,
+  Server,
   ShieldCheck,
   ShieldOff,
   SlidersHorizontal,
@@ -25,7 +26,7 @@ import {
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatBytes, formatNumber, isInternalUrl } from '../../utils/format';
+import { formatBytes, formatNumber, isInternalUrl, isValidCustomProxyUrl } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
@@ -76,6 +77,11 @@ export const TunnelPopover: React.FC = () => {
   );
   const [savingCustomDoh, setSavingCustomDoh] = useState(false);
   const [customDohError, setCustomDohError] = useState('');
+  const [customProxyDraft, setCustomProxyDraft] = useState(
+    () => tunnelConfig.customProxyUrl || ''
+  );
+  const [savingCustomProxy, setSavingCustomProxy] = useState(false);
+  const [customProxyError, setCustomProxyError] = useState('');
 
   const isOpen = activePopover === 'tunnel';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -87,12 +93,18 @@ export const TunnelPopover: React.FC = () => {
     setCustomDohError('');
   }, [settings.shield.dohCustomUrl, tunnelStatus.dohCustomUrl, isOpen]);
 
+  useEffect(() => {
+    setCustomProxyDraft(tunnelConfig.customProxyUrl || '');
+    setCustomProxyError('');
+  }, [tunnelConfig.customProxyUrl, isOpen]);
+
   if (!isOpen) return null;
 
   const isEnabled = tunnelStatus.mode !== 'off';
   const isError = tunnelStatus.state === 'error';
   const isConnecting = tunnelStatus.state === 'connecting';
   const isTor = tunnelStatus.mode === 'tor';
+  const isProxy = tunnelStatus.mode === 'proxy';
   const isDohMode = tunnelStatus.mode === 'doh';
   const isFastDpi = tunnelStatus.mode === 'fast-dpi';
   const torPercent = Math.max(0, Math.min(100, Math.round(tunnelStatus.torBootstrapPercent ?? 0)));
@@ -204,6 +216,28 @@ export const TunnelPopover: React.FC = () => {
     }
   };
 
+  const handleSaveCustomProxy = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customProxyDraft.trim();
+    if (!isValidCustomProxyUrl(trimmed)) {
+      setCustomProxyError(t('tunnel.invalidProxyUrl'));
+      return;
+    }
+    setCustomProxyError('');
+    setSavingCustomProxy(true);
+    try {
+      const next = await updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
+      if (next && activeTab && !isInternalUrl(activeTab.url)) {
+        api.tabs.reload(activeTab.id, true).catch(() => {});
+      }
+    } catch {
+      setCustomProxyError(t('tunnel.invalidProxyUrl'));
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setSavingCustomProxy(false);
+    }
+  };
+
   const modeCards: Array<{
     mode: TunnelMode;
     title: string;
@@ -235,6 +269,13 @@ export const TunnelPopover: React.FC = () => {
       activeClass: 'border-[var(--aether-success-border)] bg-[var(--aether-success-bg)]',
     },
     {
+      mode: 'proxy',
+      title: t('tunnel.modeProxy'),
+      desc: t('tunnel.modeProxyDesc'),
+      icon: <Server className="w-4 h-4 text-amber-500 dark:text-amber-400" />,
+      activeClass: 'border-amber-500/45 bg-amber-500/10 dark:bg-amber-400/15',
+    },
+    {
       mode: 'tor',
       title: t('tunnel.modeTor'),
       desc: t('tunnel.modeTorDesc'),
@@ -252,11 +293,13 @@ export const TunnelPopover: React.FC = () => {
     ? 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
     : isTor
       ? 'bg-[var(--aether-info-bg)] border-[var(--aether-accent-soft-30)] text-[var(--aether-info-fg)]'
-      : isFastDpi
-        ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
-        : isDohMode
-          ? 'bg-accent-soft border-accent text-accent'
-          : 'bg-chrome-bg border-chrome text-chrome-muted';
+      : isProxy
+        ? 'bg-amber-500/10 dark:bg-amber-400/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+        : isFastDpi
+          ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+          : isDohMode
+            ? 'bg-accent-soft border-accent text-accent'
+            : 'bg-chrome-bg border-chrome text-chrome-muted';
 
   const hasTelemetry = isEnabled && tunnelStatus.proxyPort > 0;
   const dohQueriesTotal = tunnelStatus.dohQueriesTotal ?? 0;
@@ -483,7 +526,62 @@ export const TunnelPopover: React.FC = () => {
               <p className="text-[10px] text-chrome-muted leading-snug">
                 {t('tunnel.exitCountryHint')}
               </p>
+              <p className="text-[10px] text-[var(--aether-warning-fg)] leading-snug">
+                {t('tunnel.torCloudflareHint')}
+              </p>
             </div>
+          </div>
+        )}
+
+        {/* Custom SOCKS5 / HTTP/HTTPS Upstream Proxy Endpoint */}
+        {isProxy && (
+          <div className="rounded-xl bg-chrome-bg border border-amber-500/35 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="tunnel-custom-proxy-url"
+                className="text-[11.5px] font-semibold text-chrome flex items-center gap-1.5 min-w-0"
+              >
+                <Server className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
+                <span className="truncate">{t('tunnel.customProxyLabel')}</span>
+              </label>
+              {tunnelStatus.customProxyDisplay && (
+                <span className="aether-badge bg-chrome-surface border border-chrome text-chrome-secondary font-mono shrink-0 truncate max-w-[165px]">
+                  {tunnelStatus.customProxyDisplay}
+                </span>
+              )}
+            </div>
+            <form onSubmit={(e) => void handleSaveCustomProxy(e)} className="space-y-1.5">
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="tunnel-custom-proxy-url"
+                  type="text"
+                  value={customProxyDraft}
+                  onChange={(e) => {
+                    setCustomProxyDraft(e.target.value);
+                    if (customProxyError) setCustomProxyError('');
+                  }}
+                  placeholder={t('tunnel.customProxyPlaceholder')}
+                  aria-label={t('tunnel.customProxyLabel')}
+                  className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={savingCustomProxy || !customProxyDraft.trim()}
+                  className="aether-btn-primary px-2.5 py-1.5 text-[11px] shrink-0"
+                >
+                  <Check className="w-3 h-3" />
+                  {t('tunnel.saveCustomProxy')}
+                </button>
+              </div>
+              {customProxyError && (
+                <p className="text-[10.5px] text-[var(--aether-danger-fg)] leading-snug">
+                  {customProxyError}
+                </p>
+              )}
+            </form>
+            <p className="text-[10.5px] text-chrome-muted leading-snug">
+              {t('tunnel.customProxyHint')}
+            </p>
           </div>
         )}
 

@@ -74,6 +74,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       dpiChunkSize: 2,
       blockLanInTor: true,
       torExitCountry: '',
+      customProxyUrl: '',
     });
 
     expect(DEFAULT_TUNNEL_STATUS).toEqual({
@@ -87,6 +88,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       dohProvider: 'cloudflare',
       lastError: null,
       torExitCountry: '',
+      customProxyDisplay: '',
     });
   });
 
@@ -151,11 +153,26 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       dpiChunkSize: 32,
       blockLanInTor: false,
       torExitCountry: '',
+      customProxyUrl: '',
     });
 
     await api.tunnel.updateConfig({ dpiChunkSize: 0, torExitCountry: 'ca' });
     expect((await api.app.getSnapshot()).settings.tunnel?.dpiChunkSize).toBe(1);
     expect((await api.app.getSnapshot()).settings.tunnel?.torExitCountry).toBe('CA');
+
+    // Switch to Custom Proxy mode (errors when unconfigured, connects + redacts creds when configured)
+    const unconfProxy = await api.tunnel.setMode('proxy');
+    expect(unconfProxy.mode).toBe('proxy');
+    expect(unconfProxy.state).toBe('error');
+    expect((await api.tunnel.testConnection()).ok).toBe(false);
+
+    const confProxy = await api.tunnel.updateConfig({
+      customProxyUrl: 'socks5://alice:secret@proxy.example:1080',
+    });
+    expect(confProxy.state).toBe('connected');
+    expect(confProxy.customProxyDisplay).toBe('socks5://proxy.example:1080');
+    expect(confProxy.customProxyDisplay).not.toContain('secret');
+    expect((await api.tunnel.testConnection()).ok).toBe(true);
 
     // Switch back to Off
     const off = await api.tunnel.setMode('off');
@@ -165,7 +182,16 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
     expect(await api.tunnel.newTorCircuit()).toEqual({ ok: false });
 
     unsub();
-    expect(events.map((e) => e.mode)).toEqual(['doh', 'fast-dpi', 'tor', 'tor', 'tor', 'off']);
+    expect(events.map((e) => e.mode)).toEqual([
+      'doh',
+      'fast-dpi',
+      'tor',
+      'tor',
+      'tor',
+      'proxy',
+      'proxy',
+      'off',
+    ]);
   });
 
   it('wires native Rust IPC tunnel channels and tunnelStatusChanged events cleanly', async () => {
@@ -363,10 +389,11 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     expect(fastHtml).toContain('role="switch"');
     expect(fastHtml).toContain('aria-checked="true"');
     expect(fastHtml).toContain('role="radiogroup"');
-    // All 4 mode cards + DoH quick providers (rendered in default synchronous 'tr' locale)
+    // All 5 mode cards + DoH quick providers (rendered in default synchronous 'tr' locale)
     expect(fastHtml).toContain('Kapalı (Doğrudan)');
     expect(fastHtml).toContain('Güvenli DNS (DoH)');
     expect(fastHtml).toContain('Hızlı Erişim (DoH + DPI)');
+    expect(fastHtml).toContain('Özel Proxy / VPN (SOCKS5 / HTTP)');
     expect(fastHtml).toContain('Tam Gizlilik (Tor)');
     expect(fastHtml).toContain('Önerilen');
     expect(fastHtml).toContain('value="cloudflare"');
@@ -411,6 +438,33 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     expect(torHtml).toContain('Yeni Tor Devresi');
     expect(torHtml).toContain('Tor Çıkış Ülkesi');
     expect(torHtml).toContain('value="CA"');
+
+    const proxyHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(PopoverHarness, {
+            status: {
+              ...DEFAULT_TUNNEL_STATUS,
+              mode: 'proxy',
+              state: 'connected',
+              proxyPort: 49152,
+              customProxyDisplay: 'socks5://edge.example:1080',
+            },
+            config: {
+              ...DEFAULT_TUNNEL_CONFIG,
+              mode: 'proxy',
+              customProxyUrl: 'socks5://edge.example:1080',
+            },
+          })
+        )
+      )
+    );
+    expect(proxyHtml).toContain('SOCKS5 / HTTP(S) Proxy Adresi');
+    expect(proxyHtml).toContain('socks5://edge.example:1080');
 
     // Error state renders error message cleanly without raw HTML injection
     const errHtml = renderToStaticMarkup(
@@ -490,6 +544,16 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     });
     expect(fastToolbar).toContain('Hızlı DPI');
     expect(fastToolbar).toContain('border-emerald-500/40');
+
+    const proxyToolbar = renderToolbar({
+      ...DEFAULT_TUNNEL_STATUS,
+      mode: 'proxy',
+      state: 'connected',
+      proxyPort: 49152,
+      customProxyDisplay: 'socks5://edge.example:1080',
+    });
+    expect(proxyToolbar).toContain('>Proxy<');
+    expect(proxyToolbar).toContain('border-amber-500/45');
 
     const torConnectingToolbar = renderToolbar({
       ...DEFAULT_TUNNEL_STATUS,

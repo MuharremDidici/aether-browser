@@ -187,6 +187,7 @@ mod tests {
     use super::resource_filter::is_heavy_media_request;
     use super::security_cert::{
         decode_pem_der_bytes, map_web_error_status_code, parse_cdp_visible_security_state,
+        should_suppress_error_page_for_http_response,
     };
     use super::tab_hooks::map_process_failed_kind_raw;
     use super::{format_ipc_event_json, format_ipc_response_json, inspect_download_safety};
@@ -315,6 +316,14 @@ mod tests {
 
         assert_eq!(map_web_error_status_code(14), None);
         assert_eq!(map_web_error_status_code(9), None);
+        assert!(should_suppress_error_page_for_http_response(0, 403));
+        assert!(should_suppress_error_page_for_http_response(0, 404));
+        assert!(should_suppress_error_page_for_http_response(0, 500));
+        assert!(!should_suppress_error_page_for_http_response(0, 0));
+        assert!(!should_suppress_error_page_for_http_response(12, 0));
+        assert!(!should_suppress_error_page_for_http_response(13, 0));
+        assert!(!should_suppress_error_page_for_http_response(17, 401));
+        assert!(!should_suppress_error_page_for_http_response(18, 407));
         assert_eq!(
             map_web_error_status_code(13),
             Some(("dns", "ERR_NAME_NOT_RESOLVED"))

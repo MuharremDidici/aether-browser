@@ -30,6 +30,8 @@ pub struct TunnelConfig {
     pub block_lan_in_tor: bool,
     #[serde(default)]
     pub tor_exit_country: String,
+    #[serde(default)]
+    pub custom_proxy_url: String,
 }
 
 impl Default for TunnelConfig {
@@ -41,6 +43,7 @@ impl Default for TunnelConfig {
             dpi_chunk_size: default_dpi_chunk_size(),
             block_lan_in_tor: true,
             tor_exit_country: String::new(),
+            custom_proxy_url: String::new(),
         }
     }
 }
@@ -50,13 +53,31 @@ impl TunnelConfig {
     pub fn sanitized(mut self) -> Self {
         let normalized = self.mode.trim().to_ascii_lowercase();
         self.mode = match normalized.as_str() {
-            "off" | "doh" | "fast-dpi" | "tor" => normalized,
+            "off" | "doh" | "fast-dpi" | "tor" | "proxy" => normalized,
             _ => default_tunnel_mode(),
         };
         self.dpi_chunk_size = self.dpi_chunk_size.clamp(1, 32);
         let cc = self.tor_exit_country.trim().to_ascii_uppercase();
         self.tor_exit_country = if cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic()) {
             cc
+        } else {
+            String::new()
+        };
+        let raw_proxy = self.custom_proxy_url.trim();
+        let valid_proxy = !raw_proxy.is_empty()
+            && raw_proxy.len() <= 512
+            && !raw_proxy
+                .chars()
+                .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control() || c.is_whitespace())
+            && url::Url::parse(raw_proxy)
+                .map(|u| {
+                    matches!(u.scheme(), "socks5" | "socks5h" | "http" | "https")
+                        && u.host_str().map(|h| !h.is_empty()).unwrap_or(false)
+                        && u.port() != Some(0)
+                })
+                .unwrap_or(false);
+        self.custom_proxy_url = if valid_proxy {
+            raw_proxy.to_string()
         } else {
             String::new()
         };
@@ -579,14 +600,23 @@ mod tests {
             .sanitized();
         assert_eq!(doh_only.mode, "doh");
 
+        let proxy_cfg = serde_json::from_str::<TunnelConfig>(
+            r#"{"mode":"proxy","customProxyUrl":"  socks5://127.0.0.1:1080  "}"#,
+        )
+        .unwrap()
+        .sanitized();
+        assert_eq!(proxy_cfg.mode, "proxy");
+        assert_eq!(proxy_cfg.custom_proxy_url, "socks5://127.0.0.1:1080");
+
         let invalid = serde_json::from_str::<TunnelConfig>(
-            r#"{"mode":"invalid-mode","dpiChunkSize":0,"torExitCountry":"invalid"}"#,
+            r#"{"mode":"invalid-mode","dpiChunkSize":0,"torExitCountry":"invalid","customProxyUrl":"ftp://bad"}"#,
         )
         .unwrap()
         .sanitized();
         assert_eq!(invalid.mode, "off");
         assert_eq!(invalid.dpi_chunk_size, 1);
         assert_eq!(invalid.tor_exit_country, "");
+        assert_eq!(invalid.custom_proxy_url, "");
     }
 
     #[test]
