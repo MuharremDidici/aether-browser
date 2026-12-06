@@ -1,5 +1,9 @@
 #[cfg(target_os = "windows")]
+use crate::app_runtime::LocaleStrings;
+#[cfg(target_os = "windows")]
 use crate::events::UserEvent;
+#[cfg(target_os = "windows")]
+use std::sync::{Arc, Mutex};
 #[cfg(target_os = "windows")]
 use tao::event_loop::EventLoopProxy;
 
@@ -7,12 +11,14 @@ use tao::event_loop::EventLoopProxy;
 pub(super) unsafe fn attach_context_menu_handler(
     core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
     tab_id: &str,
+    locale_strings: Arc<Mutex<LocaleStrings>>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Environment9, ICoreWebView2_11, ICoreWebView2_2,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
         COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE,
         COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE, COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_VIDEO,
     };
     use webview2_com::{
@@ -40,7 +46,13 @@ pub(super) unsafe fn attach_context_menu_handler(
                     return Ok(());
                 };
 
+                let loc = locale_strings
+                    .lock()
+                    .map(|l| l.clone())
+                    .unwrap_or_else(|_| LocaleStrings::for_language("en"));
+
                 let mut link_uri: Option<String> = None;
+                let mut image_uri: Option<String> = None;
                 let mut selection_text: Option<String> = None;
                 let mut is_video = false;
 
@@ -48,6 +60,18 @@ pub(super) unsafe fn attach_context_menu_handler(
                     let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE;
                     if target.Kind(&mut kind).is_ok() {
                         is_video = kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_VIDEO;
+                        if kind == COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE {
+                            let mut has_src = windows::core::BOOL(0);
+                            if target.HasSourceUri(&mut has_src).is_ok() && has_src.as_bool() {
+                                let mut raw = PWSTR::null();
+                                if target.SourceUri(&mut raw).is_ok() {
+                                    let s = take_pwstr(raw);
+                                    if !s.is_empty() {
+                                        image_uri = Some(s);
+                                    }
+                                }
+                            }
+                        }
                     }
                     let mut has_link = windows::core::BOOL(0);
                     if target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool() {
@@ -114,73 +138,79 @@ pub(super) unsafe fn attach_context_menu_handler(
 
                 let mut top_idx = 0u32;
                 if let Some(ref link) = link_uri {
+                    add_cmd(&mut top_idx, loc.open_link_tab, "open-link-tab", link.clone());
                     add_cmd(
                         &mut top_idx,
-                        "Open Link in New Tab",
-                        "open-link-tab",
-                        link.clone(),
-                    );
-                    add_cmd(
-                        &mut top_idx,
-                        "Open Link in New Window",
+                        loc.open_link_window,
                         "open-link-window",
                         link.clone(),
                     );
                     add_cmd(
                         &mut top_idx,
-                        "Open link in Split View",
+                        loc.open_link_split,
                         "open-link-split",
                         link.clone(),
                     );
                     add_cmd(
                         &mut top_idx,
-                        "Open link in Private tab",
+                        loc.open_link_private,
                         "open-link-private",
                         link.clone(),
                     );
+                    add_cmd(&mut top_idx, loc.copy_link, "copy-link", link.clone());
                     add_cmd(
                         &mut top_idx,
-                        "Copy Link Address",
-                        "copy-link",
-                        link.clone(),
-                    );
-                    add_cmd(
-                        &mut top_idx,
-                        "Save link to Reading List",
+                        loc.save_reading_list,
                         "save-reading-list",
                         link.clone(),
                     );
                     add_sep(&mut top_idx);
                 }
+                if let Some(ref img) = image_uri {
+                    add_cmd(
+                        &mut top_idx,
+                        loc.open_image_tab,
+                        "open-image-tab",
+                        img.clone(),
+                    );
+                    add_cmd(
+                        &mut top_idx,
+                        loc.copy_image_address,
+                        "copy-image",
+                        img.clone(),
+                    );
+                    add_cmd(&mut top_idx, loc.save_image_as, "save-image", img.clone());
+                    add_sep(&mut top_idx);
+                }
                 if let Some(ref sel) = selection_text {
                     add_cmd(
                         &mut top_idx,
-                        "Search in new tab",
+                        loc.search_selection,
                         "search-selection",
                         sel.clone(),
                     );
                     add_cmd(
                         &mut top_idx,
-                        "Translate selection",
+                        loc.translate_selection,
                         "translate-selection",
                         sel.clone(),
                     );
                     add_sep(&mut top_idx);
                 }
                 if is_video {
-                    add_cmd(&mut top_idx, "Picture-in-Picture", "pip", String::new());
+                    add_cmd(&mut top_idx, loc.pip, "pip", String::new());
                     add_sep(&mut top_idx);
                 }
 
                 let mut end_idx = 0u32;
                 let _ = menu_items.Count(&mut end_idx);
                 add_sep(&mut end_idx);
-                add_cmd(&mut end_idx, "Translate page", "translate-page", String::new());
-                add_cmd(&mut end_idx, "Save as PDF", "save-pdf", String::new());
-                add_cmd(&mut end_idx, "Take Screenshot", "screenshot", String::new());
+                add_cmd(&mut end_idx, loc.translate_page, "translate-page", String::new());
+                add_cmd(&mut end_idx, loc.save_pdf, "save-pdf", String::new());
+                add_cmd(&mut end_idx, loc.screenshot, "screenshot", String::new());
                 add_sep(&mut end_idx);
-                add_cmd(&mut end_idx, "View Page Source", "view-source", String::new());
-                add_cmd(&mut end_idx, "Inspect Element", "inspect", String::new());
+                add_cmd(&mut end_idx, loc.view_source, "view-source", String::new());
+                add_cmd(&mut end_idx, loc.inspect, "inspect", String::new());
 
                 Ok(())
             }));

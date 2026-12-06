@@ -1,11 +1,55 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Columns2, Globe, Layers, Moon, Volume2, X } from 'lucide-react';
-import { TAB_GROUP_COLORS } from '@shared/constants';
+import { createPortal } from 'react-dom';
+import { Columns2, Globe, Layers, Moon, Sparkles, Volume2, X } from 'lucide-react';
 import { useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { formatKB, getHostname } from '../utils/format';
-import { getContrastTextColor } from '../utils/theme';
+import { formatKB, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
+import { getContrastTextColor, getGroupColorHex } from '../utils/theme';
+
+const SwitcherCardIcon: React.FC<{
+  url: string;
+  title: string;
+  favicon?: string;
+  wsColor: string;
+}> = ({ url, title, favicon, wsColor }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [favicon]);
+
+  const host = getHostname(url);
+
+  if (isInternalUrl(url)) {
+    return (
+      <div className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
+        <Sparkles className="w-4 h-4" />
+      </div>
+    );
+  }
+
+  if (isSafeChromeImageSrc(favicon) && !failed) {
+    return (
+      <div className="flex items-center justify-center w-8 h-8 rounded-xl bg-chrome-surface border border-chrome shrink-0">
+        <img
+          src={favicon}
+          alt=""
+          className="w-4 h-4 rounded-sm object-contain"
+          onError={() => setFailed(true)}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="flex items-center justify-center w-8 h-8 rounded-xl text-[12px] font-bold shrink-0"
+      style={{ backgroundColor: wsColor, color: getContrastTextColor(wsColor) }}
+    >
+      {(title || host || 'A').charAt(0).toUpperCase() || <Globe className="w-4 h-4" />}
+    </div>
+  );
+};
 
 export const VisualTabSwitcher: React.FC = () => {
   const { api } = useSettings();
@@ -16,6 +60,10 @@ export const VisualTabSwitcher: React.FC = () => {
   const dialogRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
 
   useFocusTrap(visualSwitcherOpen, dialogRef, {
     onEscape: () => setVisualSwitcherOpen(false),
@@ -35,15 +83,23 @@ export const VisualTabSwitcher: React.FC = () => {
     return 1;
   }, []);
 
+  // Initialize selection ONLY when switcher opens — never reset on telemetry ticks!
   useEffect(() => {
     if (!visualSwitcherOpen) return;
-    const idx = Math.max(0, tabs.findIndex((tab) => tab.id === activeTabId));
+    const idx = Math.max(0, tabsRef.current.findIndex((tab) => tab.id === activeTabIdRef.current));
     setSelectedIdx(idx);
     const raf = window.requestAnimationFrame(() => {
       cardRefs.current[idx]?.focus();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [visualSwitcherOpen, tabs, activeTabId]);
+  }, [visualSwitcherOpen]);
+
+  useEffect(() => {
+    if (!visualSwitcherOpen || tabs.length === 0) return;
+    if (selectedIdx >= tabs.length) {
+      setSelectedIdx(tabs.length - 1);
+    }
+  }, [visualSwitcherOpen, tabs.length, selectedIdx]);
 
   useEffect(() => {
     if (!visualSwitcherOpen) return;
@@ -57,38 +113,39 @@ export const VisualTabSwitcher: React.FC = () => {
       cardRefs.current[nextIdx]?.focus();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (tabs.length === 0) return;
+      const currentTabs = tabsRef.current;
+      if (currentTabs.length === 0) return;
       if (e.key === 'ArrowRight') {
         e.preventDefault();
-        moveSelection((selectedIdx + 1) % tabs.length);
+        moveSelection((selectedIdx + 1) % currentTabs.length);
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        moveSelection((selectedIdx - 1 + tabs.length) % tabs.length);
+        moveSelection((selectedIdx - 1 + currentTabs.length) % currentTabs.length);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         const cols = getGridCols();
-        moveSelection(Math.min(tabs.length - 1, selectedIdx + cols));
+        moveSelection(Math.min(currentTabs.length - 1, selectedIdx + cols));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         const cols = getGridCols();
         moveSelection(Math.max(0, selectedIdx - cols));
-      } else if (e.key === 'Enter' && tabs[selectedIdx]) {
+      } else if (e.key === 'Enter' && currentTabs[selectedIdx]) {
         const activeEl = document.activeElement;
         if (activeEl?.tagName === 'BUTTON' || activeEl?.getAttribute('role') === 'button') return;
         e.preventDefault();
-        api.tabs.activate(tabs[selectedIdx].id);
+        void api.tabs.activate(currentTabs[selectedIdx].id);
         setVisualSwitcherOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [visualSwitcherOpen, tabs, selectedIdx, api, setVisualSwitcherOpen, getGridCols]);
+  }, [visualSwitcherOpen, selectedIdx, api, setVisualSwitcherOpen, getGridCols]);
 
   if (!visualSwitcherOpen) return null;
 
-  return (
+  const modalNode = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-6"
+      className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/45"
       onClick={() => setVisualSwitcherOpen(false)}
     >
       <div
@@ -98,7 +155,7 @@ export const VisualTabSwitcher: React.FC = () => {
         aria-label={t('switcher.title')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover w-full max-w-4xl max-h-[80vh] flex flex-col rounded-2xl bg-chrome-surface border border-chrome overflow-hidden"
+        className="surface-popover aether-pop-in w-full max-w-4xl max-h-[80vh] flex flex-col rounded-2xl bg-chrome-surface border border-chrome-strong overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 h-12 border-b border-chrome shrink-0">
@@ -128,7 +185,7 @@ export const VisualTabSwitcher: React.FC = () => {
         >
           {tabs.map((tab, idx) => {
             const ws = workspaces.find((w) => w.id === tab.workspaceId);
-            const wsColor = ws ? TAB_GROUP_COLORS[ws.color].hex : '#6366f1';
+            const wsColor = ws ? getGroupColorHex(ws.color) : '#6366f1';
             const selected = idx === selectedIdx;
             const host = getHostname(tab.url);
 
@@ -143,7 +200,7 @@ export const VisualTabSwitcher: React.FC = () => {
                 onFocus={() => setSelectedIdx(idx)}
                 onMouseEnter={() => setSelectedIdx(idx)}
                 onClick={() => {
-                  api.tabs.activate(tab.id);
+                  void api.tabs.activate(tab.id);
                   setVisualSwitcherOpen(false);
                 }}
                 onKeyDown={(e) => {
@@ -151,25 +208,23 @@ export const VisualTabSwitcher: React.FC = () => {
                     if (e.target !== e.currentTarget) return;
                     e.preventDefault();
                     e.stopPropagation();
-                    api.tabs.activate(tab.id);
+                    void api.tabs.activate(tab.id);
                     setVisualSwitcherOpen(false);
                   }
                 }}
-                className={`surface-specular group flex flex-col justify-between p-3.5 rounded-2xl border cursor-pointer transition-colors ${
+                className={`surface-specular group flex flex-col justify-between p-3.5 rounded-2xl border cursor-pointer transition-all ${
                   selected
-                    ? 'bg-accent-soft border-accent'
-                    : 'bg-chrome-bg border-chrome hover:border-[var(--aether-border-strong)]'
+                    ? 'bg-accent-soft border-accent shadow-sm'
+                    : 'bg-chrome-bg border-chrome hover:border-chrome-strong hover:bg-chrome-elevated/60'
                 } ${tab.isHibernated ? 'opacity-70' : ''}`}
               >
                 <div className="flex items-start gap-2.5">
-                  <div
-                    className="flex items-center justify-center w-8 h-8 rounded-xl text-[12px] font-bold shrink-0"
-                    style={{ backgroundColor: wsColor, color: getContrastTextColor(wsColor) }}
-                  >
-                    {(tab.title || host || 'A').charAt(0).toUpperCase() || (
-                      <Globe className="w-4 h-4" />
-                    )}
-                  </div>
+                  <SwitcherCardIcon
+                    url={tab.url}
+                    title={tab.title}
+                    favicon={tab.favicon}
+                    wsColor={wsColor}
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] font-semibold truncate">
                       {tab.title || tab.url}
@@ -193,12 +248,13 @@ export const VisualTabSwitcher: React.FC = () => {
                   <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100">
                     <button
                       type="button"
+                      tabIndex={-1}
                       aria-label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                       title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (tab.isHibernated) api.tabs.wake(tab.id);
-                        else api.tabs.hibernate(tab.id);
+                        if (tab.isHibernated) void api.tabs.wake(tab.id);
+                        else void api.tabs.hibernate(tab.id);
                       }}
                       className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
                     >
@@ -206,11 +262,12 @@ export const VisualTabSwitcher: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      tabIndex={-1}
                       aria-label={t('tabs.openSplit')}
                       title={t('tabs.openSplit')}
                       onClick={(e) => {
                         e.stopPropagation();
-                        api.splitView.enable(undefined, tab.id);
+                        void api.splitView.enable(undefined, tab.id);
                         setVisualSwitcherOpen(false);
                       }}
                       className="p-1 rounded hover:bg-chrome-surface text-accent"
@@ -220,11 +277,12 @@ export const VisualTabSwitcher: React.FC = () => {
                     {!tab.isPinned && (
                       <button
                         type="button"
+                        tabIndex={-1}
                         aria-label={t('tabs.closeTab')}
                         title={t('tabs.closeTab')}
                         onClick={(e) => {
                           e.stopPropagation();
-                          api.tabs.close(tab.id);
+                          void api.tabs.close(tab.id);
                         }}
                         className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
                       >
@@ -240,4 +298,10 @@ export const VisualTabSwitcher: React.FC = () => {
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    const host = document.getElementById('aether-floating-layer');
+    if (host) return createPortal(modalNode, host);
+  }
+  return modalNode;
 };

@@ -10,11 +10,28 @@ const STRENGTH_COLORS = [
   'bg-emerald-400',
 ] as const;
 
+const STRENGTH_LABEL_KEYS: Record<0 | 1 | 2 | 3 | 4, string> = {
+  0: 'vault.strengthEmpty',
+  1: 'vault.strengthWeak',
+  2: 'vault.strengthFair',
+  3: 'vault.strengthGood',
+  4: 'vault.strengthStrong',
+};
+
+const STRENGTH_TEXT_COLORS = [
+  'text-chrome-muted',
+  'text-[var(--aether-danger-fg)]',
+  'text-[var(--aether-warning-fg)]',
+  'text-[var(--aether-info-fg)]',
+  'text-[var(--aether-success-fg)]',
+] as const;
+
 export const PasswordStrengthMeter: React.FC<{
   length: number;
   level: 0 | 1 | 2 | 3 | 4;
   bits: number;
-}> = ({ length, level, bits }) => {
+  showMinLength?: boolean;
+}> = ({ length, level, bits, showMinLength = true }) => {
   const { t } = useI18n();
   return (
     <div className="space-y-1.5">
@@ -28,16 +45,23 @@ export const PasswordStrengthMeter: React.FC<{
           />
         ))}
       </div>
-      <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
-        <span
-          className={
-            length >= MIN_MASTER_PASSWORD_LENGTH
-              ? 'text-[var(--aether-success-fg)]'
-              : 'text-[var(--aether-warning-fg)]'
-          }
-        >
-          {length} / {MIN_MASTER_PASSWORD_LENGTH}+
-        </span>
+      <div className="flex items-center justify-between gap-2 text-[11px] text-chrome-muted tabular-nums">
+        <div className="flex items-center gap-2">
+          <span className={`font-semibold ${STRENGTH_TEXT_COLORS[level]}`}>
+            {t(STRENGTH_LABEL_KEYS[level])}
+          </span>
+          {showMinLength && (
+            <span
+              className={
+                length >= MIN_MASTER_PASSWORD_LENGTH
+                  ? 'text-[var(--aether-success-fg)]'
+                  : 'text-[var(--aether-warning-fg)]'
+              }
+            >
+              {length} / {MIN_MASTER_PASSWORD_LENGTH}+
+            </span>
+          )}
+        </div>
         <span className="font-mono">{t('vault.bits', { bits })}</span>
       </div>
     </div>

@@ -22,6 +22,7 @@ import {
   useWindowState,
 } from './store/useBrowserStore';
 import { I18nProvider, useI18n } from './i18n';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Titlebar } from './components/Titlebar';
 import { Toolbar } from './components/Toolbar';
 import { BookmarksBar } from './components/BookmarksBar';
@@ -112,26 +113,35 @@ const RegionCaptureOverlay = lazy(() =>
 );
 
 /** Isolated StatusBar pill so link-hover updates never re-render the browser shell. */
-const StatusBarPill: React.FC = () => {
+const StatusBarPill: React.FC = React.memo(() => {
   const { statusBarText } = useStatusBar();
   if (!statusBarText) return null;
   return (
     <div
       data-aether-cutout="true"
+      data-aether-cutout-persistent="true"
       className="fixed bottom-1.5 left-1.5 z-40 max-w-[60vw] px-2.5 py-0.5 rounded-md bg-chrome-surface border border-chrome text-[11px] text-chrome-muted truncate pointer-events-none shadow-sm"
     >
       {statusBarText}
     </div>
   );
-};
+});
+StatusBarPill.displayName = 'StatusBarPill';
 
 interface OverlayCutoutSyncProps {
   api: AetherAPI;
-  showInternalPage: boolean;
+  hasVisibleWebTab: boolean;
   hasReaderContent: boolean;
   hasRegionCapture: boolean;
   hasStaticFloatingUi: boolean;
   showBookmarksBar: boolean;
+  sidebarPanel: string;
+  verticalTabsCollapsed: boolean;
+  tabLayout: string;
+  cutoutCacheVersion: number;
+  splitViewEnabled: boolean;
+  splitViewRatio: number;
+  viewportRef: React.RefObject<HTMLDivElement | null>;
   overlayRegionRef: React.RefObject<HTMLDivElement | null>;
   bookmarksRegionRef: React.RefObject<HTMLDivElement | null>;
   toolbarRegionRef: React.RefObject<HTMLDivElement | null>;
@@ -142,11 +152,18 @@ interface OverlayCutoutSyncProps {
 const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
   ({
     api,
-    showInternalPage,
+    hasVisibleWebTab,
     hasReaderContent,
     hasRegionCapture,
     hasStaticFloatingUi,
     showBookmarksBar,
+    sidebarPanel,
+    verticalTabsCollapsed,
+    tabLayout,
+    cutoutCacheVersion,
+    splitViewEnabled,
+    splitViewRatio,
+    viewportRef,
     overlayRegionRef,
     bookmarksRegionRef,
     toolbarRegionRef,
@@ -157,7 +174,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     const hasActiveFloatingUi = hasStaticFloatingUi || omniboxDropdownOpen;
 
     useEffect(() => {
-      if (showInternalPage || hasReaderContent || hasRegionCapture) {
+      if (!hasVisibleWebTab || hasReaderContent || hasRegionCapture) {
         if (lastCutoutSigRef.current !== 'empty') {
           lastCutoutSigRef.current = 'empty';
           api.window.setOverlayCutouts([], false).catch(() => {});
@@ -170,9 +187,13 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       const ro =
         typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync()) : null;
 
+      if (ro && viewportRef.current) {
+        ro.observe(viewportRef.current);
+      }
+
       const collectCutoutNodes = (): HTMLElement[] => {
         const nodes: HTMLElement[] = [];
-        const regions: Array<HTMLDivElement | null> = [
+        const regions: Array<HTMLElement | null> = [
           overlayRegionRef.current,
           showBookmarksBar ? bookmarksRegionRef.current : null,
           toolbarRegionRef.current,
@@ -207,8 +228,15 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           }
         }
 
-        const rects: Array<{ x: number; y: number; width: number; height: number; radius: number }> =
-          [];
+        const rects: Array<{
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+          radius: number;
+          persistent?: boolean;
+          kind?: string;
+        }> = [];
         let interactive = false;
 
         for (const el of nodes) {
@@ -221,12 +249,14 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
             );
             radiusCacheRef.current.set(el, radius);
           }
+          const persistent = el.dataset.aetherCutoutPersistent === 'true';
           rects.push({
             x: Math.round(r.left),
             y: Math.round(r.top),
             width: Math.round(r.width),
             height: Math.round(r.height),
             radius,
+            ...(persistent ? { persistent: true, kind: 'persistent' } : {}),
           });
           if (el.dataset.cutoutInteractive === 'true') {
             interactive = true;
@@ -236,7 +266,12 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         const sig =
           rects.length === 0
             ? 'empty'
-            : `${rects.map((c) => `${c.x},${c.y},${c.width},${c.height},${c.radius}`).join('|')}#${interactive ? 1 : 0}`;
+            : `${rects
+                .map(
+                  (c) =>
+                    `${c.x},${c.y},${c.width},${c.height},${c.radius},${c.persistent ? 1 : 0}`
+                )
+                .join('|')}#${interactive ? 1 : 0}`;
 
         if (sig !== lastCutoutSigRef.current) {
           lastCutoutSigRef.current = sig;
@@ -250,24 +285,30 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         }
       }
 
+      // Re-sync after layout/sidebar/cutoutCacheVersion shifts
+      lastCutoutSigRef.current = '';
       scheduleSync();
+
+      const attributeObserveOptions: MutationObserverInit = {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: [
+          'style',
+          'class',
+          'data-aether-cutout',
+          'data-cutout-interactive',
+          'data-aether-cutout-persistent',
+        ],
+      };
 
       const mo = new MutationObserver(scheduleSync);
       if (overlayRegionRef.current) {
-        mo.observe(
-          overlayRegionRef.current,
-          hasActiveFloatingUi
-            ? {
-                childList: true,
-                subtree: true,
-                attributes: true,
-                attributeFilter: ['style', 'class', 'data-aether-cutout', 'data-cutout-interactive'],
-              }
-            : {
-                childList: true,
-                subtree: true,
-              }
-        );
+        mo.observe(overlayRegionRef.current, attributeObserveOptions);
+      }
+      const floatingLayer = document.getElementById('aether-floating-layer');
+      if (floatingLayer && floatingLayer !== overlayRegionRef.current) {
+        mo.observe(floatingLayer, attributeObserveOptions);
       }
       if (showBookmarksBar && bookmarksRegionRef.current) {
         mo.observe(bookmarksRegionRef.current, { childList: true, subtree: true });
@@ -276,11 +317,17 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         mo.observe(toolbarRegionRef.current, { childList: true, subtree: true });
       }
 
+      const unsubDismiss = api.on.dismissOverlays(() => {
+        lastCutoutSigRef.current = '';
+        scheduleSync();
+      });
+
       window.addEventListener('resize', scheduleSync);
       window.addEventListener('aether:sync-cutouts', scheduleSync);
       document.addEventListener('visibilitychange', scheduleSync);
       return () => {
         if (rafId) window.cancelAnimationFrame(rafId);
+        unsubDismiss();
         mo.disconnect();
         ro?.disconnect();
         observedCutouts.clear();
@@ -290,12 +337,19 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       };
     }, [
       api,
-      showInternalPage,
+      hasVisibleWebTab,
       hasReaderContent,
       hasRegionCapture,
       hasActiveFloatingUi,
       omniboxDropdownOpen,
       showBookmarksBar,
+      sidebarPanel,
+      verticalTabsCollapsed,
+      tabLayout,
+      cutoutCacheVersion,
+      splitViewEnabled,
+      splitViewRatio,
+      viewportRef,
       overlayRegionRef,
       bookmarksRegionRef,
       toolbarRegionRef,
@@ -305,14 +359,17 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     return null;
   }
 );
+OverlayCutoutSync.displayName = 'OverlayCutoutSync';
 
 const BrowserShell: React.FC = () => {
   const { api, settings } = useSettings();
   const { windowState } = useWindowState();
   const {
+    tabs,
     workspaceTabs,
     activeTab,
     activeTabId,
+    activeWorkspace,
     splitView,
     uncleanShutdown,
     dismissCrashBanner,
@@ -344,6 +401,7 @@ const BrowserShell: React.FC = () => {
     setClearDataModalOpen,
     closeAllOverlays,
     autofillState,
+    cutoutCacheVersion = 0,
   } = useOverlay();
   const { showToast } = useToast();
   const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
@@ -433,9 +491,40 @@ const BrowserShell: React.FC = () => {
   findBarOpenRef.current = findBarOpen;
   const tRef = useRef(t);
   tRef.current = t;
+  const shellStateRef = useRef({
+    activeTab,
+    activeTabId,
+    workspaceTabs,
+    splitViewEnabled: splitView.enabled,
+    tabLayout: settings.tabLayout,
+    showBookmarksBar: settings.showBookmarksBar,
+    homepageUrl: settings.homepageUrl,
+    bookmarks,
+    hasStaticOverlay,
+    sidebarPanel,
+    zenMode,
+    visualSwitcherOpen,
+    currentPrompt,
+  });
+  shellStateRef.current = {
+    activeTab,
+    activeTabId,
+    workspaceTabs,
+    splitViewEnabled: splitView.enabled,
+    tabLayout: settings.tabLayout,
+    showBookmarksBar: settings.showBookmarksBar,
+    homepageUrl: settings.homepageUrl,
+    bookmarks,
+    hasStaticOverlay,
+    sidebarPanel,
+    zenMode,
+    visualSwitcherOpen,
+    currentPrompt,
+  };
   const zenDragCleanupRef = useRef<(() => void) | null>(null);
   const splitDragCleanupRef = useRef<(() => void) | null>(null);
   const [draggingSplitRatio, setDraggingSplitRatio] = useState<number | null>(null);
+  const [internalResetKey, setInternalResetKey] = useState(0);
 
   useEffect(() => {
     return () => {
@@ -447,13 +536,15 @@ const BrowserShell: React.FC = () => {
   // Execute named shortcut actions (from either DOM keydown or native Rust IPC)
   const runShortcut = useCallback(
     async (shortcutId: string) => {
+      const s = shellStateRef.current;
+      const tr = tRef.current;
       try {
         if (shortcutId.startsWith('tab.select-') || shortcutId.startsWith('tab.index.')) {
           const prefix = shortcutId.startsWith('tab.select-') ? 'tab.select-' : 'tab.index.';
           const n = Number(shortcutId.slice(prefix.length));
           if (n >= 1 && n <= 9) {
             const target =
-              n === 9 ? workspaceTabs[workspaceTabs.length - 1] : workspaceTabs[n - 1];
+              n === 9 ? s.workspaceTabs[s.workspaceTabs.length - 1] : s.workspaceTabs[n - 1];
             if (target) await api.tabs.activate(target.id);
           }
           return;
@@ -465,31 +556,34 @@ const BrowserShell: React.FC = () => {
             focusOmnibox();
             break;
           case 'tab.close':
-            if (activeTab && !activeTab.isPinned) await api.tabs.close(activeTab.id);
+            if (s.activeTab && !s.activeTab.isPinned) await api.tabs.close(s.activeTab.id);
             break;
           case 'tab.reopen': {
             const restored = await api.tabs.reopenClosed();
-            if (restored) showToast(`${t('tabs.reopenClosed')}: ${restored.title || restored.url}`, 'info');
+            if (restored) showToast(`${tr('tabs.reopenClosed')}: ${restored.title || restored.url}`, 'info');
             break;
           }
           case 'tab.next': {
-            if (workspaceTabs.length < 2 || !activeTabId) break;
-            const idx = workspaceTabs.findIndex((tab) => tab.id === activeTabId);
-            const next = workspaceTabs[(idx + 1) % workspaceTabs.length];
+            if (s.workspaceTabs.length < 2 || !s.activeTabId) break;
+            const idx = s.workspaceTabs.findIndex((tab) => tab.id === s.activeTabId);
+            const next = s.workspaceTabs[(idx + 1) % s.workspaceTabs.length];
             if (next) await api.tabs.activate(next.id);
             break;
           }
           case 'tab.prev': {
-            if (workspaceTabs.length < 2 || !activeTabId) break;
-            const idx = workspaceTabs.findIndex((tab) => tab.id === activeTabId);
-            const prev = workspaceTabs[(idx - 1 + workspaceTabs.length) % workspaceTabs.length];
+            if (s.workspaceTabs.length < 2 || !s.activeTabId) break;
+            const idx = s.workspaceTabs.findIndex((tab) => tab.id === s.activeTabId);
+            const prev = s.workspaceTabs[(idx - 1 + s.workspaceTabs.length) % s.workspaceTabs.length];
             if (prev) await api.tabs.activate(prev.id);
             break;
           }
+          case 'tab.mute':
+            if (s.activeTabId) await api.tabs.toggleMute(s.activeTabId);
+            break;
           case 'tab.hibernateAll': {
             const count = await api.tabs.hibernateInactive();
             showToast(
-              count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
+              count > 0 ? `${count} ${tr('tabs.hibernated')}` : tr('eco.hibernateNow'),
               'success'
             );
             break;
@@ -498,56 +592,61 @@ const BrowserShell: React.FC = () => {
           case 'nav.focus-omnibox':
             focusOmnibox();
             break;
+          case 'nav.focusSearch':
+            window.dispatchEvent(new CustomEvent('aether:focus-omnibox-search'));
+            break;
           case 'nav.reload':
-            if (activeTabId) await api.tabs.reload(activeTabId, false);
+            if (s.activeTabId) await api.tabs.reload(s.activeTabId, false);
             break;
           case 'nav.hardReload':
-            if (activeTabId) await api.tabs.reload(activeTabId, true);
+            if (s.activeTabId) await api.tabs.reload(s.activeTabId, true);
             break;
           case 'nav.back':
-            if (activeTabId) await api.tabs.goBack(activeTabId);
+            if (s.activeTabId) await api.tabs.goBack(s.activeTabId);
             break;
           case 'nav.forward':
-            if (activeTabId) await api.tabs.goForward(activeTabId);
+            if (s.activeTabId) await api.tabs.goForward(s.activeTabId);
             break;
           case 'nav.home':
-            if (activeTabId) {
-              await api.tabs.navigate(activeTabId, settings.homepageUrl || INTERNAL_NEW_TAB_URL);
+            if (s.activeTabId) {
+              await api.tabs.navigate(s.activeTabId, s.homepageUrl || INTERNAL_NEW_TAB_URL);
             }
             break;
           case 'nav.stop':
-            if (activeTabId) await api.tabs.stop(activeTabId);
+            if (s.activeTabId) await api.tabs.stop(s.activeTabId);
             break;
           case 'nav.escape':
-            if (hasStaticOverlay || omniboxDropdownOpenRef.current) {
-              closeAllOverlays(activeTabId);
-            } else if (currentPrompt) {
+            if (s.hasStaticOverlay || omniboxDropdownOpenRef.current) {
+              closeAllOverlays(s.activeTabId);
+            } else if (s.currentPrompt) {
               await respondPermissionPrompt('deny', false);
-            } else if (activeTab?.isLoading && activeTabId) {
-              await api.tabs.stop(activeTabId);
+            } else if (s.sidebarPanel !== 'none') {
+              setSidebarPanel('none');
+            } else if (s.activeTab?.isLoading && s.activeTabId) {
+              await api.tabs.stop(s.activeTabId);
             }
             break;
           case 'view.commandPalette':
             setCommandPaletteOpen(true);
             break;
           case 'view.splitView':
-            if (splitView.enabled) {
+            if (s.splitViewEnabled) {
               await api.splitView.disable();
-              showToast(t('split.exit'), 'info');
+              showToast(tr('split.exit'), 'info');
             } else {
               await api.splitView.enable();
-              showToast(t('toolbar.splitView'), 'info');
+              showToast(tr('toolbar.splitView'), 'info');
             }
             break;
           case 'view.sidebar':
-            setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'bookmarks');
+            setSidebarPanel(s.sidebarPanel !== 'none' ? 'none' : 'bookmarks');
             break;
           case 'view.bookmarksBar':
-            await api.settings.update({ showBookmarksBar: !settings.showBookmarksBar });
+            await api.settings.update({ showBookmarksBar: !s.showBookmarksBar });
             break;
           case 'view.verticalTabs':
             await api.settings.update({
-              tabLayout: settings.tabLayout === 'vertical' ? 'horizontal' : 'vertical',
+              tabLayout: s.tabLayout === 'vertical' ? 'horizontal' : 'vertical',
             });
             break;
           case 'view.readerMode':
@@ -555,23 +654,23 @@ const BrowserShell: React.FC = () => {
             await toggleReaderMode();
             break;
           case 'view.zoomIn':
-            if (activeTab) {
-              const z = Math.min(MAX_ZOOM_FACTOR, Number((activeTab.zoomFactor + 0.1).toFixed(2)));
-              await api.tabs.setZoom(activeTab.id, z);
-              showToast(`${t('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
+            if (s.activeTab) {
+              const z = Math.min(MAX_ZOOM_FACTOR, Number((s.activeTab.zoomFactor + 0.1).toFixed(2)));
+              await api.tabs.setZoom(s.activeTab.id, z);
+              showToast(`${tr('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
             }
             break;
           case 'view.zoomOut':
-            if (activeTab) {
-              const z = Math.max(MIN_ZOOM_FACTOR, Number((activeTab.zoomFactor - 0.1).toFixed(2)));
-              await api.tabs.setZoom(activeTab.id, z);
-              showToast(`${t('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
+            if (s.activeTab) {
+              const z = Math.max(MIN_ZOOM_FACTOR, Number((s.activeTab.zoomFactor - 0.1).toFixed(2)));
+              await api.tabs.setZoom(s.activeTab.id, z);
+              showToast(`${tr('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
             }
             break;
           case 'view.zoomReset':
-            if (activeTabId) {
-              await api.tabs.setZoom(activeTabId, 1);
-              showToast(`${t('menu.zoom')} 100%`, 'info');
+            if (s.activeTabId) {
+              await api.tabs.setZoom(s.activeTabId, 1);
+              showToast(`${tr('menu.zoom')} 100%`, 'info');
             }
             break;
           case 'window.new':
@@ -606,7 +705,7 @@ const BrowserShell: React.FC = () => {
             }
             break;
           case 'tools.devTools':
-            if (activeTabId) await api.tabs.toggleDevTools(activeTabId);
+            if (s.activeTabId) await api.tabs.toggleDevTools(s.activeTabId);
             break;
           case 'tools.downloads':
             await openInternalPage('downloads');
@@ -614,31 +713,35 @@ const BrowserShell: React.FC = () => {
           case 'tools.history':
             await openInternalPage('history');
             break;
+          case 'tools.bookmarks':
+            await openInternalPage('bookmarks');
+            break;
           case 'tools.viewSource':
-            if (activeTab && !isInternalUrl(activeTab.url)) {
-              await api.tabs.create({ url: `view-source:${activeTab.url}`, activate: true });
+            if (s.activeTab && !isInternalUrl(s.activeTab.url)) {
+              await api.tabs.create({ url: `view-source:${s.activeTab.url}`, activate: true });
             }
             break;
           case 'tools.bookmark': {
-            if (!activeTab || isInternalUrl(activeTab.url)) break;
-            const existing = bookmarks.find((b) => b.url === activeTab.url);
-            if (existing) {
-              await api.bookmarks.remove(existing.id);
-              showToast(t('toolbar.removeBookmark'), 'info');
-            } else {
-              await api.bookmarks.add({
-                title: activeTab.title || activeTab.url,
-                url: activeTab.url,
-                favicon: activeTab.favicon,
-                folder: 'Bookmarks Bar',
-              });
-              showToast(t('toolbar.bookmarkPage'), 'success');
+            if (!s.activeTab || isInternalUrl(s.activeTab.url)) break;
+            const ev = new CustomEvent('aether:open-bookmark-popover', { cancelable: true });
+            window.dispatchEvent(ev);
+            if (!ev.defaultPrevented) {
+              const existing = s.bookmarks.find((b) => b.url === s.activeTab!.url);
+              if (!existing) {
+                await api.bookmarks.add({
+                  title: s.activeTab.title || s.activeTab.url,
+                  url: s.activeTab.url,
+                  favicon: s.activeTab.favicon,
+                  folder: 'Bookmarks Bar',
+                });
+                await refreshBookmarks();
+                showToast(tr('toolbar.bookmarkPage'), 'success');
+              }
             }
-            await refreshBookmarks();
             break;
           }
           case 'tools.print':
-            if (activeTabId) await api.tabs.print(activeTabId);
+            if (s.activeTabId) await api.tabs.print(s.activeTabId);
             break;
           case 'tools.screenshot':
             setActivePopover('screenshot');
@@ -658,38 +761,26 @@ const BrowserShell: React.FC = () => {
             setClearDataModalOpen(true);
             break;
           case 'ui.toggle-zen-mode':
-            setZenMode(!zenMode);
+            setZenMode(!s.zenMode);
             break;
           case 'tab.visual-switcher':
-            setVisualSwitcherOpen(!visualSwitcherOpen);
+            setVisualSwitcherOpen(!s.visualSwitcherOpen);
             break;
           case 'nav.copy-clean-url':
-            if (activeTab && activeTabId) {
-              await api.tabs.copyCleanUrl(activeTabId, activeTab.url);
-              showToast(t('qr.copiedClean'), 'success');
+            if (s.activeTab && s.activeTabId) {
+              await api.tabs.copyCleanUrl(s.activeTabId, s.activeTab.url);
+              showToast(tr('qr.copiedClean'), 'success');
             }
             break;
         }
       } catch (err) {
         console.warn('[App] Shortcut failed:', shortcutId, err);
-        showToast(t('common.actionFailed'), 'error');
+        showToast(tr('common.actionFailed'), 'error');
       }
     },
     [
       api,
-      activeTab,
-      activeTabId,
-      workspaceTabs,
-      splitView.enabled,
-      settings.tabLayout,
-      settings.showBookmarksBar,
-      settings.homepageUrl,
-      bookmarks,
-      hasStaticOverlay,
       omniboxDropdownOpenRef,
-      sidebarPanel,
-      zenMode,
-      visualSwitcherOpen,
       focusOmnibox,
       setActivePopover,
       setCommandPaletteOpen,
@@ -702,10 +793,8 @@ const BrowserShell: React.FC = () => {
       openInternalPage,
       refreshBookmarks,
       closeAllOverlays,
-      currentPrompt,
       respondPermissionPrompt,
       showToast,
-      t,
     ]
   );
 
@@ -714,11 +803,13 @@ const BrowserShell: React.FC = () => {
   const escapeContextRef = useRef({
     hasStaticOverlay,
     hasPrompt: Boolean(currentPrompt),
+    hasSidebar: sidebarPanel !== 'none',
     isLoading: Boolean(activeTab?.isLoading),
   });
   escapeContextRef.current = {
     hasStaticOverlay,
     hasPrompt: Boolean(currentPrompt),
+    hasSidebar: sidebarPanel !== 'none',
     isLoading: Boolean(activeTab?.isLoading),
   };
 
@@ -753,10 +844,32 @@ const BrowserShell: React.FC = () => {
 
       if (e.key === 'Escape') {
         const esc = escapeContextRef.current;
-        if (esc.hasStaticOverlay || omniboxDropdownOpenRef.current || esc.hasPrompt || esc.isLoading) {
+        if (
+          esc.hasStaticOverlay ||
+          omniboxDropdownOpenRef.current ||
+          esc.hasPrompt ||
+          esc.hasSidebar ||
+          esc.isLoading
+        ) {
           e.preventDefault();
           dispatch('nav.escape');
         }
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isEditableTarget = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+      const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(e.key);
+      if (e.getModifierState?.('AltGraph')) {
+        return;
+      }
+      if (isEditableTarget && !ctrl && !isFunctionKey) {
         return;
       }
 
@@ -926,7 +1039,29 @@ const BrowserShell: React.FC = () => {
     }
   };
 
+  const isFullScreen = windowState.isFullScreen;
+  const hideChrome = isFullScreen;
+  const edgeToEdge = isFullScreen || zenMode;
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+
+  const isSplitActive = splitView.enabled && !isFullScreen;
+  const leftSplitTab = useMemo(
+    () => (isSplitActive && splitView.leftTabId ? tabs.find((tab) => tab.id === splitView.leftTabId) ?? null : null),
+    [isSplitActive, splitView.leftTabId, tabs]
+  );
+  const rightSplitTab = useMemo(
+    () => (isSplitActive && splitView.rightTabId ? tabs.find((tab) => tab.id === splitView.rightTabId) ?? null : null),
+    [isSplitActive, splitView.rightTabId, tabs]
+  );
+
   const showInternalPage = !activeTab || isInternalUrl(activeTab.url);
+  const hasVisibleWebTab = isSplitActive
+    ? Boolean(
+        (leftSplitTab && !isInternalUrl(leftSplitTab.url)) ||
+          (rightSplitTab && !isInternalUrl(rightSplitTab.url))
+      )
+    : Boolean(activeTab && !isInternalUrl(activeTab.url));
+
   const isPerfOpen =
     Boolean(activeTab?.url?.toLowerCase().startsWith('aether://performance')) ||
     activePopover === 'eco' ||
@@ -935,10 +1070,6 @@ const BrowserShell: React.FC = () => {
   useEffect(() => {
     api.perf.setTelemetryActive(isPerfOpen).catch(() => {});
   }, [api, isPerfOpen]);
-
-  const isFullScreen = windowState.isFullScreen;
-  const hideChrome = isFullScreen;
-  const edgeToEdge = isFullScreen || zenMode;
 
   // Reset cached border-radius values when theme or density mode changes
   useEffect(() => {
@@ -951,7 +1082,8 @@ const BrowserShell: React.FC = () => {
     !bannerDismissed &&
     (updateState.status === 'available' ||
       updateState.status === 'downloading' ||
-      updateState.status === 'ready');
+      updateState.status === 'ready' ||
+      updateState.status === 'error');
   const hasStaticFloatingUi =
     activePopover !== 'none' ||
     commandPaletteOpen ||
@@ -964,19 +1096,39 @@ const BrowserShell: React.FC = () => {
     showUpdateBanner ||
     gestureHud !== null;
 
+  const effectiveRatio = draggingSplitRatio ?? splitView.ratio;
+  const chromeTopOverride =
+    settings.tabLayout === 'vertical'
+      ? settings.compactMode
+        ? '38px'
+        : '44px'
+      : undefined;
+
   return (
     <div
+      style={
+        chromeTopOverride
+          ? ({ '--aether-chrome-top': chromeTopOverride } as React.CSSProperties)
+          : undefined
+      }
       className={`unified-frame flex flex-col w-full h-full text-chrome overflow-hidden ${
         settings.compactMode ? 'compact-mode' : ''
       }`}
     >
       <OverlayCutoutSync
         api={api}
-        showInternalPage={showInternalPage}
+        hasVisibleWebTab={hasVisibleWebTab}
         hasReaderContent={readerContent !== null}
         hasRegionCapture={regionCaptureOpen}
         hasStaticFloatingUi={hasStaticFloatingUi}
         showBookmarksBar={settings.showBookmarksBar}
+        sidebarPanel={sidebarPanel}
+        verticalTabsCollapsed={verticalTabsCollapsed}
+        tabLayout={settings.tabLayout}
+        cutoutCacheVersion={cutoutCacheVersion}
+        splitViewEnabled={isSplitActive}
+        splitViewRatio={effectiveRatio}
+        viewportRef={viewportRef}
         overlayRegionRef={overlayRegionRef}
         bookmarksRegionRef={bookmarksRegionRef}
         toolbarRegionRef={toolbarRegionRef}
@@ -1057,7 +1209,7 @@ const BrowserShell: React.FC = () => {
 
       {/* Non-Intrusive Crash Recovery Banner */}
       {!edgeToEdge && uncleanShutdown && (
-        <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-b border-amber-500/35 text-[12px] shrink-0">
+        <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
             <span className="font-semibold text-[var(--aether-warning-fg)] truncate">{t('crash.title')}</span>
@@ -1084,25 +1236,80 @@ const BrowserShell: React.FC = () => {
         </div>
       )}
 
-      {/* Main Content Area: Vertical Tab Bar + Architectural Inset Viewport + Right Sidebar/Apps Rail */}
+      {/* Main Content Area: Vertical Tab Bar + Edge-to-Edge Viewport + Right Sidebar/Apps Rail */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {!edgeToEdge && settings.tabLayout === 'vertical' && <VerticalTabBar />}
 
-        {/* Architectural Inset Shell (p-0 in Fullscreen/Zen; ResizeObserver syncs exact WebView2 bounds!) */}
-        <div className={`flex-1 min-w-0 h-full flex ${edgeToEdge ? 'p-0' : 'p-1.5'}`}>
-          <main
+        <main
+          className={`relative flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-chrome-bg ${
+            edgeToEdge
+              ? ''
+              : isPrivateMode
+                ? 'border-t border-[var(--aether-info-fg)]'
+                : 'border-t border-chrome'
+          }`}
+        >
+          <div
             ref={viewportRef}
-            className={`relative flex-1 min-w-0 h-full overflow-hidden bg-chrome-bg ${
-              edgeToEdge ? '' : 'rounded-xl border border-chrome'
-            }`}
+            style={{ '--split-ratio': String(effectiveRatio) } as React.CSSProperties}
+            className="relative flex-1 min-w-0 w-full h-full overflow-hidden"
           >
-            {showInternalPage ? (
-              <InternalPageRouter url={activeTab?.url ?? 'aether://newtab'} />
+            {isSplitActive ? (
+              <>
+                {leftSplitTab && isInternalUrl(leftSplitTab.url) && (
+                  <div
+                    data-aether-internal-root="true"
+                    onMouseDown={() => {
+                      if (splitView.activePane !== 'left') {
+                        void api.splitView.setActivePane('left');
+                      }
+                    }}
+                    style={{ width: 'calc((100% - 6px) * var(--split-ratio))' }}
+                    className="absolute top-0 bottom-0 left-0 overflow-hidden bg-chrome-bg"
+                  >
+                    <ErrorBoundary
+                      key={`split-left-${leftSplitTab.id}-${internalResetKey}`}
+                      onReset={() => setInternalResetKey((k) => k + 1)}
+                    >
+                      <InternalPageRouter url={leftSplitTab.url} />
+                    </ErrorBoundary>
+                  </div>
+                )}
+
+                {rightSplitTab && isInternalUrl(rightSplitTab.url) && (
+                  <div
+                    data-aether-internal-root="true"
+                    onMouseDown={() => {
+                      if (splitView.activePane !== 'right') {
+                        void api.splitView.setActivePane('right');
+                      }
+                    }}
+                    style={{ left: 'calc((100% - 6px) * var(--split-ratio) + 6px)' }}
+                    className="absolute top-0 bottom-0 right-0 overflow-hidden bg-chrome-bg"
+                  >
+                    <ErrorBoundary
+                      key={`split-right-${rightSplitTab.id}-${internalResetKey}`}
+                      onReset={() => setInternalResetKey((k) => k + 1)}
+                    >
+                      <InternalPageRouter url={rightSplitTab.url} />
+                    </ErrorBoundary>
+                  </div>
+                )}
+              </>
+            ) : showInternalPage ? (
+              <div data-aether-internal-root="true" className="w-full h-full overflow-hidden">
+                <ErrorBoundary
+                  key={`internal-${activeTab?.id ?? 'none'}-${internalResetKey}`}
+                  onReset={() => setInternalResetKey((k) => k + 1)}
+                >
+                  <InternalPageRouter url={activeTab?.url ?? 'aether://newtab'} />
+                </ErrorBoundary>
+              </div>
             ) : (
               <div className="relative w-full h-full bg-chrome-bg overflow-hidden" />
             )}
 
-            {splitView.enabled && !edgeToEdge && (
+            {isSplitActive && !edgeToEdge && (
               <div
                 role="separator"
                 aria-orientation="vertical"
@@ -1118,6 +1325,13 @@ const BrowserShell: React.FC = () => {
                   if (!vp) return;
                   e.preventDefault();
                   splitDragCleanupRef.current?.();
+                  const dividerEl = e.currentTarget;
+                  const pointerId = e.pointerId;
+                  try {
+                    dividerEl.setPointerCapture(pointerId);
+                  } catch {
+                    // ignore synthetic events
+                  }
                   let raf = 0;
                   let pendingRatio = splitView.ratio;
                   const flushRatio = () => {
@@ -1143,6 +1357,13 @@ const BrowserShell: React.FC = () => {
                     window.removeEventListener('pointerup', onUp, true);
                     window.removeEventListener('pointercancel', onUp, true);
                     window.removeEventListener('blur', onUp);
+                    try {
+                      if (dividerEl.hasPointerCapture?.(pointerId)) {
+                        dividerEl.releasePointerCapture(pointerId);
+                      }
+                    } catch {
+                      // ignore
+                    }
                     if (splitDragCleanupRef.current === cleanup) {
                       splitDragCleanupRef.current = null;
                     }
@@ -1161,7 +1382,7 @@ const BrowserShell: React.FC = () => {
                 }}
                 className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 transition-colors"
                 style={{
-                  left: `calc(${(draggingSplitRatio ?? splitView.ratio) * 100}% - 3px)`,
+                  left: 'calc((100% - 6px) * var(--split-ratio))',
                 }}
               >
                 <span className="w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors" />
@@ -1170,14 +1391,26 @@ const BrowserShell: React.FC = () => {
 
             {/* Dynamic-offset Reader View mounted cleanly inside viewport */}
             <Suspense fallback={null}>{readerContent && <ReaderOverlay />}</Suspense>
-          </main>
-        </div>
+          </div>
+        </main>
 
         {!edgeToEdge && <Sidebar />}
       </div>
 
       {/* Conditionally Mounted & Lazy-Loaded Overlays, Popovers & Modals (Zero wasted mounts!) */}
       <div ref={overlayRegionRef} className="contents">
+        {activePopover !== 'none' && hasVisibleWebTab && (
+          <div
+            aria-hidden="true"
+            data-aether-cutout="true"
+            data-cutout-interactive="true"
+            onMouseDown={(e) => {
+              e.stopPropagation();
+              setActivePopover('none');
+            }}
+            className="fixed inset-0 z-30 bg-transparent"
+          />
+        )}
         <div id="aether-floating-layer" className="contents" />
         <Suspense fallback={null}>
           {activePopover === 'site-info' && <SiteInfoPopover />}
@@ -1225,11 +1458,15 @@ const BrowserShell: React.FC = () => {
 };
 
 export const App: React.FC = () => (
-  <BrowserProvider>
-    <I18nProvider>
-      <BrowserShell />
-    </I18nProvider>
-  </BrowserProvider>
+  <ErrorBoundary>
+    <BrowserProvider>
+      <I18nProvider>
+        <ErrorBoundary>
+          <BrowserShell />
+        </ErrorBoundary>
+      </I18nProvider>
+    </BrowserProvider>
+  </ErrorBoundary>
 );
 
 export default App;

@@ -1,6 +1,6 @@
 import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { AetherAPI } from '@shared/ipc';
-import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES, TAB_GROUP_COLORS } from '@shared/constants';
+import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '@shared/constants';
 import type {
   Bookmark,
   BrowserSettings,
@@ -23,11 +23,12 @@ import {
   collectDownloadNotifications,
   seedDownloadNotificationSets,
 } from '../utils/downloads';
+import { isInternalUrl } from '../utils/format';
 import {
   applyThemeToDocument,
+  getGroupColorHex,
   getSavedAccentId,
   getSavedCustomAccentHex,
-  resolveThemePolarity,
   saveAccentId,
   saveCustomAccentHex,
 } from '../utils/theme';
@@ -105,6 +106,9 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
     getSavedCustomAccentHex()
   );
   const [boosts, setBoosts] = useState<Record<string, SiteBoostConfig>>({});
+  const boostsRef = useRef<Record<string, SiteBoostConfig>>(boosts);
+  boostsRef.current = boosts;
+  const settingsPushedSeqRef = useRef(0);
   const [workspaceThemeOverride, setWorkspaceThemeOverrideState] = useState<{
     themeOverride?: ThemeMode | '';
     accentOverride?: string;
@@ -171,6 +175,7 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
 
   useEffect(() => {
     return api.on.settingsUpdated((next) => {
+      settingsPushedSeqRef.current += 1;
       setSettings(next);
       syncAccentFromSettings(next);
     });
@@ -198,29 +203,19 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
         workspaceThemeOverride
       );
 
+    const workspaceTintHex =
+      !workspaceThemeOverride.accentOverride?.trim() && workspaceThemeOverride.workspaceColor
+        ? getGroupColorHex(workspaceThemeOverride.workspaceColor)
+        : undefined;
+
     applyThemeToDocument(
       effectiveTheme,
       effectiveAccentId,
       ecoReduced,
       effectiveCustomHex,
-      highContrast
+      highContrast,
+      workspaceTintHex
     );
-
-    const applyWorkspaceTint = (themeForPolarity: ThemeMode) => {
-      if (workspaceThemeOverride.accentOverride?.trim()) return;
-      const colorKey = workspaceThemeOverride.workspaceColor;
-      if (!colorKey) return;
-      const hex = TAB_GROUP_COLORS[colorKey]?.hex ?? '#6366f1';
-      const r = parseInt(hex.slice(1, 3), 16);
-      const g = parseInt(hex.slice(3, 5), 16);
-      const b = parseInt(hex.slice(5, 7), 16);
-      const alpha = resolveThemePolarity(themeForPolarity) === 'dark' ? 0.09 : 0.06;
-      document.documentElement.style.setProperty(
-        '--aether-workspace-tint',
-        `rgba(${r}, ${g}, ${b}, ${alpha})`
-      );
-    };
-    applyWorkspaceTint(effectiveTheme);
 
     if (
       effectiveTheme !== 'system' ||
@@ -237,9 +232,9 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
         effectiveAccentId,
         ecoReduced,
         effectiveCustomHex,
-        highContrast
+        highContrast,
+        workspaceTintHex
       );
-      applyWorkspaceTint('system');
     };
     if (typeof mql.addEventListener === 'function') {
       mql.addEventListener('change', onSystemThemeChange);
@@ -257,11 +252,32 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
 
   const updateSiteBoost = useCallback(
     async (origin: string, config: SiteBoostConfig, tabId?: string | null) => {
+      const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
+      const prevEntry = boostsRef.current[origin];
       const normalized = normalizeBoostConfig(origin, config);
-      setBoosts((prev) => ({ ...prev, [origin]: normalized }));
-      await api.boosts.save(origin, normalized);
-      if (tabId) {
-        await api.boosts.apply(tabId, compileBoostCss(normalized));
+      setBoosts((prev) => {
+        const next = { ...prev, [origin]: normalized };
+        boostsRef.current = next;
+        return next;
+      });
+      try {
+        await api.boosts.save(origin, normalized);
+        if (tabId) {
+          await api.boosts.apply(tabId, compileBoostCss(normalized));
+        }
+      } catch (err) {
+        setBoosts((prev) => {
+          const rolledBack = { ...prev };
+          if (hadPrev && prevEntry) {
+            rolledBack[origin] = prevEntry;
+          } else {
+            delete rolledBack[origin];
+          }
+          boostsRef.current = rolledBack;
+          return rolledBack;
+        });
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+        throw err;
       }
     },
     [api]
@@ -269,21 +285,43 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
 
   const resetSiteBoost = useCallback(
     async (origin: string, tabId?: string | null) => {
+      const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
+      const prevEntry = boostsRef.current[origin];
       setBoosts((prev) => {
         const next = { ...prev };
         delete next[origin];
+        boostsRef.current = next;
         return next;
       });
-      await api.boosts.delete(origin);
-      if (tabId) {
-        await api.boosts.apply(tabId, '');
+      try {
+        await api.boosts.delete(origin);
+        if (tabId) {
+          await api.boosts.apply(tabId, '');
+        }
+      } catch (err) {
+        if (hadPrev && prevEntry) {
+          setBoosts((prev) => {
+            const rolledBack = { ...prev, [origin]: prevEntry };
+            boostsRef.current = rolledBack;
+            return rolledBack;
+          });
+        }
+        onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
+        throw err;
       }
     },
     [api]
   );
 
   const dispatch = useMemo<SettingsInternalDispatch>(
-    () => ({ setSettings, setBoosts, syncAccentFromSettings, setWorkspaceThemeOverride, langRef }),
+    () => ({
+      setSettings,
+      setBoosts,
+      syncAccentFromSettings,
+      setWorkspaceThemeOverride,
+      langRef,
+      settingsPushedSeqRef,
+    } as SettingsInternalDispatch & { settingsPushedSeqRef: React.MutableRefObject<number> }),
     [syncAccentFromSettings, setWorkspaceThemeOverride]
   );
 
@@ -337,8 +375,12 @@ const TelemetryProvider: React.FC<{
     presetMinutes: 25,
   });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastsRef = useRef<ToastItem[]>(toasts);
+  toastsRef.current = toasts;
   const toastSeqRef = useRef(0);
   const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  const metricsPushedSeqRef = useRef(0);
+  const shieldStatsPushedSeqRef = useRef(0);
 
   const dismissToast = useCallback((id: number) => {
     const timer = toastTimersRef.current.get(id);
@@ -346,23 +388,29 @@ const TelemetryProvider: React.FC<{
       clearTimeout(timer);
       toastTimersRef.current.delete(id);
     }
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    setToasts((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      toastsRef.current = next;
+      return next;
+    });
   }, []);
 
   const showToast = useCallback((msg: string, tone: ToastTone = 'info') => {
+    const current = toastsRef.current;
+    if (current.some((item) => item.message === msg && item.tone === tone)) {
+      return;
+    }
     const id = ++toastSeqRef.current;
-    let added = false;
-    setToasts((prev) => {
-      if (prev.some((item) => item.message === msg && item.tone === tone)) {
-        return prev;
-      }
-      added = true;
-      return [...prev.slice(-2), { id, message: msg, tone }];
-    });
-    if (!added) return;
+    const nextToasts = [...current.slice(-2), { id, message: msg, tone }];
+    toastsRef.current = nextToasts;
+    setToasts(nextToasts);
     const timer = setTimeout(() => {
       toastTimersRef.current.delete(id);
-      setToasts((prev) => prev.filter((t) => t.id !== id));
+      setToasts((prev) => {
+        const next = prev.filter((t) => t.id !== id);
+        toastsRef.current = next;
+        return next;
+      });
     }, 2200);
     toastTimersRef.current.set(id, timer);
   }, []);
@@ -383,19 +431,16 @@ const TelemetryProvider: React.FC<{
 
   useEffect(() => {
     const unsubs = [
-      api.on.metricsUpdated((m) => setMetrics(m)),
-      api.on.shieldStatsUpdated((s) => setShieldStats(s)),
+      api.on.metricsUpdated((m) => {
+        metricsPushedSeqRef.current += 1;
+        setMetrics(m);
+      }),
+      api.on.shieldStatsUpdated((s) => {
+        shieldStatsPushedSeqRef.current += 1;
+        setShieldStats(s);
+      }),
       api.on.shieldBlockedRequest((ev) => {
         setRecentBlocked((prev) => [ev, ...prev].slice(0, 20));
-        setShieldStats((prev) => ({
-          ...prev,
-          totalBlocked: prev.totalBlocked + 1,
-          adBlockCount: prev.adBlockCount + (ev.category === 'ad' ? 1 : 0),
-          trackerBlockCount: prev.trackerBlockCount + (ev.category === 'tracker' ? 1 : 0),
-          cryptominerBlockCount:
-            prev.cryptominerBlockCount + (ev.category === 'cryptominer' ? 1 : 0),
-          malwareBlockCount: prev.malwareBlockCount + (ev.category === 'malware' ? 1 : 0),
-        }));
       }),
       api.on.statusBarText((payload) => setStatusBarText(payload?.text ?? '')),
     ];
@@ -439,7 +484,17 @@ const TelemetryProvider: React.FC<{
   }, []);
 
   const dispatch = useMemo<TelemetryInternalDispatch>(
-    () => ({ setMetrics, setShieldStats, showToast }),
+    () => ({
+      setMetrics,
+      setShieldStats,
+      setStatusBarText,
+      showToast,
+      metricsPushedSeqRef,
+      shieldStatsPushedSeqRef,
+    } as TelemetryInternalDispatch & {
+      metricsPushedSeqRef: React.MutableRefObject<number>;
+      shieldStatsPushedSeqRef: React.MutableRefObject<number>;
+    }),
     [showToast]
   );
 
@@ -491,11 +546,14 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   const langRef = settingsDispatch.langRef;
 
   const [ready, setReady] = useState(false);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [tabGroups, setTabGroups] = useState<TabGroup[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>(DEFAULT_WORKSPACES);
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(DEFAULT_WORKSPACES[0].id);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(
+    DEFAULT_WORKSPACES[0]?.id ?? 'ws-default'
+  );
   const [splitView, setSplitView] = useState<SplitViewState>({
     enabled: false,
     leftTabId: null,
@@ -528,9 +586,12 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   const clearUnreadDownload = useCallback(() => setHasUnreadDownload(false), []);
 
   const refreshBookmarks = useCallback(async () => {
+    const seq = ++bookmarksEpochRef.current;
     try {
       const list = await api.bookmarks.list();
-      setBookmarks(list);
+      if (bookmarksEpochRef.current === seq) {
+        setBookmarks(list);
+      }
     } catch (err) {
       console.warn('[useBrowserStore] Failed to refresh bookmarks:', err);
       telemetryDispatch.showToast(translateCached(langRef.current, 'common.actionFailed'), 'error');
@@ -561,6 +622,20 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   const activeTabUrlForSec = activeTab?.url ?? null;
   const secReqSeqRef = useRef(0);
   const autofillReqSeqRef = useRef(0);
+  const tabsEpochRef = useRef(0);
+  const groupsEpochRef = useRef(0);
+  const workspacesEpochRef = useRef(0);
+  const splitViewEpochRef = useRef(0);
+  const windowStateEpochRef = useRef(0);
+  const downloadsEpochRef = useRef(0);
+  const bookmarksEpochRef = useRef(0);
+  const bootstrapRunRef = useRef<(() => Promise<void>) | null>(null);
+  const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
+
+  const retryBootstrap = useCallback(() => {
+    setBootstrapError(null);
+    setBootstrapAttempt((n) => n + 1);
+  }, []);
 
   const refreshSiteSecurity = useCallback(async () => {
     const seq = ++secReqSeqRef.current;
@@ -599,7 +674,36 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       throw lastErr;
     }
 
+    const settingsSeqRef = (
+      settingsDispatch as SettingsInternalDispatch & {
+        settingsPushedSeqRef?: React.MutableRefObject<number>;
+      }
+    ).settingsPushedSeqRef;
+    const metricsSeqRef = (
+      telemetryDispatch as TelemetryInternalDispatch & {
+        metricsPushedSeqRef?: React.MutableRefObject<number>;
+        shieldStatsPushedSeqRef?: React.MutableRefObject<number>;
+      }
+    ).metricsPushedSeqRef;
+    const shieldStatsSeqRef = (
+      telemetryDispatch as TelemetryInternalDispatch & {
+        shieldStatsPushedSeqRef?: React.MutableRefObject<number>;
+      }
+    ).shieldStatsPushedSeqRef;
+
     async function bootstrap() {
+      const startTabsEpoch = tabsEpochRef.current;
+      const startGroupsEpoch = groupsEpochRef.current;
+      const startWorkspacesEpoch = workspacesEpochRef.current;
+      const startSplitEpoch = splitViewEpochRef.current;
+      const startWindowEpoch = windowStateEpochRef.current;
+      const startDownloadsEpoch = downloadsEpochRef.current;
+      const startBookmarksEpoch = bookmarksEpochRef.current;
+      const startSecSeq = secReqSeqRef.current;
+      const startSettingsEpoch = settingsSeqRef?.current ?? 0;
+      const startMetricsEpoch = metricsSeqRef?.current ?? 0;
+      const startShieldEpoch = shieldStatsSeqRef?.current ?? 0;
+
       try {
         const [snapshot, bms, dls, met] = await Promise.all([
           fetchSnapshotWithRetry(),
@@ -617,30 +721,53 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
           }),
         ]);
         if (!mounted) return;
-        tabsRef.current = snapshot.tabs;
-        setTabs(snapshot.tabs);
-        setActiveTabId(snapshot.activeTabId);
-        setTabGroups(snapshot.tabGroups);
-        setWorkspaces(snapshot.workspaces);
-        setActiveWorkspaceId(snapshot.activeWorkspaceId);
-        setSplitView(snapshot.splitView);
-        setWindowState(snapshot.windowState);
-        setUncleanShutdown(Boolean(snapshot.uncleanShutdown));
-        if (snapshot.activeSiteSecurity) setActiveSiteSecurity(snapshot.activeSiteSecurity);
-        setBookmarks(bms);
-        if (!downloadsBootstrappedRef.current) {
-          seedDownloadNotificationSets(
-            dls,
-            notifiedStartedIdsRef.current,
-            notifiedTerminalIdsRef.current
-          );
-          downloadsBootstrappedRef.current = true;
+        setBootstrapError(null);
+        if (tabsEpochRef.current === startTabsEpoch) {
+          tabsRef.current = snapshot.tabs;
+          setTabs(snapshot.tabs);
+          setActiveTabId(snapshot.activeTabId);
         }
-        setDownloads(dls);
-        settingsDispatch.setSettings(snapshot.settings);
-        settingsDispatch.syncAccentFromSettings(snapshot.settings);
-        telemetryDispatch.setShieldStats(snapshot.shieldStats);
-        if (met) telemetryDispatch.setMetrics(met);
+        if (groupsEpochRef.current === startGroupsEpoch) {
+          setTabGroups(snapshot.tabGroups);
+        }
+        if (workspacesEpochRef.current === startWorkspacesEpoch) {
+          setWorkspaces(snapshot.workspaces);
+          setActiveWorkspaceId(snapshot.activeWorkspaceId);
+        }
+        if (splitViewEpochRef.current === startSplitEpoch) {
+          setSplitView(snapshot.splitView);
+        }
+        if (windowStateEpochRef.current === startWindowEpoch) {
+          setWindowState(snapshot.windowState);
+        }
+        setUncleanShutdown(Boolean(snapshot.uncleanShutdown));
+        if (snapshot.activeSiteSecurity && secReqSeqRef.current === startSecSeq) {
+          setActiveSiteSecurity(snapshot.activeSiteSecurity);
+        }
+        if (bookmarksEpochRef.current === startBookmarksEpoch) {
+          setBookmarks(bms);
+        }
+        if (downloadsEpochRef.current === startDownloadsEpoch) {
+          if (!downloadsBootstrappedRef.current) {
+            seedDownloadNotificationSets(
+              dls,
+              notifiedStartedIdsRef.current,
+              notifiedTerminalIdsRef.current
+            );
+            downloadsBootstrappedRef.current = true;
+          }
+          setDownloads(dls);
+        }
+        if (!settingsSeqRef || settingsSeqRef.current === startSettingsEpoch) {
+          settingsDispatch.setSettings(snapshot.settings);
+          settingsDispatch.syncAccentFromSettings(snapshot.settings);
+        }
+        if (!shieldStatsSeqRef || shieldStatsSeqRef.current === startShieldEpoch) {
+          telemetryDispatch.setShieldStats(snapshot.shieldStats);
+        }
+        if (met && (!metricsSeqRef || metricsSeqRef.current === startMetricsEpoch)) {
+          telemetryDispatch.setMetrics(met);
+        }
         api.boosts
           .list()
           .then((b) => mounted && settingsDispatch.setBoosts(b))
@@ -649,21 +776,36 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
           });
       } catch (err) {
         console.warn('[useBrowserStore] Bootstrap failed:', err);
+        if (mounted) {
+          setBootstrapError(
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : translateCached(langRef.current, 'common.actionFailed')
+          );
+        }
       } finally {
         if (mounted) setReady(true);
       }
     }
 
-    bootstrap();
-
+    // Subscribe to push events BEFORE initiating async snapshot fetches so live updates are never lost
     const unsubs = [
       api.on.tabsUpdated((payload) => {
+        tabsEpochRef.current += 1;
         tabsRef.current = payload.tabs;
         setTabs(payload.tabs);
         setActiveTabId(payload.activeTabId);
+        if (payload.activeWorkspaceId) {
+          workspacesEpochRef.current += 1;
+          setActiveWorkspaceId(payload.activeWorkspaceId);
+        }
       }),
-      api.on.groupsUpdated((groups) => setTabGroups(groups)),
+      api.on.groupsUpdated((groups) => {
+        groupsEpochRef.current += 1;
+        setTabGroups(groups);
+      }),
       api.on.workspacesUpdated((payload) => {
+        workspacesEpochRef.current += 1;
         setWorkspaces(payload.workspaces);
         setActiveWorkspaceId(payload.activeWorkspaceId);
         // Keep activeTabId consistent with the newly active workspace (null when empty)
@@ -681,9 +823,16 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
           return firstInWs?.id ?? null;
         });
       }),
-      api.on.splitViewUpdated((state) => setSplitView(state)),
-      api.on.windowStateUpdated((state) => setWindowState(state)),
+      api.on.splitViewUpdated((state) => {
+        splitViewEpochRef.current += 1;
+        setSplitView(state);
+      }),
+      api.on.windowStateUpdated((state) => {
+        windowStateEpochRef.current += 1;
+        setWindowState(state);
+      }),
       api.on.downloadsUpdated((d) => {
+        downloadsEpochRef.current += 1;
         if (!downloadsBootstrappedRef.current) {
           seedDownloadNotificationSets(
             d,
@@ -738,11 +887,26 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       }),
     ];
 
+    bootstrapRunRef.current = bootstrap;
+    void bootstrap();
+
     return () => {
       mounted = false;
+      bootstrapRunRef.current = null;
       unsubs.forEach((u) => u());
     };
-  }, [api, settingsDispatch, telemetryDispatch]);
+  }, [api, settingsDispatch, telemetryDispatch, bootstrapAttempt]);
+
+  // Clear stale hover status bar text when activeTabId changes or navigates to aether://
+  useEffect(() => {
+    telemetryDispatch.setStatusBarText('');
+  }, [activeTabId, telemetryDispatch]);
+
+  useEffect(() => {
+    if (activeTabUrlForSec && isInternalUrl(activeTabUrlForSec)) {
+      telemetryDispatch.setStatusBarText('');
+    }
+  }, [activeTabUrlForSec, telemetryDispatch]);
 
   // Sync per-workspace theme, accent & atmospheric tint into SettingsProvider
   useEffect(() => {
@@ -866,6 +1030,8 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       activeWorkspace,
       splitView,
       uncleanShutdown,
+      bootstrapError,
+      retryBootstrap,
       dismissCrashBanner,
       openInternalPage,
       toggleReaderMode,
@@ -883,6 +1049,8 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       activeWorkspace,
       splitView,
       uncleanShutdown,
+      bootstrapError,
+      retryBootstrap,
       dismissCrashBanner,
       openInternalPage,
       toggleReaderMode,

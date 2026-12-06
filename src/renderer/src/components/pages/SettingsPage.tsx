@@ -1,7 +1,8 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
+  Check,
   Cpu,
   HardDriveDownload,
   Info,
@@ -13,6 +14,7 @@ import {
   Settings,
   Shield,
   Trash2,
+  X,
 } from 'lucide-react';
 import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
 import type {
@@ -28,6 +30,7 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { fuzzyMatch } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { ThemeAppearanceSection } from '../settings/ThemeAppearanceSection';
 import { SectionTitle, SettingCard, SettingRow } from '../settings/SettingsPrimitives';
@@ -35,32 +38,32 @@ import { SectionTitle, SettingCard, SettingRow } from '../settings/SettingsPrimi
 const PrivacySecuritySection = lazy(() =>
   import('../settings/PrivacySecuritySection').then((m) => ({
     default: m.PrivacySecuritySection,
-  })),
+  }))
 );
 const StartupSection = lazy(() =>
   import('../settings/StartupUpdaterSection').then((m) => ({
     default: m.StartupSection,
-  })),
+  }))
 );
 const UpdaterAboutSection = lazy(() =>
   import('../settings/StartupUpdaterSection').then((m) => ({
     default: m.UpdaterAboutSection,
-  })),
+  }))
 );
 const AiAssistantSection = lazy(() =>
   import('../settings/AiImportSection').then((m) => ({
     default: m.AiAssistantSection,
-  })),
+  }))
 );
 const BrowserImporterSection = lazy(() =>
   import('../settings/AiImportSection').then((m) => ({
     default: m.BrowserImporterSection,
-  })),
+  }))
 );
 const ShortcutsSection = lazy(() =>
   import('../settings/ShortcutsSection').then((m) => ({
     default: m.ShortcutsSection,
-  })),
+  }))
 );
 
 const SectionFallback: React.FC = () => (
@@ -80,6 +83,18 @@ export type SettingsSection =
   | 'shortcuts'
   | 'about';
 
+const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
+  'appearance',
+  'performance',
+  'privacy',
+  'search',
+  'ai',
+  'import',
+  'startup',
+  'shortcuts',
+  'about',
+]);
+
 export const SettingsPage: React.FC<{
   compact?: boolean;
   initialSection?: SettingsSection;
@@ -87,16 +102,39 @@ export const SettingsPage: React.FC<{
   const { api, settings } = useSettings();
   const { showToast } = useToast();
   const { updateState } = useAppUpdate();
-  const { openInternalPage } = useTabsCore();
+  const { activeTab, openInternalPage } = useTabsCore();
   const { t } = useI18n();
 
   const customEngines: CustomSearchEngine[] = settings.customSearchEngines ?? [];
   const ntpWidgets: NtpWidgetConfig = settings.ntpWidgets ?? DEFAULT_NTP_WIDGETS;
 
   const [section, setSection] = useState<SettingsSection>(initialSection ?? 'appearance');
+  const [settingsSearch, setSettingsSearch] = useState('');
   const [engName, setEngName] = useState('');
   const [engKeyword, setEngKeyword] = useState('');
   const [engUrl, setEngUrl] = useState('');
+  const [confirmDeleteEngineId, setConfirmDeleteEngineId] = useState<string | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashSaved = () => {
+    setJustSaved(true);
+    if (savedTimerRef.current !== null) {
+      window.clearTimeout(savedTimerRef.current);
+    }
+    savedTimerRef.current = window.setTimeout(() => {
+      setJustSaved(false);
+      savedTimerRef.current = null;
+    }, 1800);
+  };
 
   useEffect(() => {
     if (initialSection) {
@@ -104,9 +142,24 @@ export const SettingsPage: React.FC<{
     }
   }, [initialSection]);
 
+  // Also react if the active tab navigates to aether://settings?section=...
+  useEffect(() => {
+    if (compact || !activeTab?.url) return;
+    const url = activeTab.url;
+    if (!url.toLowerCase().startsWith('aether://settings')) return;
+    const qIdx = url.indexOf('?');
+    if (qIdx === -1) return;
+    const params = new URLSearchParams(url.slice(qIdx + 1).split('#')[0]);
+    const sec = params.get('section') as SettingsSection | null;
+    if (sec && VALID_SETTINGS_SECTIONS.has(sec)) {
+      setSection(sec);
+    }
+  }, [activeTab?.url, compact]);
+
   const runSettingUpdate = async (action: () => Promise<unknown>) => {
     try {
       await action();
+      flashSaved();
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -116,21 +169,176 @@ export const SettingsPage: React.FC<{
     await runSettingUpdate(() =>
       api.settings.update({
         ntpWidgets: { ...ntpWidgets, ...patch },
-      }),
+      })
     );
   };
 
-  const navItems: { id: SettingsSection; label: string; icon: React.ReactNode }[] = [
-    { id: 'appearance', label: t('settings.appearance'), icon: <Palette className="w-4 h-4" /> },
-    { id: 'performance', label: t('settings.performance'), icon: <Cpu className="w-4 h-4" /> },
-    { id: 'privacy', label: t('settings.privacy'), icon: <Shield className="w-4 h-4" /> },
-    { id: 'search', label: t('settings.search'), icon: <Search className="w-4 h-4" /> },
-    { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" /> },
-    { id: 'import', label: t('importer.title'), icon: <HardDriveDownload className="w-4 h-4" /> },
-    { id: 'startup', label: t('settings.startup'), icon: <Power className="w-4 h-4" /> },
-    { id: 'shortcuts', label: t('settings.shortcuts'), icon: <Keyboard className="w-4 h-4" /> },
-    { id: 'about', label: t('settings.about'), icon: <Info className="w-4 h-4" /> },
-  ];
+  const navItems: {
+    id: SettingsSection;
+    label: string;
+    icon: React.ReactNode;
+    keywords: string;
+  }[] = useMemo(
+    () => [
+      {
+        id: 'appearance',
+        label: t('settings.appearance'),
+        icon: <Palette className="w-4 h-4" />,
+        keywords: [
+          t('settings.appearanceDesc'),
+          t('settings.theme'),
+          t('settings.accentColor'),
+          t('settings.languageTitle'),
+          t('settings.compactMode'),
+          t('settings.highContrast'),
+          t('settings.themeSchedule'),
+          t('settings.tabBarLayout'),
+          t('settings.showBookmarksBar'),
+          t('settings.defaultZoom'),
+          t('settings.ntpBackdrop'),
+          t('ntp.customWallpaper'),
+          'theme accent dark light midnight nord paper font zoom',
+        ].join(' '),
+      },
+      {
+        id: 'performance',
+        label: t('settings.performance'),
+        icon: <Cpu className="w-4 h-4" />,
+        keywords: [
+          t('settings.perfDesc'),
+          t('limiter.title'),
+          t('settings.activeEcoProfile'),
+          t('settings.hibernateAfter'),
+          t('perf.throttleBg'),
+          t('perf.blockHeavyMedia'),
+          t('perf.aggressiveGc'),
+          t('settings.hwAccel'),
+          t('settings.suspendMedia'),
+          'cpu ram memory hibernate eco gpu hardware acceleration',
+        ].join(' '),
+      },
+      {
+        id: 'privacy',
+        label: t('settings.privacy'),
+        icon: <Shield className="w-4 h-4" />,
+        keywords: [
+          t('settings.privacyDesc'),
+          t('tunnel.settingsTitle'),
+          t('doh.title'),
+          t('settings.shieldProtections'),
+          t('settings.userAgent'),
+          t('settings.clearDataTitle'),
+          t('panic.title'),
+          t('filters.title'),
+          t('privacy.forgetfulTitle'),
+          t('settings.customBlocklist'),
+          'tor dpi dns shield ads trackers cookies fingerprint easylist',
+        ].join(' '),
+      },
+      {
+        id: 'search',
+        label: t('settings.search'),
+        icon: <Search className="w-4 h-4" />,
+        keywords: [
+          t('settings.searchDesc'),
+          t('settings.defaultSearch'),
+          t('settings.customSearch'),
+          'duckduckgo google brave startpage kagi wikipedia bang keyword',
+        ].join(' '),
+      },
+      {
+        id: 'ai',
+        label: t('ai.title'),
+        icon: <Bot className="w-4 h-4" />,
+        keywords: [
+          t('settings.aiSubtitle'),
+          t('ai.provider'),
+          t('ai.endpoint'),
+          t('ai.model'),
+          t('ai.apiKey'),
+          t('sidebarApps.title'),
+          'ollama openai anthropic claude llm chat sidebar whatsapp telegram discord',
+        ].join(' '),
+      },
+      {
+        id: 'import',
+        label: t('importer.title'),
+        icon: <HardDriveDownload className="w-4 h-4" />,
+        keywords: [
+          t('importer.desc'),
+          t('importer.bookmarks'),
+          t('importer.history'),
+          t('importer.passwordsCsv'),
+          'chrome edge firefox bitwarden csv import migrate',
+        ].join(' '),
+      },
+      {
+        id: 'startup',
+        label: t('settings.startup'),
+        icon: <Power className="w-4 h-4" />,
+        keywords: [
+          t('settings.startupDesc'),
+          t('settings.restoreSession'),
+          t('settings.newTabPage'),
+          t('settings.homepageUrl'),
+          t('settings.askDownload'),
+          t('settings.downloadDirectory'),
+          t('islands.title'),
+          t('gestures.title'),
+          t('sessions.title'),
+          'startup homepage session downloads directory islands gestures',
+        ].join(' '),
+      },
+      {
+        id: 'shortcuts',
+        label: t('settings.shortcuts'),
+        icon: <Keyboard className="w-4 h-4" />,
+        keywords: [
+          t('settings.shortcutsDesc'),
+          t('settings.scCatTabs'),
+          t('settings.scCatNav'),
+          t('settings.scCatView'),
+          t('settings.scCatTools'),
+          'keyboard shortcut keybinding ctrl alt shift',
+        ].join(' '),
+      },
+      {
+        id: 'about',
+        label: t('settings.about'),
+        icon: <Info className="w-4 h-4" />,
+        keywords: [
+          t('updater.sectionDesc'),
+          t('updater.cardTitle'),
+          t('installer.title'),
+          t('updater.releaseNotes') || 'release notes',
+          'version update github sha256 windows default browser install',
+        ].join(' '),
+      },
+    ],
+    [t]
+  );
+
+  const filteredNavItems = useMemo(() => {
+    const q = settingsSearch.trim();
+    if (!q) return navItems;
+    return navItems
+      .map((item) => ({
+        item,
+        score: Math.max(fuzzyMatch(q, item.label) * 2, fuzzyMatch(q, item.keywords)),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.item);
+  }, [navItems, settingsSearch]);
+
+  // When searching, auto-focus the top matching section if current section is filtered out
+  useEffect(() => {
+    if (!settingsSearch.trim()) return;
+    if (filteredNavItems.length > 0 && !filteredNavItems.some((item) => item.id === section)) {
+      const first = filteredNavItems[0];
+      if (first) setSection(first.id);
+    }
+  }, [settingsSearch, filteredNavItems, section]);
 
   const hasPendingUpdate =
     updateState.status === 'available' || updateState.status === 'ready';
@@ -145,13 +353,39 @@ export const SettingsPage: React.FC<{
   const handleAddCustomEngine = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = engName.trim();
-    const keyword = engKeyword.trim().replace(/^!/, '');
+    const keyword = engKeyword.trim().replace(/^[!@]+/, '');
     const searchUrl = engUrl.trim();
     if (!name || !keyword || !searchUrl) return;
+    if (!/^[a-z0-9_-]+$/i.test(keyword)) {
+      showToast(t('settings.invalidSearchUrl'), 'error');
+      return;
+    }
     if (!/^https?:\/\/.+$/i.test(searchUrl) || !searchUrl.includes('{query}')) {
       showToast(t('settings.invalidSearchUrl'), 'error');
       return;
     }
+    try {
+      const parsed = new URL(searchUrl.replace('{query}', 'test'));
+      if (!parsed.hostname) {
+        showToast(t('settings.invalidSearchUrl'), 'error');
+        return;
+      }
+    } catch {
+      showToast(t('settings.invalidSearchUrl'), 'error');
+      return;
+    }
+
+    const allEngines = [...SEARCH_ENGINES, ...customEngines];
+    const hasDuplicate = allEngines.some(
+      (eng) =>
+        eng.keyword.toLowerCase() === keyword.toLowerCase() ||
+        eng.name.toLowerCase() === name.toLowerCase()
+    );
+    if (hasDuplicate) {
+      showToast(t('settings.engineDuplicate'), 'error');
+      return;
+    }
+
     const next: CustomSearchEngine[] = [
       ...customEngines,
       { id: `custom-${Date.now()}`, name, keyword, searchUrl },
@@ -173,58 +407,132 @@ export const SettingsPage: React.FC<{
     const next = customEngines.filter((c) => c.id !== id);
     const patch: Partial<BrowserSettings> = { customSearchEngines: next };
     if (settings.defaultSearchEngineId === id) {
-      patch.defaultSearchEngineId = SEARCH_ENGINES[0].id;
+      patch.defaultSearchEngineId = SEARCH_ENGINES[0]?.id ?? 'duckduckgo';
     }
+    setConfirmDeleteEngineId(null);
     await runSettingUpdate(() => api.settings.update(patch));
   };
 
   return (
     <div
-      className={`h-full flex bg-chrome-bg text-chrome overflow-hidden ${compact ? 'flex-col' : ''}`}
+      className={`h-full flex bg-chrome-bg text-chrome overflow-hidden ${
+        compact ? 'flex-col' : 'flex-col md:flex-row'
+      }`}
     >
-      {/* Left Settings Nav */}
+      {/* Left Settings Nav (or Compact / Narrow Top Nav + Search) */}
       <nav
+        aria-label={t('settings.title')}
         className={`${
           compact
-            ? 'flex items-center gap-1 p-2 border-b border-chrome overflow-x-auto no-scrollbar shrink-0'
-            : 'w-[17.5rem] p-4 border-r border-chrome space-y-1 shrink-0 overflow-y-auto'
+            ? 'p-2.5 border-b border-chrome bg-chrome-surface/60 space-y-2 shrink-0'
+            : 'w-full md:w-64 lg:w-[17rem] p-3 md:p-4 border-b md:border-b-0 md:border-r border-chrome bg-chrome-surface/50 space-y-2.5 md:space-y-2 shrink-0 overflow-y-auto'
         }`}
       >
         {!compact && (
-          <div className="flex items-center gap-2 px-2 pb-3 mb-2 border-b border-chrome">
-            <Settings className="w-5 h-5 text-accent" />
-            <span className="text-[15px] font-bold">{t('settings.title')}</span>
+          <div className="hidden md:flex items-center justify-between gap-2 px-2 pb-3 border-b border-chrome">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
+                <Settings className="w-4 h-4" />
+              </div>
+              <span className="text-[15px] font-bold tracking-tight truncate">
+                {t('settings.title')}
+              </span>
+            </div>
+            {justSaved && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10.5px] font-semibold shrink-0">
+                <Check className="w-3 h-3" />
+                {t('notes.saved')}
+              </span>
+            )}
           </div>
         )}
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setSection(item.id)}
-            className={`flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12px] font-medium shrink-0 transition-colors ${
-              compact ? 'whitespace-nowrap' : 'w-full text-left'
-            } ${
-              section === item.id
-                ? 'bg-accent-soft text-accent'
-                : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-            }`}
-          >
-            <span className="shrink-0">{item.icon}</span>
-            <span className={compact ? '' : 'flex-1 whitespace-normal leading-snug'}>
-              {item.label}
-            </span>
-            {item.id === 'about' && hasPendingUpdate && (
-              <span className="w-2 h-2 rounded-full bg-accent shrink-0" />
-            )}
-          </button>
-        ))}
+
+        {/* Settings Fuzzy Search Bar */}
+        <div className="flex items-center gap-1.5 h-9 px-2.5 rounded-xl bg-chrome-input border border-chrome focus-within:border-accent">
+          <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+          <input
+            type="text"
+            value={settingsSearch}
+            onChange={(e) => setSettingsSearch(e.target.value)}
+            placeholder={t('settings.searchPlaceholder')}
+            aria-label={t('settings.searchPlaceholder')}
+            className="flex-1 min-w-0 bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
+          />
+          {settingsSearch && (
+            <button
+              type="button"
+              aria-label={t('common.clear')}
+              title={t('common.clear')}
+              onClick={() => setSettingsSearch('')}
+              className="p-0.5 rounded-full hover:bg-chrome-hover text-chrome-muted hover:text-chrome shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
+        <div
+          className={
+            compact
+              ? 'flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5'
+              : 'flex md:block items-center gap-1 overflow-x-auto md:overflow-visible no-scrollbar pb-0.5 md:space-y-1 md:pt-0.5'
+          }
+        >
+          {filteredNavItems.length === 0 ? (
+            <div className="px-2 py-2 text-[11px] text-chrome-muted">
+              {t('settings.noResults')}
+            </div>
+          ) : (
+            filteredNavItems.map((item) => {
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => setSection(item.id)}
+                  className={`relative flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] font-medium shrink-0 transition-colors ${
+                    compact
+                      ? 'whitespace-nowrap'
+                      : 'whitespace-nowrap md:whitespace-normal md:w-full md:text-left'
+                  } ${
+                    active
+                      ? 'bg-accent-soft text-accent font-semibold'
+                      : 'text-chrome-secondary hover:text-chrome hover:bg-chrome-hover'
+                  }`}
+                >
+                  {active && !compact && (
+                    <span
+                      aria-hidden="true"
+                      className="hidden md:block absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-accent"
+                    />
+                  )}
+                  <span className="shrink-0">{item.icon}</span>
+                  <span
+                    className={
+                      compact
+                        ? ''
+                        : 'md:flex-1 md:whitespace-normal leading-snug'
+                    }
+                  >
+                    {item.label}
+                  </span>
+                  {item.id === 'about' && hasPendingUpdate && (
+                    <span className="w-2 h-2 rounded-full bg-accent shrink-0" />
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
       </nav>
 
-      {/* Main Content */}
-      <div className="flex-1 overflow-y-auto p-6">
-        <div className="max-w-2xl space-y-6">
+      {/* Main Content (centered on wide viewports for balanced Opera/Brave ergonomics) */}
+      <div className={`flex-1 overflow-y-auto ${compact ? 'p-3' : 'px-5 py-6 sm:px-8 sm:py-8'}`}>
+        <div className="max-w-3xl mx-auto space-y-6 pb-8">
           {section === 'appearance' && (
             <ThemeAppearanceSection
+              compact={compact}
               ntpWidgets={ntpWidgets}
               onUpdateNtpWidgets={handleUpdateNtpWidgets}
             />
@@ -249,7 +557,7 @@ export const SettingsPage: React.FC<{
               </SettingCard>
 
               <SettingCard title={t('settings.activeEcoProfile')}>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
                   {(['performance', 'balanced', 'eco', 'ultra-eco'] as EcoMode[]).map((m) => (
                     <button
                       key={m}
@@ -276,7 +584,7 @@ export const SettingsPage: React.FC<{
                       void runSettingUpdate(() =>
                         api.performance.updateEcoPolicy({
                           hibernateAfterMinutes: Number(e.target.value),
-                        }),
+                        })
                       )
                     }
                     className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
@@ -295,7 +603,7 @@ export const SettingsPage: React.FC<{
                     checked={settings.eco.throttleBackgroundTabs}
                     onChange={(v) =>
                       void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({ throttleBackgroundTabs: v }),
+                        api.performance.updateEcoPolicy({ throttleBackgroundTabs: v })
                       )
                     }
                   />
@@ -306,7 +614,7 @@ export const SettingsPage: React.FC<{
                     checked={settings.eco.blockHeavyMedia}
                     onChange={(v) =>
                       void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({ blockHeavyMedia: v }),
+                        api.performance.updateEcoPolicy({ blockHeavyMedia: v })
                       )
                     }
                   />
@@ -317,7 +625,7 @@ export const SettingsPage: React.FC<{
                     checked={settings.eco.aggressiveGc}
                     onChange={(v) =>
                       void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({ aggressiveGc: v }),
+                        api.performance.updateEcoPolicy({ aggressiveGc: v })
                       )
                     }
                   />
@@ -334,7 +642,7 @@ export const SettingsPage: React.FC<{
                     checked={settings.eco.hardwareAcceleration}
                     onChange={(v) =>
                       void runSettingUpdate(() =>
-                        api.performance.updateEcoPolicy({ hardwareAcceleration: v }),
+                        api.performance.updateEcoPolicy({ hardwareAcceleration: v })
                       )
                     }
                   />
@@ -347,7 +655,7 @@ export const SettingsPage: React.FC<{
                       void runSettingUpdate(() =>
                         api.performance.updateEcoPolicy({
                           suspendAudiolessBackgroundMedia: v,
-                        }),
+                        })
                       )
                     }
                   />
@@ -358,7 +666,7 @@ export const SettingsPage: React.FC<{
 
           {section === 'privacy' && (
             <Suspense fallback={<SectionFallback />}>
-              <PrivacySecuritySection />
+              <PrivacySecuritySection compact={compact} />
             </Suspense>
           )}
 
@@ -369,6 +677,7 @@ export const SettingsPage: React.FC<{
                 <div className="space-y-2">
                   {[...SEARCH_ENGINES, ...customEngines].map((engine) => {
                     const isCustom = customEngines.some((c) => c.id === engine.id);
+                    const isConfirming = confirmDeleteEngineId === engine.id;
                     return (
                       <div
                         key={engine.id}
@@ -376,7 +685,7 @@ export const SettingsPage: React.FC<{
                         tabIndex={0}
                         onClick={() =>
                           void runSettingUpdate(() =>
-                            api.settings.update({ defaultSearchEngineId: engine.id }),
+                            api.settings.update({ defaultSearchEngineId: engine.id })
                           )
                         }
                         onKeyDown={(e) => {
@@ -384,7 +693,7 @@ export const SettingsPage: React.FC<{
                             if (e.target !== e.currentTarget) return;
                             e.preventDefault();
                             void runSettingUpdate(() =>
-                              api.settings.update({ defaultSearchEngineId: engine.id }),
+                              api.settings.update({ defaultSearchEngineId: engine.id })
                             );
                           }
                         }}
@@ -403,19 +712,40 @@ export const SettingsPage: React.FC<{
                         <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-chrome-surface border border-chrome shrink-0">
                           !{engine.keyword}
                         </span>
-                        {isCustom && (
-                          <button
-                            type="button"
-                            aria-label={`${t('common.delete')} ${engine.name}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteCustomEngine(engine.id);
-                            }}
-                            className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        {isCustom &&
+                          (isConfirming ? (
+                            <div
+                              className="inline-flex items-center gap-1 shrink-0"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteCustomEngine(engine.id)}
+                                className="px-2 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                              >
+                                {t('common.confirm')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteEngineId(null)}
+                                className="px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted text-[11px]"
+                              >
+                                {t('common.cancel')}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`${t('common.delete')} ${engine.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteEngineId(engine.id);
+                              }}
+                              className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ))}
                       </div>
                     );
                   })}
@@ -423,29 +753,46 @@ export const SettingsPage: React.FC<{
               </SettingCard>
 
               <SettingCard title={t('settings.customSearch')}>
-                <form onSubmit={handleAddCustomEngine} className="space-y-2">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <input
-                      required
-                      value={engName}
-                      onChange={(e) => setEngName(e.target.value)}
-                      placeholder="Perplexity"
-                      className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-                    />
-                    <input
-                      required
-                      value={engKeyword}
-                      onChange={(e) => setEngKeyword(e.target.value)}
-                      placeholder="px"
-                      className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-                    />
-                    <input
-                      required
-                      value={engUrl}
-                      onChange={(e) => setEngUrl(e.target.value)}
-                      placeholder="https://...?q={query}"
-                      className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-                    />
+                <form onSubmit={handleAddCustomEngine} className="space-y-3">
+                  <div
+                    className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}
+                  >
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-chrome-muted">
+                        {t('settings.engineName')}
+                      </span>
+                      <input
+                        required
+                        value={engName}
+                        onChange={(e) => setEngName(e.target.value)}
+                        placeholder="Perplexity"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-chrome-muted">
+                        {t('settings.engineKeyword')}
+                      </span>
+                      <input
+                        required
+                        value={engKeyword}
+                        onChange={(e) => setEngKeyword(e.target.value)}
+                        placeholder="px"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-chrome-muted">
+                        {t('settings.engineUrl')}
+                      </span>
+                      <input
+                        required
+                        value={engUrl}
+                        onChange={(e) => setEngUrl(e.target.value)}
+                        placeholder="https://...?q={query}"
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                      />
+                    </label>
                   </div>
                   <button
                     type="submit"
@@ -461,7 +808,7 @@ export const SettingsPage: React.FC<{
 
           {section === 'ai' && (
             <Suspense fallback={<SectionFallback />}>
-              <AiAssistantSection />
+              <AiAssistantSection compact={compact} />
             </Suspense>
           )}
 
@@ -473,7 +820,7 @@ export const SettingsPage: React.FC<{
 
           {section === 'startup' && (
             <Suspense fallback={<SectionFallback />}>
-              <StartupSection />
+              <StartupSection compact={compact} />
             </Suspense>
           )}
 

@@ -71,12 +71,17 @@ export function normalizeBoostConfig(
   const grayscale = Boolean(rest.grayscale ?? rest.readerTint === 'grayscale');
   const readerTint =
     rest.readerTint ?? (sepiaTint ? 'sepia' : grayscale ? 'grayscale' : 'none');
+  const rawScale = typeof rest.fontScale === 'number' && Number.isFinite(rest.fontScale) && rest.fontScale > 0
+    ? rest.fontScale
+    : DEFAULT_BOOST_CONFIG.fontScale;
+  const fontScale = rawScale <= 4 ? Math.round(rawScale * 100) : Math.round(rawScale);
 
   return {
     ...DEFAULT_BOOST_CONFIG,
     ...rest,
     host: rest.host || origin,
     enabled: rest.enabled ?? true,
+    fontScale,
     sepiaTint,
     grayscale,
     hideImages: Boolean(rest.hideImages),

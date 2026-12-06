@@ -331,20 +331,6 @@ export interface SessionSnapshot {
   tabs: Array<{ url: string; title: string }>;
 }
 
-export interface PageContextMenuPayload {
-  x: number;
-  y: number;
-  kind: 'page' | 'image' | 'selectedText' | 'audio' | 'video' | 'other';
-  linkUri?: string | null;
-  srcUri?: string | null;
-  selectionText?: string | null;
-  isEditable: boolean;
-  pageUrl: string;
-  canGoBack: boolean;
-  canGoForward: boolean;
-  tabId: string;
-}
-
 export interface TranslateStatePayload {
   tabId: string;
   translated: boolean;
@@ -357,6 +343,7 @@ export interface FilterListInfo {
   name: string;
   ruleCount: number;
   updatedAt?: number;
+  enabled?: boolean;
 }
 
 export interface FilterListsStatus {
@@ -464,6 +451,7 @@ export interface BrowserSettings {
   aiEndpoint: string;
   aiModel: string;
   aiApiKey: string;
+  aiApiKeyConfigured?: boolean;
   sidebarApps: SidebarApp[];
   ntpWidgets: NtpWidgetConfig;
   resourceLimiter: ResourceLimiterConfig;

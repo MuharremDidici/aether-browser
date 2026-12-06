@@ -1,22 +1,25 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 
-use crate::security::{is_valid_hostname, validate_custom_doh_url};
+use crate::security::{is_blocked_ip, is_valid_hostname, validate_custom_doh_url};
 
 pub const DNS_RECORD_TYPE_A: u16 = 1;
 pub const DNS_RECORD_TYPE_AAAA: u16 = 28;
 const DNS_CLASS_IN: u16 = 1;
 
 const DOH_IO_TIMEOUT: Duration = Duration::from_secs(6);
+const DOH_STAGGER_DELAY: Duration = Duration::from_millis(250);
 const MAX_DOH_RESPONSE_BYTES: usize = 64 * 1024;
 const MAX_DNS_CACHE_ENTRIES: usize = 2048;
 const MIN_CACHE_TTL_SECS: u32 = 30;
@@ -58,30 +61,27 @@ pub struct DohEndpoint {
     pub port: u16,
     pub path: String,
     pub bootstrap_ips: Vec<IpAddr>,
+    pub raw_custom_url: String,
 }
 
 impl DohEndpoint {
     /// Resolves a configured provider name + optional custom URL into a strict DoH endpoint
-    /// with hardcoded bootstrap IPs for built-in providers.
+    /// with hardcoded dual-stack bootstrap IPs (IPv4 primary, IPv6 fallback) for built-in providers.
     pub fn from_config(provider: &str, custom_url: &str) -> Result<Self, DohError> {
         let normalized = provider.trim().to_ascii_lowercase();
         match normalized.as_str() {
-            "quad9" => Ok(Self {
-                provider_id: "quad9".into(),
-                hostname: "dns.quad9.net".into(),
-                port: 443,
-                path: "/dns-query".into(),
-                bootstrap_ips: vec![
-                    IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)),
-                    IpAddr::V4(Ipv4Addr::new(149, 112, 112, 112)),
-                ],
-            }),
+            "quad9" => Ok(Self::quad9()),
+            "google" => Ok(Self::google()),
             "mullvad" => Ok(Self {
                 provider_id: "mullvad".into(),
                 hostname: "dns.mullvad.net".into(),
                 port: 443,
                 path: "/dns-query".into(),
-                bootstrap_ips: vec![IpAddr::V4(Ipv4Addr::new(194, 242, 2, 2))],
+                bootstrap_ips: vec![
+                    IpAddr::V4(Ipv4Addr::new(194, 242, 2, 2)),
+                    IpAddr::V6(Ipv6Addr::new(0x2a07, 0xe340, 0, 0, 0, 0, 0, 0x0002)),
+                ],
+                raw_custom_url: String::new(),
             }),
             "adguard" => Ok(Self {
                 provider_id: "adguard".into(),
@@ -91,7 +91,10 @@ impl DohEndpoint {
                 bootstrap_ips: vec![
                     IpAddr::V4(Ipv4Addr::new(94, 140, 14, 14)),
                     IpAddr::V4(Ipv4Addr::new(94, 140, 15, 15)),
+                    IpAddr::V6(Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad1, 0x00ff)),
+                    IpAddr::V6(Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad2, 0x00ff)),
                 ],
+                raw_custom_url: String::new(),
             }),
             "nextdns" => Ok(Self {
                 provider_id: "nextdns".into(),
@@ -101,12 +104,16 @@ impl DohEndpoint {
                 bootstrap_ips: vec![
                     IpAddr::V4(Ipv4Addr::new(45, 90, 28, 0)),
                     IpAddr::V4(Ipv4Addr::new(45, 90, 30, 0)),
+                    IpAddr::V6(Ipv6Addr::new(0x2a07, 0xa8c0, 0, 0, 0, 0, 0, 0)),
+                    IpAddr::V6(Ipv6Addr::new(0x2a07, 0xa8c1, 0, 0, 0, 0, 0, 0)),
                 ],
+                raw_custom_url: String::new(),
             }),
             "custom" => {
-                let _ = validate_custom_doh_url(custom_url)
+                let trimmed_raw = custom_url.trim();
+                let _ = validate_custom_doh_url(trimmed_raw)
                     .map_err(|e| DohError::InvalidProviderUrl(e.to_string()))?;
-                let stripped_template = custom_url.trim().trim_end_matches("{?dns}");
+                let stripped_template = trimmed_raw.trim_end_matches("{?dns}");
                 let parsed = validate_custom_doh_url(stripped_template)
                     .map_err(|e| DohError::InvalidProviderUrl(e.to_string()))?;
                 let raw_host = parsed
@@ -139,6 +146,7 @@ impl DohEndpoint {
                     port,
                     path,
                     bootstrap_ips,
+                    raw_custom_url: stripped_template.to_string(),
                 })
             }
             _ => Ok(Self::cloudflare()),
@@ -154,9 +162,52 @@ impl DohEndpoint {
             bootstrap_ips: vec![
                 IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
                 IpAddr::V4(Ipv4Addr::new(1, 0, 0, 1)),
+                IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111)),
+                IpAddr::V6(Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1001)),
             ],
+            raw_custom_url: String::new(),
         }
     }
+
+    pub fn quad9() -> Self {
+        Self {
+            provider_id: "quad9".into(),
+            hostname: "dns.quad9.net".into(),
+            port: 443,
+            path: "/dns-query".into(),
+            bootstrap_ips: vec![
+                IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)),
+                IpAddr::V4(Ipv4Addr::new(149, 112, 112, 112)),
+                IpAddr::V6(Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x00fe)),
+                IpAddr::V6(Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x0009)),
+            ],
+            raw_custom_url: String::new(),
+        }
+    }
+
+    pub fn google() -> Self {
+        Self {
+            provider_id: "google".into(),
+            hostname: "dns.google".into(),
+            port: 443,
+            path: "/dns-query".into(),
+            bootstrap_ips: vec![
+                IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+                IpAddr::V4(Ipv4Addr::new(8, 8, 4, 4)),
+                IpAddr::V6(Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888)),
+                IpAddr::V6(Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8844)),
+            ],
+            raw_custom_url: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DohStatsSnapshot {
+    pub queries_total: u64,
+    pub cache_hits: u64,
+    pub last_latency_ms: Option<u64>,
+    pub cache_entries: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +224,14 @@ pub struct DnsCache {
 impl DnsCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.read().map(|g| g.len()).unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn get(&self, host: &str) -> Option<Vec<IpAddr>> {
@@ -201,10 +260,18 @@ impl DnsCache {
         let clamped_ttl = ttl_secs.clamp(MIN_CACHE_TTL_SECS, MAX_CACHE_TTL_SECS);
         let key = normalize_dns_key(host);
         if let Ok(mut guard) = self.entries.write() {
-            if guard.len() >= MAX_DNS_CACHE_ENTRIES {
+            if guard.len() >= MAX_DNS_CACHE_ENTRIES && !guard.contains_key(&key) {
                 guard.retain(|_, v| v.expires_at > now);
                 if guard.len() >= MAX_DNS_CACHE_ENTRIES {
-                    guard.clear();
+                    let evict_n = (guard.len() / 10).max(1);
+                    let mut oldest: Vec<(Instant, String)> = guard
+                        .iter()
+                        .map(|(k, v)| (v.expires_at, k.clone()))
+                        .collect();
+                    oldest.sort_by_key(|(exp, _)| *exp);
+                    for (_, old_key) in oldest.into_iter().take(evict_n) {
+                        guard.remove(&old_key);
+                    }
                 }
             }
             guard.insert(
@@ -266,12 +333,54 @@ pub fn build_strict_tls_connector() -> TlsConnector {
     TlsConnector::from(Arc::new(config))
 }
 
-/// Thread-safe DoH resolver with hardcoded bootstrap IPs, strict TLS verification, and TTL cache.
+type InFlightOutcome = Option<Result<Vec<IpAddr>, DohError>>;
+type InFlightDnsMap = HashMap<String, watch::Receiver<InFlightOutcome>>;
+
+/// RAII guard that guarantees in-flight coalescing entries are ALWAYS removed on completion or
+/// cancellation so aborted proxy tasks can never leak zombie map entries.
+struct InFlightGuard<'a> {
+    map: &'a Mutex<InFlightDnsMap>,
+    key: String,
+    tx: Option<watch::Sender<InFlightOutcome>>,
+}
+
+impl<'a> InFlightGuard<'a> {
+    fn finish(mut self, outcome: Result<Vec<IpAddr>, DohError>) {
+        if let Ok(mut guard) = self.map.lock() {
+            guard.remove(&self.key);
+        }
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Some(outcome));
+        }
+    }
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        if self.tx.is_some() {
+            if let Ok(mut guard) = self.map.lock() {
+                guard.remove(&self.key);
+            }
+            // Dropping `self.tx` notifies any waiting tasks cleanly via `changed().await == Err`.
+            self.tx = None;
+        }
+    }
+}
+
+/// Thread-safe DoH resolver with hardcoded dual-stack bootstrap IPs, strict TLS verification,
+/// TTL cache, provider-generation isolation, cancel-safe request coalescing, and telemetry.
 pub struct DohResolver {
     endpoint: RwLock<DohEndpoint>,
     cache: DnsCache,
+    bootstrap_cache: DnsCache,
     tls: TlsConnector,
     next_tx_id: AtomicU16,
+    enabled: AtomicBool,
+    provider_generation: AtomicU64,
+    in_flight: Mutex<InFlightDnsMap>,
+    queries_total: AtomicU64,
+    cache_hits: AtomicU64,
+    last_latency_ms: AtomicU64,
 }
 
 impl DohResolver {
@@ -281,9 +390,24 @@ impl DohResolver {
         Self {
             endpoint: RwLock::new(endpoint),
             cache: DnsCache::new(),
+            bootstrap_cache: DnsCache::new(),
             tls: build_strict_tls_connector(),
             next_tx_id: AtomicU16::new(1),
+            enabled: AtomicBool::new(true),
+            provider_generation: AtomicU64::new(1),
+            in_flight: Mutex::new(HashMap::new()),
+            queries_total: AtomicU64::new(0),
+            cache_hits: AtomicU64::new(0),
+            last_latency_ms: AtomicU64::new(u64::MAX),
         }
+    }
+
+    pub fn set_enabled(&self, enabled: bool) {
+        self.enabled.store(enabled, Ordering::Release);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
     }
 
     pub fn provider_id(&self) -> String {
@@ -293,16 +417,40 @@ impl DohResolver {
             .unwrap_or_else(|_| "cloudflare".into())
     }
 
+    pub fn custom_url(&self) -> String {
+        self.endpoint
+            .read()
+            .map(|e| e.raw_custom_url.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn stats_snapshot(&self) -> DohStatsSnapshot {
+        let raw_ms = self.last_latency_ms.load(Ordering::Relaxed);
+        DohStatsSnapshot {
+            queries_total: self.queries_total.load(Ordering::Relaxed),
+            cache_hits: self.cache_hits.load(Ordering::Relaxed),
+            last_latency_ms: if raw_ms == u64::MAX { None } else { Some(raw_ms) },
+            cache_entries: self.cache.len(),
+        }
+    }
+
+    pub fn flush_cache(&self) {
+        self.provider_generation.fetch_add(1, Ordering::AcqRel);
+        self.cache.clear();
+    }
+
     pub fn update_provider(&self, provider: &str, custom_url: &str) -> Result<(), DohError> {
         let next = DohEndpoint::from_config(provider, custom_url)?;
         if let Ok(mut guard) = self.endpoint.write() {
             *guard = next;
         }
+        self.provider_generation.fetch_add(1, Ordering::AcqRel);
         self.cache.clear();
+        self.bootstrap_cache.clear();
         Ok(())
     }
 
-    /// Resolves `host` to IP addresses via Bootstrapped DoH (bypassing DoH for IP literals).
+    /// Resolves `host` to IP addresses via Bootstrapped DoH (bypassing DoH for IP literals & localhost).
     pub async fn resolve_host(&self, host: &str) -> Result<Vec<IpAddr>, DohError> {
         let trimmed = host
             .trim()
@@ -322,19 +470,75 @@ impl DohResolver {
             return Err(DohError::InvalidHost("malformed hostname".into()));
         }
 
+        self.queries_total.fetch_add(1, Ordering::Relaxed);
+
         if let Some(cached) = self.cache.get(&normalized) {
+            self.cache_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(cached);
         }
 
+        // Coalesce concurrent DoH lookups for the same hostname with cancel-safe RAII cleanup.
+        let mut maybe_waiter = None;
+        let mut owner_guard = None;
+        {
+            if let Ok(mut map) = self.in_flight.lock() {
+                if let Some(rx) = map.get(&normalized) {
+                    maybe_waiter = Some(rx.clone());
+                } else {
+                    let (tx, rx) = watch::channel(None);
+                    map.insert(normalized.clone(), rx);
+                    owner_guard = Some(InFlightGuard {
+                        map: &self.in_flight,
+                        key: normalized.clone(),
+                        tx: Some(tx),
+                    });
+                }
+            }
+        }
+        if let Some(mut rx) = maybe_waiter {
+            while rx.borrow().is_none() {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+            if let Some(res) = rx.borrow().clone() {
+                if res.is_ok() {
+                    self.cache_hits.fetch_add(1, Ordering::Relaxed);
+                }
+                return res;
+            }
+            // Previous owner was cancelled before finishing; check cache or fall through cleanly.
+            if let Some(cached) = self.cache.get(&normalized) {
+                self.cache_hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(cached);
+            }
+        }
+
+        let gen_before = self.provider_generation.load(Ordering::Acquire);
         let endpoint = self
             .endpoint
             .read()
             .map_err(|_| DohError::Transport("resolver lock poisoned".into()))?
             .clone();
 
-        let (ips, min_ttl) = self.resolve_Uncached(&endpoint, &normalized).await?;
-        self.cache.insert(&normalized, ips.clone(), min_ttl);
-        Ok(ips)
+        let started = Instant::now();
+        let outcome = match self.resolve_uncached(&endpoint, &normalized).await {
+            Ok((ips, min_ttl)) => {
+                let ms = started.elapsed().as_millis() as u64;
+                self.last_latency_ms.store(ms, Ordering::Relaxed);
+                // Only populate cache if the DoH provider wasn't switched mid-flight.
+                if self.provider_generation.load(Ordering::Acquire) == gen_before {
+                    self.cache.insert(&normalized, ips.clone(), min_ttl);
+                }
+                Ok(ips)
+            }
+            Err(e) => Err(e),
+        };
+
+        if let Some(guard) = owner_guard {
+            guard.finish(outcome.clone());
+        }
+        outcome
     }
 
     /// Performs an uncached DoH query to verify DoH connectivity & TLS verification, returning latency in ms.
@@ -345,33 +549,82 @@ impl DohResolver {
             .map_err(|_| DohError::Transport("resolver lock poisoned".into()))?
             .clone();
         let started = Instant::now();
-        let (ips, _) = self.resolve_Uncached(&endpoint, "example.com").await?;
+        let (ips, _) = self.resolve_uncached(&endpoint, "example.com").await?;
         if ips.is_empty() {
             return Err(DohError::NoRecords);
         }
-        Ok(started.elapsed().as_millis() as u64)
+        let ms = started.elapsed().as_millis() as u64;
+        self.last_latency_ms.store(ms, Ordering::Relaxed);
+        Ok(ms)
     }
 
-    #[allow(non_snake_case)]
-    async fn resolve_Uncached(
+    async fn resolve_uncached(
         &self,
         endpoint: &DohEndpoint,
         host: &str,
     ) -> Result<(Vec<IpAddr>, u32), DohError> {
-        let bootstrap_ips = if endpoint.bootstrap_ips.is_empty() {
-            // Custom DoH provider specified by hostname: bootstrap its hostname via Cloudflare IP bootstrap
-            let cf = DohEndpoint::cloudflare();
-            let (resolved, _) = Box::pin(self.query_endpoint_ips(&cf, &endpoint.hostname)).await?;
-            resolved
-        } else {
-            endpoint.bootstrap_ips.clone()
-        };
+        let bootstrap_ips = self.resolve_bootstrap_ips(endpoint).await?;
 
         let effective = DohEndpoint {
             bootstrap_ips,
             ..endpoint.clone()
         };
         self.query_endpoint_ips(&effective, host).await
+    }
+
+    /// Resolves and caches custom DoH server IPs with multi-provider encrypted bootstrap fallback
+    /// (Cloudflare -> Quad9 -> Google), rejecting private/loopback/metadata DNS rebinding results.
+    async fn resolve_bootstrap_ips(&self, endpoint: &DohEndpoint) -> Result<Vec<IpAddr>, DohError> {
+        if !endpoint.bootstrap_ips.is_empty() {
+            return Ok(endpoint.bootstrap_ips.clone());
+        }
+
+        for cached in [
+            self.bootstrap_cache.get(&endpoint.hostname),
+            self.cache.get(&endpoint.hostname),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let public_ips: Vec<IpAddr> = cached
+                .into_iter()
+                .filter(|ip| !is_blocked_ip(*ip))
+                .collect();
+            if !public_ips.is_empty() {
+                return Ok(public_ips);
+            }
+        }
+
+        let bootstrap_providers = [
+            DohEndpoint::cloudflare(),
+            DohEndpoint::quad9(),
+            DohEndpoint::google(),
+        ];
+        let mut last_err = DohError::Transport("custom DoH bootstrap failed".into());
+
+        for provider in &bootstrap_providers {
+            match Box::pin(self.query_endpoint_ips(provider, &endpoint.hostname)).await {
+                Ok((resolved, ttl)) => {
+                    let public_ips: Vec<IpAddr> = resolved
+                        .into_iter()
+                        .filter(|ip| !is_blocked_ip(*ip))
+                        .collect();
+                    if public_ips.is_empty() {
+                        return Err(DohError::InvalidProviderUrl(
+                            "custom DoH hostname resolved only to private/blocked IPs".into(),
+                        ));
+                    }
+                    self.bootstrap_cache
+                        .insert(&endpoint.hostname, public_ips.clone(), ttl);
+                    return Ok(public_ips);
+                }
+                Err(err) => {
+                    last_err = err;
+                }
+            }
+        }
+
+        Err(last_err)
     }
 
     async fn query_endpoint_ips(
@@ -387,7 +640,8 @@ impl DohResolver {
             self.query_record(endpoint, host, DNS_RECORD_TYPE_AAAA, tx_aaaa),
         );
 
-        let mut ips = Vec::new();
+        let mut v4_out = Vec::new();
+        let mut v6_out = Vec::new();
         let mut min_ttl = u32::MAX;
         let mut last_err: Option<DohError> = None;
 
@@ -395,7 +649,7 @@ impl DohResolver {
             Ok((v4_ips, ttl)) => {
                 if !v4_ips.is_empty() {
                     min_ttl = min_ttl.min(ttl);
-                    ips.extend(v4_ips);
+                    v4_out.extend(v4_ips);
                 }
             }
             Err(e) => last_err = Some(e),
@@ -405,7 +659,7 @@ impl DohResolver {
             Ok((v6_ips, ttl)) => {
                 if !v6_ips.is_empty() {
                     min_ttl = min_ttl.min(ttl);
-                    ips.extend(v6_ips);
+                    v6_out.extend(v6_ips);
                 }
             }
             Err(e) => {
@@ -414,6 +668,11 @@ impl DohResolver {
                 }
             }
         }
+
+        // Order IPv4 first, followed by IPv6; Happy Eyeballs in proxy.rs interleaves & races them.
+        let mut ips = Vec::with_capacity(v4_out.len() + v6_out.len());
+        ips.extend(v4_out);
+        ips.extend(v6_out);
 
         if ips.is_empty() {
             return Err(last_err.unwrap_or(DohError::NoRecords));
@@ -433,18 +692,65 @@ impl DohResolver {
         tx_id: u16,
     ) -> Result<(Vec<IpAddr>, u32), DohError> {
         let wire_query = encode_dns_query(host, qtype, tx_id)?;
-        let mut last_err = DohError::Transport("no DoH bootstrap IPs available".into());
+        if endpoint.bootstrap_ips.is_empty() {
+            return Err(DohError::Transport("no DoH bootstrap IPs available".into()));
+        }
 
-        for ip in &endpoint.bootstrap_ips {
-            match self
-                .send_doh_post(*ip, endpoint.port, &endpoint.hostname, &endpoint.path, &wire_query)
-                .await
-            {
-                Ok(wire_resp) => {
-                    return decode_dns_response(&wire_resp, Some(tx_id));
+        // Fast single-IP path
+        if endpoint.bootstrap_ips.len() == 1 {
+            let ip = endpoint.bootstrap_ips[0];
+            let wire_resp = self
+                .send_doh_with_fallback(ip, endpoint.port, &endpoint.hostname, &endpoint.path, &wire_query)
+                .await?;
+            return decode_dns_response_doh(&wire_resp, tx_id);
+        }
+
+        // Staggered dual-stack racing across bootstrap IPs (250ms stagger so primary wins normally
+        // while blackholed/blocked primary IPs fail over rapidly).
+        let mut set: JoinSet<Result<(Vec<IpAddr>, u32), DohError>> = JoinSet::new();
+        let mut idx = 0usize;
+        let ips = endpoint.bootstrap_ips.clone();
+        let mut last_err = DohError::Transport("DoH query failed".into());
+
+        loop {
+            if idx < ips.len() {
+                let ip = ips[idx];
+                idx += 1;
+                let tls = self.tls.clone();
+                let port = endpoint.port;
+                let sni = endpoint.hostname.clone();
+                let path = endpoint.path.clone();
+                let q = wire_query.clone();
+                set.spawn(async move {
+                    let wire_resp = send_doh_with_fallback_inner(&tls, ip, port, &sni, &path, &q).await?;
+                    decode_dns_response_doh(&wire_resp, tx_id)
+                });
+            }
+
+            if idx < ips.len() {
+                tokio::select! {
+                    maybe_res = set.join_next() => {
+                        match maybe_res {
+                            Some(Ok(Ok(ans))) => {
+                                set.abort_all();
+                                return Ok(ans);
+                            }
+                            Some(Ok(Err(err))) => last_err = err,
+                            Some(Err(_)) => {}
+                            None => break,
+                        }
+                    }
+                    _ = tokio::time::sleep(DOH_STAGGER_DELAY) => {}
                 }
-                Err(err) => {
-                    last_err = err;
+            } else {
+                match set.join_next().await {
+                    Some(Ok(Ok(ans))) => {
+                        set.abort_all();
+                        return Ok(ans);
+                    }
+                    Some(Ok(Err(err))) => last_err = err,
+                    Some(Err(_)) => {}
+                    None => break,
                 }
             }
         }
@@ -452,7 +758,7 @@ impl DohResolver {
         Err(last_err)
     }
 
-    async fn send_doh_post(
+    async fn send_doh_with_fallback(
         &self,
         bootstrap_ip: IpAddr,
         port: u16,
@@ -460,29 +766,71 @@ impl DohResolver {
         path: &str,
         dns_wire: &[u8],
     ) -> Result<Vec<u8>, DohError> {
-        let addr = SocketAddr::new(bootstrap_ip, port);
-        let tcp = tokio::time::timeout(DOH_IO_TIMEOUT, TcpStream::connect(addr))
-            .await
-            .map_err(|_| DohError::Transport("TCP connect timeout to DoH server".into()))?
-            .map_err(|e| DohError::Transport(format!("TCP connect failed: {e}")))?;
+        send_doh_with_fallback_inner(&self.tls, bootstrap_ip, port, sni_host, path, dns_wire).await
+    }
+}
 
-        let _ = tcp.set_nodelay(true);
+async fn send_doh_with_fallback_inner(
+    tls: &TlsConnector,
+    bootstrap_ip: IpAddr,
+    port: u16,
+    sni_host: &str,
+    path: &str,
+    dns_wire: &[u8],
+) -> Result<Vec<u8>, DohError> {
+    match send_doh_http_request(tls, bootstrap_ip, port, sni_host, path, dns_wire, false).await {
+        Ok(resp) => Ok(resp),
+        Err(DohError::HttpStatus(405 | 415 | 501)) => {
+            // Automatic RFC 8484 GET ?dns=<base64url> fallback for GET-only custom DoH servers.
+            send_doh_http_request(tls, bootstrap_ip, port, sni_host, path, dns_wire, true).await
+        }
+        Err(e) => Err(e),
+    }
+}
 
-        let server_name = ServerName::try_from(sni_host.to_string())
-            .map_err(|_| DohError::Tls("invalid SNI hostname for DoH endpoint".into()))?;
+async fn send_doh_http_request(
+    tls: &TlsConnector,
+    bootstrap_ip: IpAddr,
+    port: u16,
+    sni_host: &str,
+    path: &str,
+    dns_wire: &[u8],
+    use_get: bool,
+) -> Result<Vec<u8>, DohError> {
+    let addr = SocketAddr::new(bootstrap_ip, port);
+    let tcp = tokio::time::timeout(DOH_IO_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| DohError::Transport("TCP connect timeout to DoH server".into()))?
+        .map_err(|e| DohError::Transport(format!("TCP connect failed: {e}")))?;
 
-        let mut tls_stream = tokio::time::timeout(DOH_IO_TIMEOUT, self.tls.connect(server_name, tcp))
-            .await
-            .map_err(|_| DohError::Tls("TLS handshake timeout".into()))?
-            .map_err(|e| DohError::Tls(format!("TLS verification failed: {e}")))?;
+    let _ = tcp.set_nodelay(true);
 
-        let host_header = if port == 443 {
-            sni_host.to_string()
-        } else {
-            format!("{sni_host}:{port}")
-        };
+    let server_name = ServerName::try_from(sni_host.to_string())
+        .map_err(|_| DohError::Tls("invalid SNI hostname for DoH endpoint".into()))?;
 
-        let req_head = format!(
+    let mut tls_stream = tokio::time::timeout(DOH_IO_TIMEOUT, tls.connect(server_name, tcp))
+        .await
+        .map_err(|_| DohError::Tls("TLS handshake timeout".into()))?
+        .map_err(|e| DohError::Tls(format!("TLS verification failed: {e}")))?;
+
+    let host_header = if port == 443 {
+        sni_host.to_string()
+    } else {
+        format!("{sni_host}:{port}")
+    };
+
+    let (req_head, body): (String, &[u8]) = if use_get {
+        let encoded = base64url_encode_no_pad(dns_wire);
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let req = format!(
+            "GET {path}{sep}dns={encoded} HTTP/1.1\r\n\
+             Host: {host_header}\r\n\
+             Accept: application/dns-message\r\n\
+             Connection: close\r\n\r\n"
+        );
+        (req, &[])
+    } else {
+        let req = format!(
             "POST {path} HTTP/1.1\r\n\
              Host: {host_header}\r\n\
              Accept: application/dns-message\r\n\
@@ -491,68 +839,78 @@ impl DohResolver {
              Connection: close\r\n\r\n",
             dns_wire.len()
         );
+        (req, dns_wire)
+    };
 
-        tokio::time::timeout(DOH_IO_TIMEOUT, async {
-            tls_stream.write_all(req_head.as_bytes()).await?;
-            tls_stream.write_all(dns_wire).await?;
-            tls_stream.flush().await
-        })
-        .await
-        .map_err(|_| DohError::Transport("DoH request write timeout".into()))?
-        .map_err(|e| DohError::Transport(format!("DoH request write failed: {e}")))?;
+    tokio::time::timeout(DOH_IO_TIMEOUT, async {
+        tls_stream.write_all(req_head.as_bytes()).await?;
+        if !body.is_empty() {
+            tls_stream.write_all(body).await?;
+        }
+        tls_stream.flush().await
+    })
+    .await
+    .map_err(|_| DohError::Transport("DoH request write timeout".into()))?
+    .map_err(|e| DohError::Transport(format!("DoH request write failed: {e}")))?;
 
-        let mut raw = Vec::with_capacity(1024);
-        let mut chunk = [0u8; 4096];
-        tokio::time::timeout(DOH_IO_TIMEOUT, async {
-            loop {
-                let n = tls_stream.read(&mut chunk).await?;
-                if n == 0 {
-                    break;
-                }
-                if raw.len() + n > MAX_DOH_RESPONSE_BYTES {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "DoH response exceeded 64 KiB cap",
-                    ));
-                }
-                raw.extend_from_slice(&chunk[..n]);
+    // Incremental HTTP/1.1 reader: returns immediately as soon as Content-Length or chunked
+    // framing completes instead of stalling until remote TCP FIN / TLS close_notify.
+    let mut raw = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 4096];
+    let mut parsed_meta: Option<(usize, HttpBodyFraming)> = None;
+
+    tokio::time::timeout(DOH_IO_TIMEOUT, async {
+        loop {
+            let n = tls_stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
             }
-            Ok::<(), std::io::Error>(())
-        })
-        .await
-        .map_err(|_| DohError::Transport("DoH response read timeout".into()))?
-        .map_err(|e| DohError::Transport(format!("DoH response read failed: {e}")))?;
+            if raw.len() + n > MAX_DOH_RESPONSE_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "DoH response exceeded 64 KiB cap",
+                ));
+            }
+            raw.extend_from_slice(&chunk[..n]);
 
-        parse_http_doh_response(&raw)
-    }
+            if parsed_meta.is_none() {
+                if let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    if let Ok(framing) = inspect_http_framing(&raw[..header_end]) {
+                        parsed_meta = Some((header_end, framing));
+                    }
+                }
+            }
+            if let Some((header_end, framing)) = parsed_meta {
+                let body_slice = &raw[header_end + 4..];
+                match framing {
+                    HttpBodyFraming::ContentLength(len) if body_slice.len() >= len => break,
+                    HttpBodyFraming::Chunked if decode_chunked_body(body_slice).is_ok() => break,
+                    _ => {}
+                }
+            }
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .map_err(|_| DohError::Transport("DoH response read timeout".into()))?
+    .map_err(|e| DohError::Transport(format!("DoH response read failed: {e}")))?;
+
+    parse_http_doh_response(&raw)
 }
 
-fn parse_http_doh_response(raw: &[u8]) -> Result<Vec<u8>, DohError> {
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| DohError::Transport("incomplete HTTP DoH response headers".into()))?;
+#[derive(Debug, Clone, Copy)]
+enum HttpBodyFraming {
+    ContentLength(usize),
+    Chunked,
+    ReadUntilEof,
+}
 
-    let headers_str = std::str::from_utf8(&raw[..header_end])
+fn inspect_http_framing(header_bytes: &[u8]) -> Result<HttpBodyFraming, DohError> {
+    let headers_str = std::str::from_utf8(header_bytes)
         .map_err(|_| DohError::Transport("non-UTF8 DoH HTTP headers".into()))?;
-
-    let mut lines = headers_str.split("\r\n");
-    let status_line = lines
-        .next()
-        .ok_or_else(|| DohError::Transport("missing HTTP status line".into()))?;
-    let status_code: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| DohError::Transport("invalid HTTP status line".into()))?;
-
-    if status_code != 200 {
-        return Err(DohError::HttpStatus(status_code));
-    }
-
     let mut is_chunked = false;
     let mut content_length: Option<usize> = None;
-    for line in lines {
+    for line in headers_str.split("\r\n").skip(1) {
         if let Some((name, val)) = line.split_once(':') {
             let name_lc = name.trim().to_ascii_lowercase();
             let val_lc = val.trim().to_ascii_lowercase();
@@ -565,17 +923,49 @@ fn parse_http_doh_response(raw: &[u8]) -> Result<Vec<u8>, DohError> {
             }
         }
     }
-
-    let body = &raw[header_end + 4..];
     if is_chunked {
-        decode_chunked_body(body)
+        Ok(HttpBodyFraming::Chunked)
     } else if let Some(len) = content_length {
-        if body.len() < len {
-            return Err(DohError::Transport("truncated DoH HTTP body".into()));
-        }
-        Ok(body[..len].to_vec())
+        Ok(HttpBodyFraming::ContentLength(len))
     } else {
-        Ok(body.to_vec())
+        Ok(HttpBodyFraming::ReadUntilEof)
+    }
+}
+
+fn parse_http_doh_response(raw: &[u8]) -> Result<Vec<u8>, DohError> {
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| DohError::Transport("incomplete HTTP DoH response headers".into()))?;
+
+    let headers_str = std::str::from_utf8(&raw[..header_end])
+        .map_err(|_| DohError::Transport("non-UTF8 DoH HTTP headers".into()))?;
+
+    let status_line = headers_str
+        .split("\r\n")
+        .next()
+        .ok_or_else(|| DohError::Transport("missing HTTP status line".into()))?;
+    let status_code: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| DohError::Transport("invalid HTTP status line".into()))?;
+
+    if status_code != 200 {
+        return Err(DohError::HttpStatus(status_code));
+    }
+
+    let framing = inspect_http_framing(&raw[..header_end])?;
+    let body = &raw[header_end + 4..];
+    match framing {
+        HttpBodyFraming::Chunked => decode_chunked_body(body),
+        HttpBodyFraming::ContentLength(len) => {
+            if body.len() < len {
+                return Err(DohError::Transport("truncated DoH HTTP body".into()));
+            }
+            Ok(body[..len].to_vec())
+        }
+        HttpBodyFraming::ReadUntilEof => Ok(body.to_vec()),
     }
 }
 
@@ -593,7 +983,13 @@ fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> {
             .map_err(|_| DohError::Transport("invalid hex chunk size".into()))?;
         data = &data[crlf + 2..];
         if size == 0 {
+            if data.len() < 2 {
+                return Err(DohError::Transport("incomplete chunked DoH terminator".into()));
+            }
             break;
+        }
+        if out.len().saturating_add(size) > MAX_DOH_RESPONSE_BYTES {
+            return Err(DohError::Transport("chunked DoH response exceeds cap".into()));
         }
         if data.len() < size + 2 {
             return Err(DohError::Transport("truncated chunked DoH body".into()));
@@ -602,6 +998,36 @@ fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> {
         data = &data[size + 2..];
     }
     Ok(out)
+}
+
+fn base64url_encode_no_pad(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    let mut i = 0usize;
+    while i < input.len() {
+        let b0 = input[i];
+        let b1 = if i + 1 < input.len() { input[i + 1] } else { 0 };
+        let b2 = if i + 2 < input.len() { input[i + 2] } else { 0 };
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if i + 1 < input.len() {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        }
+        if i + 2 < input.len() {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        }
+        i += 3;
+    }
+    out
+}
+
+/// Decodes a DoH wire response accepting either the echoed `tx_id` or `0` (RFC 8484 §4.1).
+fn decode_dns_response_doh(packet: &[u8], expected_tx_id: u16) -> Result<(Vec<IpAddr>, u32), DohError> {
+    if packet.len() >= 2 && u16::from_be_bytes([packet[0], packet[1]]) == 0 {
+        decode_dns_response(packet, Some(0))
+    } else {
+        decode_dns_response(packet, Some(expected_tx_id))
+    }
 }
 
 /// Encodes an RFC 1035 DNS wire query for `(host, record_type)` with recursion desired (RD=1).
@@ -761,62 +1187,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bootstrap_ips_match_hardcoded_providers() {
+    fn bootstrap_ips_match_hardcoded_providers_including_google_and_ipv6() {
         let cf = DohEndpoint::from_config("cloudflare", "").unwrap();
         assert_eq!(cf.hostname, "cloudflare-dns.com");
-        assert_eq!(
-            cf.bootstrap_ips,
-            vec!["1.1.1.1".parse::<IpAddr>().unwrap(), "1.0.0.1".parse().unwrap()]
-        );
+        assert!(cf.bootstrap_ips.contains(&"1.1.1.1".parse().unwrap()));
+        assert!(cf.bootstrap_ips.contains(&"1.0.0.1".parse().unwrap()));
+        assert!(cf.bootstrap_ips.contains(&"2606:4700:4700::1111".parse().unwrap()));
 
         let q9 = DohEndpoint::from_config("quad9", "").unwrap();
         assert_eq!(q9.hostname, "dns.quad9.net");
-        assert_eq!(
-            q9.bootstrap_ips,
-            vec![
-                "9.9.9.9".parse::<IpAddr>().unwrap(),
-                "149.112.112.112".parse().unwrap()
-            ]
-        );
+        assert!(q9.bootstrap_ips.contains(&"9.9.9.9".parse().unwrap()));
+        assert!(q9.bootstrap_ips.contains(&"149.112.112.112".parse().unwrap()));
+
+        let gg = DohEndpoint::from_config("google", "").unwrap();
+        assert_eq!(gg.provider_id, "google");
+        assert_eq!(gg.hostname, "dns.google");
+        assert!(gg.bootstrap_ips.contains(&"8.8.8.8".parse().unwrap()));
+        assert!(gg.bootstrap_ips.contains(&"8.8.4.4".parse().unwrap()));
+        assert!(gg.bootstrap_ips.contains(&"2001:4860:4860::8888".parse().unwrap()));
 
         let mv = DohEndpoint::from_config("mullvad", "").unwrap();
-        assert_eq!(
-            mv.bootstrap_ips,
-            vec!["194.242.2.2".parse::<IpAddr>().unwrap()]
-        );
+        assert!(mv.bootstrap_ips.contains(&"194.242.2.2".parse().unwrap()));
 
         let ag = DohEndpoint::from_config("adguard", "").unwrap();
-        assert_eq!(
-            ag.bootstrap_ips,
-            vec![
-                "94.140.14.14".parse::<IpAddr>().unwrap(),
-                "94.140.15.15".parse().unwrap()
-            ]
-        );
+        assert!(ag.bootstrap_ips.contains(&"94.140.14.14".parse().unwrap()));
+        assert!(ag.bootstrap_ips.contains(&"94.140.15.15".parse().unwrap()));
 
         let nd = DohEndpoint::from_config("nextdns", "").unwrap();
-        assert_eq!(
-            nd.bootstrap_ips,
-            vec![
-                "45.90.28.0".parse::<IpAddr>().unwrap(),
-                "45.90.30.0".parse::<IpAddr>().unwrap()
-            ]
-        );
+        assert!(nd.bootstrap_ips.contains(&"45.90.28.0".parse().unwrap()));
+        assert!(nd.bootstrap_ips.contains(&"45.90.30.0".parse().unwrap()));
 
         assert!(DohEndpoint::from_config("custom", "http://insecure.example/dns-query").is_err());
         let custom =
             DohEndpoint::from_config("custom", "https://doh.example.org/dns-query{?dns}").unwrap();
         assert_eq!(custom.hostname, "doh.example.org");
         assert_eq!(custom.path, "/dns-query");
+        assert_eq!(custom.raw_custom_url, "https://doh.example.org/dns-query");
     }
 
     #[test]
-    fn encodes_and_decodes_dns_wire_packets() {
+    fn encodes_and_decodes_dns_wire_packets_and_base64url() {
         let query = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x1234).unwrap();
         assert_eq!(&query[0..2], &[0x12, 0x34]);
         assert_eq!(&query[2..4], &[0x01, 0x00]); // RD=1
         // Question: 7example3com0 + QTYPE(1) + QCLASS(1)
         assert_eq!(&query[12..], b"\x07example\x03com\x00\x00\x01\x00\x01");
+
+        // RFC 4648 base64url no-padding vector
+        assert_eq!(base64url_encode_no_pad(b""), "");
+        assert_eq!(base64url_encode_no_pad(b"f"), "Zg");
+        assert_eq!(base64url_encode_no_pad(b"fo"), "Zm8");
+        assert_eq!(base64url_encode_no_pad(b"foo"), "Zm9v");
+        assert_eq!(base64url_encode_no_pad(&[0xfb, 0xff]), "-_8");
 
         // Construct synthetic DNS response reusing the question + compressed A & AAAA answers
         let mut resp = query.clone();
@@ -850,10 +1272,17 @@ mod tests {
                 IpAddr::V6(v6),
             ]
         );
+
+        // RFC 8484 ID=0 normalization works via decode_dns_response_doh
+        let mut resp_zero_id = resp.clone();
+        resp_zero_id[0] = 0;
+        resp_zero_id[1] = 0;
+        let (ips_zero, _) = decode_dns_response_doh(&resp_zero_id, 0x1234).unwrap();
+        assert_eq!(ips_zero, ips);
     }
 
     #[test]
-    fn cache_expires_entries_after_ttl() {
+    fn cache_expires_entries_after_ttl_and_provider_switch_flushes() {
         let cache = DnsCache::new();
         let t0 = Instant::now();
         let ip = vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))];
@@ -862,5 +1291,48 @@ mod tests {
         assert_eq!(cache.get_at("example.com", t0 + Duration::from_secs(5)), Some(ip));
         assert_eq!(cache.get_at("example.com", t0 + Duration::from_secs(10)), None);
         assert_eq!(cache.get_at("example.com", t0 + Duration::from_secs(15)), None);
+
+        let resolver = DohResolver::new("cloudflare", "");
+        resolver
+            .cache
+            .insert("cached.example", vec!["1.2.3.4".parse().unwrap()], 120);
+        assert_eq!(resolver.stats_snapshot().cache_entries, 1);
+        resolver.update_provider("google", "").unwrap();
+        assert_eq!(resolver.provider_id(), "google");
+        assert_eq!(resolver.stats_snapshot().cache_entries, 0);
+    }
+
+    #[test]
+    fn in_flight_guard_removes_entry_on_drop_without_finish() {
+        let map: Mutex<InFlightDnsMap> = Mutex::new(HashMap::new());
+        {
+            let (tx, rx) = watch::channel(None);
+            map.lock().unwrap().insert("aborted.example".into(), rx);
+            let _guard = InFlightGuard {
+                map: &map,
+                key: "aborted.example".into(),
+                tx: Some(tx),
+            };
+            assert_eq!(map.lock().unwrap().len(), 1);
+        }
+        assert!(map.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn custom_doh_bootstrap_ips_use_dns_cache_and_filter_blocked_ips() {
+        let resolver = DohResolver::new("custom", "https://doh.example.org/dns-query");
+        let endpoint = DohEndpoint::from_config("custom", "https://doh.example.org/dns-query").unwrap();
+        assert!(endpoint.bootstrap_ips.is_empty());
+
+        let expected_ip: IpAddr = "93.184.216.34".parse().unwrap();
+        let private_ip: IpAddr = "127.0.0.1".parse().unwrap();
+        // Seed DnsCache with both a private IP (must be filtered) and public IP
+        resolver
+            .cache
+            .insert("doh.example.org", vec![private_ip, expected_ip], 120);
+
+        // Must resolve from DnsCache without touching external network
+        let resolved = resolver.resolve_bootstrap_ips(&endpoint).await.unwrap();
+        assert_eq!(resolved, vec![expected_ip]);
     }
 }

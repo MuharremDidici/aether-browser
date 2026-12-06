@@ -1,0 +1,369 @@
+//! `UserEvent` dispatcher for lifecycle, IPC, chrome/tab navigation, and translation events.
+
+use crate::browser::IpcReply;
+use crate::events::UserEvent;
+use crate::user_event_ops::handle_user_event_ops;
+use crate::window_manager::{
+    emit_to_chrome, resolve_ipc_in_chrome, start_native_window_drag, WindowManagerState,
+};
+use std::time::Instant;
+use tao::event_loop::{ControlFlow, EventLoopWindowTarget};
+
+pub(crate) fn handle_user_event(
+    event: UserEvent,
+    target: &EventLoopWindowTarget<UserEvent>,
+    control_flow: &mut ControlFlow,
+    state: &mut WindowManagerState,
+) {
+    match event {
+        UserEvent::StartupInit => {
+            let urls = std::mem::take(&mut state.startup_urls);
+            if let Some(bw) = state.windows.values_mut().next() {
+                let restore = bw.engine.storage_lock().settings_ref().restore_session_on_startup;
+                if urls.is_empty() || restore {
+                    bw.engine.restore_or_create_initial_tab(&bw.window);
+                }
+                if !urls.is_empty() {
+                    bw.engine.open_startup_urls(&bw.window, &urls);
+                }
+            }
+        }
+        UserEvent::IpcRequest { window_id, raw } => {
+            let is_ready_hint =
+                raw.contains("\"app:get-snapshot\"") || raw.contains("\"chrome:ready\"");
+            let reply = if let Some(bw) = state.windows.get_mut(&window_id) {
+                bw.engine.handle_ipc_raw(&raw, &bw.window)
+            } else {
+                None
+            };
+            if is_ready_hint {
+                state.reveal_window_if_hidden(window_id);
+            }
+            if let Some(rep) = reply {
+                match rep {
+                    IpcReply::Immediate(id, ok, payload) => {
+                        if let Some(bw) = state.windows.get(&window_id) {
+                            resolve_ipc_in_chrome(&bw.chrome_webview, &id, ok, &payload);
+                        }
+                    }
+                    IpcReply::Deferred => {
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            if let Some(id) = val.get("id").and_then(|v| v.as_str()) {
+                                state
+                                    .ipc_owners
+                                    .insert(id.to_string(), (window_id, Instant::now()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        UserEvent::ResolveIpc { id, ok, payload } => {
+            let target_wid = state
+                .ipc_owners
+                .remove(&id)
+                .map(|(wid, _)| wid)
+                .or(state.focused_window_id)
+                .or_else(|| state.windows.keys().next().copied());
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get(&wid)) {
+                resolve_ipc_in_chrome(&bw.chrome_webview, &id, ok, &payload);
+            }
+        }
+        UserEvent::EmitEvent {
+            window_id,
+            channel,
+            payload,
+        } => {
+            if let Some(bw) = state.windows.get(&window_id) {
+                emit_to_chrome(&bw.chrome_webview, &channel, &payload);
+            }
+        }
+        UserEvent::ChromeWebViewFocused(window_id) => {
+            if let Some(bw) = state.windows.get(&window_id) {
+                bw.engine.on_chrome_webview_focused();
+            }
+        }
+        UserEvent::ChromeProcessFailed { window_id, code } => {
+            eprintln!("[aether] chrome webview process failed ({code}); rebuilding");
+            state.rebuild_chrome_webview_on_crash(window_id);
+        }
+        UserEvent::ShowWindowFallback(window_id) => {
+            state.reveal_window_if_hidden(window_id);
+        }
+        UserEvent::CreateWindow {
+            payload,
+            source_window_id,
+        } => {
+            let mut p = payload;
+            if (p.screen_x.is_none() || p.screen_y.is_none()) && source_window_id.is_some() {
+                if let Some(src) = source_window_id.and_then(|wid| state.windows.get(&wid)) {
+                    if let Ok(pos) = src.window.outer_position() {
+                        p.screen_x = Some(pos.x + 28);
+                        p.screen_y = Some(pos.y + 28);
+                    }
+                }
+            }
+            let _ = state.create_browser_window(target, true, Some(&p), None);
+        }
+        UserEvent::ExternalLaunch {
+            urls,
+            new_window,
+            focus,
+        } => {
+            if new_window || state.windows.is_empty() {
+                let first = urls.first().cloned();
+                let payload = crate::browser::DetachedWindowPayload {
+                    url: first,
+                    ..Default::default()
+                };
+                if let Some(wid) = state.create_browser_window(
+                    target,
+                    !state.windows.is_empty(),
+                    Some(&payload),
+                    None,
+                ) {
+                    if urls.len() > 1 {
+                        if let Some(bw) = state.windows.get_mut(&wid) {
+                            bw.engine.open_startup_urls(&bw.window, &urls[1..]);
+                        }
+                    }
+                    if focus {
+                        if let Some(bw) = state.windows.get(&wid) {
+                            bw.window.set_focus();
+                        }
+                    }
+                }
+            } else {
+                let target_wid = state
+                    .windows
+                    .iter()
+                    .find(|(_, bw)| !bw.engine.is_secondary_window)
+                    .map(|(&wid, _)| wid)
+                    .or(state.focused_window_id)
+                    .or_else(|| state.windows.keys().next().copied());
+                if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                    if !urls.is_empty() {
+                        bw.engine.open_startup_urls(&bw.window, &urls);
+                    }
+                    if focus {
+                        if bw.window.is_minimized() {
+                            bw.window.set_minimized(false);
+                        }
+                        bw.window.set_focus();
+                        bw.engine.on_window_focused();
+                    }
+                }
+            }
+        }
+        UserEvent::StartWindowDrag { window_id, tab_id } => {
+            if !crate::browser::is_primary_mouse_button_down() {
+                return;
+            }
+            if let Some(tid) = tab_id {
+                state.active_single_tab_drag = Some((window_id, tid));
+            }
+            if let Some(bw) = state.windows.get(&window_id) {
+                start_native_window_drag(&bw.window);
+            }
+        }
+        UserEvent::TabWebViewFocused(tab_id) => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_tab_webview_focused(tab_id, &bw.window);
+            }
+        }
+        UserEvent::ShortcutTriggered {
+            window_id,
+            shortcut_id,
+        } => {
+            let target_wid = window_id
+                .filter(|wid| state.windows.contains_key(wid))
+                .or(state.focused_window_id)
+                .or_else(|| state.windows.keys().next().copied());
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                bw.engine.handle_shortcut(&shortcut_id, &bw.window);
+            }
+        }
+        UserEvent::OpenNewTab {
+            url,
+            source_tab_id,
+            activate,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&source_tab_id))
+            {
+                bw.engine
+                    .open_new_tab_from_link(url, &source_tab_id, activate, &bw.window);
+            }
+        }
+        UserEvent::TabTitleChanged { tab_id, title } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_tab_title_changed(&tab_id, title, &bw.window);
+            }
+        }
+        UserEvent::TabNavigated { tab_id, url } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_tab_navigated(&tab_id, url, &bw.window);
+            }
+        }
+        UserEvent::TabLoadingChanged { tab_id, loading } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_tab_loading_changed(&tab_id, loading);
+            }
+        }
+        UserEvent::TabHistoryChanged {
+            tab_id,
+            can_go_back,
+            can_go_forward,
+        } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine
+                    .on_tab_history_changed(&tab_id, can_go_back, can_go_forward);
+            }
+        }
+        UserEvent::TabFaviconChanged { tab_id, favicon } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_tab_favicon_changed(&tab_id, favicon);
+            }
+        }
+        UserEvent::TabAudibleChanged { tab_id, is_audible } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_tab_audible_changed(&tab_id, is_audible);
+            }
+        }
+        UserEvent::HtmlFullScreenChanged {
+            tab_id,
+            is_fullscreen,
+        } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine
+                    .on_html_fullscreen_changed(tab_id, is_fullscreen, &bw.window);
+            }
+        }
+        UserEvent::FindInPageResult {
+            tab_id,
+            active_match_ordinal,
+            matches,
+        } => {
+            if let Some(bw) = state.windows.values().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine
+                    .on_find_result(tab_id, active_match_ordinal, matches);
+            }
+        }
+        UserEvent::DownloadUpdated {
+            item,
+            tab_id,
+            is_private,
+        } => {
+            let target_wid = state
+                .windows
+                .iter()
+                .find(|(_, bw)| !tab_id.is_empty() && bw.engine.has_tab(&tab_id))
+                .map(|(wid, _)| *wid)
+                .or(state.focused_window_id)
+                .or_else(|| state.windows.keys().next().copied());
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                bw.engine.on_download_updated(item, &tab_id, is_private);
+            }
+        }
+        UserEvent::StatusBarTextChanged { tab_id, text } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_status_bar_text(&tab_id, text);
+            }
+        }
+        UserEvent::TabZoomChanged {
+            tab_id,
+            zoom_factor,
+        } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_tab_zoom_changed(tab_id, zoom_factor);
+            }
+        }
+        UserEvent::ForgetfulOriginBurnCompleted {
+            burn_id,
+            partition,
+            origin,
+            ok,
+        } => {
+            let target_wid = (!burn_id.is_empty())
+                .then(|| {
+                    state
+                        .windows
+                        .iter()
+                        .find(|(_, bw)| bw.engine.has_pending_burn(&burn_id))
+                        .map(|(&w, _)| w)
+                })
+                .flatten()
+                .or_else(|| {
+                    state
+                        .focused_window_id
+                        .filter(|w| state.windows.contains_key(w))
+                })
+                .or_else(|| state.windows.keys().next().copied());
+            if let Some(bw) = target_wid.and_then(|w| state.windows.get_mut(&w)) {
+                bw.engine
+                    .on_forgetful_origin_burn_completed(burn_id, partition, origin, ok);
+            }
+        }
+        UserEvent::TranslateDomExtracted {
+            tab_id,
+            target_lang,
+            ipc_id,
+            texts,
+        } => {
+            let target_wid = state
+                .ipc_owners
+                .get(&ipc_id)
+                .map(|(w, _)| *w)
+                .filter(|wid| state.windows.contains_key(wid))
+                .or_else(|| {
+                    state
+                        .windows
+                        .iter()
+                        .find(|(_, bw)| bw.engine.has_tab(&tab_id))
+                        .map(|(wid, _)| *wid)
+                });
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                bw.engine
+                    .on_translate_dom_extracted(tab_id, target_lang, ipc_id, texts);
+            }
+        }
+        UserEvent::TranslateDomExtractFailed { tab_id, ipc_id } => {
+            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+                bw.engine.on_translate_dom_extract_failed(tab_id, ipc_id);
+            }
+        }
+        UserEvent::TranslateBatchReady {
+            tab_id,
+            target_lang,
+            ipc_id,
+            translated,
+        } => {
+            let target_wid = state
+                .ipc_owners
+                .get(&ipc_id)
+                .map(|(w, _)| *w)
+                .filter(|wid| state.windows.contains_key(wid))
+                .or_else(|| {
+                    state
+                        .windows
+                        .iter()
+                        .find(|(_, bw)| bw.engine.has_tab(&tab_id))
+                        .map(|(wid, _)| *wid)
+                });
+            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
+                bw.engine
+                    .on_translate_batch_ready(tab_id, target_lang, ipc_id, translated);
+            }
+        }
+        UserEvent::VaultStatusUpdated(status) => {
+            let payload = serde_json::json!(status);
+            for bw in state.windows.values_mut() {
+                emit_to_chrome(&bw.chrome_webview, "event:vault-status", &payload);
+                bw.engine.emit_autofill_state_for_active_tab(false);
+            }
+        }
+        other => handle_user_event_ops(other, target, control_flow, state),
+    }
+}

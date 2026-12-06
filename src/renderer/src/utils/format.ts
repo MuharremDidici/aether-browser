@@ -1,9 +1,11 @@
+export { getGroupColorHex } from './theme';
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
   const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const val = bytes / Math.pow(1024, idx);
-  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+  return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx] ?? 'B'}`;
 }
 
 export function formatMB(mb: number): string {
@@ -29,13 +31,62 @@ export function formatCountdown(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+const INTL_LOCALE_MAP: Record<string, string> = {
+  tr: 'tr-TR',
+  en: 'en-US',
+  de: 'de-DE',
+  fr: 'fr-FR',
+  es: 'es-ES',
+};
+
+export function resolveIntlLocale(locale?: string): string | undefined {
+  if (!locale) return undefined;
+  const normalized = locale.trim().toLowerCase();
+  return INTL_LOCALE_MAP[normalized] ?? (INTL_LOCALE_MAP[normalized.slice(0, 2)] ?? locale);
+}
+
+export function formatDate(
+  input: number | Date,
+  locale?: string,
+  options?: Intl.DateTimeFormatOptions
+): string {
+  const date = input instanceof Date ? input : new Date(input);
+  return date.toLocaleDateString(resolveIntlLocale(locale), options);
+}
+
+export function formatTime(
+  input: number | Date,
+  locale?: string,
+  options: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' }
+): string {
+  const date = input instanceof Date ? input : new Date(input);
+  return date.toLocaleTimeString(resolveIntlLocale(locale), options);
+}
+
+export function formatDateTime(
+  input: number | Date,
+  locale?: string,
+  options?: Intl.DateTimeFormatOptions
+): string {
+  const date = input instanceof Date ? input : new Date(input);
+  return date.toLocaleString(resolveIntlLocale(locale), options);
+}
+
+export function formatNumber(value: number, locale?: string): string {
+  return value.toLocaleString(resolveIntlLocale(locale));
+}
+
 export interface RelativeTimeLabels {
   justNow: string;
   minutesAgo: (count: number) => string;
   hoursAgo: (count: number) => string;
 }
 
-export function formatRelativeTime(timestamp: number, labels?: RelativeTimeLabels): string {
+export function formatRelativeTime(
+  timestamp: number,
+  labels?: RelativeTimeLabels,
+  locale?: string
+): string {
   const diff = Date.now() - timestamp;
   if (diff < 60_000) return labels?.justNow ?? 'Just now';
   if (diff < 3_600_000) {
@@ -46,7 +97,7 @@ export function formatRelativeTime(timestamp: number, labels?: RelativeTimeLabel
     const hours = Math.floor(diff / 3_600_000);
     return labels ? labels.hoursAgo(hours) : `${hours}h ago`;
   }
-  return new Date(timestamp).toLocaleDateString();
+  return formatDate(timestamp, locale);
 }
 
 export function getHostname(url: string): string {
@@ -61,6 +112,40 @@ export function getHostname(url: string): string {
 
 export function isInternalUrl(url: string): boolean {
   return typeof url === 'string' && url.startsWith('aether://');
+}
+
+/**
+ * Only render chrome UI images with schemes permitted by CHROME_CSP (`self`, `data:`, `blob:`, `aether:`).
+ */
+export function isSafeChromeImageSrc(src?: string | null): src is string {
+  if (typeof src !== 'string') return false;
+  return /^(data:image\/|blob:|aether:|\/)/i.test(src.trim());
+}
+
+const INTERNAL_PAGE_TITLE_KEYS: Record<string, string> = {
+  newtab: 'tabs.newTab',
+  settings: 'settings.title',
+  bookmarks: 'bookmarks.title',
+  history: 'history.title',
+  downloads: 'downloads.title',
+  vault: 'vault.title',
+  performance: 'perf.title',
+  error: 'error.pageTitle',
+};
+
+export function getInternalPageTitleKey(url: string): string | null {
+  if (!isInternalUrl(url)) return null;
+  const host = (url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0] ?? '').toLowerCase();
+  return INTERNAL_PAGE_TITLE_KEYS[host || 'newtab'] ?? null;
+}
+
+export function getDisplayTabTitle(
+  tab: { url: string; title: string },
+  t: (key: string) => string
+): string {
+  const internalKey = getInternalPageTitleKey(tab.url);
+  if (internalKey) return t(internalKey);
+  return tab.title || tab.url || t('tabs.newTab');
 }
 
 /**
@@ -92,15 +177,15 @@ function tokenizeMath(expr: string): MathToken[] | null {
   const tokens: MathToken[] = [];
   let i = 0;
   while (i < expr.length) {
-    const ch = expr[i];
+    const ch = expr.charAt(i);
     if (/\s/.test(ch)) {
       i++;
       continue;
     }
     if (/[0-9.]/.test(ch)) {
       let numStr = '';
-      while (i < expr.length && /[0-9.]/.test(expr[i])) {
-        numStr += expr[i++];
+      while (i < expr.length && /[0-9.]/.test(expr.charAt(i))) {
+        numStr += expr.charAt(i++);
       }
       const val = Number(numStr);
       if (Number.isNaN(val)) return null;
@@ -121,7 +206,7 @@ function parseAddSub(tokens: MathToken[], s: { pos: number }): number {
   let left = parseMulDiv(tokens, s);
   while (s.pos < tokens.length) {
     const t = tokens[s.pos];
-    if (t.type === 'op' && (t.val === '+' || t.val === '-')) {
+    if (t && t.type === 'op' && (t.val === '+' || t.val === '-')) {
       s.pos++;
       const right = parseMulDiv(tokens, s);
       left = t.val === '+' ? left + right : left - right;
@@ -136,7 +221,7 @@ function parseMulDiv(tokens: MathToken[], s: { pos: number }): number {
   let left = parsePow(tokens, s);
   while (s.pos < tokens.length) {
     const t = tokens[s.pos];
-    if (t.type === 'op' && (t.val === '*' || t.val === '/' || t.val === '%')) {
+    if (t && t.type === 'op' && (t.val === '*' || t.val === '/' || t.val === '%')) {
       s.pos++;
       const right = parsePow(tokens, s);
       if (t.val === '*') left *= right;
@@ -155,7 +240,7 @@ function parsePow(tokens: MathToken[], s: { pos: number }): number {
   let base = parseUnary(tokens, s);
   if (s.pos < tokens.length) {
     const t = tokens[s.pos];
-    if (t.type === 'op' && t.val === '^') {
+    if (t && t.type === 'op' && t.val === '^') {
       s.pos++;
       const exp = parsePow(tokens, s);
       base = Math.pow(base, exp);

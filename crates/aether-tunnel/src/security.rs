@@ -246,6 +246,52 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         }
         return true;
     }
+    // IPv4-translated (::ffff:0:a.b.c.d, RFC 2765)
+    if segs[0] == 0
+        && segs[1] == 0
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0xffff
+        && segs[5] == 0
+    {
+        let v4 = Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        );
+        return is_blocked_ipv4(v4);
+    }
+    // NAT64 well-known prefix (64:ff9b::/96, RFC 6052) wrapping private/loopback IPv4
+    if segs[0] == 0x0064
+        && segs[1] == 0xff9b
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0
+        && segs[5] == 0
+    {
+        let v4 = Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        );
+        if is_blocked_ipv4(v4) {
+            return true;
+        }
+    }
+    // 6to4 (2002::/16) wrapping private/loopback IPv4
+    if segs[0] == 0x2002 {
+        let v4 = Ipv4Addr::new(
+            (segs[1] >> 8) as u8,
+            (segs[1] & 0xff) as u8,
+            (segs[2] >> 8) as u8,
+            (segs[2] & 0xff) as u8,
+        );
+        if is_blocked_ipv4(v4) {
+            return true;
+        }
+    }
 
     v6.is_loopback()
         || v6.is_unspecified()
@@ -258,6 +304,8 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         || (segs[0] & 0xffc0) == 0xfec0
         // Documentation 2001:db8::/32
         || (segs[0] == 0x2001 && segs[1] == 0x0db8)
+        // Discard-only 100::/64 (RFC 6666)
+        || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0)
 }
 
 /// Returns true if the host is a loopback, private, link-local, or local/internal domain name.
@@ -290,10 +338,20 @@ pub fn is_lan_or_local_host(host: &str) -> bool {
         ".local",
         ".internal",
         ".lan",
+        ".home",
         ".home.arpa",
+        ".corp",
+        ".intranet",
         ".localdomain",
     ];
     if BLOCKED_SUFFIXES.iter().any(|s| trimmed.ends_with(s)) {
+        return true;
+    }
+
+    if matches!(
+        trimmed.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "instance-data"
+    ) {
         return true;
     }
 
@@ -329,7 +387,7 @@ pub fn validate_tor_target(
 }
 
 /// Validates a custom DoH endpoint URL strictly as `https://` with no whitespace,
-/// quotes, control characters, or embedded credentials.
+/// quotes, control characters, embedded credentials, or private/LAN/loopback/metadata IPs & hosts.
 pub fn validate_custom_doh_url(raw: &str) -> Result<url::Url, SecurityError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -350,16 +408,50 @@ pub fn validate_custom_doh_url(raw: &str) -> Result<url::Url, SecurityError> {
             "custom DoH URL must use https://".into(),
         ));
     }
-    if parsed.host_str().map(|h| h.is_empty()).unwrap_or(true) {
-        return Err(SecurityError::InvalidDohUrl(
-            "custom DoH URL missing host".into(),
-        ));
-    }
+    let raw_host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| SecurityError::InvalidDohUrl("custom DoH URL missing host".into()))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(SecurityError::InvalidDohUrl(
             "custom DoH URL must not contain credentials".into(),
         ));
     }
+
+    let host = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if host.parse::<IpAddr>().is_err() && !is_valid_hostname(&host) {
+        return Err(SecurityError::InvalidDohUrl(
+            "custom DoH URL has invalid hostname".into(),
+        ));
+    }
+    if is_lan_or_local_host(&host)
+        || host.ends_with(".onion")
+        || matches!(
+            host.as_str(),
+            "metadata.google.internal" | "metadata.goog" | "instance-data"
+        )
+    {
+        return Err(SecurityError::InvalidDohUrl(
+            "custom DoH URL cannot target private, LAN, loopback, onion, or metadata hosts".into(),
+        ));
+    }
+    if parsed.port() == Some(0) {
+        return Err(SecurityError::InvalidDohUrl(
+            "custom DoH URL port cannot be 0".into(),
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(SecurityError::InvalidDohUrl(
+            "custom DoH URL must not contain a URL fragment".into(),
+        ));
+    }
+
     Ok(parsed)
 }
 
@@ -480,7 +572,7 @@ mod tests {
         assert!(!is_blocked_ip("172.32.0.1".parse().unwrap()));
         assert!(!is_blocked_ip("100.128.0.1".parse().unwrap()));
 
-        // Blocked IPv6 & IPv4-mapped
+        // Blocked IPv6 & IPv4-mapped / NAT64 / 6to4 / IPv4-translated
         assert!(is_blocked_ip("::1".parse().unwrap()));
         assert!(is_blocked_ip("::".parse().unwrap()));
         assert!(is_blocked_ip("fe80::1".parse().unwrap()));
@@ -489,9 +581,14 @@ mod tests {
         assert!(is_blocked_ip("::ffff:127.0.0.1".parse().unwrap()));
         assert!(is_blocked_ip("::ffff:192.168.1.1".parse().unwrap()));
         assert!(is_blocked_ip("::ffff:169.254.169.254".parse().unwrap()));
+        assert!(is_blocked_ip("64:ff9b::127.0.0.1".parse().unwrap()));
+        assert!(is_blocked_ip("64:ff9b::169.254.169.254".parse().unwrap()));
+        assert!(is_blocked_ip("::ffff:0:10.0.0.1".parse().unwrap()));
+        assert!(is_blocked_ip("2002:7f00:0001::1".parse().unwrap()));
 
-        // Allowed public IPv6
+        // Allowed public IPv6 & NAT64 to public IPv4
         assert!(!is_blocked_ip("2606:4700:4700::1111".parse().unwrap()));
+        assert!(!is_blocked_ip("64:ff9b::1.1.1.1".parse().unwrap()));
 
         // Hostname classification
         assert!(is_lan_or_local_host("localhost"));
@@ -509,12 +606,29 @@ mod tests {
     #[test]
     fn custom_doh_url_validation() {
         assert!(validate_custom_doh_url("https://dns.example.com/dns-query").is_ok());
+        assert!(validate_custom_doh_url("https://9.9.9.9/dns-query").is_ok());
         assert!(validate_custom_doh_url("http://dns.example.com/dns-query").is_err());
         assert!(validate_custom_doh_url("https://dns.example.com/dns query").is_err());
         assert!(validate_custom_doh_url("https://dns.example.com/dns\r\nquery").is_err());
         assert!(validate_custom_doh_url("https://user:pass@dns.example.com/dns-query").is_err());
         assert!(validate_custom_doh_url("https://dns.example.com/\"bad\"").is_err());
         assert!(validate_custom_doh_url("").is_err());
+
+        // Reject private / LAN / loopback / metadata IPs and hosts
+        assert!(validate_custom_doh_url("https://127.0.0.1/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://[::1]/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://10.0.0.1/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://172.16.5.4/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://192.168.1.1/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://169.254.169.254/latest/meta-data/").is_err());
+        assert!(validate_custom_doh_url("https://[::ffff:127.0.0.1]/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://localhost/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://router.local/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://metadata.google.internal/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://metadata.goog/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://intranet/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://example.onion/dns-query").is_err());
+        assert!(validate_custom_doh_url("https://dns.example.com/dns-query#frag").is_err());
     }
 
     #[test]

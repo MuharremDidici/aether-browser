@@ -22,7 +22,6 @@ import type {
   MediaSessionInfo,
   OmniboxSuggestion,
   OverlayCutoutRect,
-  PageContextMenuPayload,
   ReaderModeContent,
   ReadingListItem,
   ResourceLimiterConfig,
@@ -73,6 +72,27 @@ import type {
 } from '@shared/security-types';
 import { normalizeBoostConfig } from './boostUtils';
 
+const RPC_TIMEOUT_DEFAULT_MS = 30_000;
+const RPC_TIMEOUT_LONG_MS = 120_000;
+
+export function getChannelTimeoutMs(channel: string): number {
+  if (channel === IPC_INVOKE.DIALOG_PICK_FOLDER) {
+    return 0;
+  }
+  if (
+    channel.startsWith('ai:') ||
+    channel === IPC_INVOKE.VAULT_CHECK_BREACHES ||
+    channel === IPC_INVOKE.SHIELD_UPDATE_FILTER_LISTS ||
+    channel === IPC_INVOKE.IMPORTER_RUN ||
+    channel === IPC_INVOKE.TAB_TRANSLATE ||
+    channel === IPC_INVOKE.TAB_TRANSLATE_IN_PLACE ||
+    channel === IPC_INVOKE.TUNNEL_TEST_CONNECTION
+  ) {
+    return RPC_TIMEOUT_LONG_MS;
+  }
+  return RPC_TIMEOUT_DEFAULT_MS;
+}
+
 export interface WebViewMessageListenerEvent {
   data: unknown;
 }
@@ -106,8 +126,6 @@ export interface NativeIpcWindow {
   __aetherResolve?: (id: string, ok: boolean, payload: unknown) => void;
   __aetherEmit?: (channel: string, payload: unknown) => void;
 }
-
-const RPC_TIMEOUT_MS = 30_000;
 
 export const BOOSTS_STORAGE_KEY = 'aether.siteBoosts';
 export const SESSIONS_STORAGE_KEY = 'aether.savedSessions';
@@ -268,12 +286,13 @@ export function createNativeRustAPI(
   targetWindow: NativeIpcWindow = window as unknown as NativeIpcWindow
 ): AetherAPI {
   let reqSeq = 0;
+  const clientNonce = Math.random().toString(36).slice(2, 8);
   const pending = new Map<
     string,
     {
       resolve: (value: unknown) => void;
       reject: (reason: Error) => void;
-      timer: ReturnType<typeof setTimeout>;
+      timer?: ReturnType<typeof setTimeout>;
     }
   >();
   const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -282,7 +301,9 @@ export function createNativeRustAPI(
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
-    clearTimeout(entry.timer);
+    if (entry.timer !== undefined) {
+      clearTimeout(entry.timer);
+    }
     if (ok) {
       entry.resolve(payload);
     } else {
@@ -302,8 +323,8 @@ export function createNativeRustAPI(
     for (const cb of set) {
       try {
         cb(payload);
-      } catch {
-        // isolate listener exceptions
+      } catch (err) {
+        console.error(`[nativeTransport] Event listener error on ${channel}:`, err);
       }
     }
   };
@@ -344,12 +365,16 @@ export function createNativeRustAPI(
   }
 
   function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
-    const id = `rpc_${++reqSeq}`;
+    const id = `rpc_${clientNonce}_${++reqSeq}`;
+    const timeoutMs = getChannelTimeoutMs(channel);
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`IPC timeout on ${channel}`));
-      }, RPC_TIMEOUT_MS);
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              pending.delete(id);
+              reject(new Error(`IPC timeout on ${channel}`));
+            }, timeoutMs)
+          : undefined;
 
       pending.set(id, {
         resolve: resolve as (v: unknown) => void,
@@ -361,7 +386,7 @@ export function createNativeRustAPI(
         ipc.postMessage(JSON.stringify({ id, channel, args }));
       } catch (err) {
         pending.delete(id);
-        clearTimeout(timer);
+        if (timer !== undefined) clearTimeout(timer);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
@@ -394,10 +419,14 @@ export function createNativeRustAPI(
     window: {
       newWindow: async (options?: { url?: string; isPrivate?: boolean; workspaceId?: string }) =>
         normalizeOkResult(await invoke<unknown>(IPC_INVOKE.WINDOW_NEW, options ?? {})),
-      startDrag: () => {
+      startDrag: (tabId?: string) => {
         try {
           ipc.postMessage(
-            JSON.stringify({ id: `drag_${Date.now()}`, channel: IPC_INVOKE.WINDOW_START_DRAG, args: [] })
+            JSON.stringify({
+              id: `drag_${Date.now()}`,
+              channel: IPC_INVOKE.WINDOW_START_DRAG,
+              args: tabId ? [tabId] : [],
+            })
           );
         } catch {
           // ignore
@@ -423,6 +452,13 @@ export function createNativeRustAPI(
         );
         return typeof res === 'number' ? res : 0;
       },
+      closeMany: async (tabIds: string[]) => {
+        const res = await invoke<number | null | undefined>(
+          IPC_INVOKE.TABS_CLOSE_MANY,
+          tabIds
+        );
+        return typeof res === 'number' ? res : 0;
+      },
       activate: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_ACTIVATE, tabId),
       reopenClosed: () => invoke<Tab | null>(IPC_INVOKE.TAB_REOPEN_CLOSED),
       getClosed: async () => {
@@ -444,10 +480,25 @@ export function createNativeRustAPI(
         normalizeOkResult(
           await invoke<unknown>(IPC_INVOKE.TAB_DETACH_TO_WINDOW, tabId, position ?? {})
         ),
+      dragHover: async (active: boolean) => {
+        try {
+          await invoke<void>(IPC_INVOKE.TAB_DRAG_HOVER, active);
+        } catch {
+          // best-effort live preview hint
+        }
+      },
       navigate: (tabId: string, input: string) =>
         invoke<void>(IPC_INVOKE.TAB_NAVIGATE, tabId, input),
       goBack: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_GO_BACK, tabId),
       goForward: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_GO_FORWARD, tabId),
+      getNavHistory: async (tabId: string, dir: 'back' | 'forward') => {
+        try {
+          const items = await invoke<HistoryEntry[]>(IPC_INVOKE.TAB_GET_NAV_HISTORY, tabId, dir);
+          return Array.isArray(items) ? items : [];
+        } catch {
+          return [];
+        }
+      },
       reload: (tabId: string, ignoreCache?: boolean) =>
         invoke<void>(IPC_INVOKE.TAB_RELOAD, tabId, ignoreCache),
       stop: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_STOP, tabId),
@@ -490,8 +541,17 @@ export function createNativeRustAPI(
         invoke<void>(IPC_INVOKE.TAB_MOVE_TO_WORKSPACE, tabId, workspaceId),
       togglePip: async (tabId: string) => {
         const raw = await invoke<unknown>(IPC_INVOKE.TAB_PIP, tabId);
+        if (raw && typeof raw === 'object') {
+          const obj = raw as { ok?: unknown; error?: unknown };
+          return {
+            ok: Boolean(obj.ok),
+            ...(typeof obj.error === 'string' ? { error: obj.error } : {}),
+          };
+        }
         return normalizeOkResult(raw);
       },
+      translate: (tabId: string, targetLang: string) =>
+        invoke<void>(IPC_INVOKE.TAB_TRANSLATE, tabId, targetLang),
       translateInPlace: async (tabId: string, targetLang: string) => {
         const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_IN_PLACE, {
           tabId,
@@ -510,6 +570,19 @@ export function createNativeRustAPI(
         const raw = await invoke<unknown>(IPC_INVOKE.TAB_TRANSLATE_RESTORE, { tabId });
         return normalizeOkResult(raw);
       },
+      translateText: (text: string, targetLang: string) =>
+        invoke<{ ok?: boolean; translatedText?: string }>(IPC_INVOKE.TRANSLATE_TEXT, {
+          text,
+          targetLang,
+        }),
+      contextAction: async (tabId: string, action: string, payload?: string) => {
+        const raw = await invoke<unknown>(IPC_INVOKE.TAB_CONTEXT_ACTION, {
+          tabId,
+          action,
+          payload,
+        });
+        return normalizeContextActionResult(raw);
+      },
       copyCleanUrl: async (tabId: string, fallbackUrl = '') => {
         try {
           const res = await invoke<string | { ok?: boolean; url?: string }>(
@@ -526,6 +599,17 @@ export function createNativeRustAPI(
           await navigator.clipboard.writeText(clean).catch(() => {});
         }
         return clean;
+      },
+      viewSource: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_VIEW_SOURCE, tabId),
+    },
+    zoom: {
+      get: async (origin: string) => {
+        const res = await invoke<number | null | undefined>(IPC_INVOKE.ZOOM_GET, origin);
+        return typeof res === 'number' && Number.isFinite(res) ? res : 1.0;
+      },
+      set: async (origin: string, factor: number) => {
+        const res = await invoke<number | null | undefined>(IPC_INVOKE.ZOOM_SET, origin, factor);
+        return typeof res === 'number' && Number.isFinite(res) ? res : factor;
       },
     },
     screenshot: {
@@ -566,7 +650,10 @@ export function createNativeRustAPI(
             ? [themeOverride ?? '', accentOverride ?? '']
             : [])
         ),
-      switch: (workspaceId: string) => invoke<void>(IPC_INVOKE.WORKSPACE_SWITCH, workspaceId),
+      switch: (workspaceId: string, targetTabId?: string) =>
+        targetTabId
+          ? invoke<void>(IPC_INVOKE.WORKSPACE_SWITCH, workspaceId, targetTabId)
+          : invoke<void>(IPC_INVOKE.WORKSPACE_SWITCH, workspaceId),
       update: (
         workspaceId: string,
         patch: Partial<
@@ -597,6 +684,12 @@ export function createNativeRustAPI(
       remove: (id: string) => invoke<boolean>(IPC_INVOKE.BOOKMARKS_REMOVE, id),
       update: (id: string, patch: Partial<Pick<Bookmark, 'title' | 'url' | 'folder'>>) =>
         invoke<Bookmark | null>(IPC_INVOKE.BOOKMARKS_UPDATE, id, patch),
+      reorder: (orderedIds: string[]) =>
+        invoke<Bookmark[]>(IPC_INVOKE.BOOKMARKS_REORDER, orderedIds),
+      renameFolder: (oldName: string, newName: string) =>
+        invoke<Bookmark[]>(IPC_INVOKE.BOOKMARKS_RENAME_FOLDER, { oldName, newName }),
+      deleteFolder: (name: string) =>
+        invoke<Bookmark[]>(IPC_INVOKE.BOOKMARKS_DELETE_FOLDER, { name }),
       isBookmarked: (url: string) => invoke<boolean>(IPC_INVOKE.BOOKMARKS_IS_BOOKMARKED, url),
       exportHtml: () => invoke<string>(IPC_INVOKE.BOOKMARKS_EXPORT_HTML),
       importHtml: (html: string) => invoke<number>(IPC_INVOKE.BOOKMARKS_IMPORT_HTML, html),
@@ -617,9 +710,16 @@ export function createNativeRustAPI(
       resume: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_RESUME, id),
       cancel: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_CANCEL, id),
       delete: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_DELETE, id),
-      open: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_OPEN, id),
+      open: (id: string, confirmDangerous?: boolean) =>
+        confirmDangerous !== undefined
+          ? invoke<boolean>(IPC_INVOKE.DOWNLOADS_OPEN, id, confirmDangerous)
+          : invoke<boolean>(IPC_INVOKE.DOWNLOADS_OPEN, id),
       showInFolder: (id: string) => invoke<boolean>(IPC_INVOKE.DOWNLOADS_SHOW_IN_FOLDER, id),
       clearCompleted: () => invoke<void>(IPC_INVOKE.DOWNLOADS_CLEAR_COMPLETED),
+    },
+    shell: {
+      showFileInFolder: (filePath: string) =>
+        invoke<boolean>(IPC_INVOKE.SHELL_SHOW_FILE_IN_FOLDER, filePath),
     },
     dialog: {
       pickFolder: async (initialDir?: string): Promise<FolderPickResult> => {
@@ -696,6 +796,8 @@ export function createNativeRustAPI(
       },
       clearPermissions: (origin?: string) =>
         invoke<void>(IPC_INVOKE.SECURITY_CLEAR_PERMISSIONS, origin),
+      allowCertBypass: async (originUrl: string) =>
+        normalizeOkResult(await invoke<unknown>(IPC_INVOKE.SECURITY_ALLOW_CERT_BYPASS, originUrl)),
       clearBrowsingData: async (options: ClearBrowsingDataOptions) => {
         const normalized: ClearBrowsingDataOptions = {
           ...options,
@@ -703,6 +805,9 @@ export function createNativeRustAPI(
           rangeMs: options.rangeMs !== undefined ? options.rangeMs : rangeToMs(options.range),
         };
         await invoke<unknown>(IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA, normalized);
+      },
+      clearSiteData: async (origin: string, partition?: string) => {
+        await invoke<unknown>(IPC_INVOKE.SECURITY_CLEAR_SITE_DATA, origin, partition);
       },
       panicBurn: async () => {
         const raw = await invoke<unknown>(IPC_INVOKE.SECURITY_PANIC_BURN);
@@ -721,6 +826,22 @@ export function createNativeRustAPI(
       updateFilterLists: () =>
         invoke<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>(
           IPC_INVOKE.SHIELD_UPDATE_FILTER_LISTS
+        ),
+      setFilterListEnabled: (id: string, enabled: boolean) =>
+        invoke<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>(
+          IPC_INVOKE.SHIELD_SET_FILTER_LIST_ENABLED,
+          id,
+          enabled
+        ),
+      addCustomFilterUrl: (url: string) =>
+        invoke<{ ok?: boolean; id?: string; totalRules?: number; lists?: FilterListInfo[] }>(
+          IPC_INVOKE.SHIELD_ADD_CUSTOM_FILTER_URL,
+          url
+        ),
+      removeCustomFilterUrl: (url: string) =>
+        invoke<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>(
+          IPC_INVOKE.SHIELD_REMOVE_CUSTOM_FILTER_URL,
+          url
         ),
     },
     vault: {
@@ -908,9 +1029,17 @@ export function createNativeRustAPI(
       testConnection: () => invoke<TunnelTestResult>(IPC_INVOKE.TUNNEL_TEST_CONNECTION),
       onStatusChanged: (cb) => subscribe<TunnelStatus>(IPC_EVENTS.TUNNEL_STATUS_CHANGED, cb),
     },
+    shortcuts: {
+      setRecording: async (recording: boolean) => {
+        await invoke<void>(IPC_INVOKE.SHORTCUTS_SET_RECORDING, recording);
+      },
+    },
     on: {
       tabsUpdated: (cb) =>
-        subscribe<{ tabs: Tab[]; activeTabId: string | null }>(IPC_EVENTS.TABS_UPDATED, cb),
+        subscribe<{ tabs: Tab[]; activeTabId: string | null; activeWorkspaceId?: string }>(
+          IPC_EVENTS.TABS_UPDATED,
+          cb
+        ),
       groupsUpdated: (cb) => subscribe<TabGroup[]>(IPC_EVENTS.GROUPS_UPDATED, cb),
       workspacesUpdated: (cb) =>
         subscribe<{ workspaces: Workspace[]; activeWorkspaceId: string }>(
@@ -926,13 +1055,18 @@ export function createNativeRustAPI(
       shieldBlockedRequest: (cb) =>
         subscribe<BlockedRequestEvent>(IPC_EVENTS.SHIELD_BLOCKED_REQUEST, cb),
       findInPageResult: (cb) => subscribe<FindInPageResult>(IPC_EVENTS.FIND_IN_PAGE_RESULT, cb),
-      shortcutTriggered: (cb) => subscribe<string>(IPC_EVENTS.SHORTCUT_TRIGGERED, cb),
-      statusBarText: (cb) => subscribe<{ text: string }>(IPC_EVENTS.STATUS_BAR_TEXT, cb),
-      overlayBackdrop: (cb) =>
-        subscribe<{ dataUrl: string | null }>(IPC_EVENTS.OVERLAY_BACKDROP, cb),
+      shortcutTriggered: (cb) =>
+        subscribe<string | { id?: string }>(IPC_EVENTS.SHORTCUT_TRIGGERED, (raw) => {
+          const id = typeof raw === 'string' ? raw : raw?.id;
+          if (typeof id === 'string' && id) {
+            cb(id);
+          }
+        }),
+      statusBarText: (cb) =>
+        subscribe<{ text: string; tabId?: string }>(IPC_EVENTS.STATUS_BAR_TEXT, cb),
       dismissOverlays: (cb) => subscribe<void>(IPC_EVENTS.DISMISS_OVERLAYS, cb),
       translateState: (cb) => subscribe<TranslateStatePayload>(IPC_EVENTS.TRANSLATE_STATE, cb),
-      pageContextMenu: (cb) => subscribe<PageContextMenuPayload>(IPC_EVENTS.PAGE_CONTEXT_MENU, cb),
+      vaultStatus: (cb) => subscribe<VaultStatus>(IPC_EVENTS.VAULT_STATUS, cb),
       vaultPasswordPrompt: (cb) =>
         subscribe<VaultPasswordPromptPayload | null>(IPC_EVENTS.VAULT_PASSWORD_PROMPT, cb),
       vaultAutofillState: (cb) =>
@@ -943,6 +1077,8 @@ export function createNativeRustAPI(
         subscribe<AppUpdateState>(IPC_EVENTS.APP_UPDATE_STATE, cb),
       tunnelStatusChanged: (cb) =>
         subscribe<TunnelStatus>(IPC_EVENTS.TUNNEL_STATUS_CHANGED, cb),
+      tabDropPreview: (cb) =>
+        subscribe<{ active: boolean; ratio?: number }>(IPC_EVENTS.TAB_DROP_PREVIEW, cb),
     },
   };
 }

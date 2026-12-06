@@ -31,7 +31,23 @@ fn default_ai_model() -> String {
 }
 
 fn default_font_scale() -> f32 {
-    1.0
+    100.0
+}
+
+fn deserialize_font_scale<'de, D>(deserializer: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(v) = Option::<f32>::deserialize(deserializer)? else {
+        return Ok(default_font_scale());
+    };
+    if !v.is_finite() {
+        Ok(default_font_scale())
+    } else if v > 0.0 && v <= 4.0 {
+        Ok((v * 100.0).round().clamp(50.0, 300.0))
+    } else {
+        Ok(v.clamp(50.0, 300.0))
+    }
 }
 
 fn default_accent_id() -> String {
@@ -67,7 +83,7 @@ pub struct SiteBoostConfig {
     pub enabled: bool,
     #[serde(default)]
     pub force_dark: bool,
-    #[serde(default = "default_font_scale")]
+    #[serde(default = "default_font_scale", deserialize_with = "deserialize_font_scale")]
     pub font_scale: f32,
     #[serde(default)]
     pub sepia_tint: bool,
@@ -109,7 +125,7 @@ impl Default for SiteBoostConfig {
             host: String::new(),
             enabled: true,
             force_dark: false,
-            font_scale: 1.0,
+            font_scale: default_font_scale(),
             sepia_tint: false,
             grayscale: false,
             hide_images: false,
@@ -246,6 +262,8 @@ pub struct BrowserSettings {
     pub ai_model: String,
     #[serde(default)]
     pub ai_api_key: String,
+    #[serde(default)]
+    pub ai_api_key_configured: bool,
     #[serde(default = "default_sidebar_apps")]
     pub sidebar_apps: Vec<SidebarApp>,
     #[serde(default)]
@@ -302,6 +320,7 @@ impl Default for BrowserSettings {
             ai_endpoint: default_ai_endpoint(),
             ai_model: default_ai_model(),
             ai_api_key: String::new(),
+            ai_api_key_configured: false,
             sidebar_apps: default_sidebar_apps(),
             ntp_widgets: NtpWidgetConfig::default(),
             resource_limiter: ResourceLimiterConfig::default(),
@@ -316,6 +335,16 @@ impl Default for BrowserSettings {
             vault_auto_lock_minutes: default_vault_auto_lock_minutes(),
             shortcut_overrides: HashMap::new(),
         }
+    }
+}
+
+impl BrowserSettings {
+    /// Returns a clone safe for renderer IPC: never exposes raw AI API keys over IPC.
+    pub fn redacted_for_ipc(&self) -> Self {
+        let mut out = self.clone();
+        out.ai_api_key_configured = out.ai_api_key_configured || !self.ai_api_key.is_empty();
+        out.ai_api_key.clear();
+        out
     }
 }
 
@@ -338,6 +367,8 @@ pub struct AppUpdateState {
     pub percent: u8,
     pub sha256_verified: bool,
     pub staged_path: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub staged_sha256: Option<String>,
     pub checked_at: Option<u64>,
     pub error: Option<String>,
 }
@@ -361,6 +392,7 @@ impl AppUpdateState {
             percent: 0,
             sha256_verified: false,
             staged_path: None,
+            staged_sha256: None,
             checked_at: None,
             error: None,
         }
@@ -500,6 +532,19 @@ mod tests {
         let mut legacy: SiteBoostConfig = serde_json::from_str(legacy_json).unwrap();
         legacy.normalize_legacy_css(false);
         assert_eq!(legacy.custom_css, "body { color: teal; }");
+        assert_eq!(legacy.font_scale, 100.0);
+        assert_eq!(SiteBoostConfig::default().font_scale, 100.0);
+
+        let migrated_scale: SiteBoostConfig =
+            serde_json::from_str(r#"{"fontScale": 1.15}"#).unwrap();
+        assert_eq!(migrated_scale.font_scale, 115.0);
+
+        let migrated_one: SiteBoostConfig =
+            serde_json::from_str(r#"{"fontScale": 1.0}"#).unwrap();
+        assert_eq!(migrated_one.font_scale, 100.0);
+
+        let kept_pct: SiteBoostConfig = serde_json::from_str(r#"{"fontScale": 125}"#).unwrap();
+        assert_eq!(kept_pct.font_scale, 125.0);
     }
 
     #[test]

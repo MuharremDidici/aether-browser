@@ -1,308 +1,480 @@
-//! Window bounds clamping helpers so borderless/restored windows stay inside monitor work areas.
+//! Win32 monitor `rcWork` clamping, mixed-DPI window positioning, redock drop hit-testing,
+//! and OS Z-order window lookup helpers.
 
-use tao::dpi::{PhysicalPosition as TaoPhysicalPosition, PhysicalSize as TaoPhysicalSize};
+use tao::dpi::{PhysicalPosition, PhysicalSize};
 use tao::window::Window;
 
-/// Computes a clamped physical `(x, y, width, height)` rectangle so a restored or newly created
-/// borderless window never overflows off-screen (keeping top-right window controls reachable).
-/// Returns `None` when the current rect already sits comfortably inside the work area and does
-/// not need shrinking.
+/// Clamps an existing window rectangle `(cur_x, cur_y, cur_w, cur_h)` strictly against a monitor's
+/// true usable work area (`rcWork`: excluding Windows taskbar & docked toolbars).
+/// Returns `None` when the window already fits inside `rcWork` without needing adjustment.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_clamped_window_rect(
-    win_x: i32,
-    win_y: i32,
-    win_w: u32,
-    win_h: u32,
-    mon_x: i32,
-    mon_y: i32,
-    mon_w: u32,
-    mon_h: u32,
-    scale_factor: f64,
+    cur_x: i32,
+    cur_y: i32,
+    cur_w: u32,
+    cur_h: u32,
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
     min_w: u32,
     min_h: u32,
-    shrink_if_near_full: bool,
 ) -> Option<(i32, i32, u32, u32)> {
-    if mon_w == 0 || mon_h == 0 || win_w == 0 || win_h == 0 {
+    if work_w == 0 || work_h == 0 {
         return None;
     }
 
-    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
-        scale_factor
-    } else {
-        1.0
-    };
-    let taskbar_margin = (48.0 * scale).round() as u32;
-    let work_h = mon_h
-        .saturating_sub(taskbar_margin)
-        .max(min_h.min(mon_h))
-        .max(1);
+    let eff_min_w = min_w.min(work_w);
+    let eff_min_h = min_h.min(work_h);
+    let target_w = cur_w.max(eff_min_w).min(work_w);
+    let target_h = cur_h.max(eff_min_h).min(work_h);
 
-    let effective_min_w = min_w.min(mon_w).max(1);
-    let effective_min_h = min_h.min(work_h).max(1);
+    let max_x = work_x.saturating_add(work_w.saturating_sub(target_w) as i32);
+    let max_y = work_y.saturating_add(work_h.saturating_sub(target_h) as i32);
 
-    let max_w = (((mon_w as f64) * 0.94).round() as u32).clamp(effective_min_w, mon_w);
-    let max_h = (((work_h as f64) * 0.92).round() as u32).clamp(effective_min_h, work_h);
+    let target_x = cur_x.max(work_x).min(max_x);
+    let target_y = cur_y.max(work_y).min(max_y);
 
-    let near_full = shrink_if_near_full
-        && (win_w >= mon_w.saturating_sub(16) || win_h >= work_h.saturating_sub(16));
-
-    let (target_w, target_h, center_requested) = if near_full {
-        let w = (((mon_w as f64) * 0.82).round().min(1360.0 * scale) as u32)
-            .clamp(effective_min_w, max_w);
-        let h = (((work_h as f64) * 0.82).round().min(860.0 * scale) as u32)
-            .clamp(effective_min_h, max_h);
-        (w, h, true)
-    } else {
-        (win_w.min(max_w), win_h.min(max_h), false)
-    };
-
-    let mut target_x = if center_requested {
-        mon_x + ((mon_w.saturating_sub(target_w)) / 2) as i32
-    } else {
-        win_x
-    };
-    let mut target_y = if center_requested {
-        mon_y + ((work_h.saturating_sub(target_h)) / 2) as i32
-    } else {
-        win_y
-    };
-
-    let max_x = mon_x + (mon_w.saturating_sub(target_w)) as i32;
-    let max_y = mon_y + (work_h.saturating_sub(target_h)) as i32;
-    target_x = target_x.clamp(mon_x, max_x.max(mon_x));
-    target_y = target_y.clamp(mon_y, max_y.max(mon_y));
-
-    if !center_requested
-        && target_x == win_x
-        && target_y == win_y
-        && target_w == win_w
-        && target_h == win_h
-    {
+    if target_x == cur_x && target_y == cur_y && target_w == cur_w && target_h == cur_h {
         None
     } else {
         Some((target_x, target_y, target_w, target_h))
     }
 }
 
-/// Computes a physical `(x, y, width, height)` rectangle for a newly detached window so its
-/// top-left tab strip sits near `(cursor_x, cursor_y)` while remaining strictly inside the
-/// target monitor's usable work area.
+/// Computes a safe physical `(x, y, width, height)` centered horizontally around `(cursor_x, cursor_y)`
+/// and clamped within the monitor's `rcWork` work area.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_detached_window_rect(
     cursor_x: i32,
     cursor_y: i32,
-    pref_w: u32,
-    pref_h: u32,
-    mon_x: i32,
-    mon_y: i32,
-    mon_w: u32,
-    mon_h: u32,
-    scale_factor: f64,
-    min_w: u32,
-    min_h: u32,
+    logical_w: Option<f64>,
+    logical_h: Option<f64>,
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
+    scale: f64,
 ) -> (i32, i32, u32, u32) {
-    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
-        scale_factor
+    let eff_scale = if scale.is_finite() && scale > 0.0 {
+        scale
     } else {
         1.0
     };
-    let offset_x = (180.0 * scale).round() as i32;
-    let offset_y = (18.0 * scale).round() as i32;
-    let raw_x = cursor_x.saturating_sub(offset_x);
-    let raw_y = cursor_y.saturating_sub(offset_y);
-    let w = pref_w.max(min_w);
-    let h = pref_h.max(min_h);
+    let want_w = (logical_w.unwrap_or(1180.0).max(520.0) * eff_scale).round() as u32;
+    let want_h = (logical_h.unwrap_or(780.0).max(420.0) * eff_scale).round() as u32;
+    let min_w = (520.0 * eff_scale).round() as u32;
+    let min_h = (420.0 * eff_scale).round() as u32;
+
+    let raw_w = want_w.min(work_w.max(1));
+    let raw_h = want_h.min(work_h.max(1));
+    let raw_x = cursor_x.saturating_sub((raw_w / 2) as i32);
+    let raw_y = cursor_y.saturating_sub((18.0 * eff_scale).round() as i32);
 
     compute_clamped_window_rect(
-        raw_x,
-        raw_y,
-        w,
-        h,
-        mon_x,
-        mon_y,
-        mon_w,
-        mon_h,
-        scale,
-        min_w,
-        min_h,
-        true,
+        raw_x, raw_y, raw_w, raw_h, work_x, work_y, work_w, work_h, min_w, min_h,
     )
-    .unwrap_or((raw_x, raw_y, w, h))
+    .unwrap_or((raw_x, raw_y, raw_w, raw_h))
 }
 
-/// Positions a newly created detached window around the screen drop coordinates `(cursor_x, cursor_y)`
-/// on the matching monitor, clamping to work area bounds.
-pub fn position_window_at_point(
-    window: &Window,
+/// Computes normalized `[0.0, 1.0]` tab-strip insertion ratio when dragging a single-tab window
+/// over a target Aether window's client rect.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_redock_drop_ratio(
     cursor_x: i32,
     cursor_y: i32,
-    pref_w: Option<u32>,
-    pref_h: Option<u32>,
-) {
-    let monitor = window
-        .available_monitors()
-        .find(|m| {
-            let mp = m.position();
-            let ms = m.size();
-            cursor_x >= mp.x
-                && cursor_x < mp.x.saturating_add(ms.width as i32)
-                && cursor_y >= mp.y
-                && cursor_y < mp.y.saturating_add(ms.height as i32)
-        })
-        .or_else(|| window.current_monitor())
-        .or_else(|| window.primary_monitor());
+    client_x: i32,
+    client_y: i32,
+    client_w: u32,
+    client_h: u32,
+    scale: f64,
+    vertical_tabs_width: f64,
+) -> Option<f64> {
+    if client_w == 0 || client_h == 0 {
+        return None;
+    }
+    let eff_scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let rel_x = (cursor_x - client_x) as f64;
+    let rel_y = (cursor_y - client_y) as f64;
+    let w = client_w as f64;
+    let h = client_h as f64;
+    let edge_tol = 18.0 * eff_scale;
 
-    let Some(monitor) = monitor else {
-        return;
+    if vertical_tabs_width > 1.0 {
+        let strip_w = vertical_tabs_width * eff_scale;
+        if rel_x >= -edge_tol && rel_x <= strip_w + edge_tol && rel_y >= -edge_tol && rel_y <= h {
+            return Some((rel_y / h).clamp(0.0, 1.0));
+        }
+        return None;
+    }
+
+    let top_strip_h = 96.0 * eff_scale;
+    if rel_x >= -edge_tol && rel_x <= w + edge_tol && rel_y >= -edge_tol && rel_y <= top_strip_h {
+        return Some((rel_x / w).clamp(0.0, 1.0));
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+mod win32_bounds {
+    use super::*;
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows::Win32::Graphics::Gdi::{
+        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR,
+        MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetCursorPos, GetSystemMetrics, GetTopWindow, GetWindow, GetWindowLongW,
+        GetWindowRect, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, SM_SWAPBUTTON,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
-    let mon_pos = monitor.position();
-    let mon_size = monitor.size();
-    let scale = monitor.scale_factor();
-    let cur_size = window.inner_size();
-    let target_w = pref_w.unwrap_or(cur_size.width).max(1);
-    let target_h = pref_h.unwrap_or(cur_size.height).max(1);
-    let min_w = (760.0 * scale).round() as u32;
-    let min_h = (520.0 * scale).round() as u32;
-
-    let (x, y, w, h) = compute_detached_window_rect(
-        cursor_x,
-        cursor_y,
-        target_w,
-        target_h,
-        mon_pos.x,
-        mon_pos.y,
-        mon_size.width,
-        mon_size.height,
-        scale,
-        min_w,
-        min_h,
-    );
-    window.set_inner_size(TaoPhysicalSize::new(w, h));
-    window.set_outer_position(TaoPhysicalPosition::new(x, y));
-}
-
-/// Queries the current cursor position in virtual screen coordinates.
-pub fn get_cursor_screen_pos() -> Option<(i32, i32)> {
-    #[cfg(target_os = "windows")]
-    {
-        use windows::Win32::Foundation::POINT;
-        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-        let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
-            return Some((pt.x, pt.y));
+    fn monitor_work_area_and_scale(hmon: HMONITOR, fallback_scale: f64) -> Option<(i32, i32, u32, u32, f64)> {
+        if hmon.is_invalid() {
+            return None;
         }
-        None
+        unsafe {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return None;
+            }
+            let rc = mi.rcWork;
+            let w = (rc.right - rc.left).max(1) as u32;
+            let h = (rc.bottom - rc.top).max(1) as u32;
+            let mut dpi_x = 96u32;
+            let mut dpi_y = 96u32;
+            let scale = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+                && dpi_x > 0
+            {
+                dpi_x as f64 / 96.0
+            } else {
+                fallback_scale
+            };
+            Some((rc.left, rc.top, w, h, scale))
+        }
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
+
+    pub fn get_monitor_work_area(window: &Window) -> Option<(i32, i32, u32, u32, f64)> {
+        unsafe {
+            let hwnd = HWND(window.hwnd() as *mut _);
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            monitor_work_area_and_scale(hmon, window.scale_factor())
+        }
+    }
+
+    pub fn get_monitor_work_area_at_point(
+        screen_x: i32,
+        screen_y: i32,
+        fallback_scale: f64,
+    ) -> Option<(i32, i32, u32, u32, f64)> {
+        unsafe {
+            let hmon = MonitorFromPoint(
+                POINT {
+                    x: screen_x,
+                    y: screen_y,
+                },
+                MONITOR_DEFAULTTONEAREST,
+            );
+            monitor_work_area_and_scale(hmon, fallback_scale)
+        }
+    }
+
+    pub fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                Some((pt.x, pt.y))
+            } else {
+                None
+            }
+        }
+    }
+
+    /// Checks whether the logical primary mouse button is currently depressed, respecting
+    /// Windows left-handed mouse button swap (`SM_SWAPBUTTON`).
+    pub fn is_primary_mouse_button_down() -> bool {
+        unsafe {
+            let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+            let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+            (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0
+        }
+    }
+
+    /// Returns `(left, top, width, height)` of the window's client area in physical screen coordinates.
+    pub fn get_window_client_screen_rect(window: &Window) -> Option<(i32, i32, u32, u32)> {
+        unsafe {
+            let hwnd = HWND(window.hwnd() as *mut _);
+            let mut rc = RECT::default();
+            if GetClientRect(hwnd, &mut rc).is_err() {
+                return None;
+            }
+            let mut top_left = POINT {
+                x: rc.left,
+                y: rc.top,
+            };
+            if !ClientToScreen(hwnd, &mut top_left).as_bool() {
+                return None;
+            }
+            let w = (rc.right - rc.left).max(0) as u32;
+            let h = (rc.bottom - rc.top).max(0) as u32;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            Some((top_left.x, top_left.y, w, h))
+        }
+    }
+
+    fn is_window_cloaked(hwnd: HWND) -> bool {
+        unsafe {
+            let mut cloaked: u32 = 0;
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&mut cloaked as *mut u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+            .is_ok()
+                && cloaked != 0
+        }
+    }
+
+    /// Walks top-level windows in true OS Z-order (`GetTopWindow` -> `GW_HWNDNEXT`), skipping
+    /// `exclude_hwnd`, hidden/minimized/cloaked/transparent windows, and returns the topmost
+    /// candidate HWND under `(screen_x, screen_y)` (or `None` if covered by an unrelated window).
+    pub fn find_topmost_window_at_point(
+        screen_x: i32,
+        screen_y: i32,
+        exclude_hwnd: isize,
+        candidate_hwnds: &[isize],
+    ) -> Option<isize> {
+        if candidate_hwnds.is_empty() {
+            return None;
+        }
+        unsafe {
+            let mut cur = GetTopWindow(None).ok()?;
+            while !cur.is_invalid() {
+                let raw = cur.0 as isize;
+                if raw != exclude_hwnd && IsWindowVisible(cur).as_bool() && !IsIconic(cur).as_bool() {
+                    let ex_style = GetWindowLongW(cur, GWL_EXSTYLE) as u32;
+                    let is_transparent = (ex_style & WS_EX_TRANSPARENT.0) != 0;
+                    let is_tool = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
+                    if !is_transparent && !is_tool && !is_window_cloaked(cur) {
+                        let mut rc = RECT::default();
+                        if GetWindowRect(cur, &mut rc).is_ok()
+                            && screen_x >= rc.left
+                            && screen_x < rc.right
+                            && screen_y >= rc.top
+                            && screen_y < rc.bottom
+                        {
+                            if candidate_hwnds.contains(&raw) {
+                                return Some(raw);
+                            }
+                            // Covered by another visible opaque top-level window above candidates.
+                            return None;
+                        }
+                    }
+                }
+                match GetWindow(cur, GW_HWNDNEXT) {
+                    Ok(next) if !next.is_invalid() => cur = next,
+                    _ => break,
+                }
+            }
+            let _ = LPARAM(0);
+            None
+        }
     }
 }
 
-/// Ensures the native window fits inside its current monitor's usable work area and optionally
-/// shrinks oversized restored windows so the top-right window controls stay visible.
-pub fn clamp_window_to_monitor(window: &Window, shrink_if_near_full: bool) {
-    if window.is_maximized() || window.is_minimized() || window.fullscreen().is_some() {
+#[cfg(not(target_os = "windows"))]
+mod win32_bounds {
+    use super::*;
+
+    pub fn get_monitor_work_area(window: &Window) -> Option<(i32, i32, u32, u32, f64)> {
+        let mon = window
+            .current_monitor()
+            .or_else(|| window.primary_monitor())
+            .or_else(|| window.available_monitors().next())?;
+        let pos = mon.position();
+        let size = mon.size();
+        Some((pos.x, pos.y, size.width, size.height, mon.scale_factor()))
+    }
+
+    pub fn get_monitor_work_area_at_point(
+        screen_x: i32,
+        screen_y: i32,
+        fallback_scale: f64,
+    ) -> Option<(i32, i32, u32, u32, f64)> {
+        let _ = (screen_x, screen_y, fallback_scale);
+        None
+    }
+
+    pub fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+        None
+    }
+
+    pub fn is_primary_mouse_button_down() -> bool {
+        false
+    }
+
+    pub fn get_window_client_screen_rect(window: &Window) -> Option<(i32, i32, u32, u32)> {
+        let pos = window.inner_position().or_else(|_| window.outer_position()).ok()?;
+        let size = window.inner_size();
+        Some((pos.x, pos.y, size.width, size.height))
+    }
+
+    pub fn find_topmost_window_at_point(
+        _screen_x: i32,
+        _screen_y: i32,
+        _exclude_hwnd: isize,
+        candidate_hwnds: &[isize],
+    ) -> Option<isize> {
+        candidate_hwnds.first().copied()
+    }
+}
+
+pub use win32_bounds::{
+    find_topmost_window_at_point, get_cursor_screen_pos, get_monitor_work_area,
+    get_monitor_work_area_at_point, get_window_client_screen_rect, is_primary_mouse_button_down,
+};
+
+/// Positions and sizes a window around `(screen_x, screen_y)` using the target monitor's `rcWork`
+/// and DPI, always moving BEFORE resizing so mixed-DPI monitors compute sizes at the target DPI.
+pub fn position_window_at_point(
+    window: &Window,
+    screen_x: i32,
+    screen_y: i32,
+    logical_w: Option<f64>,
+    logical_h: Option<f64>,
+) {
+    let fallback_scale = window.scale_factor();
+    let work = get_monitor_work_area_at_point(screen_x, screen_y, fallback_scale)
+        .or_else(|| get_monitor_work_area(window));
+    let Some((wx, wy, ww, wh, scale)) = work else {
+        return;
+    };
+    let (x, y, w, h) =
+        compute_detached_window_rect(screen_x, screen_y, logical_w, logical_h, wx, wy, ww, wh, scale);
+    // Move before resize so Windows applies the target monitor's DPI before sizing client bounds.
+    window.set_outer_position(PhysicalPosition::new(x, y));
+    window.set_inner_size(PhysicalSize::new(w, h));
+}
+
+/// Clamps an unmaximized window to its current monitor's `rcWork` without forcing arbitrary shrinking.
+pub fn clamp_window_to_monitor(window: &Window) {
+    if window.is_maximized() || window.fullscreen().is_some() {
         return;
     }
-    let Some(monitor) = window.current_monitor() else {
+    let Some((wx, wy, ww, wh, scale)) = get_monitor_work_area(window) else {
         return;
     };
     let Ok(pos) = window.outer_position() else {
         return;
     };
     let size = window.inner_size();
-    let mon_pos = monitor.position();
-    let mon_size = monitor.size();
-    let scale = window.scale_factor();
-    let min_w = (760.0 * scale).round() as u32;
-    let min_h = (520.0 * scale).round() as u32;
-
-    if let Some((x, y, w, h)) = compute_clamped_window_rect(
-        pos.x,
-        pos.y,
-        size.width,
-        size.height,
-        mon_pos.x,
-        mon_pos.y,
-        mon_size.width,
-        mon_size.height,
-        scale,
-        min_w,
-        min_h,
-        shrink_if_near_full,
-    ) {
-        window.set_inner_size(TaoPhysicalSize::new(w, h));
-        window.set_outer_position(TaoPhysicalPosition::new(x, y));
+    let min_w = (520.0 * scale).round() as u32;
+    let min_h = (360.0 * scale).round() as u32;
+    if let Some((nx, ny, nw, nh)) =
+        compute_clamped_window_rect(pos.x, pos.y, size.width, size.height, wx, wy, ww, wh, min_w, min_h)
+    {
+        if nx != pos.x || ny != pos.y {
+            window.set_outer_position(PhysicalPosition::new(nx, ny));
+        }
+        if nw != size.width || nh != size.height {
+            window.set_inner_size(PhysicalSize::new(nw, nh));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{compute_clamped_window_rect, compute_detached_window_rect};
+    use super::{
+        compute_clamped_window_rect, compute_detached_window_rect, compute_redock_drop_ratio,
+    };
 
     #[test]
-    fn preserves_window_cleanly_inside_large_monitor() {
-        let res = compute_clamped_window_rect(
-            200, 100, 1400, 900, 0, 0, 2560, 1440, 1.0, 760, 520, true,
+    fn compute_clamped_window_rect_respects_rc_work_without_forced_shrink() {
+        // Window fitting cleanly in rcWork needs no change (no forced 94%/92% shrink).
+        assert_eq!(
+            compute_clamped_window_rect(100, 100, 1280, 820, 0, 0, 1920, 1032, 520, 360),
+            None
         );
-        assert_eq!(res, None);
-    }
 
-    #[test]
-    fn clamps_oversized_window_to_small_monitor_width() {
-        let res = compute_clamped_window_rect(
-            100, 40, 1400, 900, 0, 0, 1280, 1024, 1.0, 760, 520, false,
+        // Off-screen negative origin is pulled onto rcWork.
+        assert_eq!(
+            compute_clamped_window_rect(-300, -100, 1000, 700, 0, 0, 1920, 1032, 520, 360),
+            Some((0, 0, 1000, 700))
         );
-        let (x, y, w, h) = res.expect("expected clamp on 1280px wide monitor");
-        assert!(w <= 1203, "expected width <= 1203, got {w}");
-        assert!(x >= 0 && x + w as i32 <= 1280);
-        assert!(y >= 0 && y + h as i32 <= 976);
-    }
 
-    #[test]
-    fn shrinks_and_centers_when_restored_rect_is_near_fullscreen() {
-        let res = compute_clamped_window_rect(
-            0, 0, 2560, 1388, 0, 0, 2560, 1440, 1.0, 760, 520, true,
+        // Oversized window is clamped strictly to rcWork.
+        assert_eq!(
+            compute_clamped_window_rect(200, 100, 2200, 1200, 0, 0, 1920, 1032, 520, 360),
+            Some((0, 0, 1920, 1032))
         );
-        let (x, y, w, h) = res.expect("expected shrink from near-fullscreen");
-        assert_eq!((w, h), (1360, 860));
-        assert!(x > 0 && y > 0);
-        assert!(x + w as i32 <= 2560);
-    }
 
-    #[test]
-    fn clamps_window_shifted_off_right_edge_back_into_monitor() {
-        let res = compute_clamped_window_rect(
-            1900, 50, 1200, 800, 0, 0, 2560, 1440, 1.0, 760, 520, false,
+        // Secondary monitor with positive offset rcWork.
+        assert_eq!(
+            compute_clamped_window_rect(3500, 900, 900, 600, 1920, 0, 1920, 1040, 520, 360),
+            Some((2940, 440, 900, 600))
         );
-        let (x, y, w, h) = res.expect("expected off-screen x clamp");
-        assert_eq!((w, h), (1200, 800));
-        assert_eq!((x, y), (1360, 50));
-        assert!(x + w as i32 <= 2560);
     }
 
     #[test]
     fn compute_detached_window_rect_places_near_cursor_and_clamps_multimonitor() {
-        // Normal drop on primary 2560x1440 monitor
-        let (x, y, w, h) = compute_detached_window_rect(
-            800, 300, 1280, 820, 0, 0, 2560, 1440, 1.0, 760, 520,
-        );
-        assert_eq!((x, y, w, h), (620, 282, 1280, 820));
+        let (x, y, w, h) =
+            compute_detached_window_rect(960, 120, None, None, 0, 0, 1920, 1032, 1.0);
+        assert!(x >= 0 && x + w as i32 <= 1920);
+        assert!(y >= 0 && y + h as i32 <= 1032);
 
-        // Near bottom-right edge: clamped inside monitor work area
-        let (x2, y2, w2, h2) = compute_detached_window_rect(
-            2500, 1380, 1280, 820, 0, 0, 2560, 1440, 1.0, 760, 520,
-        );
-        assert!(x2 >= 0 && x2 + w2 as i32 <= 2560);
-        assert!(y2 >= 0 && y2 + h2 as i32 <= 1392);
+        let (x2, y2, w2, h2) =
+            compute_detached_window_rect(2500, 300, Some(900.0), Some(600.0), 1920, 0, 1920, 1040, 1.0);
+        assert!(x2 >= 1920 && x2 + w2 as i32 <= 3840);
+        assert!(y2 >= 0 && y2 + h2 as i32 <= 1040);
+    }
 
-        // Secondary monitor to the left with negative coordinates
-        let (x3, y3, w3, h3) = compute_detached_window_rect(
-            -1800, 100, 1200, 800, -1920, 0, 1920, 1080, 1.0, 760, 520,
+    #[test]
+    fn compute_redock_drop_ratio_handles_horizontal_vertical_dpi_and_edge_forgiveness() {
+        assert_eq!(
+            compute_redock_drop_ratio(600, 40, 100, 20, 1000, 800, 1.0, 0.0),
+            Some(0.5)
         );
-        assert!(x3 >= -1920 && x3 + w3 as i32 <= 0);
-        assert!(y3 >= 0 && y3 + h3 as i32 <= 1032);
+        assert_eq!(
+            compute_redock_drop_ratio(95, 40, 100, 20, 1000, 800, 1.0, 0.0),
+            Some(0.0)
+        );
+        assert_eq!(
+            compute_redock_drop_ratio(500, -12, 0, 0, 1000, 800, 1.0, 0.0),
+            Some(0.5)
+        );
+        assert_eq!(
+            compute_redock_drop_ratio(500, 144, 0, 0, 1000, 800, 1.5, 0.0),
+            Some(0.5)
+        );
+        assert_eq!(
+            compute_redock_drop_ratio(500, 150, 0, 0, 1000, 800, 1.5, 0.0),
+            None
+        );
+        assert_eq!(
+            compute_redock_drop_ratio(180, 450, 100, 50, 1200, 800, 1.0, 220.0),
+            Some(0.5)
+        );
+        assert_eq!(
+            compute_redock_drop_ratio(700, 80, 100, 50, 1200, 800, 1.0, 220.0),
+            None
+        );
+        assert_eq!(
+            compute_redock_drop_ratio(700, 450, 100, 50, 1200, 800, 1.0, 220.0),
+            None
+        );
     }
 }

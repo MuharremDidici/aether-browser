@@ -154,6 +154,7 @@ pub struct ProcessMetric {
     pub proc_type: String,
     pub name: String,
     pub cpu_percent: f32,
+    #[serde(rename = "memoryKB", alias = "memoryKb")]
     pub memory_kb: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<String>,
@@ -166,13 +167,59 @@ pub struct ProcessMetric {
 pub struct SystemMetrics {
     pub timestamp: u64,
     pub total_cpu_percent: f32,
+    #[serde(rename = "totalMemoryMB", alias = "totalMemoryMb")]
     pub total_memory_mb: u64,
+    #[serde(rename = "gpuMemoryMB", alias = "gpuMemoryMb")]
     pub gpu_memory_mb: u64,
     pub gpu_cpu_percent: f32,
     pub active_tab_count: usize,
     pub hibernated_tab_count: usize,
+    #[serde(rename = "estimatedMemorySavedMB", alias = "estimatedMemorySavedMb")]
     pub estimated_memory_saved_mb: u64,
     pub estimated_cpu_saved_percent: f32,
     pub eco_mode: EcoMode,
     pub processes: Vec<ProcessMetric>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_serializes_uppercase_units_and_accepts_legacy_aliases() {
+        let legacy = r#"{
+            "timestamp": 123,
+            "totalCpuPercent": 12.5,
+            "totalMemoryMb": 1024,
+            "gpuMemoryMb": 256,
+            "gpuCpuPercent": 3.0,
+            "activeTabCount": 4,
+            "hibernatedTabCount": 1,
+            "estimatedMemorySavedMb": 85,
+            "estimatedCpuSavedPercent": 1.8,
+            "ecoMode": "eco",
+            "processes": [
+                {
+                    "pid": 42,
+                    "type": "tab",
+                    "name": "Tab",
+                    "cpuPercent": 2.0,
+                    "memoryKb": 51200
+                }
+            ]
+        }"#;
+        let metrics: SystemMetrics = serde_json::from_str(legacy).unwrap();
+        assert_eq!(metrics.total_memory_mb, 1024);
+        assert_eq!(metrics.gpu_memory_mb, 256);
+        assert_eq!(metrics.estimated_memory_saved_mb, 85);
+        assert_eq!(metrics.processes[0].memory_kb, 51200);
+
+        let serialized = serde_json::to_string(&metrics).unwrap();
+        assert!(serialized.contains("\"totalMemoryMB\":1024"));
+        assert!(serialized.contains("\"gpuMemoryMB\":256"));
+        assert!(serialized.contains("\"estimatedMemorySavedMB\":85"));
+        assert!(serialized.contains("\"memoryKB\":51200"));
+        assert!(!serialized.contains("\"totalMemoryMb\""));
+        assert!(!serialized.contains("\"memoryKb\""));
+    }
 }

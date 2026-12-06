@@ -1,6 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   Cpu,
   Flame,
   Gauge,
@@ -8,10 +10,12 @@ import {
   MemoryStick,
   Moon,
   Network,
+  Search,
   Sliders,
   Sparkles,
   Square,
   Sun,
+  X,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -21,6 +25,39 @@ import { useMetrics, useSettings, useTabsCore, useToast } from '../../store/useB
 import { useI18n } from '../../i18n';
 import { formatKB, formatMB } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
+
+type SortColumn = 'name' | 'cpu' | 'memory';
+type SortDirection = 'asc' | 'desc';
+type TaskFilter = 'all' | 'active' | 'hibernated' | 'core';
+
+interface TelemetrySample {
+  cpu: number;
+  ramMb: number;
+}
+
+const MAX_SPARKLINE_SAMPLES = 30;
+
+function buildSparklinePoints(values: number[], maxVal: number, width: number, height: number): string {
+  if (values.length === 0) return '';
+  const safeMax = Math.max(1, maxVal);
+  if (values.length === 1) {
+    const y = height - (Math.min(safeMax, Math.max(0, values[0] ?? 0)) / safeMax) * (height - 4) - 2;
+    return `0,${y.toFixed(1)} ${width},${y.toFixed(1)}`;
+  }
+  return values
+    .map((val, idx) => {
+      const x = (idx / (values.length - 1)) * width;
+      const clamped = Math.min(safeMax, Math.max(0, val));
+      const y = height - (clamped / safeMax) * (height - 4) - 2;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+}
+
+function buildSparklineArea(points: string, width: number, height: number): string {
+  if (!points) return '';
+  return `0,${height} ${points} ${width},${height}`;
+}
 
 export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api, settings } = useSettings();
@@ -32,42 +69,85 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
   const remoteLimiter: ResourceLimiterConfig = settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER;
   const [limiter, setLimiter] = useState<ResourceLimiterConfig>(remoteLimiter);
   const [trimming, setTrimming] = useState(false);
+  const [taskSearch, setTaskSearch] = useState('');
+  const [taskFilter, setTaskFilter] = useState<TaskFilter>('all');
+  const [sortCol, setSortCol] = useState<SortColumn>('memory');
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+  const [samples, setSamples] = useState<TelemetrySample[]>([]);
+
   const limiterTimerRef = useRef<number | null>(null);
+  const pendingPatchRef = useRef<Partial<ResourceLimiterConfig>>({});
 
   useEffect(() => {
-    setLimiter(settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER);
+    if (Object.keys(pendingPatchRef.current).length === 0) {
+      setLimiter(settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER);
+    }
   }, [settings.resourceLimiter]);
+
+  useEffect(() => {
+    if (!metrics) return;
+    setSamples((prev) => [
+      ...prev.slice(-(MAX_SPARKLINE_SAMPLES - 1)),
+      { cpu: metrics.totalCpuPercent, ramMb: metrics.totalMemoryMB },
+    ]);
+  }, [metrics]);
 
   useEffect(() => {
     return () => {
       if (limiterTimerRef.current !== null) {
         window.clearTimeout(limiterTimerRef.current);
+        limiterTimerRef.current = null;
+      }
+      const pending = pendingPatchRef.current;
+      if (Object.keys(pending).length > 0) {
+        pendingPatchRef.current = {};
+        void api.performance.updateLimiter(pending).catch(() => {});
       }
     };
-  }, []);
+  }, [api]);
 
   const commitLimiter = async (patch: Partial<ResourceLimiterConfig>) => {
-    const next = { ...limiter, ...patch };
-    setLimiter(next);
+    if (limiterTimerRef.current !== null) {
+      window.clearTimeout(limiterTimerRef.current);
+      limiterTimerRef.current = null;
+    }
+    const mergedPatch = { ...pendingPatchRef.current, ...patch };
+    pendingPatchRef.current = {};
+    setLimiter((prev) => ({ ...prev, ...mergedPatch }));
     try {
-      await api.performance.updateLimiter(patch);
+      await api.performance.updateLimiter(mergedPatch);
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     }
   };
 
   const scheduleLimiterUpdate = (patch: Partial<ResourceLimiterConfig>) => {
-    const next = { ...limiter, ...patch };
-    setLimiter(next);
+    pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
+    setLimiter((prev) => ({ ...prev, ...patch }));
     if (limiterTimerRef.current !== null) {
       window.clearTimeout(limiterTimerRef.current);
     }
     limiterTimerRef.current = window.setTimeout(() => {
+      limiterTimerRef.current = null;
+      const toSend = pendingPatchRef.current;
+      pendingPatchRef.current = {};
+      if (Object.keys(toSend).length === 0) return;
       api.performance
-        .updateLimiter(patch)
+        .updateLimiter(toSend)
         .catch(() => showToast(t('common.actionFailed'), 'error'));
     }, 150);
   };
+
+  const runPerfIpc = useCallback(
+    async (action: () => Promise<unknown>) => {
+      try {
+        await action();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
+    },
+    [showToast, t]
+  );
 
   const ecoModes: { mode: EcoMode; label: string; desc: string; icon: React.ReactNode }[] = [
     {
@@ -137,15 +217,108 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
     }
   };
 
-  const processByTabId = new Map(
-    (metrics?.processes ?? []).filter((p) => p.tabId).map((p) => [p.tabId!, p])
+  const processByTabId = useMemo(
+    () => new Map((metrics?.processes ?? []).filter((p) => p.tabId).map((p) => [p.tabId!, p])),
+    [metrics?.processes]
   );
+
+  const toggleSort = (col: SortColumn) => {
+    if (sortCol === col) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortCol(col);
+      setSortDir(col === 'name' ? 'asc' : 'desc');
+    }
+  };
+
+  const sortedCoreProcesses = useMemo(() => {
+    if (taskFilter === 'active' || taskFilter === 'hibernated') return [];
+    const q = taskSearch.trim().toLowerCase();
+    const list = (metrics?.processes ?? []).filter((p) => {
+      if (p.tabId) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.type.toLowerCase().includes(q) ||
+        String(p.pid).includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const mult = sortDir === 'asc' ? 1 : -1;
+      if (sortCol === 'name') return a.name.localeCompare(b.name) * mult;
+      if (sortCol === 'cpu') return (a.cpuPercent - b.cpuPercent) * mult;
+      return (a.memoryKB - b.memoryKB) * mult;
+    });
+  }, [metrics?.processes, taskSearch, taskFilter, sortCol, sortDir]);
+
+  const sortedTabs = useMemo(() => {
+    if (taskFilter === 'core') return [];
+    const q = taskSearch.trim().toLowerCase();
+    const mapped = tabs
+      .map((tab) => {
+        const proc = processByTabId.get(tab.id);
+        const cpuVal = tab.isHibernated ? 0 : proc?.cpuPercent ?? tab.cpuPercent ?? 0;
+        const memKB = tab.isHibernated ? 0 : proc?.memoryKB ?? tab.memoryKB ?? 0;
+        const tabLabel = tab.title || tab.url;
+        return { tab, proc, cpuVal, memKB, tabLabel };
+      })
+      .filter((item) => {
+        if (taskFilter === 'active' && item.tab.isHibernated) return false;
+        if (taskFilter === 'hibernated' && !item.tab.isHibernated) return false;
+        if (!q) return true;
+        return (
+          item.tabLabel.toLowerCase().includes(q) ||
+          item.tab.url.toLowerCase().includes(q) ||
+          (item.proc ? String(item.proc.pid).includes(q) : false)
+        );
+      });
+
+    return mapped.sort((a, b) => {
+      const mult = sortDir === 'asc' ? 1 : -1;
+      if (sortCol === 'name') return a.tabLabel.localeCompare(b.tabLabel) * mult;
+      if (sortCol === 'cpu') return (a.cpuVal - b.cpuVal) * mult;
+      return (a.memKB - b.memKB) * mult;
+    });
+  }, [tabs, processByTabId, taskSearch, taskFilter, sortCol, sortDir]);
+
+  const maxTaskMemKB = useMemo(() => {
+    let maxVal = 64 * 1024;
+    for (const p of sortedCoreProcesses) {
+      if (p.memoryKB > maxVal) maxVal = p.memoryKB;
+    }
+    for (const item of sortedTabs) {
+      if (item.memKB > maxVal) maxVal = item.memKB;
+    }
+    return maxVal;
+  }, [sortedCoreProcesses, sortedTabs]);
 
   const anyLimiterActive =
     limiter.cpuLimitEnabled || limiter.ramLimitEnabled || limiter.networkLimitEnabled;
 
+  const cpuSparkPoints = useMemo(
+    () => buildSparklinePoints(samples.map((s) => s.cpu), 100, 180, 36),
+    [samples]
+  );
+  const maxRamSample = useMemo(
+    () => Math.max(512, ...samples.map((s) => s.ramMb)),
+    [samples]
+  );
+  const ramSparkPoints = useMemo(
+    () => buildSparklinePoints(samples.map((s) => s.ramMb), maxRamSample, 180, 36),
+    [samples, maxRamSample]
+  );
+
+  const renderSortIcon = (col: SortColumn) => {
+    if (sortCol !== col) return null;
+    return sortDir === 'asc' ? (
+      <ArrowUp className="w-3 h-3 inline ml-1" />
+    ) : (
+      <ArrowDown className="w-3 h-3 inline ml-1" />
+    );
+  };
+
   return (
-    <div className={`h-full overflow-y-auto bg-chrome-bg text-chrome ${compact ? 'p-4' : 'p-8'}`}>
+    <div className={`h-full overflow-y-auto bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-8'}`}>
       <div className={`${compact ? '' : 'max-w-5xl mx-auto'} space-y-6`}>
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -160,7 +333,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
             <button
               type="button"
               disabled={trimming}
-              onClick={handleTrimMemory}
+              onClick={() => void handleTrimMemory()}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px] font-semibold disabled:opacity-50"
             >
               <Sparkles className={`w-3.5 h-3.5 text-accent ${trimming ? 'animate-spin' : ''}`} />
@@ -168,7 +341,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
             </button>
             <button
               type="button"
-              onClick={handleHibernateAll}
+              onClick={() => void handleHibernateAll()}
               className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
             >
               <Moon className="w-3.5 h-3.5" />
@@ -178,11 +351,11 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
         </div>
 
         {/* Metric Cards */}
-        <div className={`grid gap-3 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+        <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4'}`}>
           <MetricCard
             icon={<Cpu className="w-4 h-4 text-accent" />}
             label={t('perf.totalCpu')}
-            value={metrics ? `${metrics.totalCpuPercent.toFixed(1)}%` : '0.0%'}
+            value={metrics ? `${metrics.totalCpuPercent.toFixed(1)}%` : '—'}
             sub={
               limiter.cpuLimitEnabled
                 ? t('limiter.cpuCap', { percent: limiter.cpuLimitPercent })
@@ -219,6 +392,84 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
           />
         </div>
 
+        {/* Zero-Overhead Live SVG CPU / RAM Sparkline History */}
+        {samples.length > 0 && (
+          <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 text-[12px]">
+              <span className="font-semibold flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5 text-accent" />
+                {t('perf.liveTelemetry')}
+              </span>
+              <div className="flex items-center gap-3 text-[11px] tabular-nums">
+                <span className="inline-flex items-center gap-1 text-accent">
+                  <span className="w-2 h-2 rounded-full bg-accent" />
+                  {t('perf.colCpu')}
+                </span>
+                <span className="inline-flex items-center gap-1 text-[var(--aether-info-fg)]">
+                  <span className="w-2 h-2 rounded-full bg-[var(--aether-info-fg)]" />
+                  {t('perf.colMemory')}
+                </span>
+              </div>
+            </div>
+            <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-2'}`}>
+              <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] tabular-nums">
+                  <span className="text-chrome-muted font-medium">{t('perf.totalCpu')}</span>
+                  <span className="font-mono font-semibold text-accent">
+                    {metrics ? `${metrics.totalCpuPercent.toFixed(1)}%` : '—'}
+                  </span>
+                </div>
+                <svg
+                  viewBox="0 0 180 36"
+                  className="w-full h-9 overflow-visible"
+                  aria-label={t('perf.totalCpu')}
+                >
+                  <polygon
+                    fill="var(--aether-accent)"
+                    fillOpacity="0.14"
+                    points={buildSparklineArea(cpuSparkPoints, 180, 36)}
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="var(--aether-accent)"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points={cpuSparkPoints}
+                  />
+                </svg>
+              </div>
+              <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] tabular-nums">
+                  <span className="text-chrome-muted font-medium">{t('perf.totalRam')}</span>
+                  <span className="font-mono font-semibold text-[var(--aether-info-fg)]">
+                    {metrics ? formatMB(metrics.totalMemoryMB) : '—'}
+                  </span>
+                </div>
+                <svg
+                  viewBox="0 0 180 36"
+                  className="w-full h-9 overflow-visible"
+                  aria-label={t('perf.totalRam')}
+                >
+                  <polygon
+                    fill="var(--aether-info-fg)"
+                    fillOpacity="0.14"
+                    points={buildSparklineArea(ramSparkPoints, 180, 36)}
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="var(--aether-info-fg)"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points={ramSparkPoints}
+                  />
+                </svg>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* GX+ Resource Limiter */}
         <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -227,7 +478,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                 <Sliders className="w-4 h-4 text-accent" />
                 {t('limiter.title')}
                 {anyLimiterActive && (
-                  <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-semibold">
+                  <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-semibold">
                     {t('limiter.activeBadge')}
                   </span>
                 )}
@@ -253,7 +504,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                 <ToggleSwitch
                   ariaLabel={t('limiter.cpuLimit')}
                   checked={limiter.cpuLimitEnabled}
-                  onChange={(v) => commitLimiter({ cpuLimitEnabled: v })}
+                  onChange={(v) => void commitLimiter({ cpuLimitEnabled: v })}
                 />
               </div>
               <div className="space-y-1.5">
@@ -276,7 +527,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                   }
                   className="w-full accent-[var(--aether-accent)] disabled:opacity-40"
                 />
-                <div className="flex justify-between text-[10px] text-chrome-muted tabular-nums">
+                <div className="flex justify-between text-[11px] text-chrome-muted tabular-nums">
                   <span>10%</span>
                   <span>50%</span>
                   <span>100%</span>
@@ -300,14 +551,14 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                 <ToggleSwitch
                   ariaLabel={t('limiter.ramLimit')}
                   checked={limiter.ramLimitEnabled}
-                  onChange={(v) => commitLimiter({ ramLimitEnabled: v })}
+                  onChange={(v) => void commitLimiter({ ramLimitEnabled: v })}
                 />
               </div>
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] text-chrome-muted">
                   <span>{t('limiter.ramCap', { mb: limiter.ramLimitMb })}</span>
                   <span className="font-mono tabular-nums text-chrome">
-                    {(limiter.ramLimitMb / 1024).toFixed(1)} GB
+                    {formatMB(limiter.ramLimitMb)}
                   </span>
                 </div>
                 <input
@@ -321,15 +572,15 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                   onChange={(e) => scheduleLimiterUpdate({ ramLimitMb: Number(e.target.value) })}
                   className="w-full accent-[var(--aether-accent)] disabled:opacity-40"
                 />
-                <label className="flex items-center justify-between gap-2 pt-1 text-[11px] text-chrome-muted">
+                <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-chrome-muted">
                   <span className="leading-snug">{t('limiter.ramHardLimit')}</span>
                   <ToggleSwitch
                     ariaLabel={t('limiter.ramHardLimit')}
                     checked={limiter.ramHardLimit}
                     disabled={!limiter.ramLimitEnabled}
-                    onChange={(v) => commitLimiter({ ramHardLimit: v })}
+                    onChange={(v) => void commitLimiter({ ramHardLimit: v })}
                   />
-                </label>
+                </div>
               </div>
             </div>
 
@@ -349,7 +600,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                 <ToggleSwitch
                   ariaLabel={t('limiter.networkLimit')}
                   checked={limiter.networkLimitEnabled}
-                  onChange={(v) => commitLimiter({ networkLimitEnabled: v })}
+                  onChange={(v) => void commitLimiter({ networkLimitEnabled: v })}
                 />
               </div>
               <div className="grid grid-cols-2 gap-2 text-[11px]">
@@ -357,37 +608,47 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                   <span className="text-chrome-muted block truncate">
                     {t('limiter.downloadCap')}
                   </span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={64}
-                    disabled={!limiter.networkLimitEnabled}
-                    value={limiter.networkDownloadKbps}
-                    placeholder={t('limiter.unlimited')}
-                    onChange={(e) =>
-                      scheduleLimiterUpdate({
-                        networkDownloadKbps: Math.max(0, Number(e.target.value) || 0),
-                      })
-                    }
-                    className="w-full px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
-                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      step={64}
+                      disabled={!limiter.networkLimitEnabled}
+                      value={limiter.networkDownloadKbps}
+                      placeholder={t('limiter.unlimited')}
+                      onChange={(e) =>
+                        scheduleLimiterUpdate({
+                          networkDownloadKbps: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="w-full min-w-0 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
+                    />
+                    <span className="text-[11px] text-chrome-muted shrink-0">
+                      {t('perf.kbpsUnit')}
+                    </span>
+                  </div>
                 </label>
                 <label className="space-y-1">
                   <span className="text-chrome-muted block truncate">{t('limiter.uploadCap')}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={64}
-                    disabled={!limiter.networkLimitEnabled}
-                    value={limiter.networkUploadKbps}
-                    placeholder={t('limiter.unlimited')}
-                    onChange={(e) =>
-                      scheduleLimiterUpdate({
-                        networkUploadKbps: Math.max(0, Number(e.target.value) || 0),
-                      })
-                    }
-                    className="w-full px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
-                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={0}
+                      step={64}
+                      disabled={!limiter.networkLimitEnabled}
+                      value={limiter.networkUploadKbps}
+                      placeholder={t('limiter.unlimited')}
+                      onChange={(e) =>
+                        scheduleLimiterUpdate({
+                          networkUploadKbps: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="w-full min-w-0 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
+                    />
+                    <span className="text-[11px] text-chrome-muted shrink-0">
+                      {t('perf.kbpsUnit')}
+                    </span>
+                  </div>
                 </label>
               </div>
               <div className="flex flex-wrap gap-1">
@@ -402,12 +663,12 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                     type="button"
                     disabled={!limiter.networkLimitEnabled}
                     onClick={() =>
-                      commitLimiter({
+                      void commitLimiter({
                         networkDownloadKbps: preset.down,
                         networkUploadKbps: preset.up,
                       })
                     }
-                    className="px-2 py-0.5 rounded bg-chrome-surface border border-chrome hover:border-accent text-[10px] text-chrome-muted hover:text-chrome disabled:opacity-40"
+                    className="px-2 py-0.5 rounded bg-chrome-surface border border-chrome hover:border-accent text-[11px] text-chrome-muted hover:text-chrome disabled:opacity-40"
                   >
                     {preset.label}
                   </button>
@@ -420,12 +681,12 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
         {/* Eco Profile Switcher */}
         <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
           <h2 className="text-[13px] font-semibold">{t('perf.policyTitle')}</h2>
-          <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+          <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4'}`}>
             {ecoModes.map((m) => (
               <button
                 key={m.mode}
                 type="button"
-                onClick={() => api.performance.setEcoMode(m.mode)}
+                onClick={() => void runPerfIpc(() => api.performance.setEcoMode(m.mode))}
                 className={`p-3 rounded-xl border text-left transition-colors ${
                   settings.eco.mode === m.mode
                     ? 'border-accent bg-accent-soft'
@@ -441,15 +702,22 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
             ))}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-chrome text-[12px]">
+          <div
+            className={`grid gap-3 pt-2 border-t border-chrome text-[12px] ${
+              compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'
+            }`}
+          >
             <div className="flex items-center justify-between gap-2">
               <span>{t('perf.autoHibernate')}</span>
               <select
+                aria-label={t('perf.autoHibernate')}
                 value={settings.eco.hibernateAfterMinutes}
                 onChange={(e) =>
-                  api.performance.updateEcoPolicy({
-                    hibernateAfterMinutes: Number(e.target.value),
-                  })
+                  void runPerfIpc(() =>
+                    api.performance.updateEcoPolicy({
+                      hibernateAfterMinutes: Number(e.target.value),
+                    })
+                  )
                 }
                 className="px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
               >
@@ -466,7 +734,11 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
               <ToggleSwitch
                 ariaLabel={t('perf.throttleBg')}
                 checked={settings.eco.throttleBackgroundTabs}
-                onChange={(v) => api.performance.updateEcoPolicy({ throttleBackgroundTabs: v })}
+                onChange={(v) =>
+                  void runPerfIpc(() =>
+                    api.performance.updateEcoPolicy({ throttleBackgroundTabs: v })
+                  )
+                }
               />
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -474,7 +746,9 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
               <ToggleSwitch
                 ariaLabel={t('perf.blockHeavyMedia')}
                 checked={settings.eco.blockHeavyMedia}
-                onChange={(v) => api.performance.updateEcoPolicy({ blockHeavyMedia: v })}
+                onChange={(v) =>
+                  void runPerfIpc(() => api.performance.updateEcoPolicy({ blockHeavyMedia: v }))
+                }
               />
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -482,7 +756,9 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
               <ToggleSwitch
                 ariaLabel={t('perf.aggressiveGc')}
                 checked={settings.eco.aggressiveGc}
-                onChange={(v) => api.performance.updateEcoPolicy({ aggressiveGc: v })}
+                onChange={(v) =>
+                  void runPerfIpc(() => api.performance.updateEcoPolicy({ aggressiveGc: v }))
+                }
               />
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -491,7 +767,9 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                 ariaLabel={t('settings.suspendMedia')}
                 checked={settings.eco.suspendAudiolessBackgroundMedia}
                 onChange={(v) =>
-                  api.performance.updateEcoPolicy({ suspendAudiolessBackgroundMedia: v })
+                  void runPerfIpc(() =>
+                    api.performance.updateEcoPolicy({ suspendAudiolessBackgroundMedia: v })
+                  )
                 }
               />
             </div>
@@ -500,147 +778,242 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
 
         {/* Live Task Manager Table */}
         <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome overflow-hidden">
-          <div className="px-4 py-3 border-b border-chrome flex items-center justify-between gap-2">
-            <h2 className="text-[13px] font-semibold">{t('perf.tasksTitle')}</h2>
-            <span className="text-[11px] text-chrome-muted tabular-nums">
-              {metrics?.processes.length ?? 0} {t('perf.processesUnit')} •{' '}
-              {t('workspace.tabsCount', { count: tabs.length })}
-            </span>
+          <div className="px-4 py-3 border-b border-chrome space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[13px] font-semibold">{t('perf.tasksTitle')}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-bg border border-chrome focus-within:border-accent">
+                  <Search className="w-3 h-3 text-chrome-muted shrink-0" />
+                  <input
+                    value={taskSearch}
+                    onChange={(e) => setTaskSearch(e.target.value)}
+                    placeholder={t('perf.filterTasks')}
+                    aria-label={t('perf.filterTasks')}
+                    className="w-36 sm:w-44 bg-transparent text-[11px] outline-none placeholder:text-chrome-muted"
+                  />
+                  {taskSearch && (
+                    <button
+                      type="button"
+                      aria-label={t('common.clear')}
+                      onClick={() => setTaskSearch('')}
+                      className="text-chrome-muted hover:text-chrome"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                <span className="text-[11px] text-chrome-muted tabular-nums">
+                  {metrics?.processes.length ?? 0} {t('perf.processesUnit')} •{' '}
+                  {t('workspace.tabsCount', { count: tabs.length })}
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: t('common.all') },
+                  { id: 'active', label: t('perf.activeTab') },
+                  { id: 'hibernated', label: t('tabs.hibernated') },
+                  { id: 'core', label: t('perf.core') },
+                ] as Array<{ id: TaskFilter; label: string }>
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  aria-pressed={taskFilter === pill.id}
+                  onClick={() => setTaskFilter(pill.id)}
+                  className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors ${
+                    taskFilter === pill.id
+                      ? 'bg-accent-soft border-accent text-accent font-semibold'
+                      : 'bg-chrome-bg border-chrome text-chrome-muted hover:text-chrome'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[12px]">
               <thead className="bg-chrome-elevated text-chrome-muted text-[11px] uppercase">
                 <tr>
-                  <th className="px-4 py-2">{t('perf.colTask')}</th>
-                  <th className="px-3 py-2">{t('perf.colType')}</th>
-                  <th className="px-3 py-2 text-right">{t('perf.colCpu')}</th>
-                  <th className="px-3 py-2 text-right">{t('perf.colMemory')}</th>
+                  <th className="px-4 py-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('name')}
+                      className="inline-flex items-center font-semibold hover:text-chrome uppercase"
+                    >
+                      {t('perf.colTask')}
+                      {renderSortIcon('name')}
+                    </button>
+                  </th>
+                  {!compact && <th className="px-3 py-2">{t('perf.colType')}</th>}
+                  <th className="px-3 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('cpu')}
+                      className="inline-flex items-center justify-end font-semibold hover:text-chrome uppercase"
+                    >
+                      {t('perf.colCpu')}
+                      {renderSortIcon('cpu')}
+                    </button>
+                  </th>
+                  <th className="px-3 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('memory')}
+                      className="inline-flex items-center justify-end font-semibold hover:text-chrome uppercase"
+                    >
+                      {t('perf.colMemory')}
+                      {renderSortIcon('memory')}
+                    </button>
+                  </th>
                   <th className="px-4 py-2 text-right">{t('perf.colActions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--aether-border)]">
-                {/* Core / GPU / Main processes */}
-                {(metrics?.processes ?? [])
-                  .filter((p) => !p.tabId)
-                  .map((proc) => (
-                    <tr key={`proc-${proc.pid}`} className="hover:bg-chrome-hover/50">
-                      <td className="px-4 py-2.5 font-medium truncate max-w-[260px]">
-                        {proc.name}{' '}
-                        <span className="text-[10px] text-chrome-muted font-mono">
-                          PID {proc.pid}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <span className="px-2 py-0.5 rounded bg-chrome-elevated text-[10px]">
-                          {proc.type}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2.5 text-right tabular-nums">
-                        {proc.cpuPercent.toFixed(1)}%
-                      </td>
-                      <td className="px-3 py-2.5 text-right tabular-nums">
-                        {formatKB(proc.memoryKB)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right text-chrome-muted text-[11px]">
-                        {t('perf.core')}
-                      </td>
-                    </tr>
-                  ))}
-
-                {/* All Tabs */}
-                {tabs.map((tab) => {
-                  const proc = processByTabId.get(tab.id);
-                  const cpuVal = tab.isHibernated
-                    ? 0
-                    : proc?.cpuPercent ?? tab.cpuPercent ?? 0;
-                  const memKB = tab.isHibernated ? 0 : proc?.memoryKB ?? tab.memoryKB ?? 0;
-                  const tabLabel = tab.title || tab.url;
-
-                  return (
-                    <tr key={tab.id} className="hover:bg-chrome-hover/50">
-                      <td
-                        className="px-4 py-2.5 max-w-[260px] cursor-pointer"
-                        onClick={() => api.tabs.activate(tab.id)}
-                      >
-                        <div className="font-medium truncate flex items-center gap-1.5">
-                          {tab.isHibernated && (
-                            <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
-                          )}
-                          <span className="truncate">{tabLabel}</span>
-                        </div>
-                        {proc && (
-                          <div className="text-[10px] text-chrome-muted font-mono">
+                {sortedCoreProcesses.length === 0 && sortedTabs.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={compact ? 4 : 5}
+                      className="px-4 py-8 text-center text-[12px] text-chrome-muted"
+                    >
+                      {t('perf.noMatchingTasks')}
+                    </td>
+                  </tr>
+                ) : (
+                  <>
+                    {/* Core / GPU / Main processes */}
+                    {sortedCoreProcesses.map((proc) => (
+                      <tr key={`proc-${proc.pid}`} className="hover:bg-chrome-hover/50">
+                        <td className="px-4 py-2.5 font-medium truncate max-w-[200px] sm:max-w-[260px]">
+                          {proc.name}{' '}
+                          <span className="text-[11px] text-chrome-muted font-mono">
                             PID {proc.pid}
-                          </div>
+                          </span>
+                        </td>
+                        {!compact && (
+                          <td className="px-3 py-2.5">
+                            <span className="px-2 py-0.5 rounded bg-chrome-elevated text-[11px]">
+                              {proc.type}
+                            </span>
+                          </td>
                         )}
-                      </td>
-                      <td className="px-3 py-2.5">
-                        {tab.isHibernated ? (
-                          <span className="px-2 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10px] font-medium">
-                            {t('tabs.hibernated')}
-                          </span>
-                        ) : tab.isSuspended ? (
-                          <span className="px-2 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[10px] font-medium">
-                            {t('eco.sleeping')}
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10px] font-medium">
-                            {t('perf.activeTab')}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-2.5 text-right tabular-nums">
-                        {cpuVal.toFixed(1)}%
-                      </td>
-                      <td className="px-3 py-2.5 text-right tabular-nums">
-                        {tab.isHibernated ? '< 1 MB' : formatKB(memKB)}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            aria-label={`${tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}: ${tabLabel}`}
-                            title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
-                            onClick={() =>
-                              tab.isHibernated
-                                ? api.tabs.wake(tab.id)
-                                : api.tabs.hibernate(tab.id)
-                            }
-                            className="p-1 rounded hover:bg-chrome-elevated text-[var(--aether-warning-fg)]"
-                          >
-                            {tab.isHibernated ? (
-                              <Sun className="w-3.5 h-3.5" />
-                            ) : (
-                              <Moon className="w-3.5 h-3.5" />
+                        <td className="px-3 py-2.5 text-right tabular-nums">
+                          {proc.cpuPercent.toFixed(1)}%
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums">
+                          {formatKB(proc.memoryKB)}
+                        </td>
+                        <td className="px-4 py-2.5 text-right text-chrome-muted text-[11px]">
+                          {t('perf.core')}
+                        </td>
+                      </tr>
+                    ))}
+
+                    {/* All Tabs */}
+                    {sortedTabs.map(({ tab, proc, cpuVal, memKB, tabLabel }) => (
+                      <tr key={tab.id} className="hover:bg-chrome-hover/50">
+                        <td
+                          className="px-4 py-2.5 max-w-[200px] sm:max-w-[260px] cursor-pointer"
+                          onClick={() => void runPerfIpc(() => api.tabs.activate(tab.id))}
+                        >
+                          <div className="font-medium truncate flex items-center gap-1.5">
+                            {tab.isHibernated && (
+                              <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
                             )}
-                          </button>
-                          {!tab.isHibernated && (
+                            <span className="truncate">{tabLabel}</span>
+                          </div>
+                          {proc && (
+                            <div className="text-[11px] text-chrome-muted font-mono">
+                              PID {proc.pid}
+                            </div>
+                          )}
+                        </td>
+                        {!compact && (
+                          <td className="px-3 py-2.5">
+                            {tab.isHibernated ? (
+                              <span className="px-2 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
+                                {t('tabs.hibernated')}
+                              </span>
+                            ) : tab.isSuspended ? (
+                              <span className="px-2 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[11px] font-medium">
+                                {t('eco.sleeping')}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[11px] font-medium">
+                                {t('perf.activeTab')}
+                              </span>
+                            )}
+                          </td>
+                        )}
+                        <td className="px-3 py-2.5 text-right tabular-nums">
+                          {cpuVal.toFixed(1)}%
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums">
+                          <div className="inline-flex flex-col items-end gap-1">
+                            <span>{tab.isHibernated ? '< 1 MB' : formatKB(memKB)}</span>
+                            {!tab.isHibernated && memKB > 0 && (
+                              <div className="w-16 h-1 rounded-full bg-chrome-bg overflow-hidden">
+                                <div
+                                  className="h-full bg-accent rounded-full"
+                                  style={{
+                                    width: `${Math.min(100, Math.max(6, Math.round((memKB / maxTaskMemKB) * 100)))}%`,
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
-                              aria-label={`${t('limiter.killTab')}: ${tabLabel}`}
-                              title={t('limiter.killTab')}
-                              onClick={() => handleKillTabProcess(tab.id, tabLabel)}
-                              className="p-1 rounded hover:bg-[var(--aether-warning-bg)] text-chrome-muted hover:text-[var(--aether-warning-fg)]"
+                              aria-label={`${tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}: ${tabLabel}`}
+                              title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
+                              onClick={() =>
+                                void runPerfIpc(() =>
+                                  tab.isHibernated
+                                    ? api.tabs.wake(tab.id)
+                                    : api.tabs.hibernate(tab.id)
+                                )
+                              }
+                              className="p-1 rounded hover:bg-chrome-elevated text-[var(--aether-warning-fg)]"
                             >
-                              <Square className="w-3.5 h-3.5" />
+                              {tab.isHibernated ? (
+                                <Sun className="w-3.5 h-3.5" />
+                              ) : (
+                                <Moon className="w-3.5 h-3.5" />
+                              )}
                             </button>
-                          )}
-                          {!tab.isPinned && (
-                            <button
-                              type="button"
-                              aria-label={`${t('tabs.closeTab')}: ${tabLabel}`}
-                              title={t('tabs.closeTab')}
-                              onClick={() => api.tabs.close(tab.id)}
-                              className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
-                            >
-                              <XCircle className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                            {!tab.isHibernated && (
+                              <button
+                                type="button"
+                                aria-label={`${t('limiter.killTab')}: ${tabLabel}`}
+                                title={t('limiter.killTab')}
+                                onClick={() => void handleKillTabProcess(tab.id, tabLabel)}
+                                className="p-1 rounded hover:bg-[var(--aether-warning-bg)] text-chrome-muted hover:text-[var(--aether-warning-fg)]"
+                              >
+                                <Square className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {!tab.isPinned && (
+                              <button
+                                type="button"
+                                aria-label={`${t('tabs.closeTab')}: ${tabLabel}`}
+                                title={t('tabs.closeTab')}
+                                onClick={() => void runPerfIpc(() => api.tabs.close(tab.id))}
+                                className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </>
+                )}
               </tbody>
             </table>
           </div>
@@ -665,7 +1038,7 @@ const MetricCard: React.FC<{
     <div className="flex items-baseline gap-2">
       <div className="text-xl font-bold tabular-nums truncate">{value}</div>
       {badge && (
-        <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent text-[9px] font-semibold shrink-0">
+        <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent text-[11px] font-semibold shrink-0">
           {badge}
         </span>
       )}

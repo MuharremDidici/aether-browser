@@ -131,7 +131,10 @@ fn loopback_proxy_off_mode_round_trip_connect_and_plain_http() {
         let (mut conn, _) = http_listener.accept().unwrap();
         let req = read_http_response_head(&mut conn);
         assert!(req.starts_with("GET /ping HTTP/1.1"));
-        assert!(!req.to_ascii_lowercase().contains("proxy-connection"));
+        let req_lc = req.to_ascii_lowercase();
+        assert!(!req_lc.contains("proxy-connection"));
+        assert!(!req_lc.contains("keep-alive"));
+        assert!(req_lc.contains("connection: close"));
         conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong")
             .unwrap();
         conn.flush().unwrap();
@@ -144,7 +147,7 @@ fn loopback_proxy_off_mode_round_trip_connect_and_plain_http() {
         .unwrap();
     write!(
         http_client,
-        "GET http://127.0.0.1:{http_port}/ping HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nProxy-Connection: keep-alive\r\n\r\n"
+        "GET http://127.0.0.1:{http_port}/ping HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\nProxy-Connection: keep-alive\r\n\r\n"
     )
     .unwrap();
     let mut full_resp = String::new();
@@ -422,5 +425,199 @@ fn tunnel_shutdown_completes_quickly_while_keepalive_connection_is_open() {
 
     drop(client);
     drop(hold_thread);
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn doh_mode_connects_without_dpi_splitting_and_reports_accurate_telemetry() {
+    let data_dir = unique_temp_dir("doh-mode");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Doh,
+        TunnelRuntimeConfig::default(),
+        "google",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start in Doh mode");
+
+    let status = mgr.status();
+    assert_eq!(status.mode, TunnelMode::Doh);
+    assert_eq!(status.state, TunnelConnectionState::Connected);
+    assert_eq!(status.doh_provider, "google");
+    assert!(!status.dpi_active);
+    assert_eq!(status.tor_engine, "arti-embedded");
+
+    let hello = build_test_client_hello("no-split-in-doh.example");
+    let expected_len = hello.len();
+    let expected_bytes = hello.clone();
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_port = server.local_addr().unwrap().port();
+    let server_handle = std::thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut received = vec![0u8; expected_len];
+        conn.read_exact(&mut received).unwrap();
+        // DoH-only mode must NOT alter TLS ClientHello framing
+        assert_eq!(received, expected_bytes);
+        conn.write_all(b"DOH_OK").unwrap();
+        conn.flush().unwrap();
+    });
+
+    let mut client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT 127.0.0.1:{server_port} HTTP/1.1\r\nHost: 127.0.0.1:{server_port}\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_http_response_head(&mut client);
+    assert!(head.starts_with("HTTP/1.1 200 "), "unexpected head: {head}");
+
+    client.write_all(&hello).unwrap();
+    client.flush().unwrap();
+
+    let mut ack = [0u8; 6];
+    client.read_exact(&mut ack).unwrap();
+    assert_eq!(&ack, b"DOH_OK");
+
+    server_handle.join().unwrap();
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn runtime_mode_switch_closes_stale_pooled_tunnel_and_tracks_tor_telemetry() {
+    let data_dir = unique_temp_dir("mode-switch");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+
+    // In Off mode, rotate_tor_circuit returns 0 (not active)
+    assert_eq!(mgr.rotate_tor_circuit().unwrap(), 0);
+
+    // Open a persistent keep-alive CONNECT tunnel in Off mode
+    let silent_upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let up_port = silent_upstream.local_addr().unwrap().port();
+    let _hold_thread = std::thread::spawn(move || {
+        if let Ok((_sock, _)) = silent_upstream.accept() {
+            std::thread::sleep(Duration::from_secs(10));
+        }
+    });
+
+    let mut pooled_client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    pooled_client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    write!(
+        pooled_client,
+        "CONNECT 127.0.0.1:{up_port} HTTP/1.1\r\nHost: 127.0.0.1:{up_port}\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_http_response_head(&mut pooled_client);
+    assert!(head.starts_with("HTTP/1.1 200 "), "got: {head}");
+
+    // Switching to Tor MUST close the pre-Tor pooled tunnel immediately (zero bypass leak!)
+    mgr.set_mode(TunnelMode::Tor).expect("set_mode(Tor)");
+    let mut probe = [0u8; 16];
+    let read_res = pooled_client.read(&mut probe);
+    assert!(
+        matches!(read_res, Ok(0) | Err(_)),
+        "stale pre-Tor tunnel should be closed on mode switch, got: {read_res:?}"
+    );
+
+    // Triggering a LAN/SSRF block in Tor mode increments blocked_leaks telemetry
+    let mut lan_client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    lan_client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        lan_client,
+        "CONNECT 192.168.0.1:443 HTTP/1.1\r\nHost: 192.168.0.1:443\r\n\r\n"
+    )
+    .unwrap();
+    let lan_head = read_http_response_head(&mut lan_client);
+    assert!(lan_head.starts_with("HTTP/1.1 403 "), "got: {lan_head}");
+    assert!(mgr.status().blocked_leaks >= 1);
+
+    // Rotating Tor circuit increments tor_circuit_generation
+    let gen_before = mgr.status().tor_circuit_generation;
+    let gen_after = mgr.rotate_tor_circuit().expect("rotate_tor_circuit");
+    assert_eq!(gen_after, gen_before + 1);
+    assert_eq!(mgr.status().tor_circuit_generation, gen_after);
+
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn fast_dpi_skips_splitting_when_disabled_or_localhost_sni() {
+    let data_dir = unique_temp_dir("dpi-skip");
+    let cfg = TunnelRuntimeConfig {
+        mode: "fast-dpi".into(),
+        auto_connect_on_start: false,
+        dpi_split_sni: false,
+        dpi_chunk_size: 2,
+        block_lan_in_tor: true,
+    };
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::FastDpi,
+        cfg,
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("start FastDpi with dpi_split_sni=false");
+    assert!(!mgr.status().dpi_active);
+
+    let hello = build_test_client_hello("example.com");
+    let expected = hello.clone();
+
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_port = server.local_addr().unwrap().port();
+    let server_handle = std::thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut received = vec![0u8; expected.len()];
+        conn.read_exact(&mut received).unwrap();
+        assert_eq!(received, expected);
+        conn.write_all(b"RAW_OK").unwrap();
+        conn.flush().unwrap();
+    });
+
+    let mut client =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT 127.0.0.1:{server_port} HTTP/1.1\r\nHost: 127.0.0.1:{server_port}\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_http_response_head(&mut client);
+    assert!(head.starts_with("HTTP/1.1 200 "));
+    client.write_all(&hello).unwrap();
+    client.flush().unwrap();
+
+    let mut ack = [0u8; 6];
+    client.read_exact(&mut ack).unwrap();
+    assert_eq!(&ack, b"RAW_OK");
+
+    server_handle.join().unwrap();
+    mgr.shutdown();
     let _ = std::fs::remove_dir_all(&data_dir);
 }

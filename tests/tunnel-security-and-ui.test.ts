@@ -101,6 +101,17 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
     expect(initial.state).toBe('off');
     expect(initial.proxyPort).toBe(0);
 
+    // Switch to Secure DNS (DoH-only)
+    const dohMode = await api.tunnel.setMode('doh');
+    expect(dohMode.mode).toBe('doh');
+    expect(dohMode.state).toBe('connected');
+    expect(dohMode.proxyPort).toBeGreaterThan(0);
+
+    const dohTest = await api.tunnel.testConnection();
+    expect(dohTest.ok).toBe(true);
+    expect(dohTest.mode).toBe('doh');
+    expect(dohTest.dohOk).toBe(true);
+
     // Switch to Fast DPI
     const fastDpi = await api.tunnel.setMode('fast-dpi');
     expect(fastDpi.mode).toBe('fast-dpi');
@@ -150,7 +161,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
     expect(await api.tunnel.newTorCircuit()).toEqual({ ok: false });
 
     unsub();
-    expect(events.map((e) => e.mode)).toEqual(['fast-dpi', 'tor', 'tor', 'tor', 'off']);
+    expect(events.map((e) => e.mode)).toEqual(['doh', 'fast-dpi', 'tor', 'tor', 'tor', 'off']);
   });
 
   it('wires native Rust IPC tunnel channels and tunnelStatusChanged events cleanly', async () => {
@@ -348,23 +359,25 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     expect(fastHtml).toContain('role="switch"');
     expect(fastHtml).toContain('aria-checked="true"');
     expect(fastHtml).toContain('role="radiogroup"');
-    // All 3 mode cards + DoH quick providers
-    expect(fastHtml).toContain('Off (Direct)');
-    expect(fastHtml).toContain('Fast Access (DoH + DPI)');
-    expect(fastHtml).toContain('Full Privacy (Tor)');
-    expect(fastHtml).toContain('Recommended');
+    // All 4 mode cards + DoH quick providers (rendered in default synchronous 'tr' locale)
+    expect(fastHtml).toContain('Kapalı (Doğrudan)');
+    expect(fastHtml).toContain('Güvenli DNS (DoH)');
+    expect(fastHtml).toContain('Hızlı Erişim (DoH + DPI)');
+    expect(fastHtml).toContain('Tam Gizlilik (Tor)');
+    expect(fastHtml).toContain('Önerilen');
     expect(fastHtml).toContain('value="cloudflare"');
     expect(fastHtml).toContain('value="quad9"');
+    expect(fastHtml).toContain('value="google"');
     expect(fastHtml).toContain('value="mullvad"');
     expect(fastHtml).toContain('value="nextdns"');
     expect(fastHtml).toContain('value="adguard"');
     // Test result & trust strip
     expect(fastHtml).toContain('37 ms');
-    expect(fastHtml).toContain('DoH OK');
+    expect(fastHtml).toContain('DoH Tamam');
     expect(fastHtml).toContain('Fast DPI + Bootstrapped DoH healthy');
-    expect(fastHtml).toContain('127.0.0.1 Local');
-    expect(fastHtml).toContain('No Admin');
-    expect(fastHtml).toContain('Fail-Closed Tor');
+    expect(fastHtml).toContain('127.0.0.1 Yerel');
+    expect(fastHtml).toMatch(/Yönetici (?:Yetkisi )?Gerekmez/);
+    expect(fastHtml).toContain('Güvenli Kesinti (Tor)');
 
     // Tor bootstrapping state renders progressbar + New Tor Circuit button
     const torHtml = renderToStaticMarkup(
@@ -391,7 +404,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     expect(torHtml).toContain('aria-valuenow="64"');
     expect(torHtml).toContain('64%');
     expect(torHtml).toContain('Bootstrapping Tor (64%)');
-    expect(torHtml).toContain('New Tor Circuit');
+    expect(torHtml).toContain('Yeni Tor Devresi');
 
     // Error state renders error message cleanly without raw HTML injection
     const errHtml = renderToStaticMarkup(
@@ -450,9 +463,18 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       );
 
     const offToolbar = renderToolbar(DEFAULT_TUNNEL_STATUS);
-    expect(offToolbar).toContain('aria-label="Aether Tunnel"');
-    expect(offToolbar).toContain('Aether Tunnel: Off (Direct)');
-    expect(offToolbar).toContain('>Tunnel<');
+    expect(offToolbar).toContain('aria-label="Aether Tüneli"');
+    expect(offToolbar).toContain('Aether Tüneli: Kapalı (Doğrudan)');
+    expect(offToolbar).toContain('>Tünel<');
+
+    const dohToolbar = renderToolbar({
+      ...DEFAULT_TUNNEL_STATUS,
+      mode: 'doh',
+      state: 'connected',
+      proxyPort: 49152,
+    });
+    expect(dohToolbar).toContain('DoH');
+    expect(dohToolbar).toContain('border-sky-500/40');
 
     const fastToolbar = renderToolbar({
       ...DEFAULT_TUNNEL_STATUS,
@@ -460,7 +482,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       state: 'connected',
       proxyPort: 49152,
     });
-    expect(fastToolbar).toContain('Fast DPI');
+    expect(fastToolbar).toContain('Hızlı DPI');
     expect(fastToolbar).toContain('border-emerald-500/40');
 
     const torConnectingToolbar = renderToolbar({
@@ -469,7 +491,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       state: 'connecting',
       torBootstrapPercent: 42,
     });
-    expect(torConnectingToolbar).toContain('Tor 42%');
+    expect(torConnectingToolbar).toContain('Tor %42');
     expect(torConnectingToolbar).toContain('animate-pulse');
 
     const errToolbar = renderToolbar({
@@ -478,8 +500,8 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       state: 'error',
       lastError: 'Tor failed',
     });
-    expect(errToolbar).toContain('>Error<');
-    expect(errToolbar).toContain('Aether Tunnel: Connection Error');
+    expect(errToolbar).toContain('>Hata<');
+    expect(errToolbar).toContain('Aether Tüneli: Bağlantı Hatası');
     expect(errToolbar).toContain('border-rose-500/45');
 
     const privacyHtml = renderToStaticMarkup(
@@ -489,10 +511,10 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
         React.createElement(I18nProvider, null, React.createElement(PrivacySecuritySection))
       )
     );
-    expect(privacyHtml).toContain('Aether Tunnel');
-    expect(privacyHtml).toContain('Auto-connect on browser startup');
-    expect(privacyHtml).toContain('TLS ClientHello SNI Record Splitting');
-    expect(privacyHtml).toContain('Block LAN &amp; Loopback in Tor mode (SSRF Guard)');
+    expect(privacyHtml).toContain('Aether Tüneli');
+    expect(privacyHtml).toContain('Tarayıcı açılışında otomatik bağlan');
+    expect(privacyHtml).toContain('TLS ClientHello SNI Kayıt Bölme');
+    expect(privacyHtml).toContain('Tor modunda yerel ağ ve geri döngüyü engelle (SSRF Koruması)');
   });
 });
 
@@ -535,10 +557,17 @@ describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Fronten
     expect(proxySrc).toContain('Service Unavailable');
     expect(proxySrc).toContain('403');
     expect(proxySrc).toContain('431');
+    expect(proxySrc).toContain('writer.flush().await');
+    expect(proxySrc).toContain('bump_mode_epoch');
+    expect(proxySrc).toContain('subscribe_circuit_epoch');
+    expect(proxySrc).toContain('connect_ips_happy_eyeballs');
 
     const dohSrc = prodByFile.get('crates/aether-tunnel/src/doh.rs') ?? '';
     expect(dohSrc).toContain('webpki_roots::TLS_SERVER_ROOTS');
     expect(dohSrc).toContain('with_root_certificates');
+    expect(dohSrc).toContain('dns.google');
+    expect(dohSrc).toContain('InFlightGuard');
+    expect(dohSrc).toContain('provider_generation');
 
     const secSrc = prodByFile.get('crates/aether-tunnel/src/security.rs') ?? '';
     expect(secSrc).toContain('MAX_CONCURRENT_CONNECTIONS: usize = 512');
@@ -551,14 +580,17 @@ describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Fronten
     expect(torSrc).toContain('allow_local_addrs(false)');
     expect(torSrc).toContain('allow_resolving_local_addrs(false)');
     expect(torSrc).toContain('client.connect_with_prefs((host, port)');
+    expect(torSrc).toContain('circuit_epoch_tx');
   });
 
-  it('enforces strict WebView2 proxy bypass list without <-loopback> and ECH feature flag', () => {
+  it('enforces strict WebView2 proxy bypass list (<-loopback> routes loopback through Tor/Tunnel) and ECH feature flag', () => {
     const themeEcoPath = path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/theme_eco.rs');
     const prod = stripTestModuleAndComments(fs.readFileSync(themeEcoPath, 'utf8'));
     expect(prod).toContain('--proxy-server=http://127.0.0.1:{proxy_port}');
-    expect(prod).toContain('--proxy-bypass-list=localhost;*.localhost;aether.localhost;127.0.0.1;[::1]');
-    expect(prod).not.toContain('<-loopback>');
+    expect(prod).toContain(
+      '--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>'
+    );
+    expect(prod).not.toContain('127.0.0.1;[::1]');
     expect(prod).toContain('EncryptedClientHello');
   });
 

@@ -1,8 +1,10 @@
 import en from './locales/en';
+import tr from './locales/tr';
 import type { LanguageCode, TranslationDictionary } from './types';
 
 const localeCache: Partial<Record<LanguageCode, TranslationDictionary>> = {
   en,
+  tr,
 };
 
 const inFlight: Partial<Record<LanguageCode, Promise<TranslationDictionary>>> = {};
@@ -22,22 +24,18 @@ export function getCachedLocale(code: LanguageCode): TranslationDictionary | und
 }
 
 export function resetLocaleCache(): void {
-  delete localeCache.tr;
   delete localeCache.de;
   delete localeCache.fr;
   delete localeCache.es;
-  delete inFlight.tr;
   delete inFlight.de;
   delete inFlight.fr;
   delete inFlight.es;
 }
 
-async function importLocaleModule(code: Exclude<LanguageCode, 'en'>): Promise<TranslationDictionary> {
+async function importLocaleModule(
+  code: Exclude<LanguageCode, 'en' | 'tr'>
+): Promise<TranslationDictionary> {
   switch (code) {
-    case 'tr': {
-      const mod = await import('./locales/tr');
-      return mod.default;
-    }
     case 'de': {
       const mod = await import('./locales/de');
       return mod.default;
@@ -54,9 +52,10 @@ async function importLocaleModule(code: Exclude<LanguageCode, 'en'>): Promise<Tr
 }
 
 export async function loadLocale(code: LanguageCode): Promise<TranslationDictionary> {
+  if (code === 'en') return en;
+  if (code === 'tr') return tr;
   const cached = localeCache[code];
   if (cached) return cached;
-  if (code === 'en') return en;
 
   const existingPromise = inFlight[code];
   if (existingPromise) return existingPromise;

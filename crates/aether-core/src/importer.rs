@@ -59,6 +59,7 @@ pub struct ImportedBrowserData {
     pub history: Vec<HistoryEntry>,
     pub credentials: Vec<ImportedCredential>,
     pub errors: Vec<String>,
+    pub passwords_require_csv: bool,
 }
 
 fn default_local_app_data() -> Option<PathBuf> {
@@ -102,20 +103,36 @@ pub fn detect_browsers_in_roots(
         }
 
         let bookmarks_file = profile_dir.join("Bookmarks");
-        let bookmark_count = if bookmarks_file.is_file() {
-            fs::read_to_string(&bookmarks_file)
-                .ok()
-                .and_then(|raw| parse_chromium_bookmarks_json(&raw).ok())
-                .map(|v| v.len())
-                .unwrap_or(0)
+        let bookmark_count = if let Ok(meta) = fs::metadata(&bookmarks_file) {
+            if bookmarks_file.is_file() {
+                if meta.len() > 8 * 1024 * 1024 {
+                    (meta.len() / 220).clamp(1, 50_000) as usize
+                } else {
+                    fs::read_to_string(&bookmarks_file)
+                        .ok()
+                        .and_then(|raw| parse_chromium_bookmarks_json(&raw).ok())
+                        .map(|v| v.len())
+                        .unwrap_or(0)
+                }
+            } else {
+                0
+            }
         } else {
             0
         };
 
         let history_file = profile_dir.join("History");
         let has_history = history_file.is_file();
-        let history_count_estimate = if has_history {
-            count_sqlite_table_rows(&history_file, "urls").unwrap_or(0)
+        let history_count_estimate = if let Ok(meta) = fs::metadata(&history_file) {
+            if has_history {
+                if meta.len() > 4 * 1024 * 1024 {
+                    (meta.len() / 250).clamp(1, MAX_IMPORT_HISTORY as u64) as usize
+                } else {
+                    count_sqlite_table_rows(&history_file, "urls").unwrap_or(0)
+                }
+            } else {
+                0
+            }
         } else {
             0
         };
@@ -139,8 +156,16 @@ pub fn detect_browsers_in_roots(
         if let Some((profile_dir, bookmark_count)) = find_best_firefox_profile(&profiles_dir) {
             let places_file = profile_dir.join("places.sqlite");
             let has_history = places_file.is_file();
-            let history_count_estimate = if has_history {
-                count_sqlite_table_rows(&places_file, "moz_places").unwrap_or(0)
+            let history_count_estimate = if let Ok(meta) = fs::metadata(&places_file) {
+                if has_history {
+                    if meta.len() > 4 * 1024 * 1024 {
+                        (meta.len() / 280).clamp(1, MAX_IMPORT_HISTORY as u64) as usize
+                    } else {
+                        count_sqlite_table_rows(&places_file, "moz_places").unwrap_or(0)
+                    }
+                } else {
+                    0
+                }
             } else {
                 0
             };
@@ -252,12 +277,21 @@ pub fn import_from_browser_in_roots(
     }
 
     if options.passwords {
-        if let Some(csv) = options.passwords_csv.as_deref() {
-            if !csv.trim().is_empty() {
-                match parse_passwords_csv(csv) {
-                    Ok(creds) => out.credentials = creds,
-                    Err(err) => out.errors.push(err),
-                }
+        match options
+            .passwords_csv
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(csv) => match parse_passwords_csv(csv) {
+                Ok(creds) => out.credentials = creds,
+                Err(err) => out.errors.push(err),
+            },
+            None => {
+                out.passwords_require_csv = true;
+                out.errors.push(
+                    "Browser password databases are OS-encrypted; export passwords as CSV and provide passwordsCsv to import.".into(),
+                );
             }
         }
     } else if let Some(csv) = options.passwords_csv.as_deref() {
@@ -402,7 +436,7 @@ fn import_firefox_bookmarks_from_profile(profile_dir: &Path) -> Result<Vec<Bookm
 
     let backups_dir = profile_dir.join("bookmarkbackups");
     if backups_dir.is_dir() {
-        let mut json_files: Vec<PathBuf> = fs::read_dir(&backups_dir)
+        let mut backup_files: Vec<PathBuf> = fs::read_dir(&backups_dir)
             .ok()
             .into_iter()
             .flatten()
@@ -411,15 +445,28 @@ fn import_firefox_bookmarks_from_profile(profile_dir: &Path) -> Result<Vec<Bookm
             .filter(|p| {
                 p.extension()
                     .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("json"))
+                    .map(|e| e.eq_ignore_ascii_case("jsonlz4") || e.eq_ignore_ascii_case("json"))
                     .unwrap_or(false)
             })
             .collect();
-        json_files.sort();
-        json_files.reverse();
+        backup_files.sort();
+        backup_files.reverse();
 
-        for path in json_files {
-            if let Ok(raw) = fs::read_to_string(&path) {
+        for path in backup_files {
+            let is_lz4 = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("jsonlz4"))
+                .unwrap_or(false);
+            let raw_opt = if is_lz4 {
+                fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| decompress_mozlz4(&bytes).ok())
+                    .and_then(|plain| String::from_utf8(plain).ok())
+            } else {
+                fs::read_to_string(&path).ok()
+            };
+            if let Some(raw) = raw_opt {
                 if let Ok(items) = parse_firefox_bookmarks_json(&raw) {
                     if !items.is_empty() {
                         return Ok(items);
@@ -430,6 +477,92 @@ fn import_firefox_bookmarks_from_profile(profile_dir: &Path) -> Result<Vec<Bookm
     }
 
     Ok(Vec::new())
+}
+
+const MOZLZ4_MAGIC: &[u8; 8] = b"mozLz40\0";
+const MAX_MOZLZ4_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Pure-Rust Mozilla `mozLz40\0` block decompressor for Firefox `bookmarkbackups/*.jsonlz4`.
+pub fn decompress_mozlz4(data: &[u8]) -> Result<Vec<u8>, String> {
+    if data.len() < 12 || &data[..8] != MOZLZ4_MAGIC {
+        return Err("Invalid mozLz40 header magic".into());
+    }
+    let expected_len = u32::from_le_bytes([data[8], data[9], data[10], data[11]]) as usize;
+    if expected_len > MAX_MOZLZ4_UNCOMPRESSED_BYTES {
+        return Err("mozLz40 uncompressed size exceeds 64 MiB limit".into());
+    }
+    let src = &data[12..];
+    let mut out = Vec::with_capacity(expected_len);
+    let mut pos = 0usize;
+
+    while pos < src.len() {
+        let token = src[pos];
+        pos += 1;
+
+        let mut lit_len = (token >> 4) as usize;
+        if lit_len == 15 {
+            loop {
+                let &extra = src.get(pos).ok_or("Truncated mozLz40 literal length")?;
+                pos += 1;
+                lit_len = lit_len
+                    .checked_add(extra as usize)
+                    .ok_or("mozLz40 literal length overflow")?;
+                if extra != 255 {
+                    break;
+                }
+            }
+        }
+        let lit_end = pos
+            .checked_add(lit_len)
+            .ok_or("mozLz40 literal end overflow")?;
+        let literals = src.get(pos..lit_end).ok_or("Truncated mozLz40 literals")?;
+        if out.len().saturating_add(lit_len) > expected_len {
+            return Err("mozLz40 literal output exceeds header size".into());
+        }
+        out.extend_from_slice(literals);
+        pos = lit_end;
+
+        if pos >= src.len() {
+            break;
+        }
+
+        let off_bytes = src.get(pos..pos + 2).ok_or("Truncated mozLz40 match offset")?;
+        pos += 2;
+        let offset = u16::from_le_bytes([off_bytes[0], off_bytes[1]]) as usize;
+        if offset == 0 || offset > out.len() {
+            return Err("Invalid mozLz40 match offset".into());
+        }
+
+        let mut match_len = (token & 0x0f) as usize + 4;
+        if (token & 0x0f) == 15 {
+            loop {
+                let &extra = src.get(pos).ok_or("Truncated mozLz40 match length")?;
+                pos += 1;
+                match_len = match_len
+                    .checked_add(extra as usize)
+                    .ok_or("mozLz40 match length overflow")?;
+                if extra != 255 {
+                    break;
+                }
+            }
+        }
+        if out.len().saturating_add(match_len) > expected_len {
+            return Err("mozLz40 match output exceeds header size".into());
+        }
+        let start_idx = out.len() - offset;
+        for copy_idx in (start_idx..).take(match_len) {
+            let b = out[copy_idx];
+            out.push(b);
+        }
+    }
+
+    if out.len() != expected_len {
+        return Err(format!(
+            "mozLz40 decompressed length mismatch: got {}, expected {expected_len}",
+            out.len()
+        ));
+    }
+    Ok(out)
 }
 
 /// Recursively parses a Firefox JSON bookmark backup tree.
@@ -483,6 +616,34 @@ fn walk_firefox_node(node: &Value, current_folder: &str, out: &mut Vec<Bookmark>
 
 struct TempDbCopy {
     path: PathBuf,
+    wal_path: Option<PathBuf>,
+    shm_path: Option<PathBuf>,
+}
+
+fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
+    let mut os = base.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn copy_file_shared(source: &Path, dest: &Path) -> std::io::Result<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE avoids ERROR_SHARING_VIOLATION
+        // when Chromium or Firefox holds the SQLite database open.
+        const FILE_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
+        let mut src = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_ALL)
+            .open(source)?;
+        let mut dst = fs::File::create(dest)?;
+        std::io::copy(&mut src, &mut dst)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::copy(source, dest)
+    }
 }
 
 impl TempDbCopy {
@@ -491,19 +652,133 @@ impl TempDbCopy {
             "aether-sqlite-import-{}.db",
             Uuid::new_v4()
         ));
-        fs::copy(source, &temp_path).map_err(|e| {
+        copy_file_shared(source, &temp_path).map_err(|e| {
             format!(
                 "Could not copy SQLite database {}: {e}",
                 source.display()
             )
         })?;
-        Ok(Self { path: temp_path })
+
+        let src_wal = sidecar_path(source, "-wal");
+        let wal_path = if src_wal.is_file() {
+            let dst_wal = sidecar_path(&temp_path, "-wal");
+            copy_file_shared(&src_wal, &dst_wal).ok().map(|_| dst_wal)
+        } else {
+            None
+        };
+
+        let src_shm = sidecar_path(source, "-shm");
+        let shm_path = if src_shm.is_file() {
+            let dst_shm = sidecar_path(&temp_path, "-shm");
+            copy_file_shared(&src_shm, &dst_shm).ok().map(|_| dst_shm)
+        } else {
+            None
+        };
+
+        Ok(Self {
+            path: temp_path,
+            wal_path,
+            shm_path,
+        })
     }
 }
 
 impl Drop for TempDbCopy {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        if let Some(ref wal) = self.wal_path {
+            let _ = fs::remove_file(wal);
+        }
+        if let Some(ref shm) = self.shm_path {
+            let _ = fs::remove_file(shm);
+        }
+    }
+}
+
+fn wal_checksum(data: &[u8], big_endian_words: bool, init: (u32, u32)) -> (u32, u32) {
+    let (mut s0, mut s1) = init;
+    let (chunks, _) = data.as_chunks::<8>();
+    for chunk in chunks {
+        let w0 = if big_endian_words {
+            u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+        } else {
+            u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+        };
+        let w1 = if big_endian_words {
+            u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]])
+        } else {
+            u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]])
+        };
+        s0 = s0.wrapping_add(w0).wrapping_add(s1);
+        s1 = s1.wrapping_add(w1).wrapping_add(s0);
+    }
+    (s0, s1)
+}
+
+fn apply_sqlite_wal(db: &mut Vec<u8>, wal: &[u8]) {
+    if wal.len() < 32 {
+        return;
+    }
+    let magic = u32::from_be_bytes([wal[0], wal[1], wal[2], wal[3]]);
+    let big_endian_words = match magic {
+        0x377f_0682 => false,
+        0x377f_0683 => true,
+        _ => return,
+    };
+    let page_size = u32::from_be_bytes([wal[8], wal[9], wal[10], wal[11]]) as usize;
+    if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
+        return;
+    }
+    let salt1 = &wal[16..20];
+    let salt2 = &wal[20..24];
+    let hdr_s0 = u32::from_be_bytes([wal[24], wal[25], wal[26], wal[27]]);
+    let hdr_s1 = u32::from_be_bytes([wal[28], wal[29], wal[30], wal[31]]);
+    let mut running = wal_checksum(&wal[..24], big_endian_words, (0, 0));
+    if running != (hdr_s0, hdr_s1) {
+        return;
+    }
+
+    let frame_size = 24 + page_size;
+    let mut pos = 32usize;
+    let mut pending: Vec<(u32, &[u8])> = Vec::new();
+    while pos + frame_size <= wal.len() {
+        let hdr = &wal[pos..pos + 24];
+        let page_data = &wal[pos + 24..pos + frame_size];
+        if &hdr[8..12] != salt1 || &hdr[12..16] != salt2 {
+            break;
+        }
+        let s0 = u32::from_be_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
+        let s1 = u32::from_be_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]);
+        let c1 = wal_checksum(&hdr[..8], big_endian_words, running);
+        let c2 = wal_checksum(page_data, big_endian_words, c1);
+        if c2 != (s0, s1) {
+            break;
+        }
+        running = c2;
+
+        let page_num = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+        let commit_pages = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+        if page_num == 0 {
+            break;
+        }
+        pending.push((page_num, page_data));
+        if commit_pages > 0 {
+            let min_len = (commit_pages as usize).saturating_mul(page_size);
+            if min_len <= 256 * 1024 * 1024 && db.len() < min_len {
+                db.resize(min_len, 0);
+            }
+            for (pg, bytes) in pending.drain(..) {
+                let start = (pg as usize - 1).saturating_mul(page_size);
+                let end = start.saturating_add(page_size);
+                if end > db.len() && end <= 256 * 1024 * 1024 {
+                    db.resize(end, 0);
+                }
+                if end <= db.len() {
+                    db[start..end].copy_from_slice(bytes);
+                }
+            }
+        }
+        pos += frame_size;
     }
 }
 
@@ -937,8 +1212,13 @@ fn parse_create_table_columns(sql: &str) -> Vec<String> {
 
 fn count_sqlite_table_rows(db_path: &Path, table_name: &str) -> Result<usize, String> {
     let temp = TempDbCopy::copy_from(db_path)?;
-    let bytes = fs::read(&temp.path)
+    let mut bytes = fs::read(&temp.path)
         .map_err(|e| format!("Could not read copied SQLite database: {e}"))?;
+    if let Some(ref wal_path) = temp.wal_path {
+        if let Ok(wal_bytes) = fs::read(wal_path) {
+            apply_sqlite_wal(&mut bytes, &wal_bytes);
+        }
+    }
     let reader = SqliteReader::new(&bytes)?;
     let Some((root_page, _)) = reader.find_table_schema(table_name) else {
         return Ok(0);
@@ -972,8 +1252,13 @@ fn read_sqlite_history(
     is_webkit_time: bool,
 ) -> Result<Vec<HistoryEntry>, String> {
     let temp = TempDbCopy::copy_from(db_path)?;
-    let bytes = fs::read(&temp.path)
+    let mut bytes = fs::read(&temp.path)
         .map_err(|e| format!("Could not read copied SQLite database {}: {e}", db_path.display()))?;
+    if let Some(ref wal_path) = temp.wal_path {
+        if let Ok(wal_bytes) = fs::read(wal_path) {
+            apply_sqlite_wal(&mut bytes, &wal_bytes);
+        }
+    }
     let reader = SqliteReader::new(&bytes)?;
     let (root_page, cols) = reader
         .find_table_schema(table_name)
@@ -1003,9 +1288,15 @@ fn read_sqlite_history(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(raw_url);
-        let visit_count = visit_idx
+        let raw_visit_count = visit_idx
             .and_then(|idx| row.get(idx))
-            .and_then(SqlValue::as_i64)
+            .and_then(SqlValue::as_i64);
+        if let Some(vc) = raw_visit_count {
+            if vc <= 0 {
+                return true;
+            }
+        }
+        let visit_count = raw_visit_count
             .map(|n| n.clamp(1, u32::MAX as i64) as u32)
             .unwrap_or(1);
         let raw_time = time_idx
@@ -1151,6 +1442,7 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
     let user_col = find_col(&["username", "login_username", "user"]);
     let pass_col = find_col(&["password", "login_password", "pass"]);
     let note_col = find_col(&["note", "notes", "comment"]);
+    let totp_col = find_col(&["login_totp", "totp", "totp_secret", "otpauth"]);
 
     let Some(pass_idx) = pass_col else {
         return Err("CSV header is missing a 'password' column".into());
@@ -1185,6 +1477,11 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let totp_secret = totp_col
+            .and_then(|i| row.get(i))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
 
         let effective_origin = if origin.is_empty() { raw_title } else { origin };
         let title = if raw_title.is_empty() {
@@ -1199,6 +1496,7 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
             username: username.to_string(),
             password: password.to_string(),
             notes,
+            totp_secret,
         });
     }
 
@@ -1497,9 +1795,9 @@ mod tests {
         assert_eq!(ff[0].username, "pg");
         assert_eq!(ff[0].password, "yc123");
 
-        // Bitwarden export
+        // Bitwarden export (including login_totp)
         let bitwarden_csv = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n\
-            Work,0,login,Jira,team login,,0,https://jira.example.com,dev@ex.com,bw-pass!,\n\
+            Work,0,login,Jira,team login,,0,https://jira.example.com,dev@ex.com,bw-pass!,otpauth://totp/Jira:dev?secret=JBSWY3DPEHPK3PXP\n\
             ,0,note,Secure Note,only a note,,0,,,,\n";
         let bw = parse_passwords_csv(bitwarden_csv).unwrap();
         assert_eq!(bw.len(), 1);
@@ -1508,10 +1806,131 @@ mod tests {
         assert_eq!(bw[0].username, "dev@ex.com");
         assert_eq!(bw[0].password, "bw-pass!");
         assert_eq!(bw[0].notes.as_deref(), Some("team login"));
+        assert_eq!(
+            bw[0].totp_secret.as_deref(),
+            Some("otpauth://totp/Jira:dev?secret=JBSWY3DPEHPK3PXP")
+        );
 
         // Invalid CSV cases return clean Err instead of panicking
         assert!(parse_passwords_csv("").is_err());
         assert!(parse_passwords_csv("url,username\nhttps://a.com,u\n").is_err());
         assert!(parse_passwords_csv("name,url,username,password\n\"unterminated,https://a.com,u,p").is_err());
+    }
+
+    fn encode_mozlz4_uncompressed_block(plain: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + 16 + plain.len());
+        out.extend_from_slice(MOZLZ4_MAGIC);
+        out.extend_from_slice(&(plain.len() as u32).to_le_bytes());
+        // Single literals-only LZ4 block sequence
+        if plain.len() < 15 {
+            out.push((plain.len() as u8) << 4);
+        } else {
+            out.push(15u8 << 4);
+            let mut rem = plain.len() - 15;
+            while rem >= 255 {
+                out.push(255);
+                rem -= 255;
+            }
+            out.push(rem as u8);
+        }
+        out.extend_from_slice(plain);
+        out
+    }
+
+    #[test]
+    fn decompresses_mozlz4_with_matches_and_imports_firefox_jsonlz4_backups() {
+        // 1. Test LZ4 match + RLE overlapping match decompression
+        // Plain: "ABCD" + repeat 10x ('A','B','C','D') -> "ABCDABCDABCDAB" (14 bytes)
+        let expected = b"ABCDABCDABCDAB";
+        let mut compressed = Vec::new();
+        compressed.extend_from_slice(MOZLZ4_MAGIC);
+        compressed.extend_from_slice(&(expected.len() as u32).to_le_bytes());
+        // token: 4 literals, match_len = 6 + 4 = 10
+        compressed.push((4u8 << 4) | 6u8);
+        compressed.extend_from_slice(b"ABCD");
+        compressed.extend_from_slice(&4u16.to_le_bytes()); // offset 4 (overlapping RLE copy)
+        let decoded = decompress_mozlz4(&compressed).unwrap();
+        assert_eq!(decoded, expected);
+
+        // 2. Reject invalid header
+        assert!(decompress_mozlz4(b"notmozlz4").is_err());
+
+        // 3. End-to-end Firefox bookmarkbackups/*.jsonlz4 import
+        let root = std::env::temp_dir().join(format!("aether-ff-lz4-{}", Uuid::new_v4()));
+        let roaming = root.join("Roaming");
+        let ff_backups = roaming.join("Mozilla/Firefox/Profiles/test.default/bookmarkbackups");
+        fs::create_dir_all(&ff_backups).unwrap();
+        let ff_json = r#"{"title":"","children":[{"title":"Menu","children":[{"title":"Mozilla","uri":"https://www.mozilla.org"}]}]}"#;
+        let lz4_bytes = encode_mozlz4_uncompressed_block(ff_json.as_bytes());
+        fs::write(ff_backups.join("bookmarks-2026-12-06_1_abc.jsonlz4"), lz4_bytes).unwrap();
+
+        let bms = import_bookmarks_from_browser_in_roots("firefox", None, Some(&roaming)).unwrap();
+        assert_eq!(bms.len(), 1);
+        assert_eq!(bms[0].title, "Mozilla");
+        assert_eq!(bms[0].url, "https://www.mozilla.org");
+        assert_eq!(bms[0].folder, "Menu");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copies_locked_chromium_history_and_reports_passwords_require_csv() {
+        let root = std::env::temp_dir().join(format!("aether-open-db-{}", Uuid::new_v4()));
+        let local = root.join("Local");
+        let chrome_dir = local.join("Google/Chrome/User Data/Default");
+        fs::create_dir_all(&chrome_dir).unwrap();
+
+        let webkit_ts = (1_700_000_000_000i64 + WEBKIT_TO_UNIX_EPOCH_MS) * 1_000;
+        let db_bytes = build_minimal_sqlite_fixture(
+            "urls",
+            "CREATE TABLE urls(id INTEGER PRIMARY KEY, url LONGVARCHAR, title LONGVARCHAR, visit_count INTEGER DEFAULT 0, last_visit_time INTEGER NOT NULL)",
+            vec![(
+                1,
+                vec![
+                    SqlValue::Int(1),
+                    SqlValue::Text("https://example.org/open-db".into()),
+                    SqlValue::Text("Open DB".into()),
+                    SqlValue::Int(2),
+                    SqlValue::Int(webkit_ts),
+                ],
+            )],
+        );
+        let history_path = chrome_dir.join("History");
+        fs::write(&history_path, &db_bytes).unwrap();
+        fs::write(sidecar_path(&history_path, "-wal"), b"empty-or-partial").unwrap();
+        fs::write(sidecar_path(&history_path, "-shm"), b"shm-placeholder").unwrap();
+
+        // Simulate Chrome holding History open with read/write share mode
+        #[cfg(windows)]
+        let _open_handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0x0000_0001 | 0x0000_0002)
+                .open(&history_path)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let _open_handle = fs::OpenOptions::new().read(true).open(&history_path).unwrap();
+
+        let hist = import_history_from_browser_in_roots("chrome", Some(&local), None).unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].url, "https://example.org/open-db");
+
+        // Requesting passwords without passwordsCsv reports clear metadata & error
+        let opts = ImportOptions {
+            bookmarks: false,
+            history: false,
+            passwords: true,
+            passwords_csv: None,
+        };
+        let bundle = import_from_browser_in_roots("chrome", &opts, Some(&local), None);
+        assert!(bundle.passwords_require_csv);
+        assert!(bundle.credentials.is_empty());
+        assert!(!bundle.errors.is_empty());
+
+        drop(_open_handle);
+        let _ = fs::remove_dir_all(&root);
     }
 }

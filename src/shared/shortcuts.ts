@@ -7,7 +7,9 @@ export type ShortcutActionId =
   | 'tab.search'
   | 'tab.hibernateAll'
   | 'tab.visual-switcher'
+  | 'tab.mute'
   | 'nav.focusOmnibox'
+  | 'nav.focusSearch'
   | 'nav.reload'
   | 'nav.hardReload'
   | 'nav.back'
@@ -28,9 +30,12 @@ export type ShortcutActionId =
   | 'window.fullscreen'
   | 'app.settings'
   | 'tools.findInPage'
+  | 'tools.findNext'
+  | 'tools.findPrev'
   | 'tools.devTools'
   | 'tools.downloads'
   | 'tools.history'
+  | 'tools.bookmarks'
   | 'tools.bookmark'
   | 'tools.print'
   | 'tools.screenshot'
@@ -48,7 +53,9 @@ export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   'tab.search': 'Ctrl+Shift+A',
   'tab.hibernateAll': 'Ctrl+Shift+E',
   'tab.visual-switcher': 'Ctrl+Shift+Y',
+  'tab.mute': 'Ctrl+M',
   'nav.focusOmnibox': 'Ctrl+L',
+  'nav.focusSearch': 'Ctrl+E',
   'nav.reload': 'Ctrl+R',
   'nav.hardReload': 'Ctrl+Shift+R',
   'nav.back': 'Alt+Left',
@@ -59,7 +66,7 @@ export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   'view.splitView': 'Ctrl+\\',
   'view.sidebar': 'Ctrl+B',
   'view.bookmarksBar': 'Ctrl+Shift+B',
-  'view.verticalTabs': 'Ctrl+Shift+V',
+  'view.verticalTabs': 'Alt+Shift+V',
   'view.readerMode': 'Ctrl+Alt+R',
   'ui.toggle-zen-mode': 'Alt+Z',
   'view.zoomIn': 'Ctrl+=',
@@ -69,9 +76,12 @@ export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, string> = {
   'window.fullscreen': 'F11',
   'app.settings': 'Ctrl+,',
   'tools.findInPage': 'Ctrl+F',
+  'tools.findNext': 'Ctrl+G',
+  'tools.findPrev': 'Ctrl+Shift+G',
   'tools.devTools': 'F12',
   'tools.downloads': 'Ctrl+J',
   'tools.history': 'Ctrl+H',
+  'tools.bookmarks': 'Ctrl+Shift+O',
   'tools.bookmark': 'Ctrl+D',
   'tools.print': 'Ctrl+P',
   'tools.screenshot': 'Ctrl+Shift+S',
@@ -155,7 +165,7 @@ function normalizeMainKey(raw: string): string {
   if (trimmed.length === 1) {
     return /^[a-z]$/i.test(trimmed) ? trimmed.toUpperCase() : trimmed;
   }
-  return trimmed[0].toUpperCase() + trimmed.slice(1);
+  return (trimmed[0]?.toUpperCase() ?? '') + trimmed.slice(1);
 }
 
 /**
@@ -182,7 +192,7 @@ export function normalizeKeyCombo(combo: string): string {
 
   const parts = working.split('+');
   for (let i = 0; i < parts.length; i++) {
-    const token = parts[i].trim();
+    const token = (parts[i] ?? '').trim();
     if (!token) continue;
     const low = token.toLowerCase();
     if (low === 'ctrl' || low === 'control' || low === 'cmd' || low === 'meta' || low === 'command' || low === 'commandorcontrol') {
@@ -272,6 +282,10 @@ export function resolveEffectiveShortcuts(
       continue;
     }
     if (typeof rawCombo !== 'string') continue;
+    if (rawCombo.trim() === '') {
+      resolved[actionId as ShortcutActionId] = '';
+      continue;
+    }
     const normalized = normalizeKeyCombo(rawCombo);
     if (normalized) {
       resolved[actionId as ShortcutActionId] = normalized;

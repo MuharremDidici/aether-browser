@@ -6,23 +6,49 @@ use aether_shield::FilterListStatus;
 use aether_tunnel::TunnelStatus;
 use serde_json::Value;
 use std::path::PathBuf;
+use tao::window::WindowId;
 
 #[derive(Debug)]
 pub enum UserEvent {
     StartupInit,
-    IpcRequest(String),
+    IpcRequest {
+        window_id: WindowId,
+        raw: String,
+    },
     ResolveIpc {
         id: String,
         ok: bool,
         payload: Value,
     },
     EmitEvent {
+        window_id: WindowId,
         channel: String,
         payload: Value,
     },
-    FocusChromeUi,
+    ChromeWebViewFocused(WindowId),
+    ChromeProcessFailed {
+        window_id: WindowId,
+        code: String,
+    },
+    ShowWindowFallback(WindowId),
+    CreateWindow {
+        payload: crate::browser::DetachedWindowPayload,
+        source_window_id: Option<WindowId>,
+    },
+    ExternalLaunch {
+        urls: Vec<String>,
+        new_window: bool,
+        focus: bool,
+    },
+    StartWindowDrag {
+        window_id: WindowId,
+        tab_id: Option<String>,
+    },
     TabWebViewFocused(String),
-    ShortcutTriggered(String),
+    ShortcutTriggered {
+        window_id: Option<WindowId>,
+        shortcut_id: String,
+    },
     OpenNewTab {
         url: String,
         source_tab_id: String,
@@ -67,7 +93,24 @@ pub enum UserEvent {
         tab_id: String,
         is_private: bool,
     },
-    StatusBarTextChanged(String),
+    DownloadSaveAsChosen {
+        request_id: String,
+        chosen: Option<PathBuf>,
+    },
+    StatusBarTextChanged {
+        tab_id: String,
+        text: String,
+    },
+    TabZoomChanged {
+        tab_id: String,
+        zoom_factor: f64,
+    },
+    ForgetfulOriginBurnCompleted {
+        burn_id: String,
+        partition: String,
+        origin: String,
+        ok: bool,
+    },
     TranslateDomExtracted {
         tab_id: String,
         target_lang: String,
@@ -130,8 +173,11 @@ pub enum UserEvent {
     TickHibernation,
 
     // Wave 2B native engine events
-    RequestExit,
-    MetricsReady(SystemMetrics),
+    RequestExit(WindowId),
+    MetricsReady {
+        window_id: WindowId,
+        metrics: SystemMetrics,
+    },
     SaveImageFinished {
         ipc_id: String,
         tab_id: String,
@@ -154,10 +200,26 @@ pub enum UserEvent {
     },
     AppUpdateStateChanged(AppUpdateState),
     TunnelStatusChanged(TunnelStatus),
-    ThemeChanged(String),
+    VaultStatusUpdated(aether_core::models::VaultStatus),
+    ThemeChanged {
+        window_id: WindowId,
+        theme: String,
+    },
     TabSuspendCompleted {
         tab_id: String,
         succeeded: bool,
+    },
+    DetachTabToWindow {
+        source_window_id: WindowId,
+        tab_id: String,
+        screen_x: Option<i32>,
+        screen_y: Option<i32>,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    DragTabHover {
+        source_window_id: WindowId,
+        active: bool,
     },
     TabCertificateUpdated {
         tab_id: String,
@@ -173,6 +235,11 @@ pub enum UserEvent {
     TabMediaStateChanged {
         tab_id: String,
         is_pip: bool,
+    },
+    TabWindowCloseRequested(String),
+    TabProcessFailed {
+        tab_id: String,
+        code: String,
     },
     TabScrollYChanged {
         tab_id: String,

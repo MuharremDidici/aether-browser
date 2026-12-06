@@ -198,6 +198,7 @@ impl StorageManager {
         }
 
         let mut imported = 0usize;
+        let mut changed = false;
         for mut item in items {
             if !(item.url.starts_with("http://") || item.url.starts_with("https://"))
                 || is_transient_auth_or_redirect_url(&item.url)
@@ -213,6 +214,7 @@ impl StorageManager {
                         existing.title = item.title;
                     }
                 }
+                changed = true;
                 continue;
             }
             if item.id.is_empty() {
@@ -230,9 +232,10 @@ impl StorageManager {
             by_url.insert(item.url.clone(), self.history.len());
             self.history.push(item);
             imported += 1;
+            changed = true;
         }
 
-        if imported > 0 {
+        if changed {
             self.history
                 .sort_by_key(|a| std::cmp::Reverse(a.last_visited_at));
             if self.history.len() > MAX_HISTORY_ENTRIES {
@@ -747,6 +750,26 @@ mod tests {
         assert_eq!(store.all_history().len(), 1);
         assert_eq!(store.all_history()[0].visit_count, 5);
         assert_eq!(store.all_history()[0].title, "Rust Updated");
+
+        // Merging ONLY into existing entries (imported == 0) MUST still persist!
+        store.flush();
+        let merge_only = store.import_history_batch(vec![HistoryEntry {
+            id: String::new(),
+            url: "https://rust-lang.org/".into(),
+            title: "Rust Merged".into(),
+            favicon: None,
+            visit_count: 4,
+            last_visited_at: 9000,
+            workspace_id: None,
+        }]);
+        assert_eq!(merge_only, 0);
+        store.flush();
+
+        let reloaded = StorageManager::new(dir.clone());
+        assert_eq!(reloaded.all_history().len(), 1);
+        assert_eq!(reloaded.all_history()[0].visit_count, 9);
+        assert_eq!(reloaded.all_history()[0].title, "Rust Merged");
+        assert_eq!(reloaded.all_history()[0].last_visited_at, 9000);
 
         let _ = fs::remove_dir_all(&dir);
     }

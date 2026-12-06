@@ -1,5 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Eye, EyeOff, KeyRound, ShieldAlert, Unlock } from 'lucide-react';
+import {
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  ShieldAlert,
+  ShieldCheck,
+  Unlock,
+} from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 import { MIN_MASTER_PASSWORD_LENGTH, scorePasswordStrength } from './vaultUtils';
@@ -58,26 +67,40 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
   };
 
   return (
-    <div className="h-full flex items-center justify-center bg-chrome-bg text-chrome p-6 overflow-y-auto">
-      <div className="surface-popover w-full max-w-sm rounded-2xl bg-chrome-surface border border-chrome p-6 space-y-4">
-        <div className="flex flex-col items-center text-center space-y-2">
-          <div className="w-12 h-12 rounded-2xl bg-accent-soft flex items-center justify-center">
-            <KeyRound className="w-6 h-6 text-accent" />
+    <div className="h-full flex items-center justify-center bg-chrome-bg ambient-newtab text-chrome p-6 overflow-y-auto">
+      <div className="surface-popover w-full max-w-[390px] rounded-2xl bg-chrome-surface border border-chrome p-7 space-y-5">
+        <div className="flex flex-col items-center text-center space-y-2.5">
+          <div className="w-14 h-14 rounded-2xl bg-accent-soft border border-chrome flex items-center justify-center shadow-sm">
+            {isSetup ? (
+              <ShieldCheck className="w-7 h-7 text-accent" />
+            ) : (
+              <KeyRound className="w-7 h-7 text-accent" />
+            )}
           </div>
-          <h1 className="text-lg font-bold">
-            {isSetup ? t('vault.createTitle') : t('vault.unlockTitle')}
-          </h1>
-          <p className="text-[12px] text-chrome-muted">{t('vault.desc')}</p>
+          <div className="space-y-1">
+            <h1 className="text-[19px] font-bold tracking-tight text-chrome">
+              {isSetup ? t('vault.createTitle') : t('vault.unlockTitle')}
+            </h1>
+            <p className="text-[12.5px] text-chrome-secondary leading-relaxed">
+              {t('vault.desc')}
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-[10.5px] font-mono text-chrome-muted">
+            <Lock className="w-3 h-3 text-[var(--aether-success-fg)]" />
+            AES-256-GCM · scrypt
+          </span>
         </div>
 
         {lockoutSecs > 0 && (
-          <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/40 text-[var(--aether-danger-fg)] text-[12px]">
+          <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px]">
             <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
-            <span className="tabular-nums">{t('vault.lockedOut', { secs: lockoutSecs })}</span>
+            <span className="tabular-nums font-medium">
+              {t('vault.lockedOut', { secs: lockoutSecs })}
+            </span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <form onSubmit={handleSubmit} className="space-y-3.5">
           <div className="relative">
             <input
               type={showMaster ? 'text' : 'password'}
@@ -88,14 +111,14 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
               onChange={(e) => setMasterPassword(e.target.value)}
               placeholder={t('vault.masterPlaceholder')}
               aria-label={t('vault.masterPlaceholder')}
-              className="w-full px-3 py-2 pr-9 rounded-xl bg-chrome-bg border border-chrome text-[13px] outline-none focus:border-accent disabled:opacity-50"
+              className="w-full h-10 px-3.5 pr-10 rounded-xl bg-chrome-input border border-chrome text-[13px] text-chrome outline-none focus:border-accent disabled:opacity-50"
             />
             <button
               type="button"
-              aria-label={t('vault.password')}
+              aria-label={showMaster ? t('vault.hidePassword') : t('vault.showPassword')}
               aria-pressed={showMaster}
               onClick={() => setShowMaster((v) => !v)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
             >
               {showMaster ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>
@@ -117,13 +140,13 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder={t('vault.confirmPlaceholder')}
                 aria-label={t('vault.confirmPlaceholder')}
-                className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[13px] outline-none focus:border-accent"
+                className="w-full h-10 px-3.5 rounded-xl bg-chrome-input border border-chrome text-[13px] text-chrome outline-none focus:border-accent"
               />
             </>
           )}
 
           {error && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/30 text-[12px] text-[var(--aether-danger-fg)]">
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[12px] text-[var(--aether-danger-fg)]">
               <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
               <span>{error}</span>
             </div>
@@ -132,7 +155,7 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
           <button
             type="submit"
             disabled={busy || lockoutSecs > 0}
-            className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[13px] font-semibold hover:opacity-90 disabled:opacity-50"
+            className="w-full flex items-center justify-center gap-2 h-10 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[13px] font-semibold hover:opacity-90 disabled:opacity-50 shadow-sm"
           >
             <Unlock className="w-4 h-4" />
             {isSetup ? t('vault.initBtn') : t('vault.unlockBtn')}

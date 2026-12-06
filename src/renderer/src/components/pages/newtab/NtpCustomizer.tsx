@@ -1,15 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Palette, Trash2 } from 'lucide-react';
+import { Check, Image as ImageIcon, Palette, Trash2, Upload, X } from 'lucide-react';
 import type { NtpWidgetConfig } from '@shared/types';
 import { useI18n } from '../../../i18n';
+import { useFocusTrap } from '../../../hooks/useFocusTrap';
+import { ToggleSwitch } from '../../ToggleSwitch';
 import {
   BACKDROPS,
+  MAX_UPLOAD_WALLPAPER_BYTES,
+  getBackdropLabel,
   toCssBackgroundImageUrl,
   validateCustomWallpaperUrl,
   type BackdropId,
 } from './ntpTypes';
 
 interface NtpCustomizerProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   widgets: NtpWidgetConfig;
   backdrop: BackdropId;
   safeWallpaperUrl: string;
@@ -20,6 +26,8 @@ interface NtpCustomizerProps {
 }
 
 export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
+  open,
+  onOpenChange,
   widgets,
   backdrop,
   safeWallpaperUrl,
@@ -29,43 +37,33 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
   onClearWallpaper,
 }) => {
   const { t } = useI18n();
-  const [customizeOpen, setCustomizeOpen] = useState(false);
   const [wallpaperInput, setWallpaperInput] = useState(widgets.customWallpaperUrl ?? '');
   const [invalidAttempt, setInvalidAttempt] = useState(false);
-  const customizerRef = useRef<HTMLDivElement>(null);
+  const [uploadError, setUploadError] = useState('');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useFocusTrap(open, dialogRef, {
+    onEscape: () => onOpenChange(false),
+    autoFocus: true,
+  });
 
   useEffect(() => {
     setWallpaperInput(widgets.customWallpaperUrl ?? '');
     setInvalidAttempt(false);
+    setUploadError('');
   }, [widgets.customWallpaperUrl]);
 
-  useEffect(() => {
-    if (!customizeOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setCustomizeOpen(false);
-      }
-    };
-    const onPointerDown = (e: MouseEvent) => {
-      if (customizerRef.current && !customizerRef.current.contains(e.target as Node)) {
-        setCustomizeOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    document.addEventListener('mousedown', onPointerDown);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onPointerDown);
-    };
-  }, [customizeOpen]);
+  if (!open) return null;
 
   const trimmedInput = wallpaperInput.trim();
   const previewValidUrl = validateCustomWallpaperUrl(trimmedInput);
-  const showInvalid = (invalidAttempt || trimmedInput.length > 0) && trimmedInput.length > 0 && !previewValidUrl;
+  const showInvalid =
+    (invalidAttempt || trimmedInput.length > 0) && trimmedInput.length > 0 && !previewValidUrl;
 
   const handleSaveWallpaper = (e: React.FormEvent) => {
     e.preventDefault();
+    setUploadError('');
     if (!trimmedInput) {
       setInvalidAttempt(false);
       onClearWallpaper();
@@ -80,78 +78,187 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
     onApplyWallpaper(valid);
   };
 
+  const handleUploadWallpaperFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadError('');
+    if (file.size > MAX_UPLOAD_WALLPAPER_BYTES) {
+      setUploadError(t('newtab.fileTooLarge'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const valid = validateCustomWallpaperUrl(result);
+      if (!valid) {
+        setUploadError(t('ntp.customWallpaperInvalid'));
+        return;
+      }
+      setWallpaperInput(valid);
+      setInvalidAttempt(false);
+      onApplyWallpaper(valid);
+    };
+    reader.onerror = () => {
+      setUploadError(t('common.actionFailed'));
+    };
+    reader.readAsDataURL(file);
+  };
+
   return (
-    <div ref={customizerRef} className="relative z-20 shrink-0">
-      {customizeOpen && (
-        <div
-          role="dialog"
-          aria-label={t('settings.appearance')}
-          className="surface-popover absolute bottom-10 right-0 p-3 rounded-2xl bg-chrome-surface border border-chrome space-y-3 w-72 max-w-[calc(100vw-32px)]"
-        >
+    <div className="absolute inset-0 z-40 flex justify-end">
+      {/* Backdrop scrim */}
+      <div
+        aria-hidden="true"
+        onClick={() => onOpenChange(false)}
+        className="absolute inset-0 bg-black/35 transition-opacity"
+      />
+
+      {/* Slide-over drawer */}
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('newtab.customize')}
+        className="surface-popover aether-pop-in relative z-10 w-[340px] max-w-[92vw] h-full bg-chrome-surface border-l border-chrome flex flex-col overflow-hidden"
+      >
+        {/* Drawer Header */}
+        <div className="flex items-center justify-between gap-2 px-5 py-4 border-b border-chrome shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
+              <Palette className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-[14px] font-bold text-chrome truncate">
+                {t('newtab.customize')}
+              </h2>
+              <p className="text-[11px] text-chrome-muted truncate">
+                {t('settings.ntpBackdrop')}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label={t('common.close')}
+            title={t('common.close')}
+            onClick={() => onOpenChange(false)}
+            className="btn-ghost w-8 h-8 rounded-xl shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Drawer Body */}
+        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
           {/* Widget Toggles */}
-          <div className="space-y-1.5">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-chrome-muted px-1">
+          <section className="space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
               {t('settings.layout')}
             </div>
-            {(
-              [
-                { key: 'showClock', label: t('newtab.showClock') },
-                { key: 'showShieldStats', label: t('newtab.adsBlocked') },
-                { key: 'showEcoStats', label: t('newtab.ramSaved') },
-                { key: 'showSpeedDial', label: t('newtab.quickDials') },
-                { key: 'showNotes', label: t('notes.title') },
-              ] as Array<{ key: keyof Omit<NtpWidgetConfig, 'customWallpaperUrl'>; label: string }>
-            ).map((item) => (
-              <label
-                key={item.key}
-                className="flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg hover:bg-chrome-hover text-[11px] cursor-pointer"
-              >
-                <span className="truncate">{item.label}</span>
-                <input
-                  type="checkbox"
-                  checked={Boolean(widgets[item.key])}
-                  onChange={(e) => onUpdateWidgets({ [item.key]: e.target.checked })}
-                  className="accent-[var(--aether-accent)]"
-                />
-              </label>
-            ))}
-          </div>
-
-          {/* Ambient Backdrops */}
-          <div className="space-y-1 pt-2 border-t border-chrome">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-chrome-muted px-1">
-              {t('settings.theme')}
+            <div className="rounded-2xl bg-chrome-bg border border-chrome divide-y divide-[var(--aether-border)] overflow-hidden">
+              {(
+                [
+                  { key: 'showClock', label: t('newtab.showClock') },
+                  { key: 'showSpeedDial', label: t('newtab.quickDials') },
+                  { key: 'showShieldStats', label: t('newtab.adsBlocked') },
+                  { key: 'showEcoStats', label: t('newtab.ramSaved') },
+                  { key: 'showNotes', label: t('notes.title') },
+                ] as Array<{ key: keyof Omit<NtpWidgetConfig, 'customWallpaperUrl'>; label: string }>
+              ).map((item) => (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-[12.5px]"
+                >
+                  <span className="truncate text-chrome font-medium">{item.label}</span>
+                  <ToggleSwitch
+                    size="sm"
+                    ariaLabel={item.label}
+                    checked={Boolean(widgets[item.key])}
+                    onChange={(checked) => onUpdateWidgets({ [item.key]: checked })}
+                  />
+                </div>
+              ))}
             </div>
-            <div className="flex items-center gap-1.5 px-1 pt-0.5 flex-wrap">
+          </section>
+
+          {/* Ambient & Mesh Backdrops */}
+          <section className="space-y-2.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+              {t('settings.ntpBackdrop')}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
               {BACKDROPS.map((b) => {
-                const label = b.labelKey ? t(b.labelKey) : b.label;
+                const label = getBackdropLabel(b, t);
+                const isSelected = backdrop === b.id && !safeWallpaperUrl;
                 return (
                   <button
                     key={b.id}
                     type="button"
-                    title={label}
-                    aria-label={label}
+                    aria-pressed={isSelected}
                     onClick={() => onSelectBackdrop(b.id)}
-                    className={`w-6 h-6 rounded-full border transition-transform ${
-                      backdrop === b.id && !safeWallpaperUrl
-                        ? 'ring-2 ring-offset-2 ring-offset-[var(--aether-surface)] ring-[var(--aether-text)] scale-105'
-                        : 'border-chrome opacity-80 hover:opacity-100'
+                    className={`group relative flex flex-col gap-1.5 p-2 rounded-xl border text-left transition-all ${
+                      isSelected
+                        ? 'border-accent bg-accent-soft'
+                        : 'border-chrome bg-chrome-bg hover:border-[var(--aether-border-strong)]'
                     }`}
-                    style={{ backgroundColor: b.swatch }}
-                  />
+                  >
+                    <div
+                      className={`w-full h-11 rounded-lg border border-chrome overflow-hidden bg-chrome-surface ${
+                        b.backgroundImage ? '' : b.className
+                      }`}
+                      style={
+                        b.backgroundImage
+                          ? { backgroundImage: b.backgroundImage }
+                          : b.id === 'minimal'
+                            ? undefined
+                            : {
+                                backgroundImage: `radial-gradient(ellipse 90% 80% at 50% 0%, ${b.swatch}44, transparent 78%)`,
+                              }
+                      }
+                    />
+                    <div className="flex items-center justify-between gap-1 px-0.5">
+                      <span
+                        className={`text-[11.5px] truncate ${
+                          isSelected ? 'text-accent font-semibold' : 'text-chrome font-medium'
+                        }`}
+                      >
+                        {label}
+                      </span>
+                      {isSelected && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
+                    </div>
+                  </button>
                 );
               })}
             </div>
-          </div>
+          </section>
 
-          {/* Custom Wallpaper URL */}
-          <form onSubmit={handleSaveWallpaper} className="space-y-2 pt-2 border-t border-chrome">
-            <label
-              htmlFor="ntp-custom-wallpaper-input"
-              className="block text-[10px] font-semibold uppercase tracking-wider text-chrome-muted px-1"
-            >
-              {t('ntp.customWallpaper')}
-            </label>
+          {/* Custom Wallpaper URL & Local Upload */}
+          <form onSubmit={handleSaveWallpaper} className="space-y-2.5 pt-1">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="ntp-custom-wallpaper-input"
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-chrome-muted"
+              >
+                <ImageIcon className="w-3.5 h-3.5 text-accent" />
+                {t('ntp.customWallpaper')}
+              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={handleUploadWallpaperFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[11px] text-chrome font-medium"
+              >
+                <Upload className="w-3 h-3 text-accent" />
+                {t('newtab.uploadImage')}
+              </button>
+            </div>
+
             <input
               id="ntp-custom-wallpaper-input"
               type="text"
@@ -159,38 +266,39 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
               onChange={(e) => {
                 setWallpaperInput(e.target.value);
                 setInvalidAttempt(false);
+                setUploadError('');
               }}
               placeholder={t('ntp.customWallpaperPlaceholder')}
-              className="w-full px-2 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[11px] text-chrome outline-none focus:border-accent"
+              className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[12px] text-chrome outline-none focus:border-accent"
             />
-            {showInvalid && (
-              <p className="text-[10px] text-[var(--aether-danger-fg)] px-1">
-                {t('ntp.customWallpaperInvalid')}
+
+            {(showInvalid || uploadError) && (
+              <p className="text-[11px] text-[var(--aether-danger-fg)]">
+                {uploadError || t('ntp.customWallpaperInvalid')}
               </p>
             )}
+
             {previewValidUrl && (
               <div
-                className="relative h-14 rounded-xl border border-chrome overflow-hidden flex items-center justify-center"
+                className="relative h-24 rounded-xl border border-chrome overflow-hidden flex items-center justify-center"
                 style={{
                   backgroundImage: toCssBackgroundImageUrl(previewValidUrl),
                   backgroundSize: 'cover',
                   backgroundPosition: 'center',
                 }}
               >
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 bg-chrome-bg opacity-65"
-                />
-                <span className="relative z-10 text-[10px] font-semibold text-chrome">
+                <div aria-hidden="true" className="absolute inset-0 bg-chrome-bg opacity-55" />
+                <span className="relative z-10 px-2.5 py-1 rounded-full bg-chrome-surface/90 border border-chrome text-[11px] font-semibold text-chrome">
                   {t('ntp.customWallpaper')}
                 </span>
               </div>
             )}
-            <div className="flex items-center gap-1.5">
+
+            <div className="flex items-center gap-2 pt-0.5">
               <button
                 type="submit"
                 disabled={trimmedInput.length > 0 && !previewValidUrl}
-                className="flex-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-medium disabled:opacity-40"
+                className="flex-1 px-3 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
               >
                 {t('ntp.customWallpaperApply')}
               </button>
@@ -200,30 +308,21 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                   onClick={() => {
                     setWallpaperInput('');
                     setInvalidAttempt(false);
+                    setUploadError('');
                     onClearWallpaper();
                   }}
                   aria-label={t('ntp.customWallpaperClear')}
                   title={t('ntp.customWallpaperClear')}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-medium"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-medium hover:opacity-90"
                 >
-                  <Trash2 className="w-3 h-3" />
+                  <Trash2 className="w-3.5 h-3.5" />
                   {t('ntp.customWallpaperClear')}
                 </button>
               )}
             </div>
           </form>
         </div>
-      )}
-
-      <button
-        type="button"
-        aria-label={t('settings.appearance')}
-        title={t('settings.appearance')}
-        onClick={() => setCustomizeOpen((v) => !v)}
-        className="surface-specular btn-ghost w-8 h-8 rounded-full bg-chrome-surface border border-chrome flex"
-      >
-        <Palette className="w-3.5 h-3.5" />
-      </button>
+      </div>
     </div>
   );
 };

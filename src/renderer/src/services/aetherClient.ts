@@ -1,4 +1,5 @@
-import { IPC_INVOKE, type AetherAPI } from '@shared/ipc';
+/// <reference types="vite/client" />
+import type { AetherAPI } from '@shared/ipc';
 import type {
   BrowserSettings,
   ClosedTabEntry,
@@ -7,7 +8,6 @@ import type {
   FilterListsStatus,
   ImportOptions,
   ImportResult,
-  PageContextMenuPayload,
   ReadingListItem,
   ScreenshotClip,
   ScreenshotMode,
@@ -33,7 +33,6 @@ import {
 } from './boostUtils';
 import {
   createNativeRustAPI,
-  getNativeInvokeRef,
   isNativeRustBridgeAvailable,
   normalizeContextActionResult,
   normalizeOkResult,
@@ -58,7 +57,6 @@ export type {
   ImportOptions,
   ImportResult,
   NativeIpcWindow,
-  PageContextMenuPayload,
   PermissionPromptPayload,
   PermissionPromptResponsePayload,
   ReadingListItem,
@@ -80,11 +78,11 @@ export type ExtendedBrowserSettings = BrowserSettings;
 export {
   DEFAULT_BOOST_CONFIG,
   compileBoostCss,
+  isBoostActive,
+  normalizeBoostConfig,
   createNativeRustAPI,
   createPreviewFallbackAPI,
-  isBoostActive,
   isNativeRustBridgeAvailable,
-  normalizeBoostConfig,
   normalizeContextActionResult,
   normalizeOkResult,
   normalizePdfResult,
@@ -98,7 +96,7 @@ let cachedClient: AetherAPI | null = null;
 /**
  * Returns the active AetherAPI transport:
  * 1. Native Rust WebView2 (`window.ipc.postMessage` + `window.chrome.webview` `message` / `window.__aetherResolve`)
- * 2. Standalone browser / unit-test preview fallback
+ * 2. Standalone browser / unit-test preview fallback (tree-shaken out of production builds)
  */
 export function getAetherAPI(): AetherAPI {
   if (cachedClient) return cachedClient;
@@ -109,8 +107,11 @@ export function getAetherAPI(): AetherAPI {
       return cachedClient;
     }
   }
-  cachedClient = createPreviewFallbackAPI();
-  return cachedClient;
+  if (import.meta.env.DEV) {
+    cachedClient = createPreviewFallbackAPI();
+    return cachedClient;
+  }
+  throw new Error('[aetherClient] Native Rust WebView2 IPC bridge is unavailable in production.');
 }
 
 /** Resets cached singleton (used in Vitest unit tests). */
@@ -122,13 +123,12 @@ export function resetAetherAPICache(): void {
 /**
  * Initiates native OS window drag on the frameless titlebar (wry / Windows).
  */
-export function startWindowDrag(): void {
-  getAetherAPI().window.startDrag();
+export function startWindowDrag(tabId?: string): void {
+  getAetherAPI().window.startDrag(tabId);
 }
 
 /**
- * Backwards-compatible facade delegating to the unified `AetherAPI`
- * so existing Wave 1 components continue to compile and benefit from normalized IPC results.
+ * @deprecated Use `getAetherAPI()` directly. Retained temporarily until Wave 2 component migration completes.
  */
 export const aetherExtras = {
   async reorderTabs(fromId: string, toId: string, placeAfter = false): Promise<void> {
@@ -145,13 +145,7 @@ export const aetherExtras = {
     return { ok: res.ok, path: res.path ?? undefined };
   },
   async translate(tabId: string, targetLang: string): Promise<void> {
-    getAetherAPI();
-    const invoke = getNativeInvokeRef();
-    if (invoke) {
-      await invoke<void>(IPC_INVOKE.TAB_TRANSLATE, tabId, targetLang);
-      return;
-    }
-    await getAetherAPI().tabs.translateInPlace(tabId, targetLang);
+    await getAetherAPI().tabs.translate(tabId, targetLang);
   },
   async clearBrowsingData(options?: ClearBrowsingDataOptions): Promise<void> {
     await getAetherAPI().security.clearBrowsingData(options ?? {});
@@ -169,55 +163,15 @@ export const aetherExtras = {
   },
   onStatusBarText: (cb: (payload: { text: string }) => void) =>
     getAetherAPI().on.statusBarText(cb),
-  onOverlayBackdrop: (cb: (payload: { dataUrl: string | null }) => void) =>
-    getAetherAPI().on.overlayBackdrop(cb),
   translateInPlace: (tabId: string, targetLang: string) =>
     getAetherAPI().tabs.translateInPlace(tabId, targetLang),
   translateRestore: (tabId: string) => getAetherAPI().tabs.translateRestore(tabId),
-  async translateText(
-    text: string,
-    targetLang: string
-  ): Promise<{ ok?: boolean; translatedText?: string }> {
-    getAetherAPI();
-    const invoke = getNativeInvokeRef();
-    if (invoke) {
-      return await invoke<{ ok?: boolean; translatedText?: string }>(
-        IPC_INVOKE.TRANSLATE_TEXT,
-        { text, targetLang }
-      );
-    }
-    return { ok: true, translatedText: text };
-  },
-  async pageContextAction(
-    tabId: string,
-    action: string,
-    payload?: string
-  ): Promise<{ ok: boolean; path?: string }> {
-    getAetherAPI();
-    const invoke = getNativeInvokeRef();
-    if (invoke) {
-      const raw = await invoke<unknown>(IPC_INVOKE.TAB_CONTEXT_ACTION, {
-        tabId,
-        action,
-        payload,
-      });
-      return normalizeContextActionResult(raw);
-    }
-    if (action === 'copy-text' && payload && typeof navigator !== 'undefined') {
-      if (!navigator.clipboard?.writeText) return { ok: false };
-      try {
-        await navigator.clipboard.writeText(payload);
-        return { ok: true };
-      } catch {
-        return { ok: false };
-      }
-    }
-    return { ok: false };
-  },
+  translateText: (text: string, targetLang: string) =>
+    getAetherAPI().tabs.translateText(text, targetLang),
+  pageContextAction: (tabId: string, action: string, payload?: string) =>
+    getAetherAPI().tabs.contextAction(tabId, action, payload),
   onTranslateState: (cb: (payload: TranslateStatePayload) => void) =>
     getAetherAPI().on.translateState(cb),
-  onPageContextMenu: (cb: (payload: PageContextMenuPayload) => void) =>
-    getAetherAPI().on.pageContextMenu(cb),
   applyBoost: (tabId: string, css: string) => getAetherAPI().boosts.apply(tabId, css),
   listBoosts: () => getAetherAPI().boosts.list(),
   saveBoost: (origin: string, config: SiteBoostConfig) =>

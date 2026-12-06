@@ -1,0 +1,731 @@
+﻿    use super::ipc_data::theme_or_schedule_changed;
+    use super::ipc_security::{
+        apply_permission_prompt_response, toggle_forgetful_domain_and_persist,
+        toggle_forgetful_domain_in_list,
+    };
+    use super::ipc_workspaces::{
+        resolve_effective_theme_for_workspace, resolve_effective_theme_for_workspace_at,
+    };
+    use super::{
+        check_chrome_theme_transition, classify_password_prompt, close_tabs_to_right_in_list,
+        compile_boost_css, extract_origin_strict, parse_limiter_update, parse_shield_config_update,
+        parse_site_boost_payload, resolve_split_fallback_right, should_auto_show_autofill_picker,
+        stamp_outgoing_active_tab,
+    };
+    use crate::webview2_hooks::PermissionsStore;
+    use aether_core::models::{
+        default_workspaces, BrowserSettings, ResourceLimiterConfig, ShieldConfig, Tab,
+    };
+    use aether_core::storage::StorageManager;
+    use aether_shield::ShieldEngine;
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use uuid::Uuid;
+
+    #[test]
+    fn extracts_strict_http_https_origins_only() {
+        assert_eq!(
+            extract_origin_strict("https://accounts.google.com/v3/signin?hl=tr").as_deref(),
+            Some("https://accounts.google.com")
+        );
+        assert_eq!(
+            extract_origin_strict("http://localhost:5173/login").as_deref(),
+            Some("http://localhost:5173")
+        );
+        assert_eq!(extract_origin_strict("aether://vault"), None);
+        assert_eq!(extract_origin_strict("file:///C:/test.html"), None);
+    }
+
+    #[test]
+    fn classifies_save_update_and_unchanged_credentials() {
+        let existing = vec![(
+            "id-1".to_string(),
+            "ali@example.com".to_string(),
+            "OldPass!1".to_string(),
+        )];
+
+        assert_eq!(
+            classify_password_prompt(&existing, "ALI@example.com", "OldPass!1"),
+            None
+        );
+        assert_eq!(
+            classify_password_prompt(&existing, "ALI@example.com", "NewPass!2"),
+            Some(("update".to_string(), Some("id-1".to_string())))
+        );
+        assert_eq!(
+            classify_password_prompt(&existing, "", "NewPass!2"),
+            Some(("update".to_string(), Some("id-1".to_string())))
+        );
+        assert_eq!(
+            classify_password_prompt(&existing, "other@example.com", "Another!3"),
+            Some(("save".to_string(), None))
+        );
+    }
+
+    #[test]
+    fn never_auto_opens_autofill_picker_without_multiple_unlocked_matches() {
+        assert!(!should_auto_show_autofill_picker(true, false, false, 0));
+        assert!(!should_auto_show_autofill_picker(true, false, false, 2));
+        assert!(!should_auto_show_autofill_picker(true, false, true, 0));
+        assert!(!should_auto_show_autofill_picker(true, false, true, 1));
+        assert!(!should_auto_show_autofill_picker(true, true, true, 2));
+        assert!(!should_auto_show_autofill_picker(false, false, true, 2));
+        assert!(should_auto_show_autofill_picker(true, false, true, 2));
+    }
+
+    fn dummy_tab(id: &str, ws: &str, is_pinned: bool, last_active_at: u64) -> Tab {
+        Tab {
+            id: id.to_string(),
+            url: format!("https://{id}.example"),
+            title: id.to_string(),
+            favicon: String::new(),
+            is_loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            is_pinned,
+            is_muted: false,
+            is_audible: false,
+            is_hibernated: false,
+            group_id: None,
+            workspace_id: ws.to_string(),
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            last_active_at,
+            is_private: false,
+            zoom_factor: 1.0,
+            scroll_y: None,
+            blocked_count: None,
+            parent_tab_id: None,
+            island_id: None,
+            is_suspended: false,
+            media_paused: false,
+            is_pip: false,
+        }
+    }
+
+    #[test]
+    fn site_boost_dual_custom_css_and_css_preserves_all_fields() {
+        let payload = json!({
+            "forceDark": true,
+            "fontScale": 115,
+            "sepiaTint": true,
+            "grayscale": false,
+            "hideImages": true,
+            "customCss": "article { max-width: 72ch; }",
+            "css": "html { filter: invert(0.92); }\narticle { max-width: 72ch; }"
+        });
+        let cfg = parse_site_boost_payload("https://docs.example", &payload)
+            .expect("dual customCss + css payload must succeed");
+        assert_eq!(cfg.host, "https://docs.example");
+        assert!(cfg.force_dark);
+        assert!(cfg.sepia_tint);
+        assert!(!cfg.grayscale);
+        assert!(cfg.hide_images);
+        assert_eq!(cfg.custom_css, "article { max-width: 72ch; }");
+        assert!(cfg.css.is_some());
+
+        let compiled = compile_boost_css(&cfg, None);
+        assert!(compiled.contains("sepia(0.28)"));
+        assert!(compiled.contains("opacity: 0.04"));
+        assert!(compiled.contains("article { max-width: 72ch; }"));
+    }
+
+    #[test]
+    fn invalid_config_payloads_return_err_instead_of_silently_wiping() {
+        let bad_boost = json!({ "forceDark": "not-a-bool" });
+        assert!(parse_site_boost_payload("https://example.com", &bad_boost).is_err());
+        assert!(parse_site_boost_payload("https://example.com", &json!("bad")).is_err());
+
+        let cur_lim = ResourceLimiterConfig {
+            cpu_limit_enabled: true,
+            cpu_limit_percent: 40,
+            ..Default::default()
+        };
+        assert!(parse_limiter_update(&cur_lim, Some(&json!({ "cpuLimitPercent": "nope" }))).is_err());
+        assert!(parse_limiter_update(&cur_lim, Some(&json!(123))).is_err());
+
+        let cur_shield = ShieldConfig::default();
+        assert!(
+            parse_shield_config_update(&cur_shield, Some(&json!({ "blockAds": "invalid" })))
+                .is_err()
+        );
+        assert!(parse_shield_config_update(&cur_shield, Some(&json!(["bad"]))).is_err());
+    }
+
+    #[test]
+    fn outgoing_tab_last_active_at_is_stamped_on_tab_switch() {
+        let mut tabs = vec![
+            dummy_tab("t1", "ws-default", false, 1_000),
+            dummy_tab("t2", "ws-default", false, 2_000),
+        ];
+        stamp_outgoing_active_tab(&mut tabs, Some("t1"), "t2", 99_000);
+        assert_eq!(tabs[0].last_active_at, 99_000);
+        assert_eq!(tabs[1].last_active_at, 2_000);
+
+        stamp_outgoing_active_tab(&mut tabs, Some("t2"), "t2", 105_000);
+        assert_eq!(tabs[1].last_active_at, 2_000);
+    }
+
+    #[test]
+    fn close_tabs_to_right_respects_workspace_and_pinned_tabs() {
+        let mut tabs = vec![
+            dummy_tab("t1", "ws-default", false, 10),
+            dummy_tab("t2-anchor", "ws-default", false, 20),
+            dummy_tab("t3-pinned", "ws-default", true, 30),
+            dummy_tab("t4-work", "ws-work", false, 40),
+            dummy_tab("t5-close", "ws-default", false, 50),
+            dummy_tab("t6-close", "ws-default", false, 60),
+        ];
+        let removed = close_tabs_to_right_in_list(&mut tabs, "t2-anchor");
+        let removed_ids: Vec<&str> = removed.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(removed_ids, vec!["t5-close", "t6-close"]);
+        let remaining_ids: Vec<&str> = tabs.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(
+            remaining_ids,
+            vec!["t1", "t2-anchor", "t3-pinned", "t4-work"]
+        );
+    }
+
+    #[test]
+    fn forgetful_domain_toggle_normalizes_and_persists() {
+        let mut list = Vec::new();
+        let (dom, enabled) = toggle_forgetful_domain_in_list(&mut list, "HTTPS://Bank.Example./login");
+        assert_eq!(dom, "bank.example");
+        assert!(enabled);
+        assert_eq!(list, vec!["bank.example".to_string()]);
+
+        let (dom2, enabled2) = toggle_forgetful_domain_in_list(&mut list, "bank.example");
+        assert_eq!(dom2, "bank.example");
+        assert!(!enabled2);
+        assert!(list.is_empty());
+
+        let temp_dir = std::env::temp_dir().join(format!("aether-test-{}", Uuid::new_v4()));
+        let mut storage = StorageManager::new(temp_dir.clone());
+        #[allow(clippy::arc_with_non_send_sync)]
+        let shield = Arc::new(Mutex::new(ShieldEngine::new(ShieldConfig::default())));
+
+        let (d, en, saved) =
+            toggle_forgetful_domain_and_persist(&mut storage, &shield, "https://News.Example/top");
+        assert_eq!(d, "news.example");
+        assert!(en);
+        assert_eq!(saved.shield.forgetful_domains, vec!["news.example"]);
+        assert_eq!(
+            shield.lock().unwrap().config().forgetful_domains,
+            vec!["news.example"]
+        );
+
+        let (d_off, en_off, saved_off) =
+            toggle_forgetful_domain_and_persist(&mut storage, &shield, "NEWS.example");
+        assert_eq!(d_off, "news.example");
+        assert!(!en_off);
+        assert!(saved_off.shield.forgetful_domains.is_empty());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn permission_prompt_response_persists_only_when_remembered() {
+        let temp_dir = std::env::temp_dir().join(format!("aether-perm-test-{}", Uuid::new_v4()));
+        let mut storage = StorageManager::new(temp_dir.clone());
+        let perms: PermissionsStore = Arc::new(Mutex::new(HashMap::new()));
+
+        let res_ephemeral = apply_permission_prompt_response(
+            &mut storage,
+            &perms,
+            "req-1",
+            "https://meet.example",
+            "camera",
+            "allow",
+            false,
+        );
+        assert_eq!(res_ephemeral["ok"], json!(true));
+        assert!(storage.list_permissions(Some("https://meet.example")).is_empty());
+        assert!(perms.lock().unwrap().is_empty());
+
+        let res_remember = apply_permission_prompt_response(
+            &mut storage,
+            &perms,
+            "req-2",
+            "https://meet.example",
+            "microphone",
+            "allow",
+            true,
+        );
+        assert_eq!(res_remember["ok"], json!(true));
+        assert_eq!(res_remember["decision"], json!("allow"));
+        let stored = storage.list_permissions(Some("https://meet.example"));
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].permission, "microphone");
+        assert_eq!(stored[0].setting, "allow");
+        assert_eq!(
+            perms
+                .lock()
+                .unwrap()
+                .get(&("https://meet.example".into(), "microphone".into()))
+                .map(String::as_str),
+            Some("allow")
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn split_fallback_right_respects_workspace_and_privacy_isolation() {
+        let workspaces = default_workspaces();
+        let mut priv_tab = dummy_tab("t-priv", "ws-private", false, 1000);
+        priv_tab.is_private = true;
+        let work_tab = dummy_tab("t-work", "ws-work", false, 1000);
+        let personal_tab = dummy_tab("t-pers", "ws-default", false, 1000);
+
+        let tabs = vec![personal_tab.clone(), work_tab, priv_tab];
+        // No second tab in ws-default: must NOT pick t-work or t-priv!
+        let (ws, is_priv, right) =
+            resolve_split_fallback_right(&tabs, &workspaces, Some("t-pers"), "ws-default");
+        assert_eq!(ws, "ws-default");
+        assert!(!is_priv);
+        assert!(right.is_none());
+
+        let personal_tab_2 = dummy_tab("t-pers-2", "ws-default", false, 2000);
+        let tabs2 = vec![personal_tab, tabs[1].clone(), tabs[2].clone(), personal_tab_2];
+        let (ws2, is_priv2, right2) =
+            resolve_split_fallback_right(&tabs2, &workspaces, Some("t-pers"), "ws-default");
+        assert_eq!(ws2, "ws-default");
+        assert!(!is_priv2);
+        assert_eq!(right2.as_deref(), Some("t-pers-2"));
+    }
+
+    #[test]
+    fn effective_theme_for_workspace_uses_scheduled_global_theme_when_not_overridden() {
+        let mut workspaces = default_workspaces();
+        if let Some(work_ws) = workspaces.iter_mut().find(|w| w.id == "ws-work") {
+            work_ws.theme_override = Some("midnight".into());
+        }
+        let mut settings = BrowserSettings {
+            theme: "nord".into(),
+            theme_schedule_enabled: true,
+            theme_schedule_light_start: "07:00".into(),
+            theme_schedule_dark_start: "20:00".into(),
+            theme_schedule_light_theme: "paper".into(),
+            theme_schedule_dark_theme: "rose-pine".into(),
+            ..Default::default()
+        };
+
+        // Daytime (12:00 = 720m) -> scheduled light theme for non-overridden workspace
+        assert_eq!(
+            resolve_effective_theme_for_workspace_at(&workspaces, &settings, "ws-default", 12 * 60),
+            "paper"
+        );
+        // Nighttime (22:00 = 1320m) -> scheduled dark theme for non-overridden workspace
+        assert_eq!(
+            resolve_effective_theme_for_workspace_at(&workspaces, &settings, "ws-default", 22 * 60),
+            "rose-pine"
+        );
+        // Workspace override always wins over schedule
+        assert_eq!(
+            resolve_effective_theme_for_workspace_at(&workspaces, &settings, "ws-work", 12 * 60),
+            "midnight"
+        );
+
+        // When schedule is disabled, falls back to raw settings.theme
+        settings.theme_schedule_enabled = false;
+        assert_eq!(
+            resolve_effective_theme_for_workspace(&workspaces, &settings, "ws-default"),
+            "nord"
+        );
+    }
+
+    #[test]
+    fn theme_or_schedule_changed_detects_theme_and_all_schedule_fields() {
+        let base = BrowserSettings::default();
+        assert!(!theme_or_schedule_changed(&base, &base));
+
+        let mut same_unrelated = base.clone();
+        same_unrelated.homepage_url = "https://example.com".into();
+        assert!(!theme_or_schedule_changed(&base, &same_unrelated));
+
+        let mut changed_theme = base.clone();
+        changed_theme.theme = "light".into();
+        assert!(theme_or_schedule_changed(&base, &changed_theme));
+
+        let mut changed_enabled = base.clone();
+        changed_enabled.theme_schedule_enabled = true;
+        assert!(theme_or_schedule_changed(&base, &changed_enabled));
+
+        let mut changed_light_start = base.clone();
+        changed_light_start.theme_schedule_light_start = "06:30".into();
+        assert!(theme_or_schedule_changed(&base, &changed_light_start));
+
+        let mut changed_dark_start = base.clone();
+        changed_dark_start.theme_schedule_dark_start = "21:30".into();
+        assert!(theme_or_schedule_changed(&base, &changed_dark_start));
+
+        let mut changed_light_theme = base.clone();
+        changed_light_theme.theme_schedule_light_theme = "paper".into();
+        assert!(theme_or_schedule_changed(&base, &changed_light_theme));
+
+        let mut changed_dark_theme = base.clone();
+        changed_dark_theme.theme_schedule_dark_theme = "midnight".into();
+        assert!(theme_or_schedule_changed(&base, &changed_dark_theme));
+    }
+
+    #[test]
+    fn chrome_theme_transition_fires_only_when_resolved_theme_changes() {
+        let mut last_applied = "paper".to_string();
+
+        // Idle ticks with identical resolved theme: 0 transitions
+        assert_eq!(check_chrome_theme_transition(&mut last_applied, "paper"), None);
+        assert_eq!(check_chrome_theme_transition(&mut last_applied, "paper"), None);
+        assert_eq!(last_applied, "paper");
+
+        // Boundary transition from daytime "paper" to nighttime "midnight": fires once
+        assert_eq!(
+            check_chrome_theme_transition(&mut last_applied, "midnight"),
+            Some("midnight".to_string())
+        );
+        assert_eq!(last_applied, "midnight");
+
+        // Subsequent idle ticks with "midnight": 0 transitions
+        assert_eq!(
+            check_chrome_theme_transition(&mut last_applied, "midnight"),
+            None
+        );
+    }
+
+    #[test]
+    fn hibp_breach_check_deduplicates_prefixes_and_ignores_padding() {
+        use super::ipc_vault::{parse_hibp_range_suffixes, run_hibp_breach_check_with_fetcher};
+
+        let body = "1E4C9B93F3F0682250B6CF8331B7EE68FD8:9800000\r\n00000000000000000000000000000000000:0\r\n";
+        let map = parse_hibp_range_suffixes(body);
+        assert_eq!(
+            map.get("1E4C9B93F3F0682250B6CF8331B7EE68FD8"),
+            Some(&9_800_000)
+        );
+        assert!(!map.contains_key("00000000000000000000000000000000000"));
+
+        // "password" -> 5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8
+        // "passwore" -> same prefix 5BAA6... with another suffix
+        let hashes = vec![
+            (
+                "e1".to_string(),
+                "Entry1".to_string(),
+                "5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8".to_string(),
+            ),
+            (
+                "e2".to_string(),
+                "Entry2".to_string(),
+                "5BAA6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+            ),
+        ];
+        let mut queried_prefixes = Vec::new();
+        let report = run_hibp_breach_check_with_fetcher(hashes, |prefix| {
+            queried_prefixes.push(prefix.to_string());
+            Ok(body.to_string())
+        });
+        assert_eq!(queried_prefixes, vec!["5BAA6".to_string()]);
+        assert_eq!(report.checked_count, 2);
+        assert_eq!(report.breached_entries.len(), 1);
+        assert_eq!(report.breached_entries[0].id, "e1");
+        assert_eq!(report.breached_entries[0].count, 9_800_000);
+        assert!(report.error.is_none());
+    }
+
+    #[test]
+    fn screenshot_args_importer_args_and_session_fallback_parse_cleanly() {
+        use super::ipc_data::{parse_importer_run_args, resolve_session_save_tabs};
+        use super::ipc_tabs::parse_screenshot_request;
+
+        let (id1, mode1, clip1) = parse_screenshot_request(
+            &[json!("region"), json!({ "x": 5, "y": 10, "width": 100, "height": 50 })],
+            Some("tab-active"),
+        );
+        assert_eq!(id1, "tab-active");
+        assert_eq!(mode1, "region");
+        assert_eq!(clip1.map(|c| (c.x, c.y, c.width, c.height)), Some((5, 10, 100, 50)));
+
+        let (id2, mode2, clip2) = parse_screenshot_request(
+            &[json!({ "tabId": "t2", "mode": "region", "clip": { "x": 1, "y": 2, "width": 3, "height": 4 } })],
+            Some("tab-active"),
+        );
+        assert_eq!(id2, "t2");
+        assert_eq!(mode2, "region");
+        assert_eq!(clip2.map(|c| (c.width, c.height)), Some((3, 4)));
+
+        let (bid, opts) = parse_importer_run_args(&[json!({
+            "browserId": "chrome",
+            "bookmarks": false,
+            "history": true,
+            "passwords": true,
+            "passwordsCsv": "name,url,username,password\n"
+        })]);
+        assert_eq!(bid, "chrome");
+        assert!(!opts.bookmarks);
+        assert!(opts.history);
+        assert!(opts.passwords);
+        assert!(opts.passwords_csv.is_some());
+
+        let fallback = json!([
+            { "url": "aether://newtab", "title": "New Tab" },
+            { "url": "https://rust-lang.org", "title": "Rust" },
+            { "url": "https://secret.example", "title": "Private", "isPrivate": true }
+        ]);
+        let saved = resolve_session_save_tabs(&[], "ws-default", false, Some(&fallback));
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].url, "https://rust-lang.org");
+        assert_eq!(saved[0].title, "Rust");
+
+        // Private workspaces never persist tabs or accept fallback tabs.
+        let priv_ws_saved = resolve_session_save_tabs(&[], "ws-private", true, Some(&fallback));
+        assert!(priv_ws_saved.is_empty());
+
+        // Live tabs filter strictly to active non-private workspace and exclude private tabs.
+        let t_ws1 = dummy_tab("t1", "ws-default", false, 10);
+        let mut t_priv = dummy_tab("t2", "ws-default", false, 20);
+        t_priv.is_private = true;
+        t_priv.url = "https://private.example".into();
+        let mut t_other_ws = dummy_tab("t3", "ws-work", false, 30);
+        t_other_ws.url = "https://work.example".into();
+        let scoped = resolve_session_save_tabs(
+            &[t_ws1, t_priv, t_other_ws],
+            "ws-default",
+            false,
+            None,
+        );
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].id, "t1");
+    }
+
+    #[test]
+    fn merge_json_object_patch_deep_merges_nested_objects() {
+        let mut cur = json!({
+            "theme": "dark",
+            "shield": {
+                "enabled": true,
+                "adBlock": true,
+                "httpsOnly": false,
+                "customWhitelist": ["a.example"]
+            },
+            "eco": {
+                "mode": "eco",
+                "throttleBackgroundTabs": true
+            }
+        });
+        let patch = json!({
+            "shield": {
+                "httpsOnly": true
+            }
+        });
+        super::merge_json_object_patch(&mut cur, Some(&patch), "BrowserSettings").unwrap();
+        assert_eq!(cur["theme"], json!("dark"));
+        assert_eq!(cur["shield"]["enabled"], json!(true));
+        assert_eq!(cur["shield"]["adBlock"], json!(true));
+        assert_eq!(cur["shield"]["httpsOnly"], json!(true));
+        assert_eq!(cur["shield"]["customWhitelist"], json!(["a.example"]));
+        assert_eq!(cur["eco"]["mode"], json!("eco"));
+    }
+
+    #[test]
+    fn select_next_tab_in_workspace_isolates_containers_and_prefers_adjacent() {
+        use super::select_next_tab_in_workspace;
+        let personal_1 = dummy_tab("p1", "ws-default", false, 100);
+        let work_1 = dummy_tab("w1", "ws-work", false, 200);
+        let container_left = dummy_tab("c-left", "ws-ig", false, 300);
+        let container_right = dummy_tab("c-right", "ws-ig", false, 400);
+        let personal_2 = dummy_tab("p2", "ws-default", false, 500);
+
+        // Removing the only tab in ws-ig when other workspaces have tabs must return None
+        // (never jump to ws-default or ws-work).
+        let remaining_only_other_ws = vec![personal_1.clone(), work_1.clone(), personal_2.clone()];
+        assert_eq!(
+            select_next_tab_in_workspace(&remaining_only_other_ws, 1, "ws-ig"),
+            None
+        );
+
+        // Removing middle tab in ws-ig prefers adjacent right tab in ws-ig, ignoring closer
+        // tabs from other workspaces.
+        let remaining_both = vec![
+            personal_1.clone(),
+            container_left.clone(),
+            work_1.clone(),
+            container_right.clone(),
+        ];
+        assert_eq!(
+            select_next_tab_in_workspace(&remaining_both, 2, "ws-ig").as_deref(),
+            Some("c-right")
+        );
+
+        // When no tab exists to the right in ws-ig, falls back to closest left tab in ws-ig.
+        assert_eq!(
+            select_next_tab_in_workspace(&remaining_both, 4, "ws-ig").as_deref(),
+            Some("c-right")
+        );
+        let remaining_left_only = vec![personal_1, container_left, work_1, personal_2];
+        assert_eq!(
+            select_next_tab_in_workspace(&remaining_left_only, 3, "ws-ig").as_deref(),
+            Some("c-left")
+        );
+    }
+
+    #[test]
+    fn compute_tab_insert_index_opens_adjacent_after_parent_and_keeps_pinned_grouped() {
+        use super::compute_tab_insert_index;
+        let pinned = dummy_tab("pin1", "ws-default", true, 10);
+        let t1 = dummy_tab("t1", "ws-default", false, 20);
+        let mut t1_child = dummy_tab("t1-c1", "ws-default", false, 25);
+        t1_child.parent_tab_id = Some("t1".into());
+        let t2 = dummy_tab("t2", "ws-default", false, 30);
+
+        let tabs = vec![pinned, t1, t1_child, t2];
+
+        // Opening another child from t1 inserts after t1-c1 (index 3), before t2
+        assert_eq!(
+            compute_tab_insert_index(&tabs, "ws-default", false, Some("t1")),
+            3
+        );
+        // Opening a normal unpinned tab without parent appends at end (index 4)
+        assert_eq!(compute_tab_insert_index(&tabs, "ws-default", false, None), 4);
+        // Opening a pinned tab inserts right after existing pinned tabs (index 1)
+        assert_eq!(compute_tab_insert_index(&tabs, "ws-default", true, None), 1);
+    }
+
+    #[test]
+    fn toggle_pin_and_reorder_preserve_pinned_boundary_and_place_after() {
+        use super::{reorder_tab_in_list, toggle_pin_and_reposition};
+        let mut tabs = vec![
+            dummy_tab("t1", "ws-default", false, 10),
+            dummy_tab("t2", "ws-default", false, 20),
+            dummy_tab("t3", "ws-default", false, 30),
+        ];
+
+        // Pinning t3 moves it to index 0 (ahead of unpinned tabs)
+        let pinned = toggle_pin_and_reposition(&mut tabs, "t3").unwrap();
+        assert!(pinned.is_pinned);
+        assert_eq!(
+            tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t3", "t1", "t2"]
+        );
+
+        // Unpinning t3 places it at the pinned/unpinned boundary (index 0 since no other pinned tabs)
+        let unpinned = toggle_pin_and_reposition(&mut tabs, "t3").unwrap();
+        assert!(!unpinned.is_pinned);
+        assert_eq!(
+            tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t3", "t1", "t2"]
+        );
+
+        // Reorder t3 after t2 -> [t1, t2, t3]
+        assert!(reorder_tab_in_list(&mut tabs, "t3", Ok("t2"), true));
+        assert_eq!(
+            tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t1", "t2", "t3"]
+        );
+
+        // Pin t1, then verify pinned t1 cannot be reordered into unpinned t2
+        toggle_pin_and_reposition(&mut tabs, "t1");
+        assert!(!reorder_tab_in_list(&mut tabs, "t1", Ok("t2"), true));
+    }
+
+    #[test]
+    fn detached_window_payload_serializes_and_deserializes_camel_case() {
+        use super::{validate_reusable_private_profile_dir, DetachedWindowPayload};
+        let payload = DetachedWindowPayload {
+            url: Some("https://example.com".into()),
+            title: Some("Example".into()),
+            workspace_id: Some("ws-work".into()),
+            partition: Some("persist:work".into()),
+            private_profile_dir: Some("C:\\Temp\\AetherBrowserPrivate-123".into()),
+            is_private: Some(false),
+            is_muted: Some(true),
+            zoom_factor: Some(1.25),
+            scroll_y: Some(420),
+            screen_x: Some(320),
+            screen_y: Some(180),
+            width: Some(1280),
+            height: Some(820),
+            size_is_logical: false,
+        };
+        let json_str = serde_json::to_string(&payload).unwrap();
+        assert!(json_str.contains("\"workspaceId\":\"ws-work\""));
+        assert!(json_str.contains("\"partition\":\"persist:work\""));
+        assert!(json_str.contains("\"privateProfileDir\""));
+        assert!(json_str.contains("\"screenX\":320"));
+        let decoded: DetachedWindowPayload = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(decoded.url.as_deref(), Some("https://example.com"));
+        assert_eq!(decoded.partition.as_deref(), Some("persist:work"));
+        assert_eq!(decoded.scroll_y, Some(420));
+        assert_eq!(decoded.is_muted, Some(true));
+
+        // validate_reusable_private_profile_dir accepts valid temp_dir AetherBrowserPrivate-* only
+        let valid_priv = std::env::temp_dir().join(format!("AetherBrowserPrivate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&valid_priv).unwrap();
+        assert!(validate_reusable_private_profile_dir(&valid_priv.to_string_lossy()).is_some());
+        let _ = std::fs::remove_dir_all(&valid_priv);
+
+        // Traversal / non-private prefix / non-temp paths must be rejected
+        assert!(validate_reusable_private_profile_dir("").is_none());
+        assert!(validate_reusable_private_profile_dir("..").is_none());
+        let bad_prefix = std::env::temp_dir().join(format!("NotAetherPrivate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&bad_prefix).unwrap();
+        assert!(validate_reusable_private_profile_dir(&bad_prefix.to_string_lossy()).is_none());
+        let _ = std::fs::remove_dir_all(&bad_prefix);
+    }
+
+    #[test]
+    fn prepare_adopted_live_tab_preserves_session_playback_and_detaches_source_grouping() {
+        let mut tab = dummy_tab("tab-live-1", "ws-work", true, 100);
+        tab.url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into();
+        tab.title = "Video Playing".into();
+        tab.group_id = Some("grp-1".into());
+        tab.parent_tab_id = Some("tab-parent".into());
+        tab.island_id = Some("island-yt".into());
+        tab.is_audible = true;
+        tab.is_muted = false;
+        tab.can_go_back = true;
+        tab.zoom_factor = 1.25;
+        tab.scroll_y = Some(640);
+        tab.is_private = true;
+
+        super::tab_lifecycle::prepare_adopted_live_tab(&mut tab, 999);
+
+        assert_eq!(tab.url, "https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(tab.title, "Video Playing");
+        assert_eq!(tab.workspace_id, "ws-work");
+        assert!(tab.is_audible);
+        assert!(tab.can_go_back);
+        assert_eq!(tab.zoom_factor, 1.25);
+        assert_eq!(tab.scroll_y, Some(640));
+        assert!(tab.is_private);
+        assert_eq!(tab.group_id, None);
+        assert_eq!(tab.parent_tab_id, None);
+        assert_eq!(tab.island_id, None);
+        assert!(!tab.is_pinned);
+        assert_eq!(tab.last_active_at, 999);
+    }
+
+    #[test]
+    fn compute_redock_insert_index_respects_pinned_and_workspace_boundaries() {
+        let mut pinned = dummy_tab("p1", "ws-a", false, 1);
+        pinned.is_pinned = true;
+        let t1 = dummy_tab("t1", "ws-a", false, 2);
+        let other = dummy_tab("o1", "ws-b", false, 3);
+        let t2 = dummy_tab("t2", "ws-a", false, 4);
+        let tabs = vec![pinned, t1, other, t2];
+
+        // Ratio 0.0 lands right after pinned tab (index 1), never before pinned tabs.
+        assert_eq!(super::compute_redock_insert_index(&tabs, "ws-a", 0.0), 1);
+        // Ratio 1.0 appends after the last ws-a unpinned tab (index 4).
+        assert_eq!(super::compute_redock_insert_index(&tabs, "ws-a", 1.0), 4);
+        // Ratio 0.5 selects the second unpinned ws-a tab (index 3), skipping ws-b.
+        assert_eq!(super::compute_redock_insert_index(&tabs, "ws-a", 0.5), 3);
+        // Workspace with only pinned tabs falls back directly after its last pinned tab.
+        let mut pinned_only_b = dummy_tab("pb", "ws-pinned-only", true, 5);
+        pinned_only_b.is_pinned = true;
+        let with_pinned_ws = vec![tabs[0].clone(), pinned_only_b, tabs[1].clone()];
+        assert_eq!(
+            super::compute_redock_insert_index(&with_pinned_ws, "ws-pinned-only", 0.5),
+            2
+        );
+        // Target workspace with no tabs falls back to tabs.len().
+        assert_eq!(super::compute_redock_insert_index(&tabs, "ws-empty", 0.5), 4);
+    }

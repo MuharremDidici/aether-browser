@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Clock,
@@ -6,14 +6,23 @@ import {
   Globe,
   Image as ImageIcon,
   Lock,
+  Minus,
   Palette,
   RotateCcw,
   Sparkles,
+  Square,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import type { BrowserSettings, NtpWidgetConfig, ThemeMode } from '@shared/types';
 import { useI18n } from '../../i18n';
 import {
+  BACKDROP_KEY,
+  BACKDROPS,
+  MAX_UPLOAD_WALLPAPER_BYTES,
+  getBackdropLabel,
+  loadBackdrop,
   toCssBackgroundImageUrl,
   validateCustomWallpaperUrl,
 } from '../pages/newtab/ntpTypes';
@@ -29,27 +38,19 @@ import {
   resolveActiveAccent,
   resolveScheduledTheme,
   resolveThemePolarity,
+  saveAccentId,
   saveCustomAccentHex,
 } from '../../utils/theme';
 import { useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { ToggleSwitch } from '../ToggleSwitch';
-
-const NTP_BACKDROP_KEY = 'aether.newtab.backdrop';
-
-const BACKDROP_OPTIONS = [
-  { id: 'accent-sync', labelKey: 'settings.backdropSync', swatch: 'var(--aether-accent)' },
-  { id: 'aurora', label: 'Aurora', swatch: '#6366f1' },
-  { id: 'ocean', label: 'Ocean', swatch: '#06b6d4' },
-  { id: 'emerald', label: 'Emerald', swatch: '#10b981' },
-  { id: 'dusk', label: 'Dusk', swatch: '#f59e0b' },
-  { id: 'minimal', label: 'Minimal', swatch: '#475569' },
-] as const;
+import { SectionTitle } from './SettingsPrimitives';
 
 export const ThemeAppearanceSection: React.FC<{
+  compact?: boolean;
   ntpWidgets: NtpWidgetConfig;
   onUpdateNtpWidgets: (patch: Partial<NtpWidgetConfig>) => Promise<void>;
-}> = ({ ntpWidgets, onUpdateNtpWidgets }) => {
-  const { api, settings, accentId, setAccentId } = useSettings();
+}> = ({ compact = false, ntpWidgets, onUpdateNtpWidgets }) => {
+  const { api, settings, accentId } = useSettings();
   const { activeWorkspace } = useTabsCore();
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
@@ -70,13 +71,10 @@ export const ThemeAppearanceSection: React.FC<{
   const [hexInput, setHexInput] = useState(activeAccent.hex);
   const [wallpaperInput, setWallpaperInput] = useState(ntpWidgets.customWallpaperUrl ?? '');
   const [wallpaperInvalidAttempt, setWallpaperInvalidAttempt] = useState(false);
-  const [ntpBackdrop, setNtpBackdrop] = useState<string>(() => {
-    try {
-      return localStorage.getItem(NTP_BACKDROP_KEY) || 'aurora';
-    } catch {
-      return 'aurora';
-    }
-  });
+  const [wallpaperUploadError, setWallpaperUploadError] = useState('');
+  const [ntpBackdrop, setNtpBackdrop] = useState<string>(() => loadBackdrop());
+  const colorPickerTimerRef = useRef<number | null>(null);
+  const wallpaperFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setHexInput(activeAccent.hex);
@@ -88,14 +86,31 @@ export const ThemeAppearanceSection: React.FC<{
   }, [ntpWidgets.customWallpaperUrl]);
 
   useEffect(() => {
+    return () => {
+      if (colorPickerTimerRef.current !== null) {
+        window.clearTimeout(colorPickerTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const onBackdropChanged = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail;
       if (typeof detail === 'string' && detail) {
         setNtpBackdrop(detail);
       }
     };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === BACKDROP_KEY) {
+        setNtpBackdrop(loadBackdrop());
+      }
+    };
     window.addEventListener('aether:ntp-backdrop-changed', onBackdropChanged);
-    return () => window.removeEventListener('aether:ntp-backdrop-changed', onBackdropChanged);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('aether:ntp-backdrop-changed', onBackdropChanged);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   const ecoReduced = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
@@ -116,7 +131,7 @@ export const ThemeAppearanceSection: React.FC<{
         ? '#064e3b'
         : '#065f46';
   const activeThemeDef =
-    THEME_DEFINITIONS.find((def) => def.id === displayedTheme) ?? THEME_DEFINITIONS[0];
+    THEME_DEFINITIONS.find((def) => def.id === displayedTheme) ?? THEME_DEFINITIONS[0]!;
 
   const previewSwatches = useMemo(() => {
     const base =
@@ -166,33 +181,54 @@ export const ThemeAppearanceSection: React.FC<{
   };
 
   const handleSelectPresetAccent = (id: string) => {
-    saveCustomAccentHex('');
-    setAccentId(id);
-    applyThemeToDocument(displayedTheme, id, ecoReduced, '', highContrast);
-    if (settings.customAccentHex) {
-      updateSetting({ customAccentHex: '' });
+    if (colorPickerTimerRef.current !== null) {
+      window.clearTimeout(colorPickerTimerRef.current);
+      colorPickerTimerRef.current = null;
     }
+    saveAccentId(id);
+    saveCustomAccentHex('');
+    applyThemeToDocument(displayedTheme, id, ecoReduced, '', highContrast);
+    updateSetting({ accentId: id, customAccentHex: '' });
   };
 
-  const handleApplyCustomHex = (raw: string) => {
+  const handleApplyCustomHex = (raw: string, immediate = true) => {
     const normalized = normalizeHexColor(raw);
     if (!normalized) return;
+    saveAccentId('custom');
     saveCustomAccentHex(normalized);
-    setAccentId('custom');
     setHexInput(normalized);
     applyThemeToDocument(displayedTheme, 'custom', ecoReduced, normalized, highContrast);
-    updateSetting({ accentId: 'custom', customAccentHex: normalized });
+    if (colorPickerTimerRef.current !== null) {
+      window.clearTimeout(colorPickerTimerRef.current);
+      colorPickerTimerRef.current = null;
+    }
+    if (immediate) {
+      updateSetting({ accentId: 'custom', customAccentHex: normalized });
+    } else {
+      colorPickerTimerRef.current = window.setTimeout(() => {
+        colorPickerTimerRef.current = null;
+        updateSetting({ accentId: 'custom', customAccentHex: normalized });
+      }, 150);
+    }
   };
 
   const handleSelectBackdrop = (id: string) => {
     setNtpBackdrop(id);
     try {
-      localStorage.setItem(NTP_BACKDROP_KEY, id);
+      localStorage.setItem(BACKDROP_KEY, id);
     } catch {
       // ignore storage errors
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('aether:ntp-backdrop-changed', { detail: id }));
+    }
+    if (ntpWidgets.customWallpaperUrl || settings.newTabPage === 'custom') {
+      setWallpaperInput('');
+      setWallpaperInvalidAttempt(false);
+      updateSetting({
+        newTabPage: settings.newTabPage === 'custom' ? 'aether' : settings.newTabPage,
+        ntpWidgets: { ...ntpWidgets, customWallpaperUrl: '' },
+      });
     }
   };
 
@@ -204,10 +240,7 @@ export const ThemeAppearanceSection: React.FC<{
 
   return (
     <>
-      <div>
-        <h2 className="text-lg font-bold">{t('settings.appearance')}</h2>
-        <p className="text-[12px] text-chrome-muted">{t('settings.appearanceDesc')}</p>
-      </div>
+      <SectionTitle title={t('settings.appearance')} desc={t('settings.appearanceDesc')} />
 
       {/* Live Interactive Browser Chrome Preview */}
       <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
@@ -216,7 +249,7 @@ export const ThemeAppearanceSection: React.FC<{
             <Sparkles className="w-3.5 h-3.5 text-accent" />
             {t('settings.livePreview')}
           </span>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted tabular-nums">
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted tabular-nums">
             {badgeLabel}: {badgeContrast.toFixed(1)}:1
           </span>
         </div>
@@ -229,37 +262,39 @@ export const ThemeAppearanceSection: React.FC<{
             color: previewSwatches.text,
           }}
         >
-          {/* Mini Titlebar */}
+          {/* Mini Windows Titlebar */}
           <div
-            className="flex items-center gap-2 px-2.5 h-7 border-b"
+            className="flex items-center justify-between gap-2 px-2.5 h-7 border-b"
             style={{
               backgroundColor: previewSwatches.bg,
               borderColor: previewSwatches.border,
             }}
           >
-            <div className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-rose-400/80" />
-              <span className="w-2 h-2 rounded-full bg-amber-400/80" />
-              <span className="w-2 h-2 rounded-full bg-emerald-400/80" />
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div
+                className="relative flex items-center gap-1.5 px-2.5 h-5 rounded-t-md text-[10px] font-medium mt-1 border-t border-x"
+                style={{
+                  backgroundColor: previewSwatches.surface,
+                  borderColor: previewSwatches.border,
+                }}
+              >
+                <span
+                  className="absolute top-0 left-2 right-2 h-[2px] rounded-b-full"
+                  style={{ backgroundColor: activeAccent.hex }}
+                />
+                <span>Aether</span>
+              </div>
+              <div
+                className="px-2 h-4 rounded text-[10px] opacity-65 flex items-center"
+                style={{ backgroundColor: previewSwatches.elevated }}
+              >
+                Docs
+              </div>
             </div>
-            <div
-              className="relative flex items-center gap-1.5 px-2.5 h-5 rounded-t-md text-[10px] font-medium mt-1 border-t border-x"
-              style={{
-                backgroundColor: previewSwatches.surface,
-                borderColor: previewSwatches.border,
-              }}
-            >
-              <span
-                className="absolute top-0 left-2 right-2 h-[2px] rounded-b-full"
-                style={{ backgroundColor: activeAccent.hex }}
-              />
-              <span>Aether</span>
-            </div>
-            <div
-              className="px-2 h-4 rounded text-[10px] opacity-65 flex items-center"
-              style={{ backgroundColor: previewSwatches.elevated }}
-            >
-              Docs
+            <div className="flex items-center gap-1.5 opacity-60 shrink-0" aria-hidden="true">
+              <Minus className="w-2.5 h-2.5" />
+              <Square className="w-2 h-2" />
+              <X className="w-2.5 h-2.5" />
             </div>
           </div>
 
@@ -354,7 +389,7 @@ export const ThemeAppearanceSection: React.FC<{
         <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
           {t('settings.languageTitle')}
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-5'}`}>
           {languages.map((l) => (
             <button
               key={l.code}
@@ -370,8 +405,8 @@ export const ThemeAppearanceSection: React.FC<{
                   : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
               }`}
             >
-              <Globe className="w-3.5 h-3.5" />
-              {l.nativeName}
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{l.nativeName}</span>
             </button>
           ))}
         </div>
@@ -385,19 +420,19 @@ export const ThemeAppearanceSection: React.FC<{
           </div>
           <div className="flex items-center gap-1.5 flex-wrap">
             {wsThemeOverride && activeWorkspace && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-medium">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-medium">
                 {activeWorkspace.name} · {t('workspace.customThemeBadge')}
               </span>
             )}
             {!wsThemeOverride && settings.themeScheduleEnabled && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[10px] font-medium">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[11px] font-medium">
                 <Clock className="w-3 h-3" />
                 {t('settings.themeSchedule')}
               </span>
             )}
           </div>
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className={`grid gap-3 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
           {THEME_DEFINITIONS.map((th) => {
             const active = settings.theme === th.id;
             const isSystem = th.id === 'system';
@@ -423,18 +458,25 @@ export const ThemeAppearanceSection: React.FC<{
                   }}
                 >
                   <div
-                    className="h-4 px-1.5 flex items-center gap-1"
+                    className="h-4 px-1.5 flex items-center justify-between gap-1"
                     style={{
                       backgroundColor: isSystem ? '#161a25' : th.swatches.surface,
                     }}
                   >
-                    <span className="w-1.5 h-1.5 rounded-full bg-rose-400/80" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400/80" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" />
                     <span
-                      className="ml-1 h-1.5 flex-1 rounded-full"
+                      className="h-1.5 w-8 rounded-full"
                       style={{ backgroundColor: activeAccent.hex, opacity: 0.85 }}
                     />
+                    <span className="flex items-center gap-1 opacity-55" aria-hidden="true">
+                      <span
+                        className="w-1.5 h-0.5 rounded-full"
+                        style={{ backgroundColor: th.swatches.text }}
+                      />
+                      <span
+                        className="w-1.5 h-1.5 border"
+                        style={{ borderColor: th.swatches.text }}
+                      />
+                    </span>
                   </div>
                   <div className="flex-1 p-1.5 flex gap-1.5">
                     <div
@@ -465,16 +507,16 @@ export const ThemeAppearanceSection: React.FC<{
                     </div>
                   </div>
                 </div>
-                <div className="flex items-start justify-between gap-1 px-0.5">
+                <div className="flex items-start justify-between gap-1 px-0.5 min-h-[30px]">
                   <div className="min-w-0 flex-1">
                     <div
-                      className={`text-[11px] font-medium leading-snug break-words ${
+                      className={`text-[11.5px] font-medium leading-tight truncate ${
                         active ? 'text-accent font-semibold' : 'text-chrome'
                       }`}
                     >
                       {t(th.labelKey)}
                     </div>
-                    <div className="text-[10px] text-chrome-muted">
+                    <div className="text-[10.5px] text-chrome-muted leading-tight mt-0.5 truncate">
                       {getPolarityLabel(th.polarity)}
                     </div>
                   </div>
@@ -527,7 +569,9 @@ export const ThemeAppearanceSection: React.FC<{
           </div>
 
           {settings.themeScheduleEnabled && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div
+              className={`grid gap-3 pt-1 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}
+            >
               <label className="block space-y-1">
                 <span className="text-[11px] text-chrome-muted">
                   {t('settings.themeScheduleLightStart')}
@@ -608,14 +652,17 @@ export const ThemeAppearanceSection: React.FC<{
           {ACCENT_PRESETS.map((p) => {
             const active = !activeAccent.isCustom && activeAccent.id === p.id;
             const checkFg = getContrastTextColor(p.hex);
+            const accentLabelKey = `settings.accent${p.id.charAt(0).toUpperCase()}${p.id.slice(1)}`;
+            const translatedLabel = t(accentLabelKey);
+            const accentLabel = translatedLabel !== accentLabelKey ? translatedLabel : p.label;
             return (
               <button
                 key={p.id}
                 type="button"
-                aria-label={p.label}
+                aria-label={accentLabel}
                 aria-pressed={active}
                 onClick={() => handleSelectPresetAccent(p.id)}
-                title={p.label}
+                title={accentLabel}
                 className="group flex flex-col items-center gap-1.5"
               >
                 <span
@@ -629,11 +676,11 @@ export const ThemeAppearanceSection: React.FC<{
                   {active && <Check className="w-4 h-4 stroke-[3]" />}
                 </span>
                 <span
-                  className={`text-[10px] ${
+                  className={`text-[11px] ${
                     active ? 'text-chrome font-semibold' : 'text-chrome-muted'
                   }`}
                 >
-                  {p.label}
+                  {accentLabel}
                 </span>
               </button>
             );
@@ -646,13 +693,13 @@ export const ThemeAppearanceSection: React.FC<{
             <Palette className="w-4 h-4 text-accent shrink-0" />
             <span className="text-[12px] font-medium">{t('settings.customAccent')}</span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <label className="relative flex items-center justify-center w-8 h-8 rounded-lg border border-chrome overflow-hidden cursor-pointer shrink-0">
               <input
                 type="color"
                 aria-label={t('settings.customAccent')}
                 value={activeAccent.hex}
-                onChange={(e) => handleApplyCustomHex(e.target.value)}
+                onChange={(e) => handleApplyCustomHex(e.target.value, false)}
                 className="absolute inset-0 w-12 h-12 -translate-x-2 -translate-y-2 cursor-pointer border-0 p-0"
               />
             </label>
@@ -662,12 +709,12 @@ export const ThemeAppearanceSection: React.FC<{
               value={hexInput}
               onChange={(e) => setHexInput(e.target.value)}
               onBlur={() => {
-                if (normalizeHexColor(hexInput)) handleApplyCustomHex(hexInput);
+                if (normalizeHexColor(hexInput)) handleApplyCustomHex(hexInput, true);
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && normalizeHexColor(hexInput)) {
                   e.preventDefault();
-                  handleApplyCustomHex(hexInput);
+                  handleApplyCustomHex(hexInput, true);
                 }
               }}
               placeholder="#6366f1"
@@ -677,7 +724,7 @@ export const ThemeAppearanceSection: React.FC<{
             <button
               type="button"
               disabled={!normalizeHexColor(hexInput)}
-              onClick={() => handleApplyCustomHex(hexInput)}
+              onClick={() => handleApplyCustomHex(hexInput, true)}
               className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
             >
               {t('common.save')}
@@ -759,10 +806,10 @@ export const ThemeAppearanceSection: React.FC<{
           <div className="text-[12px] font-medium text-chrome-muted">
             {t('settings.ntpBackdrop')}
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-            {BACKDROP_OPTIONS.map((opt) => {
-              const label = 'labelKey' in opt ? t(opt.labelKey) : opt.label;
-              const active = ntpBackdrop === opt.id;
+          <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+            {BACKDROPS.map((opt) => {
+              const label = getBackdropLabel(opt, t);
+              const active = ntpBackdrop === opt.id && !ntpWidgets.customWallpaperUrl;
               return (
                 <button
                   key={opt.id}
@@ -832,13 +879,19 @@ export const ThemeAppearanceSection: React.FC<{
           const trimmed = wallpaperInput.trim();
           const validPreview = validateCustomWallpaperUrl(trimmed);
           const savedWallpaper = validateCustomWallpaperUrl(ntpWidgets.customWallpaperUrl);
-          const showInvalid = (wallpaperInvalidAttempt || trimmed.length > 0) && trimmed.length > 0 && !validPreview;
+          const showInvalid =
+            (wallpaperInvalidAttempt || trimmed.length > 0) &&
+            trimmed.length > 0 &&
+            !validPreview;
 
           const handleApplyWallpaper = (e: React.FormEvent) => {
             e.preventDefault();
             if (!trimmed) {
               setWallpaperInvalidAttempt(false);
-              void onUpdateNtpWidgets({ customWallpaperUrl: '' });
+              updateSetting({
+                newTabPage: settings.newTabPage === 'custom' ? 'aether' : settings.newTabPage,
+                ntpWidgets: { ...ntpWidgets, customWallpaperUrl: '' },
+              });
               return;
             }
             if (!validPreview) {
@@ -846,12 +899,45 @@ export const ThemeAppearanceSection: React.FC<{
               return;
             }
             setWallpaperInvalidAttempt(false);
-            void onUpdateNtpWidgets({ customWallpaperUrl: validPreview });
+            updateSetting({
+              newTabPage: 'custom',
+              ntpWidgets: { ...ntpWidgets, customWallpaperUrl: validPreview },
+            });
+          };
+
+          const handleUploadWallpaperFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (!file) return;
+            setWallpaperUploadError('');
+            if (file.size > MAX_UPLOAD_WALLPAPER_BYTES) {
+              setWallpaperUploadError(t('newtab.fileTooLarge'));
+              return;
+            }
+            const reader = new FileReader();
+            reader.onload = () => {
+              const result = typeof reader.result === 'string' ? reader.result : '';
+              const valid = validateCustomWallpaperUrl(result);
+              if (!valid) {
+                setWallpaperUploadError(t('ntp.customWallpaperInvalid'));
+                return;
+              }
+              setWallpaperInput(valid);
+              setWallpaperInvalidAttempt(false);
+              updateSetting({
+                newTabPage: 'custom',
+                ntpWidgets: { ...ntpWidgets, customWallpaperUrl: valid },
+              });
+            };
+            reader.onerror = () => {
+              setWallpaperUploadError(t('common.actionFailed'));
+            };
+            reader.readAsDataURL(file);
           };
 
           return (
             <form onSubmit={handleApplyWallpaper} className="pt-3 border-t border-chrome space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <label
                   htmlFor="settings-ntp-wallpaper-input"
                   className="inline-flex items-center gap-1.5 text-[12px] font-medium text-chrome"
@@ -859,20 +945,42 @@ export const ThemeAppearanceSection: React.FC<{
                   <ImageIcon className="w-3.5 h-3.5 text-accent" />
                   {t('ntp.customWallpaper')}
                 </label>
-                {(savedWallpaper || trimmed.length > 0) && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={wallpaperFileRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handleUploadWallpaperFile}
+                    className="hidden"
+                  />
                   <button
                     type="button"
-                    onClick={() => {
-                      setWallpaperInput('');
-                      setWallpaperInvalidAttempt(false);
-                      void onUpdateNtpWidgets({ customWallpaperUrl: '' });
-                    }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-medium hover:opacity-90"
+                    onClick={() => wallpaperFileRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[11px] font-medium text-chrome"
                   >
-                    <Trash2 className="w-3 h-3" />
-                    {t('ntp.customWallpaperClear')}
+                    <Upload className="w-3 h-3 text-accent" />
+                    {t('newtab.uploadImage')}
                   </button>
-                )}
+                  {(savedWallpaper || trimmed.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWallpaperInput('');
+                        setWallpaperInvalidAttempt(false);
+                        setWallpaperUploadError('');
+                        updateSetting({
+                          newTabPage:
+                            settings.newTabPage === 'custom' ? 'aether' : settings.newTabPage,
+                          ntpWidgets: { ...ntpWidgets, customWallpaperUrl: '' },
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-medium hover:opacity-90"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      {t('ntp.customWallpaperClear')}
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center gap-2">
@@ -883,6 +991,7 @@ export const ThemeAppearanceSection: React.FC<{
                   onChange={(e) => {
                     setWallpaperInput(e.target.value);
                     setWallpaperInvalidAttempt(false);
+                    setWallpaperUploadError('');
                   }}
                   placeholder={t('ntp.customWallpaperPlaceholder')}
                   className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] text-chrome outline-none focus:border-accent"
@@ -896,9 +1005,9 @@ export const ThemeAppearanceSection: React.FC<{
                 </button>
               </div>
 
-              {showInvalid && (
+              {(showInvalid || wallpaperUploadError) && (
                 <p className="text-[11px] text-[var(--aether-danger-fg)]">
-                  {t('ntp.customWallpaperInvalid')}
+                  {wallpaperUploadError || t('ntp.customWallpaperInvalid')}
                 </p>
               )}
 

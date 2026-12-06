@@ -20,11 +20,14 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
 use aether_core::models::{ShieldConfig, ShieldStats, SiteShieldOverride};
-pub use threat::ThreatInfo;
+pub use threat::{is_safe_local_file_url, is_valid_view_source_url, ThreatInfo};
 pub use updater::{
-    count_active_rules, read_cached_categorized_lists, read_cached_lists_from_disk,
-    update_filter_lists_sync, CategorizedRuleList, CommunityFilterListSpec, FilterCategory,
-    FilterListStatus, FilterUpdateResult, COMMUNITY_FILTER_LISTS, MAX_FILTER_LIST_BYTES,
+    count_active_rules, custom_list_id_for_url, read_cached_categorized_lists,
+    read_cached_lists_from_disk, register_custom_filter_url, save_filter_list_metadata,
+    set_filter_list_enabled, unregister_custom_filter_url, update_filter_lists_sync,
+    update_filter_lists_with_proxy_sync, CategorizedRuleList, CommunityFilterListSpec,
+    CustomFilterListEntry, FilterCategory, FilterListStatus, FilterUpdateResult,
+    COMMUNITY_FILTER_LISTS, MAX_FILTER_LIST_BYTES,
 };
 
 use cosmetic::extract_generic_selectors;
@@ -402,13 +405,8 @@ impl ShieldEngine {
         if !matches!(req_parts.scheme.as_str(), "http" | "https" | "ws" | "wss")
             || req_parts.host.is_empty()
             || is_local_host(&req_parts.host)
-            || self.is_whitelisted_host(&req_parts.host)
+            || (is_main_frame && self.is_whitelisted_host(&req_parts.host))
         {
-            return allow_decision();
-        }
-
-        // Strict path-only exemption for standard ACME/OIDC `.well-known` and WAF challenges
-        if is_exempt_infrastructure_path_parts(&req_parts.host, &req_parts.path) {
             return allow_decision();
         }
 
@@ -445,7 +443,7 @@ impl ShieldEngine {
             Err(_) => return allow_decision(),
         };
 
-        // 1. Malware & Cryptominer engine (applies to BOTH main_frame and subresources)
+        // 1. Malware & Cryptominer engine (evaluates BEFORE `.well-known/` exemption so malware never hides there)
         if policy.block_malware || policy.block_cryptominers {
             let res = self.malware_engine.check_network_request(&request);
             if res.should_block() {
@@ -471,6 +469,11 @@ impl ShieldEngine {
                     );
                 }
             }
+        }
+
+        // Strict path-only exemption for standard ACME/OIDC `.well-known`, WAF challenges & SSO
+        if is_exempt_infrastructure_path_parts(&req_parts.host, &req_parts.path) {
+            return allow_decision();
         }
 
         // Top-level main_frame document navigations are never blocked by ad/tracker/annoyance lists
@@ -854,12 +857,29 @@ pub(crate) fn normalize_hostname(input: &str) -> String {
 }
 
 pub(crate) fn is_local_host(host: &str) -> bool {
-    host == "localhost"
-        || host == "127.0.0.1"
-        || host == "[::1]"
-        || host == "::1"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
+    let bare = host.trim_matches(['[', ']']);
+    if bare == "localhost"
+        || bare == "127.0.0.1"
+        || bare == "::1"
+        || bare.ends_with(".localhost")
+        || bare.ends_with(".local")
+        || bare.ends_with(".lan")
+        || bare.ends_with(".internal")
+        || bare.ends_with(".home.arpa")
+    {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.is_unspecified() || v6.is_unicast_link_local() || v6.is_unique_local()
+            }
+        };
+    }
+    false
 }
 
 pub(crate) fn matches_domain_set(hostname: &str, set: &HashSet<String>) -> bool {
@@ -1179,19 +1199,50 @@ mod tests {
         assert!(!shield.is_url_allowed("data:image/svg+xml,<svg onload=alert(1)>"));
         assert!(!shield.is_url_allowed("about:srcdoc"));
 
-        // Tracking param stripping returns accurate count and preserves OAuth params
+        // view-source: only allowed when wrapping a valid single http(s):// URL
+        assert!(is_valid_view_source_url("view-source:https://example.com/page"));
+        assert!(shield.is_url_allowed("view-source:https://example.com/page"));
+        assert!(shield.is_url_allowed("view-source:http://localhost:8080/"));
+        assert!(!is_valid_view_source_url("view-source:javascript:alert(1)"));
+        assert!(!is_valid_view_source_url("view-source:file:///C:/Windows/win.ini"));
+        assert!(!is_valid_view_source_url("view-source:data:text/html,<h1>x</h1>"));
+        assert!(!is_valid_view_source_url("view-source:view-source:https://example.com"));
+        assert!(!shield.is_url_allowed("view-source:javascript:alert(1)"));
+        assert!(!shield.is_url_allowed("view-source:view-source:https://example.com"));
+        assert_eq!(shield.sanitize_url("view-source:javascript:alert(1)"), "about:blank");
+
+        // Local safe file URL helper allows viewable docs/images while is_url_allowed keeps file:// blocked
+        assert!(is_safe_local_file_url("file:///C:/Users/demo/report.pdf"));
+        assert!(is_safe_local_file_url("file:///C:/Users/demo/index.HTML"));
+        assert!(is_safe_local_file_url("file:///C:/Users/demo/photo.webp"));
+        assert!(is_safe_local_file_url("file:///C:/Users/demo/notes.txt"));
+        assert!(!is_safe_local_file_url("file:///C:/Users/demo/evil.exe"));
+        assert!(!is_safe_local_file_url("file://smb-server/share/report.pdf"));
+        assert!(!is_safe_local_file_url("file:///C:/Users/demo/../secret.txt"));
+        assert!(!shield.is_url_allowed("file:///C:/Users/demo/report.pdf"));
+
+        // Tracking param stripping returns accurate count and preserves OAuth / non-share params
         let oauth_url = "http://auth.example.org/authorize?client_id=abc&code=xyz&state=s1&utm_source=x&fbclid=1&si=abc&gclid=9";
         let (clean, stripped) = shield.sanitize_url_with_count(oauth_url);
-        assert_eq!(stripped, 4);
+        assert_eq!(stripped, 3);
         assert!(clean.starts_with("https://auth.example.org/authorize?"));
         assert!(clean.contains("code=xyz"));
         assert!(clean.contains("state=s1"));
+        assert!(clean.contains("si=abc"));
         assert!(!clean.contains("utm_source"));
         assert!(!clean.contains("fbclid"));
-        assert!(!clean.contains("si=abc"));
         assert!(!clean.contains("gclid"));
-        assert_eq!(shield.stats().tracking_params_stripped, 4);
+        assert_eq!(shield.stats().tracking_params_stripped, 3);
         assert_eq!(shield.stats().https_upgrades, 1);
+
+        // `?si=` is stripped on share hosts such as YouTube
+        let yt_url = "https://www.youtube.com/watch?v=abc123&si=sharetoken&utm_source=yt";
+        let (yt_clean, yt_stripped) = shield.sanitize_url_with_count(yt_url);
+        assert_eq!(yt_stripped, 2);
+        assert!(yt_clean.contains("v=abc123"));
+        assert!(!yt_clean.contains("si="));
+        assert!(!yt_clean.contains("utm_source"));
+        assert_eq!(shield.stats().tracking_params_stripped, 5);
     }
 
     #[test]
@@ -1559,5 +1610,79 @@ mod tests {
         assert_eq!(extract_host_fast("http://[::1]:8080/"), None);
         assert_eq!(extract_host_fast("aether://settings"), None);
         assert_eq!(normalize_hostname("http://[::1]:8080/"), "[::1]");
+    }
+
+    #[test]
+    fn malware_blocks_well_known_and_cross_engine_exceptions_apply() {
+        let cfg = ShieldConfig {
+            custom_blocklist: vec!["@@||cross-exempt.example/ok.js^".to_string()],
+            ..Default::default()
+        };
+        let mut shield = ShieldEngine::new(cfg);
+        shield.apply_categorized_rules(
+            vec![
+                updater::CategorizedRuleList {
+                    id: "urlhaus-malware".to_string(),
+                    category: updater::FilterCategory::Malware,
+                    content: "||test.malware.test^".to_string(),
+                },
+                updater::CategorizedRuleList {
+                    id: "easyprivacy".to_string(),
+                    category: updater::FilterCategory::Tracker,
+                    content: "||cross-exempt.example^".to_string(),
+                },
+            ],
+            vec![
+                FilterListStatus {
+                    id: "urlhaus-malware".to_string(),
+                    name: "URLHaus Malware Domains".to_string(),
+                    rule_count: 1,
+                    last_updated: 0,
+                    enabled: true,
+                    etag: None,
+                    last_modified: None,
+                },
+                FilterListStatus {
+                    id: "easyprivacy".to_string(),
+                    name: "EasyPrivacy".to_string(),
+                    rule_count: 1,
+                    last_updated: 0,
+                    enabled: true,
+                    etag: None,
+                    last_modified: None,
+                },
+            ],
+        );
+
+        // Safe Browsing / malware engine must evaluate BEFORE `.well-known/` exemption
+        let wk_res = shield.check_request_with_frame(
+            "https://test.malware.test/.well-known/openid-configuration",
+            "xhr",
+            "https://news.example/",
+            None,
+            false,
+        );
+        assert!(wk_res.blocked);
+        assert_eq!(wk_res.category.as_deref(), Some("malware"));
+
+        // Non-exempt script under cross-exempt tracker domain is blocked;
+        // `@@` rule in custom_blocklist (ad_engine) exempts `/ok.js` across tracker_engine.
+        let blocked_tracker = shield.check_request_with_frame(
+            "https://cross-exempt.example/track.js",
+            "script",
+            "https://news.example/",
+            None,
+            false,
+        );
+        assert!(blocked_tracker.blocked);
+
+        let allowed = shield.check_request_with_frame(
+            "https://cross-exempt.example/ok.js",
+            "script",
+            "https://news.example/",
+            None,
+            false,
+        );
+        assert!(!allowed.blocked);
     }
 }

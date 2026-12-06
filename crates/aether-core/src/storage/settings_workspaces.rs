@@ -17,9 +17,23 @@ impl StorageManager {
         &self.settings
     }
 
+    pub fn has_ai_api_key(&self) -> bool {
+        !self.settings.ai_api_key.is_empty() || self.settings_encrypted_ai_key_raw.is_some()
+    }
+
+    pub fn clear_unreadable_ai_api_key(&mut self) {
+        self.settings_encrypted_ai_key_raw = None;
+    }
+
     pub fn update_settings(&mut self, next: BrowserSettings) -> BrowserSettings {
         self.settings = next;
-        let disk_settings = encrypt_settings_for_disk(&self.settings);
+        if !self.settings.ai_api_key.is_empty() {
+            self.settings_encrypted_ai_key_raw = None;
+        }
+        let disk_settings = encrypt_settings_for_disk(
+            &self.settings,
+            self.settings_encrypted_ai_key_raw.as_deref(),
+        );
         self.writer
             .schedule_owned(self.data_dir.join("settings.json"), disk_settings, true);
         self.settings.clone()
@@ -137,10 +151,21 @@ impl StorageManager {
     }
 }
 
-pub(crate) fn encrypt_settings_for_disk(settings: &BrowserSettings) -> BrowserSettings {
+pub(crate) fn encrypt_settings_for_disk(
+    settings: &BrowserSettings,
+    preserved_encrypted_raw: Option<&str>,
+) -> BrowserSettings {
     let mut disk = settings.clone();
-    if !disk.ai_api_key.is_empty() && !crate::secrets::is_encrypted_secret(&disk.ai_api_key) {
-        disk.ai_api_key = crate::secrets::encrypt_secret(&disk.ai_api_key).unwrap_or_default();
+    disk.ai_api_key_configured = false;
+    if !disk.ai_api_key.is_empty() {
+        if !crate::secrets::is_encrypted_secret(&disk.ai_api_key) {
+            disk.ai_api_key = match crate::secrets::encrypt_secret(&disk.ai_api_key) {
+                Ok(cipher) => cipher,
+                Err(_) => preserved_encrypted_raw.unwrap_or_default().to_string(),
+            };
+        }
+    } else if let Some(raw_cipher) = preserved_encrypted_raw {
+        disk.ai_api_key = raw_cipher.to_string();
     }
     disk
 }

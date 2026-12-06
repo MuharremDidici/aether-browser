@@ -8,9 +8,10 @@ use serde_json::{json, Value};
 pub(crate) fn parse_allowed_tunnel_mode(raw: &str) -> Result<TunnelMode, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "off" => Ok(TunnelMode::Off),
+        "doh" => Ok(TunnelMode::Doh),
         "fast-dpi" => Ok(TunnelMode::FastDpi),
         "tor" => Ok(TunnelMode::Tor),
-        _ => Err("Invalid tunnel mode; expected 'off', 'fast-dpi', or 'tor'".to_string()),
+        _ => Err("Invalid tunnel mode; expected 'off', 'doh', 'fast-dpi', or 'tor'".to_string()),
     }
 }
 
@@ -117,7 +118,7 @@ impl BrowserEngine {
                 if let Some(ref tunnel) = self.tunnel {
                     Ok(json!(tunnel.status()))
                 } else {
-                    let settings = self.storage.settings_ref();
+                    let shield = self.storage_lock().settings_ref().shield.clone();
                     Ok(json!(TunnelStatus {
                         mode: TunnelMode::Off,
                         state: TunnelConnectionState::Off,
@@ -126,8 +127,17 @@ impl BrowserEngine {
                         tor_status_text: "Unavailable".into(),
                         active_connections: 0,
                         bytes_proxied: 0,
-                        doh_provider: settings.shield.doh_provider.clone(),
+                        doh_provider: shield.doh_provider,
                         last_error: Some("Tunnel engine is unavailable".into()),
+                        doh_enabled: shield.doh_enabled,
+                        doh_custom_url: shield.doh_custom_url,
+                        doh_queries_total: 0,
+                        doh_cache_hits: 0,
+                        doh_last_latency_ms: None,
+                        blocked_leaks: 0,
+                        tor_circuit_generation: 0,
+                        tor_engine: aether_tunnel::tor::TOR_ENGINE_ID.into(),
+                        dpi_active: false,
                     }))
                 }
             }
@@ -138,10 +148,16 @@ impl BrowserEngine {
                     };
                     match tunnel.set_mode(mode) {
                         Ok(status) => {
-                            let mut settings = self.storage.settings();
-                            settings.tunnel.mode = mode.as_str().to_string();
-                            let saved = self.storage.update_settings(settings);
-                            self.emit("event:settings-updated", json!(saved));
+                            let safe_saved = {
+                                let mut storage = self.storage_lock();
+                                let mut settings = storage.settings();
+                                settings.tunnel.mode = mode.as_str().to_string();
+                                let saved = storage.update_settings(settings);
+                                let mut safe = saved.redacted_for_ipc();
+                                safe.ai_api_key_configured = storage.has_ai_api_key();
+                                safe
+                            };
+                            self.emit("event:settings-updated", json!(safe_saved));
                             Ok(json!(status))
                         }
                         Err(err) => Err(err),
@@ -150,7 +166,7 @@ impl BrowserEngine {
                 Err(err) => Err(err),
             },
             "tunnel:update-config" => {
-                let mut settings = self.storage.settings();
+                let mut settings = self.storage_lock().settings();
                 match parse_tunnel_config_update(&settings.tunnel, args.first()) {
                     Ok((next_cfg, mode_in_patch)) => {
                         let Some(ref tunnel) = self.tunnel else {
@@ -158,19 +174,27 @@ impl BrowserEngine {
                         };
                         let mode_changed = next_cfg.mode != settings.tunnel.mode;
                         let runtime_cfg = to_runtime_config(&next_cfg);
-                        let mut status = tunnel.update_config(runtime_cfg);
-                        if mode_in_patch || mode_changed {
+                        let target_mode = if mode_in_patch || mode_changed {
                             match parse_allowed_tunnel_mode(&next_cfg.mode) {
-                                Ok(mode) => match tunnel.set_mode(mode) {
-                                    Ok(next_status) => status = next_status,
-                                    Err(err) => return Some(Err(err)),
-                                },
+                                Ok(mode) => Some(mode),
                                 Err(err) => return Some(Err(err)),
                             }
-                        }
+                        } else {
+                            None
+                        };
+                        let status = match tunnel.update_config_and_mode(runtime_cfg, target_mode) {
+                            Ok(next_status) => next_status,
+                            Err(err) => return Some(Err(err)),
+                        };
                         settings.tunnel = next_cfg;
-                        let saved = self.storage.update_settings(settings);
-                        self.emit("event:settings-updated", json!(saved));
+                        let safe_saved = {
+                            let mut storage = self.storage_lock();
+                            let saved = storage.update_settings(settings);
+                            let mut safe = saved.redacted_for_ipc();
+                            safe.ai_api_key_configured = storage.has_ai_api_key();
+                            safe
+                        };
+                        self.emit("event:settings-updated", json!(safe_saved));
                         Ok(json!(status))
                     }
                     Err(err) => Err(err),
@@ -180,8 +204,9 @@ impl BrowserEngine {
                 let Some(ref tunnel) = self.tunnel else {
                     return Some(Err("Tunnel engine is unavailable".into()));
                 };
-                match tunnel.new_tor_circuit() {
-                    Ok(()) => Ok(json!({ "ok": true })),
+                match tunnel.rotate_tor_circuit() {
+                    Ok(gen) if gen > 0 => Ok(json!({ "ok": true, "circuitGeneration": gen })),
+                    Ok(_) => Ok(json!({ "ok": false })),
                     Err(err) => Err(err),
                 }
             }
@@ -198,6 +223,7 @@ mod tests {
     #[test]
     fn parse_tunnel_mode_arg_validates_allow_list() {
         assert_eq!(parse_tunnel_mode_arg(&[json!("off")]).unwrap(), TunnelMode::Off);
+        assert_eq!(parse_tunnel_mode_arg(&[json!("doh")]).unwrap(), TunnelMode::Doh);
         assert_eq!(
             parse_tunnel_mode_arg(&[json!("fast-dpi")]).unwrap(),
             TunnelMode::FastDpi
@@ -231,6 +257,14 @@ mod tests {
         assert!(!updated.dpi_split_sni);
         assert_eq!(updated.dpi_chunk_size, 32);
         assert!(!updated.block_lan_in_tor);
+
+        let (doh_mode, doh_set) = parse_tunnel_config_update(
+            &base,
+            Some(&json!({ "mode": "doh" })),
+        )
+        .unwrap();
+        assert!(doh_set);
+        assert_eq!(doh_mode.mode, "doh");
 
         let (low_clamped, mode_set) = parse_tunnel_config_update(
             &base,

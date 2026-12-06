@@ -47,7 +47,7 @@ impl TunnelConfig {
     pub fn sanitized(mut self) -> Self {
         let normalized = self.mode.trim().to_ascii_lowercase();
         self.mode = match normalized.as_str() {
-            "off" | "fast-dpi" | "tor" => normalized,
+            "off" | "doh" | "fast-dpi" | "tor" => normalized,
             _ => default_tunnel_mode(),
         };
         self.dpi_chunk_size = self.dpi_chunk_size.clamp(1, 32);
@@ -123,6 +123,10 @@ pub struct ShieldConfig {
     pub site_overrides: HashMap<String, SiteShieldOverride>,
     #[serde(default)]
     pub forgetful_domains: Vec<String>,
+    #[serde(default)]
+    pub disabled_filter_lists: Vec<String>,
+    #[serde(default)]
+    pub custom_filter_urls: Vec<String>,
 }
 
 impl Default for ShieldConfig {
@@ -148,6 +152,8 @@ impl Default for ShieldConfig {
             doh_custom_url: String::new(),
             site_overrides: HashMap::new(),
             forgetful_domains: Vec::new(),
+            disabled_filter_lists: Vec::new(),
+            custom_filter_urls: Vec::new(),
         }
     }
 }
@@ -204,9 +210,34 @@ pub struct ClearBrowsingDataOptions {
     #[serde(default)]
     pub local_storage: bool,
     #[serde(default)]
+    pub storage: bool,
+    #[serde(default)]
     pub closed_tabs: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition: Option<String>,
+}
+
+impl ClearBrowsingDataOptions {
+    pub fn effective_local_storage(&self) -> bool {
+        self.local_storage || self.storage
+    }
+
+    pub fn effective_range_ms(&self) -> Option<u64> {
+        self.range_ms.or_else(|| {
+            self.range.as_deref().and_then(|r| {
+                match r.trim().to_ascii_lowercase().as_str() {
+                    "hour" => Some(3_600_000),
+                    "day" => Some(86_400_000),
+                    "week" => Some(7 * 86_400_000),
+                    _ => None,
+                }
+            })
+        })
+    }
 }
 
 impl Default for ClearBrowsingDataOptions {
@@ -217,8 +248,11 @@ impl Default for ClearBrowsingDataOptions {
             cache: true,
             downloads: false,
             local_storage: false,
+            storage: false,
             closed_tabs: false,
+            range: None,
             range_ms: None,
+            partition: None,
         }
     }
 }
@@ -376,6 +410,18 @@ pub struct TotpCode {
     pub period: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultHealthIssue {
+    pub entry_id: String,
+    pub title: String,
+    pub origin: String,
+    pub username: String,
+    pub issue: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultHealthReport {
@@ -389,6 +435,10 @@ pub struct VaultHealthReport {
     pub weak_ids: Vec<String>,
     pub reused_ids: Vec<String>,
     pub old_ids: Vec<String>,
+    #[serde(default)]
+    pub totp_enabled_count: usize,
+    #[serde(default)]
+    pub issues: Vec<VaultHealthIssue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -513,6 +563,11 @@ mod tests {
         assert_eq!(parsed.dpi_chunk_size, 32);
         assert!(!parsed.block_lan_in_tor);
 
+        let doh_only = serde_json::from_str::<TunnelConfig>(r#"{"mode":"DoH"}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(doh_only.mode, "doh");
+
         let invalid = serde_json::from_str::<TunnelConfig>(
             r#"{"mode":"invalid-mode","dpiChunkSize":0}"#,
         )
@@ -520,5 +575,28 @@ mod tests {
         .sanitized();
         assert_eq!(invalid.mode, "off");
         assert_eq!(invalid.dpi_chunk_size, 1);
+    }
+
+    #[test]
+    fn clear_browsing_data_options_supports_partition_range_and_storage_aliases() {
+        let parsed: ClearBrowsingDataOptions = serde_json::from_str(
+            r#"{"cookies":true,"storage":true,"range":"hour","partition":"persist:work"}"#,
+        )
+        .unwrap();
+        assert!(parsed.cookies);
+        assert!(!parsed.history);
+        assert!(parsed.effective_local_storage());
+        assert_eq!(parsed.effective_range_ms(), Some(3_600_000));
+        assert_eq!(parsed.partition.as_deref(), Some("persist:work"));
+        assert_eq!(ClearBrowsingDataOptions::default().partition, None);
+
+        let explicit: ClearBrowsingDataOptions =
+            serde_json::from_str(r#"{"range":"day","rangeMs":1234,"localStorage":true}"#).unwrap();
+        assert_eq!(explicit.effective_range_ms(), Some(1234));
+        assert!(explicit.effective_local_storage());
+
+        let all_time: ClearBrowsingDataOptions =
+            serde_json::from_str(r#"{"range":"all","history":true}"#).unwrap();
+        assert_eq!(all_time.effective_range_ms(), None);
     }
 }

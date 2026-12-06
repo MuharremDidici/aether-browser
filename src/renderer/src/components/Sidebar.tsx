@@ -1,17 +1,19 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bookmark,
   BookMarked,
   Bot,
-  ChevronLeft,
   ChevronRight,
   Clock,
   Download,
   Gamepad2,
   Globe,
+  Headphones,
   KeyRound,
   MessageCircle,
+  Pin,
+  PinOff,
   Send,
   Settings,
   Sparkles,
@@ -53,6 +55,46 @@ const AiAssistantPanel = lazy(() =>
   import('./panels/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel }))
 );
 
+const SIDEBAR_WIDTH_KEY = 'aether.sidebarWidth';
+const SIDEBAR_RAIL_PINNED_KEY = 'aether.sidebarRailPinned';
+const SIDEBAR_RAIL_COLLAPSED_KEY = 'aether.sidebarRailCollapsed';
+const DEFAULT_SIDEBAR_WIDTH = 360;
+const MIN_SIDEBAR_WIDTH = 280;
+const MAX_SIDEBAR_WIDTH = 560;
+
+function loadSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY);
+    if (!raw) return DEFAULT_SIDEBAR_WIDTH;
+    const n = Number(raw);
+    if (Number.isFinite(n)) {
+      return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(n)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
+function loadBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function saveBoolPref(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? 'true' : 'false');
+  } catch {
+    // ignore
+  }
+}
+
 const SidebarFallback: React.FC = () => (
   <div className="flex items-center justify-center w-full h-full">
     <div className="w-4 h-4 rounded-full border-2 border-[var(--aether-accent)] border-t-transparent animate-spin" />
@@ -65,6 +107,8 @@ function renderAppIcon(icon: string): React.ReactNode {
       return <MessageCircle className="w-4 h-4 text-[var(--aether-success-fg)]" />;
     case 'send':
       return <Send className="w-4 h-4 text-[var(--aether-info-fg)]" />;
+    case 'headphones':
+      return <Headphones className="w-4 h-4 text-accent" />;
     case 'gamepad':
     case 'gamepad-2':
       return <Gamepad2 className="w-4 h-4 text-accent" />;
@@ -79,15 +123,63 @@ function renderAppIcon(icon: string): React.ReactNode {
 
 export const Sidebar: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
-  const { sidebarPanel, setSidebarPanel, toggleSidebarPanel } = useOverlay();
-  const { tabs, activeTab } = useTabsCore();
+  const { sidebarPanel, setSidebarPanel, toggleSidebarPanel, invalidateCutouts } = useOverlay();
+  const { tabs, activeTab, activeWorkspaceId, activeWorkspace } = useTabsCore();
   const { t } = useI18n();
-  const [railCollapsed, setRailCollapsed] = useState(false);
+
+  const [railPinned, setRailPinned] = useState<boolean>(() =>
+    loadBoolPref(SIDEBAR_RAIL_PINNED_KEY, true)
+  );
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(() =>
+    loadBoolPref(SIDEBAR_RAIL_COLLAPSED_KEY, false)
+  );
+  const [panelWidth, setPanelWidth] = useState<number>(() => loadSidebarWidth());
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
 
   const enabledApps = (settings.sidebarApps ?? []).filter((a) => a.enabled);
+  const showRail = !railCollapsed && (railPinned || enabledApps.length > 0);
+  const isPanelOpen = sidebarPanel !== 'none';
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
+
+  // Keep ToastContainer right offset & WebView2 cutouts synchronized with sidebar dimensions
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const panelW = isPanelOpen ? Math.min(panelWidth, Math.round(window.innerWidth * 0.85)) : 0;
+    const railW = showRail ? 44 : 0;
+    document.documentElement.style.setProperty('--aether-sidebar-offset', `${panelW + railW}px`);
+    invalidateCutouts?.();
+    return () => {
+      document.documentElement.style.setProperty('--aether-sidebar-offset', '0px');
+    };
+  }, [isPanelOpen, showRail, panelWidth, invalidateCutouts]);
+
+  const toggleRailPin = () => {
+    const nextPinned = !railPinned;
+    setRailPinned(nextPinned);
+    saveBoolPref(SIDEBAR_RAIL_PINNED_KEY, nextPinned);
+    if (nextPinned && railCollapsed) {
+      setRailCollapsed(false);
+      saveBoolPref(SIDEBAR_RAIL_COLLAPSED_KEY, false);
+    }
+  };
+
+  const collapseRail = () => {
+    setRailPinned(false);
+    setRailCollapsed(true);
+    saveBoolPref(SIDEBAR_RAIL_PINNED_KEY, false);
+    saveBoolPref(SIDEBAR_RAIL_COLLAPSED_KEY, true);
+  };
 
   const openSidebarApp = async (app: SidebarApp) => {
+    const isCurrentPrivate = Boolean(activeWorkspace?.isPrivate);
     const existing = tabs.find((tab) => {
+      if (tab.workspaceId !== activeWorkspaceId) return false;
+      if (Boolean(tab.isPrivate) !== isCurrentPrivate) return false;
       try {
         return new URL(tab.url).hostname === new URL(app.url).hostname;
       } catch {
@@ -97,8 +189,67 @@ export const Sidebar: React.FC = React.memo(() => {
     if (existing) {
       await api.tabs.activate(existing.id);
     } else {
-      await api.tabs.create({ url: app.url, activate: true });
+      await api.tabs.create({
+        url: app.url,
+        workspaceId: activeWorkspaceId,
+        isPrivate: isCurrentPrivate,
+        activate: true,
+      });
     }
+  };
+
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !isPanelOpen) return;
+    e.preventDefault();
+    resizeCleanupRef.current?.();
+    const startX = e.clientX;
+    const startW = panelWidth;
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      targetEl.setPointerCapture(pointerId);
+    } catch {
+      // ignore
+    }
+    let latestW = startW;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(
+        MIN_SIDEBAR_WIDTH,
+        Math.min(MAX_SIDEBAR_WIDTH, Math.round(startW + (startX - ev.clientX)))
+      );
+      latestW = next;
+      setPanelWidth(next);
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+      window.removeEventListener('blur', onUp);
+      try {
+        if (targetEl.hasPointerCapture?.(pointerId)) {
+          targetEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
+    };
+    const onUp = () => {
+      cleanup();
+      try {
+        localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latestW));
+      } catch {
+        // ignore
+      }
+      invalidateCutouts?.();
+    };
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+    window.addEventListener('blur', onUp);
   };
 
   const panelTabs: {
@@ -117,10 +268,15 @@ export const Sidebar: React.FC = React.memo(() => {
     { id: 'settings', label: t('menu.settings'), icon: <Settings className="w-4 h-4" /> },
   ];
 
+  // 0px width when both expanded panel and Sidebar Apps rail are hidden
+  if (!isPanelOpen && !showRail) {
+    return null;
+  }
+
   return (
     <div className="flex h-full shrink-0">
-      {/* Expanded Right Panel */}
-      {sidebarPanel !== 'none' && (
+      {/* Expanded Right Panel with Left-Edge Drag Resize */}
+      {isPanelOpen && (
         <aside
           aria-label={t('toolbar.sidebar')}
           onKeyDown={(e) => {
@@ -129,8 +285,25 @@ export const Sidebar: React.FC = React.memo(() => {
               setSidebarPanel('none');
             }
           }}
-          className="w-[min(360px,85vw)] flex flex-col bg-chrome-surface border-l border-chrome shrink-0 overflow-hidden"
+          style={{ width: `min(${panelWidth}px, 85vw)` }}
+          className="relative flex flex-col bg-chrome-surface border-t border-l border-chrome shrink-0 overflow-hidden"
         >
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('split.dragToResize')}
+            onDoubleClick={() => {
+              setPanelWidth(DEFAULT_SIDEBAR_WIDTH);
+              try {
+                localStorage.setItem(SIDEBAR_WIDTH_KEY, String(DEFAULT_SIDEBAR_WIDTH));
+              } catch {
+                // ignore
+              }
+            }}
+            onPointerDown={handleResizePointerDown}
+            className="absolute top-0 bottom-0 left-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 transition-colors"
+          />
+
           <div className="flex items-center justify-between px-2 h-10 border-b border-chrome shrink-0">
             <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar">
               {panelTabs.map((pt) => (
@@ -150,14 +323,30 @@ export const Sidebar: React.FC = React.memo(() => {
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              aria-label={t('common.close')}
-              onClick={() => setSidebarPanel('none')}
-              className="p-1.5 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                aria-label={t('sidebarApps.title')}
+                title={t('sidebarApps.title')}
+                aria-pressed={showRail}
+                onClick={toggleRailPin}
+                className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                  showRail
+                    ? 'bg-accent-soft text-accent'
+                    : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                }`}
+              >
+                {showRail ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                aria-label={t('common.close')}
+                onClick={() => setSidebarPanel('none')}
+                className="p-1.5 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -176,149 +365,167 @@ export const Sidebar: React.FC = React.memo(() => {
         </aside>
       )}
 
-      {/* Opera-style Collapsible Sidebar Apps Rail */}
-      {!railCollapsed ? (
+      {/* Opera-grade Sidebar Utility Rail */}
+      {showRail && (
         <nav
           aria-label={t('sidebarApps.title')}
-          className="w-10 flex flex-col items-center py-2 gap-1.5 bg-chrome-surface border-l border-chrome shrink-0 select-none"
+          className="w-11 flex flex-col items-center py-2.5 gap-1.5 bg-chrome-surface border-t border-l border-chrome shrink-0 select-none"
         >
           {/* Aether AI Quick Launch */}
-          <button
-            type="button"
+          <SidebarRailButton
             title={t('ai.title')}
-            aria-label={t('ai.title')}
-            aria-pressed={sidebarPanel === 'ai'}
+            active={sidebarPanel === 'ai'}
+            accentTone="emerald"
             onClick={() => toggleSidebarPanel('ai')}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-              sidebarPanel === 'ai'
-                ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] border border-emerald-500/40'
-                : 'text-[var(--aether-success-fg)] hover:bg-chrome-hover'
-            }`}
           >
             <Bot className="w-4 h-4" />
-          </button>
+          </SidebarRailButton>
 
-          {enabledApps.length > 0 && <div className="w-5 h-px bg-chrome-elevated my-0.5" />}
+          {enabledApps.length > 0 && (
+            <>
+              <div className="w-5 h-px bg-[var(--aether-border)] my-0.5" />
+              {/* Pinned Web Apps (WhatsApp, Telegram, Discord, ChatGPT, Claude, etc.) */}
+              {enabledApps.map((app) => {
+                const isActiveApp = Boolean(
+                  activeTab?.url &&
+                    activeTab.workspaceId === activeWorkspaceId &&
+                    (() => {
+                      try {
+                        return new URL(activeTab.url).hostname === new URL(app.url).hostname;
+                      } catch {
+                        return false;
+                      }
+                    })()
+                );
+                return (
+                  <SidebarRailButton
+                    key={app.id}
+                    title={app.name}
+                    active={isActiveApp}
+                    onClick={() => void openSidebarApp(app)}
+                  >
+                    {renderAppIcon(app.icon)}
+                  </SidebarRailButton>
+                );
+              })}
+            </>
+          )}
 
-          {/* Pinned Web Apps (WhatsApp, Telegram, Discord, ChatGPT, Claude, etc.) */}
-          {enabledApps.map((app) => {
-            const isActiveApp = Boolean(
-              activeTab?.url &&
-                (() => {
-                  try {
-                    return new URL(activeTab.url).hostname === new URL(app.url).hostname;
-                  } catch {
-                    return false;
-                  }
-                })()
-            );
-            return (
-              <button
-                key={app.id}
-                type="button"
-                title={app.name}
-                aria-label={app.name}
-                onClick={() => openSidebarApp(app)}
-                className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-                  isActiveApp
-                    ? 'bg-accent-soft border border-accent/40'
-                    : 'hover:bg-chrome-hover'
-                }`}
-              >
-                {renderAppIcon(app.icon)}
-              </button>
-            );
-          })}
-
-          <div className="w-5 h-px bg-chrome-elevated my-0.5" />
+          <div className="w-5 h-px bg-[var(--aether-border)] my-0.5" />
 
           {/* Built-in Utility Panels */}
-          <button
-            type="button"
-            aria-label={t('menu.quickNotes')}
-            aria-pressed={sidebarPanel === 'notes'}
-            title={t('menu.quickNotes')}
-            onClick={() => toggleSidebarPanel('notes')}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-              sidebarPanel === 'notes'
-                ? 'bg-accent-soft text-accent'
-                : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-            }`}
+          <SidebarRailButton
+            title={t('menu.bookmarks')}
+            active={sidebarPanel === 'bookmarks'}
+            onClick={() => toggleSidebarPanel('bookmarks')}
           >
-            <StickyNote className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label={t('menu.readingList')}
-            aria-pressed={sidebarPanel === 'reading-list'}
+            <Bookmark className="w-4 h-4" />
+          </SidebarRailButton>
+          <SidebarRailButton
             title={t('menu.readingList')}
+            active={sidebarPanel === 'reading-list'}
             onClick={() => toggleSidebarPanel('reading-list')}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-              sidebarPanel === 'reading-list'
-                ? 'bg-accent-soft text-accent'
-                : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-            }`}
           >
-            <BookMarked className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label={t('menu.vault')}
-            aria-pressed={sidebarPanel === 'vault'}
+            <BookMarked className="w-4 h-4" />
+          </SidebarRailButton>
+          <SidebarRailButton
+            title={t('menu.quickNotes')}
+            active={sidebarPanel === 'notes'}
+            onClick={() => toggleSidebarPanel('notes')}
+          >
+            <StickyNote className="w-4 h-4" />
+          </SidebarRailButton>
+          <SidebarRailButton
+            title={t('menu.history')}
+            active={sidebarPanel === 'history'}
+            onClick={() => toggleSidebarPanel('history')}
+          >
+            <Clock className="w-4 h-4" />
+          </SidebarRailButton>
+          <SidebarRailButton
+            title={t('menu.downloads')}
+            active={sidebarPanel === 'downloads'}
+            onClick={() => toggleSidebarPanel('downloads')}
+          >
+            <Download className="w-4 h-4" />
+          </SidebarRailButton>
+
+          <div className="w-5 h-px bg-[var(--aether-border)] my-0.5" />
+
+          <SidebarRailButton
             title={t('menu.vault')}
+            active={sidebarPanel === 'vault'}
             onClick={() => toggleSidebarPanel('vault')}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-              sidebarPanel === 'vault'
-                ? 'bg-accent-soft text-accent'
-                : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-            }`}
           >
-            <KeyRound className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            aria-label={t('menu.performance')}
-            aria-pressed={sidebarPanel === 'performance'}
+            <KeyRound className="w-4 h-4" />
+          </SidebarRailButton>
+          <SidebarRailButton
             title={t('menu.performance')}
+            active={sidebarPanel === 'performance'}
             onClick={() => toggleSidebarPanel('performance')}
-            className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors ${
-              sidebarPanel === 'performance'
-                ? 'bg-accent-soft text-accent'
-                : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-            }`}
           >
-            <Activity className="w-3.5 h-3.5" />
-          </button>
+            <Activity className="w-4 h-4" />
+          </SidebarRailButton>
 
           <div className="flex-1" />
+
+          <SidebarRailButton
+            title={t('menu.settings')}
+            active={sidebarPanel === 'settings'}
+            onClick={() => toggleSidebarPanel('settings')}
+          >
+            <Settings className="w-4 h-4" />
+          </SidebarRailButton>
 
           <button
             type="button"
             title={t('common.close')}
             aria-label={t('common.close')}
-            aria-expanded={!railCollapsed}
-            onClick={() => setRailCollapsed(true)}
-            className="w-7 h-7 rounded-lg flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+            aria-expanded={true}
+            onClick={collapseRail}
+            className="btn-ghost w-8 h-8 text-chrome-muted hover:text-chrome"
           >
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </nav>
-      ) : (
-        <div className="flex flex-col justify-end py-2 bg-chrome-surface border-l border-chrome shrink-0">
-          <button
-            type="button"
-            title={t('sidebarApps.title')}
-            aria-label={t('sidebarApps.title')}
-            aria-expanded={false}
-            onClick={() => setRailCollapsed(false)}
-            className="w-5 h-8 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-          </button>
-        </div>
       )}
     </div>
   );
 });
+
+const SidebarRailButton: React.FC<{
+  title: string;
+  active: boolean;
+  accentTone?: 'accent' | 'emerald';
+  onClick: () => void;
+  children: React.ReactNode;
+}> = ({ title, active, accentTone = 'accent', onClick, children }) => (
+  <button
+    type="button"
+    title={title}
+    aria-label={title}
+    aria-pressed={active}
+    onClick={onClick}
+    className={`relative w-8 h-8 rounded-xl flex items-center justify-center transition-all ${
+      active
+        ? accentTone === 'emerald'
+          ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] border border-[var(--aether-success-border)]'
+          : 'bg-accent-soft text-accent'
+        : accentTone === 'emerald'
+          ? 'text-[var(--aether-success-fg)] hover:bg-chrome-hover'
+          : 'text-chrome-secondary hover:text-chrome hover:bg-chrome-hover'
+    }`}
+  >
+    {active && (
+      <span
+        aria-hidden="true"
+        className={`absolute -right-[6px] top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-l-full ${
+          accentTone === 'emerald' ? 'bg-[var(--aether-success-fg)]' : 'bg-accent'
+        }`}
+      />
+    )}
+    {children}
+  </button>
+);
 
 Sidebar.displayName = 'Sidebar';

@@ -5,7 +5,7 @@ use wry::http::{header, Response, StatusCode};
 #[folder = "../../out/renderer"]
 pub struct RendererAssets;
 
-const CHROME_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none';";
+const CHROME_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none';";
 
 /// Validates that a URI belongs strictly to the embedded Aether Chrome UI origin.
 /// On Windows WebView2, `wry` v0.50 rewrites `aether://localhost/...` to `http(s)://aether.localhost/...`.
@@ -17,13 +17,16 @@ pub fn is_allowed_chrome_uri(uri: &str) -> bool {
         return false;
     }
     match parsed.scheme() {
-        "aether" => parsed
+        "aether" | "aether-chrome" => parsed
             .host_str()
             .map(|h| h.eq_ignore_ascii_case("localhost"))
             .unwrap_or(false),
         "http" | "https" => parsed
             .host_str()
-            .map(|h| h.eq_ignore_ascii_case("aether.localhost"))
+            .map(|h| {
+                h.eq_ignore_ascii_case("aether.localhost")
+                    || h.eq_ignore_ascii_case("aether-chrome.localhost")
+            })
             .unwrap_or(false),
         _ => false,
     }
@@ -177,6 +180,7 @@ mod tests {
         assert!(!is_allowed_chrome_uri("http://localhost/index.html"));
         assert!(!is_allowed_chrome_uri("file:///C:/Windows/win.ini"));
         assert!(!is_allowed_chrome_uri("javascript:alert(1)"));
+        assert!(!super::CHROME_CSP.contains("https:"));
     }
 
     #[test]
@@ -235,5 +239,20 @@ mod tests {
                 "Expected immutable Cache-Control for {asset}"
             );
         }
+    }
+
+    #[test]
+    fn allows_aether_and_aether_chrome_uris_and_rejects_spoofs() {
+        assert!(is_allowed_chrome_uri("aether://localhost/index.html"));
+        assert!(is_allowed_chrome_uri("aether-chrome://localhost/index.html"));
+        assert!(is_allowed_chrome_uri("https://aether.localhost/index.html"));
+        assert!(is_allowed_chrome_uri("https://aether-chrome.localhost/index.html"));
+        assert!(is_allowed_chrome_uri("http://aether-chrome.localhost/settings"));
+
+        assert!(!is_allowed_chrome_uri("https://aether-chrome.localhost.evil.com/index.html"));
+        assert!(!is_allowed_chrome_uri("https://aether.localhost.evil.com/"));
+        assert!(!is_allowed_chrome_uri("https://user@aether-chrome.localhost/"));
+        assert!(!is_allowed_chrome_uri("https://aether-chrome.localhost:8443/"));
+        assert!(!is_allowed_chrome_uri("file:///C:/Windows/win.ini"));
     }
 }

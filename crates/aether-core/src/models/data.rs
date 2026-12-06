@@ -130,6 +130,8 @@ pub struct ImportResult {
     pub history_imported: usize,
     #[serde(default)]
     pub passwords_imported: usize,
+    #[serde(default)]
+    pub passwords_require_csv: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
 }
@@ -143,6 +145,8 @@ pub struct ImportedCredential {
     pub password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_secret: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

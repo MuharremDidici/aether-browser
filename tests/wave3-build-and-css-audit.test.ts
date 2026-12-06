@@ -1,0 +1,104 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const RENDERER_SRC_DIR = path.join(REPO_ROOT, 'src/renderer/src');
+const OUT_ASSETS_DIR = path.join(REPO_ROOT, 'out/renderer/assets');
+
+function listFiles(dir: string, exts: string[]): string[] {
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listFiles(full, exts));
+    } else if (entry.isFile() && exts.some((e) => entry.name.endsWith(e))) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
+  it('contains zero dropped or invalid Tailwind utility classes across src/renderer/src', () => {
+    const bannedPatterns: Array<{ name: string; pattern: RegExp }> = [
+      { name: 'border-current/<opacity>', pattern: /\bborder-current\/\d+/ },
+      { name: 'bg-current/<opacity>', pattern: /\bbg-current\/\d+/ },
+      { name: 'bg-violet-600/12', pattern: /\bbg-violet-600\/12\b/ },
+      { name: 'w-13 (non-existent spacing)', pattern: /\bw-13\b/ },
+      { name: 'h-4.5 (non-existent Tailwind v3 spacing)', pattern: /\bh-4\.5\b/ },
+      { name: 'bg-accent-soft/30', pattern: /\bbg-accent-soft\/30\b/ },
+      { name: 'border-chrome/80', pattern: /\bborder-chrome\/80\b/ },
+      {
+        name: 'border-[var(--aether-border-strong)]/45',
+        pattern: /border-\[var\(--aether-border-strong\)\]\/45/,
+      },
+      {
+        name: 'invalid rgba(var(--aether-surface-rgb), ...)',
+        pattern: /rgba\(\s*var\(--aether-surface-rgb\)\s*,/,
+      },
+    ];
+
+    const files = listFiles(RENDERER_SRC_DIR, ['.ts', '.tsx', '.css']);
+    expect(files.length).toBeGreaterThan(20);
+
+    const violations: Array<{ file: string; rule: string }> = [];
+    for (const file of files) {
+      const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+      const content = fs.readFileSync(file, 'utf8');
+      for (const { name, pattern } of bannedPatterns) {
+        if (pattern.test(content)) {
+          violations.push({ file: rel, rule: name });
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('verifies compiled out/renderer/assets/*.css contains core design tokens & opacity-only aether-pop-in', () => {
+    expect(fs.existsSync(OUT_ASSETS_DIR)).toBe(true);
+    const cssFiles = fs.readdirSync(OUT_ASSETS_DIR).filter((f) => f.endsWith('.css'));
+    expect(cssFiles.length).toBeGreaterThanOrEqual(1);
+
+    const css = cssFiles
+      .map((f) => fs.readFileSync(path.join(OUT_ASSETS_DIR, f), 'utf8'))
+      .join('\n');
+
+    expect(css.length).toBeGreaterThan(10_000);
+    expect(css).toContain('.aether-card');
+    expect(css).toContain('.aether-pop-in');
+    expect(css).toContain('.surface-popover');
+    expect(css).toContain('.tab-active-connected');
+    expect(css).toContain('--aether-bg');
+    expect(css).toContain('--aether-surface');
+    expect(css).toContain('--aether-danger-border');
+    expect(css).toContain('--reader-bg');
+
+    // .aether-pop-in animation must remain opacity-only (no transform shifting Win32 cutouts)
+    const keyframeMatch = css.match(/@keyframes\s+aetherPopIn\s*\{[\s\S]*?\}\s*\}/);
+    if (keyframeMatch) {
+      expect(keyframeMatch[0]).not.toContain('transform');
+    }
+    const popInRuleMatch = css.match(/\.aether-pop-in\s*\{[^}]*\}/);
+    expect(popInRuleMatch?.[0]).toBeTruthy();
+    expect(popInRuleMatch?.[0]).not.toContain('transform');
+  });
+
+  it('verifies production JS bundle excludes previewFallback mock completely', () => {
+    expect(fs.existsSync(OUT_ASSETS_DIR)).toBe(true);
+    const jsFiles = fs.readdirSync(OUT_ASSETS_DIR).filter((f) => f.endsWith('.js'));
+    expect(jsFiles.length).toBeGreaterThan(5);
+
+    for (const file of jsFiles) {
+      const code = fs.readFileSync(path.join(OUT_ASSETS_DIR, file), 'utf8');
+      expect(code, `${file} must not bundle previewFallback`).not.toContain(
+        'createPreviewFallbackAPI'
+      );
+      expect(code, `${file} must not bundle previewFallback mock data`).not.toContain(
+        'previewFallback'
+      );
+    }
+  });
+});

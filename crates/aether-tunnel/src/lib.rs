@@ -5,7 +5,7 @@ pub mod security;
 pub mod tor;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ use crate::doh::{ensure_rustls_ring_provider, DohResolver};
 use crate::proxy::{
     spawn_standby_port_adoption, start_loopback_proxy_with_preferred_port, ProxySharedState,
 };
-use crate::tor::TorEngine;
+use crate::tor::{TorEngine, TOR_ENGINE_ID};
 
 pub use crate::proxy::DEFAULT_PREFERRED_PROXY_PORT;
 
@@ -26,6 +26,7 @@ pub use crate::proxy::DEFAULT_PREFERRED_PROXY_PORT;
 pub enum TunnelMode {
     #[default]
     Off,
+    Doh,
     FastDpi,
     Tor,
 }
@@ -34,6 +35,7 @@ impl TunnelMode {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Off => "off",
+            Self::Doh => "doh",
             Self::FastDpi => "fast-dpi",
             Self::Tor => "tor",
         }
@@ -42,6 +44,7 @@ impl TunnelMode {
     pub fn parse_str(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "off" => Some(Self::Off),
+            "doh" => Some(Self::Doh),
             "fast-dpi" | "fastdpi" => Some(Self::FastDpi),
             "tor" => Some(Self::Tor),
             _ => None,
@@ -69,6 +72,10 @@ fn default_true() -> bool {
 
 fn default_chunk_size() -> u16 {
     2
+}
+
+fn default_tor_engine() -> String {
+    TOR_ENGINE_ID.to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +128,24 @@ pub struct TunnelStatus {
     pub bytes_proxied: u64,
     pub doh_provider: String,
     pub last_error: Option<String>,
+    #[serde(default = "default_true")]
+    pub doh_enabled: bool,
+    #[serde(default)]
+    pub doh_custom_url: String,
+    #[serde(default)]
+    pub doh_queries_total: u64,
+    #[serde(default)]
+    pub doh_cache_hits: u64,
+    #[serde(default)]
+    pub doh_last_latency_ms: Option<u64>,
+    #[serde(default)]
+    pub blocked_leaks: u64,
+    #[serde(default)]
+    pub tor_circuit_generation: u64,
+    #[serde(default = "default_tor_engine")]
+    pub tor_engine: String,
+    #[serde(default)]
+    pub dpi_active: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,11 +156,71 @@ pub struct TunnelTestResult {
     pub latency_ms: Option<u64>,
     pub doh_ok: bool,
     pub message: String,
+    #[serde(default)]
+    pub doh_latency_ms: Option<u64>,
+    #[serde(default)]
+    pub doh_provider: String,
+    #[serde(default)]
+    pub proxy_reachable: bool,
 }
 
 pub type StatusCallback = Arc<dyn Fn(TunnelStatus) + Send + Sync>;
 
-/// Owns the local loopback HTTP/1.1 proxy runtime, DoH resolver, DPI engine, and embedded Tor engine.
+fn build_status(
+    state: &ProxySharedState,
+    proxy_port: &AtomicU16,
+    last_error_lock: &RwLock<Option<String>>,
+) -> TunnelStatus {
+    let mode = state.current_mode();
+    let cfg = state.current_config();
+    let tor_snap = state.tor.snapshot();
+    let doh_stats = state.doh.stats_snapshot();
+    let mgr_err = last_error_lock.read().ok().and_then(|g| g.clone());
+
+    let (conn_state, last_error) = match mode {
+        TunnelMode::Off => (TunnelConnectionState::Off, mgr_err),
+        TunnelMode::Doh | TunnelMode::FastDpi => {
+            if let Some(err) = mgr_err {
+                (TunnelConnectionState::Error, Some(err))
+            } else {
+                (TunnelConnectionState::Connected, None)
+            }
+        }
+        TunnelMode::Tor => {
+            if let Some(tor_err) = tor_snap.last_error.clone() {
+                (TunnelConnectionState::Error, Some(tor_err))
+            } else if tor_snap.ready {
+                (TunnelConnectionState::Connected, None)
+            } else {
+                (TunnelConnectionState::Connecting, mgr_err)
+            }
+        }
+    };
+
+    TunnelStatus {
+        mode,
+        state: conn_state,
+        proxy_port: proxy_port.load(Ordering::Acquire),
+        tor_bootstrap_percent: tor_snap.bootstrap_percent,
+        tor_status_text: tor_snap.status_text,
+        active_connections: state.active_connections.load(Ordering::Relaxed),
+        bytes_proxied: state.bytes_proxied.load(Ordering::Relaxed),
+        doh_provider: state.doh.provider_id(),
+        last_error,
+        doh_enabled: state.doh.is_enabled(),
+        doh_custom_url: state.doh.custom_url(),
+        doh_queries_total: doh_stats.queries_total,
+        doh_cache_hits: doh_stats.cache_hits,
+        doh_last_latency_ms: doh_stats.last_latency_ms,
+        blocked_leaks: state.blocked_leaks.load(Ordering::Relaxed),
+        tor_circuit_generation: tor_snap.circuit_generation,
+        tor_engine: TOR_ENGINE_ID.to_string(),
+        dpi_active: mode == TunnelMode::FastDpi && cfg.dpi_split_sni,
+    }
+}
+
+/// Owns the local loopback HTTP/1.1 switchboard proxy runtime, Bootstrapped DoH resolver,
+/// DPI engine, and embedded Arti Tor engine.
 pub struct TunnelManager {
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     rt_handle: tokio::runtime::Handle,
@@ -144,7 +229,7 @@ pub struct TunnelManager {
     shutdown_tx: watch::Sender<bool>,
     shutdown_called: AtomicBool,
     on_status_cb: StatusCallback,
-    last_error: RwLock<Option<String>>,
+    last_error: Arc<RwLock<Option<String>>>,
 }
 
 impl TunnelManager {
@@ -202,14 +287,18 @@ impl TunnelManager {
         let mut clean_cfg = initial_config.sanitized();
         clean_cfg.mode = initial_mode.as_str().to_string();
 
+        let (mode_epoch_tx, _) = watch::channel(1u64);
         let state = Arc::new(ProxySharedState {
             mode: RwLock::new(initial_mode),
             config: RwLock::new(clean_cfg),
             doh,
             tor,
-            active_connections: std::sync::atomic::AtomicU32::new(0),
-            bytes_proxied: std::sync::atomic::AtomicU64::new(0),
+            active_connections: AtomicU32::new(0),
+            bytes_proxied: AtomicU64::new(0),
+            blocked_leaks: AtomicU64::new(0),
             shutting_down: AtomicBool::new(false),
+            mode_epoch: AtomicU64::new(1),
+            mode_epoch_tx,
         });
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -227,7 +316,7 @@ impl TunnelManager {
             shutdown_tx,
             shutdown_called: AtomicBool::new(false),
             on_status_cb,
-            last_error: RwLock::new(None),
+            last_error: Arc::new(RwLock::new(None)),
         };
 
         if initial_mode == TunnelMode::Tor {
@@ -266,35 +355,7 @@ impl TunnelManager {
     }
 
     pub fn status(&self) -> TunnelStatus {
-        let mode = self.state.current_mode();
-        let tor_snap = self.state.tor.snapshot();
-        let mgr_err = self.last_error.read().ok().and_then(|g| g.clone());
-
-        let (state, last_error) = match mode {
-            TunnelMode::Off => (TunnelConnectionState::Off, mgr_err),
-            TunnelMode::FastDpi => (TunnelConnectionState::Connected, mgr_err),
-            TunnelMode::Tor => {
-                if let Some(tor_err) = tor_snap.last_error.clone() {
-                    (TunnelConnectionState::Error, Some(tor_err))
-                } else if tor_snap.ready {
-                    (TunnelConnectionState::Connected, None)
-                } else {
-                    (TunnelConnectionState::Connecting, mgr_err)
-                }
-            }
-        };
-
-        TunnelStatus {
-            mode,
-            state,
-            proxy_port: self.proxy_port(),
-            tor_bootstrap_percent: tor_snap.bootstrap_percent,
-            tor_status_text: tor_snap.status_text,
-            active_connections: self.state.active_connections.load(Ordering::Relaxed),
-            bytes_proxied: self.state.bytes_proxied.load(Ordering::Relaxed),
-            doh_provider: self.state.doh.provider_id(),
-            last_error,
-        }
+        build_status(&self.state, &self.proxy_port, &self.last_error)
     }
 
     pub fn set_mode(&self, mode: TunnelMode) -> Result<TunnelStatus, String> {
@@ -302,6 +363,7 @@ impl TunnelManager {
             return Err("tunnel manager has been shut down".into());
         }
 
+        let prev_mode = self.state.current_mode();
         if let Ok(mut guard) = self.state.mode.write() {
             *guard = mode;
         }
@@ -312,9 +374,14 @@ impl TunnelManager {
             *err = None;
         }
 
+        // Close stale pooled tunnels immediately whenever switching privacy boundaries.
+        if prev_mode != mode {
+            self.state.bump_mode_epoch();
+        }
+
         match mode {
             TunnelMode::Tor => self.trigger_tor_bootstrap(),
-            TunnelMode::Off | TunnelMode::FastDpi => self.state.tor.pause(),
+            TunnelMode::Off | TunnelMode::Doh | TunnelMode::FastDpi => self.state.tor.pause(),
         }
 
         let status = self.status();
@@ -323,13 +390,57 @@ impl TunnelManager {
     }
 
     pub fn update_config(&self, config: TunnelRuntimeConfig) -> TunnelStatus {
-        let sanitized = config.sanitized();
+        let mut sanitized = config.sanitized();
+        // Preserve active mode in config unless caller explicitly uses `set_mode` / `update_config_and_mode`.
+        sanitized.mode = self.state.current_mode().as_str().to_string();
         if let Ok(mut guard) = self.state.config.write() {
             *guard = sanitized;
         }
         let status = self.status();
         (self.on_status_cb)(status.clone());
         status
+    }
+
+    /// Atomically updates runtime config and optionally switches mode with a single status emission.
+    pub fn update_config_and_mode(
+        &self,
+        config: TunnelRuntimeConfig,
+        next_mode: Option<TunnelMode>,
+    ) -> Result<TunnelStatus, String> {
+        if self.shutdown_called.load(Ordering::Acquire) {
+            return Err("tunnel manager has been shut down".into());
+        }
+
+        let prev_mode = self.state.current_mode();
+        let target_mode = next_mode.unwrap_or(prev_mode);
+        let mut sanitized = config.sanitized();
+        sanitized.mode = target_mode.as_str().to_string();
+
+        if let Ok(mut guard) = self.state.config.write() {
+            *guard = sanitized;
+        }
+        if let Ok(mut guard) = self.state.mode.write() {
+            *guard = target_mode;
+        }
+        if next_mode.is_some() {
+            if let Ok(mut err) = self.last_error.write() {
+                *err = None;
+            }
+        }
+
+        if prev_mode != target_mode {
+            self.state.bump_mode_epoch();
+            match target_mode {
+                TunnelMode::Tor => self.trigger_tor_bootstrap(),
+                TunnelMode::Off | TunnelMode::Doh | TunnelMode::FastDpi => self.state.tor.pause(),
+            }
+        } else if next_mode == Some(TunnelMode::Tor) && !self.state.tor.is_ready() {
+            self.trigger_tor_bootstrap();
+        }
+
+        let status = self.status();
+        (self.on_status_cb)(status.clone());
+        Ok(status)
     }
 
     pub fn update_doh(
@@ -356,20 +467,41 @@ impl TunnelManager {
         res
     }
 
-    pub fn new_tor_circuit(&self) -> Result<(), String> {
+    pub fn set_doh_enabled(&self, enabled: bool) {
+        self.state.doh.set_enabled(enabled);
+        self.emit_status();
+    }
+
+    pub fn flush_dns_cache(&self) {
+        self.state.doh.flush_cache();
+        self.emit_status();
+    }
+
+    /// Rotates Tor isolation tokens & closes stale pooled Tor tunnels.
+    /// Returns `Ok(new_circuit_generation)` when in Tor mode, or `Ok(0)` if Tor mode is not active.
+    pub fn rotate_tor_circuit(&self) -> Result<u64, String> {
         if self.shutdown_called.load(Ordering::Acquire) {
             return Err("tunnel manager has been shut down".into());
         }
-        self.state.tor.rotate_circuit();
-        if self.state.current_mode() == TunnelMode::Tor && !self.state.tor.is_ready() {
+        if self.state.current_mode() != TunnelMode::Tor {
+            return Ok(0);
+        }
+        let next_gen = self.state.tor.rotate_circuit();
+        if !self.state.tor.is_ready() {
             self.trigger_tor_bootstrap();
         }
         self.emit_status();
+        Ok(next_gen)
+    }
+
+    pub fn new_tor_circuit(&self) -> Result<(), String> {
+        let _ = self.rotate_tor_circuit()?;
         Ok(())
     }
 
     pub fn test_connection(&self) -> TunnelTestResult {
         let mode = self.state.current_mode();
+        let doh_provider = self.state.doh.provider_id();
         if self.shutdown_called.load(Ordering::Acquire) {
             return TunnelTestResult {
                 ok: false,
@@ -377,43 +509,65 @@ impl TunnelManager {
                 latency_ms: None,
                 doh_ok: false,
                 message: "Tunnel manager has been shut down".into(),
+                doh_latency_ms: None,
+                doh_provider,
+                proxy_reachable: false,
             };
         }
         let port = self.proxy_port();
         let state = Arc::clone(&self.state);
 
         self.rt_handle.block_on(async move {
+            let started_proxy = Instant::now();
+            let proxy_reachable = tokio::time::timeout(
+                Duration::from_secs(2),
+                TcpStream::connect(("127.0.0.1", port)),
+            )
+            .await
+            .map(|r| r.is_ok())
+            .unwrap_or(false);
+            let proxy_latency = started_proxy.elapsed().as_millis() as u64;
+
             match mode {
                 TunnelMode::Off => {
-                    let started = Instant::now();
-                    let proxy_ok = tokio::time::timeout(
-                        Duration::from_secs(2),
-                        TcpStream::connect(("127.0.0.1", port)),
-                    )
-                    .await
-                    .map(|r| r.is_ok())
-                    .unwrap_or(false);
-                    let latency = started.elapsed().as_millis() as u64;
-                    let doh_ok = state.doh.health_check().await.is_ok();
+                    let doh_res = state.doh.health_check().await;
+                    let (doh_ok, doh_latency_ms) = match doh_res {
+                        Ok(ms) => (true, Some(ms)),
+                        Err(_) => (false, None),
+                    };
                     TunnelTestResult {
-                        ok: proxy_ok,
+                        ok: proxy_reachable,
                         mode,
-                        latency_ms: if proxy_ok { Some(latency) } else { None },
+                        latency_ms: if proxy_reachable {
+                            Some(proxy_latency)
+                        } else {
+                            None
+                        },
                         doh_ok,
-                        message: if proxy_ok {
+                        message: if proxy_reachable {
                             "Direct loopback proxy ready".into()
                         } else {
                             "Local proxy unreachable".into()
                         },
+                        doh_latency_ms,
+                        doh_provider,
+                        proxy_reachable,
                     }
                 }
-                TunnelMode::FastDpi => match state.doh.health_check().await {
+                TunnelMode::Doh => match state.doh.health_check().await {
                     Ok(ms) => TunnelTestResult {
-                        ok: true,
+                        ok: proxy_reachable,
                         mode,
                         latency_ms: Some(ms),
                         doh_ok: true,
-                        message: "Fast DPI + Bootstrapped DoH healthy".into(),
+                        message: if proxy_reachable {
+                            format!("Secure DNS ({doh_provider}) healthy")
+                        } else {
+                            "Local proxy unreachable".into()
+                        },
+                        doh_latency_ms: Some(ms),
+                        doh_provider,
+                        proxy_reachable,
                     },
                     Err(e) => TunnelTestResult {
                         ok: false,
@@ -421,6 +575,35 @@ impl TunnelManager {
                         latency_ms: None,
                         doh_ok: false,
                         message: format!("DoH check failed: {e}"),
+                        doh_latency_ms: None,
+                        doh_provider,
+                        proxy_reachable,
+                    },
+                },
+                TunnelMode::FastDpi => match state.doh.health_check().await {
+                    Ok(ms) => TunnelTestResult {
+                        ok: proxy_reachable,
+                        mode,
+                        latency_ms: Some(ms),
+                        doh_ok: true,
+                        message: if proxy_reachable {
+                            "Fast DPI + Bootstrapped DoH healthy".into()
+                        } else {
+                            "Local proxy unreachable".into()
+                        },
+                        doh_latency_ms: Some(ms),
+                        doh_provider,
+                        proxy_reachable,
+                    },
+                    Err(e) => TunnelTestResult {
+                        ok: false,
+                        mode,
+                        latency_ms: None,
+                        doh_ok: false,
+                        message: format!("DoH check failed: {e}"),
+                        doh_latency_ms: None,
+                        doh_provider,
+                        proxy_reachable,
                     },
                 },
                 TunnelMode::Tor => {
@@ -431,24 +614,40 @@ impl TunnelManager {
                             latency_ms: None,
                             doh_ok: false,
                             message: "Tor is still bootstrapping (fail-closed)".into(),
+                            doh_latency_ms: None,
+                            doh_provider,
+                            proxy_reachable,
                         };
                     }
                     let block_lan = state.current_config().block_lan_in_tor;
                     let started = Instant::now();
-                    match state.tor.connect("example.com", 80, block_lan).await {
-                        Ok(_) => TunnelTestResult {
-                            ok: true,
-                            mode,
-                            latency_ms: Some(started.elapsed().as_millis() as u64),
-                            doh_ok: true,
-                            message: "Tor circuit and remote DNS healthy".into(),
-                        },
+                    match state.tor.connect("example.com", 443, block_lan).await {
+                        Ok(_) => {
+                            let ms = started.elapsed().as_millis() as u64;
+                            TunnelTestResult {
+                                ok: proxy_reachable,
+                                mode,
+                                latency_ms: Some(ms),
+                                doh_ok: true,
+                                message: if proxy_reachable {
+                                    "Tor circuit and remote DNS healthy".into()
+                                } else {
+                                    "Local proxy unreachable".into()
+                                },
+                                doh_latency_ms: None,
+                                doh_provider,
+                                proxy_reachable,
+                            }
+                        }
                         Err(e) => TunnelTestResult {
                             ok: false,
                             mode,
                             latency_ms: None,
                             doh_ok: false,
                             message: format!("Tor connection check failed: {e}"),
+                            doh_latency_ms: None,
+                            doh_provider,
+                            proxy_reachable,
                         },
                     }
                 }
@@ -462,6 +661,7 @@ impl TunnelManager {
         }
         self.state.shutting_down.store(true, Ordering::Release);
         let _ = self.shutdown_tx.send(true);
+        self.state.bump_mode_epoch();
         self.state.tor.shutdown();
         if let Ok(mut mode) = self.state.mode.write() {
             *mode = TunnelMode::Off;
@@ -481,34 +681,9 @@ impl TunnelManager {
         let state = Arc::clone(&self.state);
         let cb = Arc::clone(&self.on_status_cb);
         let port_ref = Arc::clone(&self.proxy_port);
-        let last_error = Arc::new(self.last_error.read().ok().and_then(|g| g.clone()));
+        let last_error = Arc::clone(&self.last_error);
         let notify_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let mode = state.current_mode();
-            let tor_snap = state.tor.snapshot();
-            let (conn_state, err_val) = match mode {
-                TunnelMode::Off => (TunnelConnectionState::Off, (*last_error).clone()),
-                TunnelMode::FastDpi => (TunnelConnectionState::Connected, (*last_error).clone()),
-                TunnelMode::Tor => {
-                    if let Some(e) = tor_snap.last_error.clone() {
-                        (TunnelConnectionState::Error, Some(e))
-                    } else if tor_snap.ready {
-                        (TunnelConnectionState::Connected, None)
-                    } else {
-                        (TunnelConnectionState::Connecting, (*last_error).clone())
-                    }
-                }
-            };
-            cb(TunnelStatus {
-                mode,
-                state: conn_state,
-                proxy_port: port_ref.load(Ordering::Acquire),
-                tor_bootstrap_percent: tor_snap.bootstrap_percent,
-                tor_status_text: tor_snap.status_text,
-                active_connections: state.active_connections.load(Ordering::Relaxed),
-                bytes_proxied: state.bytes_proxied.load(Ordering::Relaxed),
-                doh_provider: state.doh.provider_id(),
-                last_error: err_val,
-            });
+            cb(build_status(&state, &port_ref, &last_error));
         });
 
         self.state.tor.ensure_bootstrap(&self.rt_handle, notify_fn);

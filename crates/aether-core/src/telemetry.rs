@@ -133,6 +133,9 @@ impl TelemetryCollector {
                 }
             }
         }
+        for &pid in self.owned_pids.keys() {
+            visited.insert(Pid::from_u32(pid));
+        }
 
         self.tracked_pids = visited.into_iter().collect();
     }
@@ -171,10 +174,10 @@ impl TelemetryCollector {
     ) -> SystemMetrics {
         self.tick_count = self.tick_count.wrapping_add(1);
 
-        // If we have an explicit PID list from WebView2, do lightweight targeted refresh only;
-        // otherwise rediscover descendants via parent-PID tree on first tick and every 10 ticks.
-        if self.owned_pids.is_empty() && (self.tick_count == 1 || self.tick_count.is_multiple_of(10))
-        {
+        // Continuously rediscover transitive child processes (e.g. newly spawned GPU/utility
+        // or sub-frame renderer processes) on first tick and every 10 ticks, while preserving
+        // any explicitly registered WebView2 PIDs/roles.
+        if self.tick_count == 1 || self.tick_count.is_multiple_of(10) {
             self.rediscover_descendants();
         } else {
             if self.tracked_pids.is_empty() {

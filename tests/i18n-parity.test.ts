@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   SUPPORTED_LANGUAGES,
@@ -73,5 +75,40 @@ describe('i18n 5-Locale Translation Parity', () => {
         expect(TRANSLATIONS[loc][key], `Expected ${loc}.${key}`).toBeTruthy();
       }
     }
+  });
+
+  it('ensures every static t("...") key referenced across src/renderer/src exists in all 5 locales', () => {
+    const srcRoot = path.resolve(__dirname, '../src/renderer/src');
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === 'i18n') continue;
+          walk(full);
+        } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+          files.push(full);
+        }
+      }
+    };
+    walk(srcRoot);
+
+    const keyPattern = /\b(?:t|tr)\(\s*['"]([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.-]+)['"]/g;
+    const missing: Array<{ file: string; key: string }> = [];
+
+    for (const file of files) {
+      const content = fs.readFileSync(file, 'utf8');
+      for (const match of content.matchAll(keyPattern)) {
+        const key = match[1];
+        if (!key || !(key in TRANSLATIONS.en)) {
+          missing.push({
+            file: path.relative(path.resolve(__dirname, '..'), file).replace(/\\/g, '/'),
+            key: key ?? '',
+          });
+        }
+      }
+    }
+
+    expect(missing).toEqual([]);
   });
 });

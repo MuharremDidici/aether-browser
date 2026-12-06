@@ -1,0 +1,313 @@
+//! Tab WebView2 creation (`.with_visible(false)`, `with_additional_browser_args`),
+//! refcounted private profile management, URL sanitization, and per-tab teardown.
+
+use super::forgetful::{consume_partition_wipe, partition_profile_dir};
+use super::{ipc_vault, BrowserEngine};
+use crate::events::UserEvent;
+use crate::webview2_hooks;
+use aether_core::layout::compute_single_bounds;
+use aether_core::models::INTERNAL_PROTOCOL;
+use serde_json::json;
+use tao::dpi::{LogicalPosition, LogicalSize};
+use tao::window::Window;
+use wry::dpi::{LogicalPosition as WryLogicalPosition, LogicalSize as WryLogicalSize};
+use wry::{Rect, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
+
+impl BrowserEngine {
+    pub(super) fn ensure_private_web_context(&mut self) -> &mut WebContext {
+        let runtime = self.runtime.clone();
+        let profile_slot = &mut self.private_profile_dir;
+        self.private_web_context.get_or_insert_with(|| {
+            let dir = profile_slot
+                .get_or_insert_with(|| runtime.acquire_private_profile_dir())
+                .clone();
+            let _ = std::fs::create_dir_all(&dir);
+            WebContext::new(Some(dir))
+        })
+    }
+
+    pub(super) fn cleanup_tab_metadata_and_hooks(&mut self, tab_id: &str) {
+        self.pending_suspend_tabs.remove(tab_id);
+        self.password_form_tabs.remove(tab_id);
+        self.tab_certificates.remove(tab_id);
+        self.tab_media_states.remove(tab_id);
+        self.pending_allowed_local_files.remove(tab_id);
+        if self
+            .pending_password_prompt
+            .as_ref()
+            .map(|p| p.tab_id.as_str())
+            == Some(tab_id)
+        {
+            self.clear_pending_password_prompt();
+        }
+        let cancelled_ai: Vec<String> = self
+            .pending_ai_jobs
+            .iter()
+            .filter(|(_, job)| job.tab_id == tab_id)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for token in cancelled_ai {
+            if let Some(job) = self.pending_ai_jobs.remove(&token) {
+                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                    id: job.ipc_id,
+                    ok: true,
+                    payload: json!({
+                        "ok": false,
+                        "message": "",
+                        "error": "Tab closed or hibernated",
+                    }),
+                });
+            }
+        }
+        self.tab_visual_state.remove(tab_id);
+        webview2_hooks::cleanup_tab_hooks(tab_id);
+    }
+
+    pub(super) fn remove_tab_webview(&mut self, tab_id: &str) {
+        self.cleanup_tab_metadata_and_hooks(tab_id);
+        let removed_wv = self.tab_webviews.remove(tab_id);
+        if let Some(wv) = removed_wv {
+            let env_key = webview2_hooks::get_webview_env_key(&wv);
+            drop(wv);
+            if let Some(key) = env_key {
+                webview2_hooks::evict_extended_cache_for_env(key);
+            }
+        }
+    }
+
+    pub fn cleanup_private_profile(&mut self) {
+        let all_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        for id in all_ids {
+            self.remove_tab_webview(&id);
+        }
+        let _ = self.private_web_context.take();
+        if let Some(dir) = self.private_profile_dir.take() {
+            self.runtime.release_private_profile_dir(&dir);
+        }
+    }
+
+    pub(super) fn wipe_private_context_if_empty(&mut self) {
+        if self.tabs.iter().any(|t| t.is_private) {
+            return;
+        }
+        let _ = self.private_web_context.take();
+        if let Some(dir) = self.private_profile_dir.take() {
+            self.runtime.release_private_profile_dir(&dir);
+        }
+        self.purge_private_downloads_if_empty();
+    }
+
+    pub(super) fn ensure_tab_webview(&mut self, tab_id: &str, url: &str, window: &Window) {
+        if url.starts_with(INTERNAL_PROTOCOL) || self.tab_webviews.contains_key(tab_id) {
+            return;
+        }
+
+        let scale = window.scale_factor();
+        let size: LogicalSize<i32> = window.inner_size().to_logical(scale);
+        let rect = compute_single_bounds(size.width, size.height, self.insets);
+        let tab_id_title = tab_id.to_string();
+        let tab_id_nav = tab_id.to_string();
+        let tab_id_load = tab_id.to_string();
+        let proxy_title = self.proxy.clone();
+        let proxy_nav = self.proxy.clone();
+        let proxy_load = self.proxy.clone();
+
+        let (is_private, ws_id, initial_scroll_y, zoom_factor, is_muted) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| {
+                (
+                    t.is_private,
+                    t.workspace_id.clone(),
+                    t.scroll_y,
+                    t.zoom_factor,
+                    t.is_muted,
+                )
+            })
+            .unwrap_or((false, self.active_workspace_id.clone(), None, 1.0, false));
+
+        let partition = self.workspace_partition(&ws_id);
+        let data_dir = self.storage_lock().data_dir().to_path_buf();
+        let runtime = self.runtime.clone();
+        let allowed_user_local_file = self.pending_allowed_local_files.remove(tab_id);
+
+        let web_ctx: &mut WebContext = if is_private {
+            self.ensure_private_web_context()
+        } else {
+            self.workspace_contexts
+                .entry(partition.clone())
+                .or_insert_with(|| {
+                    let dir = partition_profile_dir(&data_dir, &partition);
+                    let _ = std::fs::create_dir_all(&dir);
+                    WebContext::new(Some(dir))
+                })
+        };
+
+        let target_url = url.trim().to_string();
+        let shield_nav_gate = runtime.shield.clone();
+        // Always start on about:blank so security/shield/permission/wipes/UA/zoom/throttle
+        // hooks attach BEFORE any remote origin executes or loads subresources.
+        let mut builder = WebViewBuilder::with_web_context(web_ctx)
+            .with_visible(false)
+            .with_url("about:blank")
+            .with_bounds(Rect {
+                position: WryLogicalPosition::new(rect.x, rect.y).into(),
+                size: WryLogicalSize::new(rect.width.max(1), rect.height.max(1)).into(),
+            })
+            .with_document_title_changed_handler(move |title| {
+                let _ = proxy_title.send_event(UserEvent::TabTitleChanged {
+                    tab_id: tab_id_title.clone(),
+                    title,
+                });
+            })
+            .with_navigation_handler(move |nav_url| {
+                if !aether_shield::is_safe_local_file_url(&nav_url)
+                    && nav_url
+                        .split(':')
+                        .next()
+                        .map(|s| s.eq_ignore_ascii_case("file"))
+                        .unwrap_or(false)
+                {
+                    return false;
+                }
+                let allowed = shield_nav_gate
+                    .lock()
+                    .map(|sh| sh.is_url_allowed(&nav_url))
+                    .unwrap_or(true);
+                if allowed && !nav_url.eq_ignore_ascii_case("about:blank") {
+                    let _ = proxy_nav.send_event(UserEvent::TabNavigated {
+                        tab_id: tab_id_nav.clone(),
+                        url: nav_url,
+                    });
+                }
+                allowed
+            })
+            .with_on_page_load_handler(move |event, _url| {
+                let loading = matches!(event, wry::PageLoadEvent::Started);
+                let _ = proxy_load.send_event(UserEvent::TabLoadingChanged {
+                    tab_id: tab_id_load.clone(),
+                    loading,
+                });
+            });
+
+        if !runtime.external_webview2_args && !runtime.tab_args.is_empty() {
+            builder = builder.with_additional_browser_args(&runtime.tab_args);
+        }
+        let _ = LogicalPosition::<i32>::new(rect.x, rect.y);
+
+        match builder.build_as_child(window) {
+            Ok(wv) => {
+                crate::window_subclass::subclass_tab_webview_child(&wv, window);
+                if !is_private {
+                    if let Some(wipe) =
+                        consume_partition_wipe(&mut self.pending_partition_wipes, &partition)
+                    {
+                        if wipe.full_burn {
+                            webview2_hooks::clear_webview2_browsing_data(&wv);
+                        } else {
+                            webview2_hooks::clear_webview2_browsing_data_granular(
+                                &wv,
+                                wipe.cookies,
+                                wipe.cache,
+                                wipe.local_storage,
+                                wipe.range_ms,
+                            );
+                        }
+                    }
+                    self.flush_pending_forgetful_burns_for_partition(&partition, &wv);
+                }
+                webview2_hooks::attach_tab_hooks(
+                    &wv,
+                    tab_id.to_string(),
+                    window.id(),
+                    ws_id.clone(),
+                    is_private,
+                    initial_scroll_y,
+                    allowed_user_local_file,
+                    runtime.shield.clone(),
+                    runtime.boost_css_map.clone(),
+                    runtime.download_settings.clone(),
+                    runtime.block_heavy_media.clone(),
+                    runtime.shortcut_map.clone(),
+                    runtime.locale_strings.clone(),
+                    self.proxy.clone(),
+                );
+                webview2_hooks::attach_permission_handler(
+                    &wv,
+                    runtime.permissions_map.clone(),
+                    is_private,
+                );
+
+                let settings = self.storage_lock().settings();
+                let tab_theme = self.effective_theme_for_workspace(&ws_id);
+                webview2_hooks::set_preferred_color_scheme(&wv, &tab_theme);
+                if is_muted {
+                    webview2_hooks::set_webview_muted(&wv, true);
+                }
+                let block_3p = {
+                    let guard = runtime.shield.lock().ok();
+                    guard
+                        .map(|g| g.config().enabled && g.config().block_third_party_cookies)
+                        .unwrap_or(true)
+                };
+                webview2_hooks::update_tracking_prevention(&wv, block_3p);
+                if settings.user_agent_preset != "default" {
+                    webview2_hooks::apply_user_agent_preset(&wv, &settings.user_agent_preset);
+                }
+                let effective_zoom = ipc_vault::extract_origin_strict(&target_url)
+                    .and_then(|o| runtime.get_origin_zoom(&o))
+                    .unwrap_or(zoom_factor);
+                if (effective_zoom - 1.0).abs() > 0.01 {
+                    webview2_hooks::set_zoom_factor(&wv, effective_zoom);
+                }
+                let lim = settings.resource_limiter.clone().clamped();
+                if lim.network_limit_enabled {
+                    webview2_hooks::apply_network_throttle_cdp(
+                        &wv,
+                        true,
+                        lim.network_download_kbps,
+                        lim.network_upload_kbps,
+                    );
+                }
+                self.tab_webviews.insert(tab_id.to_string(), wv);
+                self.apply_eco_throttle_for_tab(tab_id);
+                if !target_url.is_empty() && target_url != "about:blank" {
+                    if let Some(mounted) = self.tab_webviews.get(tab_id) {
+                        let _ = mounted.load_url(&target_url);
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("[aether] failed to build tab webview {tab_id} ({target_url}): {err}");
+                let _ = self.proxy.send_event(UserEvent::TabNavigationError {
+                    tab_id: tab_id.to_string(),
+                    url: target_url,
+                    kind: "webview-init".to_string(),
+                    code: format!("{err}"),
+                });
+            }
+        }
+    }
+
+    pub(super) fn sanitize_and_validate_url(&self, candidate: String) -> Option<String> {
+        if candidate.starts_with(INTERNAL_PROTOCOL)
+            || candidate.starts_with("view-source:")
+            || aether_shield::is_safe_local_file_url(&candidate)
+        {
+            return Some(candidate);
+        }
+        if let Ok(mut sh) = self.runtime.shield.lock() {
+            if !sh.is_url_allowed(&candidate) {
+                return None;
+            }
+            let (clean, stripped) = sh.sanitize_url_with_count(&candidate);
+            if stripped > 0 {
+                let _ = self.proxy.send_event(UserEvent::ShieldStatsChanged);
+            }
+            Some(clean)
+        } else {
+            Some(candidate)
+        }
+    }
+}

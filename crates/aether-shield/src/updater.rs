@@ -104,6 +104,7 @@ pub struct FilterListStatus {
     pub id: String,
     pub name: String,
     pub rule_count: usize,
+    #[serde(rename = "updatedAt", alias = "lastUpdated")]
     pub last_updated: u64,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +129,7 @@ pub struct FilterUpdateResult {
     pub updated_count: usize,
     pub failed_count: usize,
     pub any_changed: bool,
+    pub errors: Vec<String>,
 }
 
 /// Counts active filter rules in an ABP/uBO filter list text (ignoring comments & blank lines).
@@ -139,7 +141,99 @@ pub fn count_active_rules(list_text: &str) -> usize {
         .count()
 }
 
-/// Reads previously cached community filter lists from `cache_dir` (preserving categories).
+pub(crate) fn fnv1a_64(s: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for &b in s.as_bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+/// Returns a deterministic safe filename/status ID for a custom filter list URL.
+pub fn custom_list_id_for_url(url: &str) -> String {
+    let norm = url.trim();
+    format!("custom-{:016x}", fnv1a_64(norm))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomFilterListEntry {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+}
+
+fn read_custom_entries(cache_dir: &Path) -> Vec<CustomFilterListEntry> {
+    fs::read_to_string(cache_dir.join("custom_lists.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_custom_entries(cache_dir: &Path, entries: &[CustomFilterListEntry]) -> std::io::Result<()> {
+    fs::create_dir_all(cache_dir)?;
+    let raw = serde_json::to_string_pretty(entries)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_atomic(&cache_dir.join("custom_lists.json"), raw.as_bytes())
+}
+
+/// Validates and registers a custom public HTTPS filter list URL on disk (`custom_lists.json`).
+pub fn register_custom_filter_url(
+    cache_dir: &Path,
+    raw_url: &str,
+) -> Result<CustomFilterListEntry, String> {
+    let trimmed = raw_url.trim();
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    if !parsed.scheme().eq_ignore_ascii_case("https") {
+        return Err("Custom filter lists must use https://".into());
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return Err("Custom filter URL must include a host".into());
+    };
+    if crate::is_local_host(&host) {
+        return Err("Private or loopback custom filter URLs are blocked".into());
+    }
+    let id = custom_list_id_for_url(trimmed);
+    let name = format!("Custom: {host}");
+    let entry = CustomFilterListEntry {
+        id: id.clone(),
+        name,
+        url: trimmed.to_string(),
+    };
+    let mut entries = read_custom_entries(cache_dir);
+    if !entries.iter().any(|e| e.id == id) {
+        entries.push(entry.clone());
+        save_custom_entries(cache_dir, &entries)
+            .map_err(|e| format!("Failed saving custom filter list index: {e}"))?;
+    }
+    Ok(entry)
+}
+
+/// Removes a registered custom filter list URL and deletes its cached rule file.
+pub fn unregister_custom_filter_url(cache_dir: &Path, raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    let id = custom_list_id_for_url(trimmed);
+    let mut entries = read_custom_entries(cache_dir);
+    let before = entries.len();
+    entries.retain(|e| e.id != id && e.url != trimmed);
+    let removed = entries.len() < before;
+    if removed {
+        let _ = save_custom_entries(cache_dir, &entries);
+    }
+    let _ = fs::remove_file(cache_dir.join(format!("{id}.txt")));
+    let mut meta: Vec<FilterListStatus> = fs::read_to_string(cache_dir.join("metadata.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let meta_before = meta.len();
+    meta.retain(|m| m.id != id);
+    if meta.len() < meta_before || removed {
+        let _ = save_filter_list_metadata(cache_dir, &meta);
+    }
+    removed || meta.len() < meta_before
+}
+
+/// Reads previously cached community + custom filter lists from `cache_dir` (preserving categories).
 pub fn read_cached_categorized_lists(
     cache_dir: &Path,
 ) -> (Vec<CategorizedRuleList>, Vec<FilterListStatus>) {
@@ -147,13 +241,15 @@ pub fn read_cached_categorized_lists(
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    let custom_entries = read_custom_entries(cache_dir);
 
     let mut lists = Vec::new();
-    let mut statuses = Vec::with_capacity(COMMUNITY_FILTER_LISTS.len());
+    let mut statuses = Vec::with_capacity(COMMUNITY_FILTER_LISTS.len() + custom_entries.len());
 
-    for spec in COMMUNITY_FILTER_LISTS {
-        let file_path = cache_dir.join(format!("{}.txt", spec.id));
-        let prev = saved_meta.iter().find(|m| m.id == spec.id);
+    let mut push_entry = |id: &str, name: &str, category: FilterCategory| {
+        let file_path = cache_dir.join(format!("{id}.txt"));
+        let prev = saved_meta.iter().find(|m| m.id == id);
+        let enabled = prev.map(|m| m.enabled).unwrap_or(true);
 
         match fs::read_to_string(&file_path) {
             Ok(content) if !content.trim().is_empty() => {
@@ -162,36 +258,72 @@ pub fn read_cached_categorized_lists(
                     .map(|m| m.last_updated)
                     .filter(|&t| t > 0)
                     .unwrap_or_else(|| file_modified_millis(&file_path));
-                lists.push(CategorizedRuleList {
-                    id: spec.id.to_string(),
-                    category: spec.category,
-                    content,
-                });
+                if enabled {
+                    lists.push(CategorizedRuleList {
+                        id: id.to_string(),
+                        category,
+                        content,
+                    });
+                }
                 statuses.push(FilterListStatus {
-                    id: spec.id.to_string(),
-                    name: spec.name.to_string(),
+                    id: id.to_string(),
+                    name: name.to_string(),
                     rule_count,
                     last_updated,
-                    enabled: true,
+                    enabled,
                     etag: prev.and_then(|m| m.etag.clone()),
                     last_modified: prev.and_then(|m| m.last_modified.clone()),
                 });
             }
             _ => {
                 statuses.push(FilterListStatus {
-                    id: spec.id.to_string(),
-                    name: spec.name.to_string(),
+                    id: id.to_string(),
+                    name: name.to_string(),
                     rule_count: 0,
-                    last_updated: 0,
-                    enabled: true,
+                    last_updated: prev.map(|m| m.last_updated).unwrap_or(0),
+                    enabled,
                     etag: None,
                     last_modified: None,
                 });
             }
         }
+    };
+
+    for spec in COMMUNITY_FILTER_LISTS {
+        push_entry(spec.id, spec.name, spec.category);
+    }
+    for custom in &custom_entries {
+        push_entry(&custom.id, &custom.name, FilterCategory::Ad);
     }
 
     (lists, statuses)
+}
+
+/// Persists filter list metadata statuses atomically, propagating any I/O error.
+pub fn save_filter_list_metadata(
+    cache_dir: &Path,
+    statuses: &[FilterListStatus],
+) -> std::io::Result<()> {
+    fs::create_dir_all(cache_dir)?;
+    let meta_json = serde_json::to_string_pretty(statuses)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    write_atomic(&cache_dir.join("metadata.json"), meta_json.as_bytes())
+}
+
+/// Updates and persists the `enabled` flag for a filter list ID in `metadata.json`.
+pub fn set_filter_list_enabled(
+    cache_dir: &Path,
+    id: &str,
+    enabled: bool,
+) -> std::io::Result<Vec<FilterListStatus>> {
+    let (_, mut statuses) = read_cached_categorized_lists(cache_dir);
+    for status in &mut statuses {
+        if status.id == id {
+            status.enabled = enabled;
+        }
+    }
+    save_filter_list_metadata(cache_dir, &statuses)?;
+    Ok(statuses)
 }
 
 /// Backwards-compatible helper returning `(Vec<String>, Vec<FilterListStatus>)`.
@@ -201,16 +333,35 @@ pub fn read_cached_lists_from_disk(cache_dir: &Path) -> (Vec<String>, Vec<Filter
     (extra_rules, statuses)
 }
 
+struct OwnedFilterListSpec {
+    id: String,
+    name: String,
+    url: String,
+    category: FilterCategory,
+}
+
 enum ListOutcome {
     Downloaded {
-        spec: CommunityFilterListSpec,
+        id: String,
+        category: FilterCategory,
         content: String,
     },
     Cached {
-        spec: CommunityFilterListSpec,
+        id: String,
+        category: FilterCategory,
         file_path: PathBuf,
     },
     Missing,
+}
+
+struct SingleFetchResult {
+    status: FilterListStatus,
+    outcome: ListOutcome,
+    total_rules: usize,
+    updated: bool,
+    failed: bool,
+    changed: bool,
+    errors: Vec<String>,
 }
 
 fn cached_rule_count(prev: Option<&FilterListStatus>, file_path: &Path) -> usize {
@@ -227,26 +378,340 @@ fn cached_rule_count(prev: Option<&FilterListStatus>, file_path: &Path) -> usize
 /// enforcing a 15 MiB cap per list, conditional `ETag`/`If-Modified-Since` caching,
 /// 20s read timeout, and collision-free atomic disk writes.
 pub fn update_filter_lists_sync(cache_dir: &Path) -> FilterUpdateResult {
-    update_filter_lists_from_specs(cache_dir, COMMUNITY_FILTER_LISTS)
+    update_filter_lists_with_proxy_sync(cache_dir, None)
 }
 
+/// Downloads fresh community + registered custom filter lists synchronously (with bounded 4-worker concurrency),
+/// optionally routing through `proxy_url` so Tor mode never leaks filter updates over clearnet.
+pub fn update_filter_lists_with_proxy_sync(
+    cache_dir: &Path,
+    proxy_url: Option<&str>,
+) -> FilterUpdateResult {
+    let mut owned: Vec<OwnedFilterListSpec> = COMMUNITY_FILTER_LISTS
+        .iter()
+        .map(|s| OwnedFilterListSpec {
+            id: s.id.to_string(),
+            name: s.name.to_string(),
+            url: s.url.to_string(),
+            category: s.category,
+        })
+        .collect();
+    for custom in read_custom_entries(cache_dir) {
+        owned.push(OwnedFilterListSpec {
+            id: custom.id,
+            name: custom.name,
+            url: custom.url,
+            category: FilterCategory::Ad,
+        });
+    }
+    update_owned_specs_with_proxy(cache_dir, &owned, proxy_url)
+}
+
+#[cfg(test)]
 pub(crate) fn update_filter_lists_from_specs(
     cache_dir: &Path,
     specs: &[CommunityFilterListSpec],
 ) -> FilterUpdateResult {
-    let _ = fs::create_dir_all(cache_dir);
+    update_filter_lists_from_specs_with_proxy(cache_dir, specs, None)
+}
+
+#[cfg(test)]
+pub(crate) fn update_filter_lists_from_specs_with_proxy(
+    cache_dir: &Path,
+    specs: &[CommunityFilterListSpec],
+    proxy_url: Option<&str>,
+) -> FilterUpdateResult {
+    let owned: Vec<OwnedFilterListSpec> = specs
+        .iter()
+        .map(|s| OwnedFilterListSpec {
+            id: s.id.to_string(),
+            name: s.name.to_string(),
+            url: s.url.to_string(),
+            category: s.category,
+        })
+        .collect();
+    update_owned_specs_with_proxy(cache_dir, &owned, proxy_url)
+}
+
+fn fetch_single_spec(
+    agent: &ureq::Agent,
+    cache_dir: &Path,
+    spec: &OwnedFilterListSpec,
+    prev: Option<&FilterListStatus>,
+) -> SingleFetchResult {
+    let mut local_errors = Vec::new();
+    let file_path = cache_dir.join(format!("{}.txt", spec.id));
+    let enabled = prev.map(|m| m.enabled).unwrap_or(true);
+    let has_cached_file = file_path.is_file();
+
+    if !enabled {
+        let rule_count = if has_cached_file {
+            cached_rule_count(prev, &file_path)
+        } else {
+            0
+        };
+        return SingleFetchResult {
+            status: FilterListStatus {
+                id: spec.id.clone(),
+                name: spec.name.clone(),
+                rule_count,
+                last_updated: prev.map(|m| m.last_updated).unwrap_or(0),
+                enabled: false,
+                etag: prev.and_then(|m| m.etag.clone()),
+                last_modified: prev.and_then(|m| m.last_modified.clone()),
+            },
+            outcome: ListOutcome::Missing,
+            total_rules: 0,
+            updated: false,
+            failed: false,
+            changed: false,
+            errors: local_errors,
+        };
+    }
+
+    let mut req = agent.get(&spec.url).set("Accept-Encoding", "gzip");
+    if has_cached_file {
+        if let Some(etag) = prev.and_then(|m| m.etag.as_deref()) {
+            req = req.set("If-None-Match", etag);
+        }
+        if let Some(lm) = prev.and_then(|m| m.last_modified.as_deref()) {
+            req = req.set("If-Modified-Since", lm);
+        }
+    }
+
+    match req.call() {
+        Ok(resp) if resp.status() == 304 => {
+            if has_cached_file {
+                let rule_count = cached_rule_count(prev, &file_path);
+                let now = now_millis();
+                return SingleFetchResult {
+                    status: FilterListStatus {
+                        id: spec.id.clone(),
+                        name: spec.name.clone(),
+                        rule_count,
+                        last_updated: now,
+                        enabled,
+                        etag: prev.and_then(|m| m.etag.clone()),
+                        last_modified: prev.and_then(|m| m.last_modified.clone()),
+                    },
+                    outcome: ListOutcome::Cached {
+                        id: spec.id.clone(),
+                        category: spec.category,
+                        file_path,
+                    },
+                    total_rules: rule_count,
+                    updated: true,
+                    failed: false,
+                    changed: false,
+                    errors: local_errors,
+                };
+            }
+        }
+        Ok(resp) if (200..300).contains(&resp.status()) => {
+            let etag = resp.header("ETag").map(String::from);
+            let last_modified = resp.header("Last-Modified").map(String::from);
+
+            let content_len_ok = resp
+                .header("Content-Length")
+                .and_then(|s| s.parse::<u64>().ok())
+                .map(|len| len <= MAX_FILTER_LIST_BYTES)
+                .unwrap_or(true);
+
+            if content_len_ok {
+                if let Some(body) = read_bounded_utf8(resp.into_reader(), MAX_FILTER_LIST_BYTES) {
+                    if body.len() > 64 {
+                        match write_atomic(&file_path, body.as_bytes()) {
+                            Ok(()) => {
+                                let rule_count = count_active_rules(&body);
+                                let now = now_millis();
+                                return SingleFetchResult {
+                                    status: FilterListStatus {
+                                        id: spec.id.clone(),
+                                        name: spec.name.clone(),
+                                        rule_count,
+                                        last_updated: now,
+                                        enabled,
+                                        etag,
+                                        last_modified,
+                                    },
+                                    outcome: ListOutcome::Downloaded {
+                                        id: spec.id.clone(),
+                                        category: spec.category,
+                                        content: body,
+                                    },
+                                    total_rules: rule_count,
+                                    updated: true,
+                                    failed: false,
+                                    changed: true,
+                                    errors: local_errors,
+                                };
+                            }
+                            Err(err) => {
+                                local_errors.push(format!(
+                                    "Failed to write filter list {}: {err}",
+                                    file_path.display()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(resp) => {
+            local_errors.push(format!(
+                "Filter list {} returned HTTP {}",
+                spec.id,
+                resp.status()
+            ));
+        }
+        Err(err) => {
+            local_errors.push(format!("Failed to download filter list {}: {err}", spec.id));
+        }
+    }
+
+    if has_cached_file {
+        let rule_count = cached_rule_count(prev, &file_path);
+        SingleFetchResult {
+            status: FilterListStatus {
+                id: spec.id.clone(),
+                name: spec.name.clone(),
+                rule_count,
+                last_updated: file_modified_millis(&file_path),
+                enabled,
+                etag: prev.and_then(|m| m.etag.clone()),
+                last_modified: prev.and_then(|m| m.last_modified.clone()),
+            },
+            outcome: ListOutcome::Cached {
+                id: spec.id.clone(),
+                category: spec.category,
+                file_path,
+            },
+            total_rules: rule_count,
+            updated: false,
+            failed: true,
+            changed: false,
+            errors: local_errors,
+        }
+    } else {
+        SingleFetchResult {
+            status: FilterListStatus {
+                id: spec.id.clone(),
+                name: spec.name.clone(),
+                rule_count: 0,
+                last_updated: 0,
+                enabled,
+                etag: None,
+                last_modified: None,
+            },
+            outcome: ListOutcome::Missing,
+            total_rules: 0,
+            updated: false,
+            failed: true,
+            changed: false,
+            errors: local_errors,
+        }
+    }
+}
+
+fn update_owned_specs_with_proxy(
+    cache_dir: &Path,
+    specs: &[OwnedFilterListSpec],
+    proxy_url: Option<&str>,
+) -> FilterUpdateResult {
+    let mut errors = Vec::new();
+    if let Err(err) = fs::create_dir_all(cache_dir) {
+        errors.push(format!(
+            "Failed to create filter cache directory {}: {err}",
+            cache_dir.display()
+        ));
+        return FilterUpdateResult {
+            extra_rules: Vec::new(),
+            categorized_rules: Vec::new(),
+            statuses: Vec::new(),
+            total_rules: 0,
+            updated_count: 0,
+            failed_count: specs.len(),
+            any_changed: false,
+            errors,
+        };
+    }
 
     let saved_meta: Vec<FilterListStatus> = fs::read_to_string(cache_dir.join("metadata.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
 
-    let agent = ureq::AgentBuilder::new()
+    let mut agent_builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(8))
         .timeout_read(Duration::from_secs(20))
         .timeout(Duration::from_secs(25))
-        .user_agent("AetherBrowser/2.0")
-        .build();
+        .user_agent("AetherBrowser/2.0");
+
+    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        match ureq::Proxy::new(raw_proxy) {
+            Ok(proxy) => {
+                agent_builder = agent_builder.proxy(proxy);
+            }
+            Err(err) => {
+                // Fail closed: NEVER fall back to direct clearnet when a proxy URL is invalid.
+                errors.push(format!("Invalid filter updater proxy URL '{raw_proxy}': {err}"));
+                let statuses = specs
+                    .iter()
+                    .map(|spec| {
+                        let prev = saved_meta.iter().find(|m| m.id == spec.id);
+                        FilterListStatus {
+                            id: spec.id.clone(),
+                            name: spec.name.clone(),
+                            rule_count: prev.map(|m| m.rule_count).unwrap_or(0),
+                            last_updated: prev.map(|m| m.last_updated).unwrap_or(0),
+                            enabled: prev.map(|m| m.enabled).unwrap_or(true),
+                            etag: prev.and_then(|m| m.etag.clone()),
+                            last_modified: prev.and_then(|m| m.last_modified.clone()),
+                        }
+                    })
+                    .collect();
+                return FilterUpdateResult {
+                    extra_rules: Vec::new(),
+                    categorized_rules: Vec::new(),
+                    statuses,
+                    total_rules: 0,
+                    updated_count: 0,
+                    failed_count: specs.len(),
+                    any_changed: false,
+                    errors,
+                };
+            }
+        }
+    }
+
+    let agent = agent_builder.build();
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let results_mutex = std::sync::Mutex::new(Vec::<(usize, SingleFetchResult)>::with_capacity(
+        specs.len(),
+    ));
+    let worker_count = specs.len().clamp(1, 4);
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            scope.spawn(|| {
+                loop {
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= specs.len() {
+                        break;
+                    }
+                    let spec = &specs[idx];
+                    let prev = saved_meta.iter().find(|m| m.id == spec.id);
+                    let res = fetch_single_spec(&agent, cache_dir, spec, prev);
+                    if let Ok(mut guard) = results_mutex.lock() {
+                        guard.push((idx, res));
+                    }
+                }
+            });
+        }
+    });
+
+    let mut indexed = results_mutex.into_inner().unwrap_or_default();
+    indexed.sort_by_key(|(idx, _)| *idx);
 
     let mut outcomes = Vec::with_capacity(specs.len());
     let mut statuses = Vec::with_capacity(specs.len());
@@ -255,124 +720,24 @@ pub(crate) fn update_filter_lists_from_specs(
     let mut total_rules = 0usize;
     let mut any_changed = false;
 
-    for spec in specs {
-        let file_path = cache_dir.join(format!("{}.txt", spec.id));
-        let prev = saved_meta.iter().find(|m| m.id == spec.id);
-        let has_cached_file = file_path.is_file();
-
-        let mut req = agent.get(spec.url);
-        if has_cached_file {
-            if let Some(etag) = prev.and_then(|m| m.etag.as_deref()) {
-                req = req.set("If-None-Match", etag);
-            }
-            if let Some(lm) = prev.and_then(|m| m.last_modified.as_deref()) {
-                req = req.set("If-Modified-Since", lm);
-            }
+    for (_, item) in indexed {
+        statuses.push(item.status);
+        outcomes.push(item.outcome);
+        total_rules += item.total_rules;
+        if item.updated {
+            updated_count += 1;
         }
-
-        match req.call() {
-            Ok(resp) if resp.status() == 304 => {
-                // 304 Not Modified — reuse cached metadata & refresh timestamp without re-reading disk
-                if has_cached_file {
-                    let rule_count = cached_rule_count(prev, &file_path);
-                    let now = now_millis();
-                    statuses.push(FilterListStatus {
-                        id: spec.id.to_string(),
-                        name: spec.name.to_string(),
-                        rule_count,
-                        last_updated: now,
-                        enabled: true,
-                        etag: prev.and_then(|m| m.etag.clone()),
-                        last_modified: prev.and_then(|m| m.last_modified.clone()),
-                    });
-                    outcomes.push(ListOutcome::Cached {
-                        spec: *spec,
-                        file_path,
-                    });
-                    total_rules += rule_count;
-                    updated_count += 1;
-                    continue;
-                }
-                failed_count += 1;
-            }
-            Ok(resp) if (200..300).contains(&resp.status()) => {
-                let etag = resp.header("ETag").map(String::from);
-                let last_modified = resp.header("Last-Modified").map(String::from);
-
-                // Enforce strict 15 MiB response size cap
-                let content_len_ok = resp
-                    .header("Content-Length")
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .map(|len| len <= MAX_FILTER_LIST_BYTES)
-                    .unwrap_or(true);
-
-                if content_len_ok {
-                    if let Some(body) = read_bounded_utf8(resp.into_reader(), MAX_FILTER_LIST_BYTES)
-                    {
-                        if body.len() > 64 {
-                            let rule_count = count_active_rules(&body);
-                            let now = now_millis();
-                            let _ = write_atomic(&file_path, body.as_bytes());
-                            statuses.push(FilterListStatus {
-                                id: spec.id.to_string(),
-                                name: spec.name.to_string(),
-                                rule_count,
-                                last_updated: now,
-                                enabled: true,
-                                etag,
-                                last_modified,
-                            });
-                            outcomes.push(ListOutcome::Downloaded {
-                                spec: *spec,
-                                content: body,
-                            });
-                            total_rules += rule_count;
-                            updated_count += 1;
-                            any_changed = true;
-                            continue;
-                        }
-                    }
-                }
-                failed_count += 1;
-            }
-            _ => {
-                failed_count += 1;
-            }
+        if item.failed {
+            failed_count += 1;
         }
-
-        // Fallback to existing cached copy on any download failure / oversize response
-        if has_cached_file {
-            let rule_count = cached_rule_count(prev, &file_path);
-            statuses.push(FilterListStatus {
-                id: spec.id.to_string(),
-                name: spec.name.to_string(),
-                rule_count,
-                last_updated: file_modified_millis(&file_path),
-                enabled: true,
-                etag: prev.and_then(|m| m.etag.clone()),
-                last_modified: prev.and_then(|m| m.last_modified.clone()),
-            });
-            outcomes.push(ListOutcome::Cached {
-                spec: *spec,
-                file_path,
-            });
-            total_rules += rule_count;
-        } else {
-            statuses.push(FilterListStatus {
-                id: spec.id.to_string(),
-                name: spec.name.to_string(),
-                rule_count: 0,
-                last_updated: 0,
-                enabled: true,
-                etag: None,
-                last_modified: None,
-            });
-            outcomes.push(ListOutcome::Missing);
+        if item.changed {
+            any_changed = true;
         }
+        errors.extend(item.errors);
     }
 
-    if let Ok(meta_json) = serde_json::to_string_pretty(&statuses) {
-        let _ = write_atomic(&cache_dir.join("metadata.json"), meta_json.as_bytes());
+    if let Err(err) = save_filter_list_metadata(cache_dir, &statuses) {
+        errors.push(format!("Failed to persist filter metadata.json: {err}"));
     }
 
     let mut extra_rules = Vec::new();
@@ -380,20 +745,28 @@ pub(crate) fn update_filter_lists_from_specs(
     if any_changed {
         for outcome in outcomes {
             match outcome {
-                ListOutcome::Downloaded { spec, content } => {
+                ListOutcome::Downloaded {
+                    id,
+                    category,
+                    content,
+                } => {
                     extra_rules.push(content.clone());
                     categorized_rules.push(CategorizedRuleList {
-                        id: spec.id.to_string(),
-                        category: spec.category,
+                        id,
+                        category,
                         content,
                     });
                 }
-                ListOutcome::Cached { spec, file_path } => {
+                ListOutcome::Cached {
+                    id,
+                    category,
+                    file_path,
+                } => {
                     if let Ok(cached) = fs::read_to_string(&file_path) {
                         extra_rules.push(cached.clone());
                         categorized_rules.push(CategorizedRuleList {
-                            id: spec.id.to_string(),
-                            category: spec.category,
+                            id,
+                            category,
                             content: cached,
                         });
                     }
@@ -411,6 +784,7 @@ pub(crate) fn update_filter_lists_from_specs(
         updated_count,
         failed_count,
         any_changed,
+        errors,
     }
 }
 
@@ -572,6 +946,94 @@ mod tests {
         assert_eq!(res3.categorized_rules.len(), 2);
 
         handle.join().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn serde_renames_updated_at_and_persists_enabled_flags_and_proxy_routing() {
+        let legacy_json = r#"{"id":"easylist","name":"EasyList","ruleCount":10,"lastUpdated":555,"enabled":false}"#;
+        let parsed: FilterListStatus = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.last_updated, 555);
+        assert!(!parsed.enabled);
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(serialized.contains("\"updatedAt\":555"));
+        assert!(!serialized.contains("\"lastUpdated\""));
+
+        let dir = std::env::temp_dir().join(format!(
+            "aether-updater-enabled-{}",
+            aether_core::models::now_millis()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("easylist.txt"), "! EasyList\n||ad.example^\n").unwrap();
+        fs::write(dir.join("easyprivacy.txt"), "! EasyPrivacy\n||trk.example^\n").unwrap();
+
+        let statuses = set_filter_list_enabled(&dir, "easylist", false).unwrap();
+        assert!(!statuses.iter().find(|s| s.id == "easylist").unwrap().enabled);
+        assert!(statuses.iter().find(|s| s.id == "easyprivacy").unwrap().enabled);
+
+        let (lists, reloaded_statuses) = read_cached_categorized_lists(&dir);
+        assert!(!reloaded_statuses.iter().find(|s| s.id == "easylist").unwrap().enabled);
+        assert!(!lists.iter().any(|l| l.id == "easylist"));
+        assert!(lists.iter().any(|l| l.id == "easyprivacy"));
+
+        // Invalid proxy URL must fail closed without touching network
+        let specs = [CommunityFilterListSpec {
+            id: "easyprivacy",
+            name: "EasyPrivacy",
+            url: "http://127.0.0.1:1/never-reached",
+            category: FilterCategory::Tracker,
+        }];
+        let bad_proxy_res =
+            update_filter_lists_from_specs_with_proxy(&dir, &specs, Some("not a proxy url :::"));
+        assert_eq!(bad_proxy_res.failed_count, 1);
+        assert!(!bad_proxy_res.errors.is_empty());
+
+        // Mock HTTP proxy receives the request when proxy_url is provided
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_seen = Arc::new(AtomicBool::new(false));
+        let proxy_seen_srv = Arc::clone(&proxy_seen);
+        let proxy_handle = std::thread::spawn(move || {
+            let (mut stream, _) = proxy_listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if req.contains("http://example.invalid/proxy-list.txt") {
+                proxy_seen_srv.store(true, AtomicOrdering::SeqCst);
+            }
+            let body = "! Proxy List\n||proxied-ad.example^\n! padding to exceed sixty four bytes threshold cleanly for proxy test\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let proxy_specs = [CommunityFilterListSpec {
+            id: "proxy-test",
+            name: "Proxy Test",
+            url: "http://example.invalid/proxy-list.txt",
+            category: FilterCategory::Ad,
+        }];
+        let proxy_url = format!("http://{proxy_addr}");
+        let res = update_filter_lists_from_specs_with_proxy(&dir, &proxy_specs, Some(&proxy_url));
+        proxy_handle.join().unwrap();
+        assert!(proxy_seen.load(AtomicOrdering::SeqCst));
+        assert_eq!(res.updated_count, 1);
+        assert!(res.any_changed);
+
+        // write_atomic propagates errors when target parent is invalid/non-writable
+        let bad_target = dir.join("missing_subdir").join("file.txt");
+        assert!(write_atomic(&bad_target, b"data").is_err());
+
+        // Custom filter URL validation blocks private/HTTP and roundtrips public HTTPS
+        assert!(register_custom_filter_url(&dir, "http://example.com/list.txt").is_err());
+        assert!(register_custom_filter_url(&dir, "https://127.0.0.1/list.txt").is_err());
+        let reg = register_custom_filter_url(&dir, "https://filters.example.org/custom.txt").unwrap();
+        assert!(reg.id.starts_with("custom-"));
+        assert!(unregister_custom_filter_url(&dir, "https://filters.example.org/custom.txt"));
+        assert!(!unregister_custom_filter_url(&dir, "https://filters.example.org/custom.txt"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

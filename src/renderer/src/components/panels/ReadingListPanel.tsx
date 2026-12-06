@@ -1,38 +1,75 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookMarked, CheckCircle2, Circle, Clock, Plus, Search, Trash2, X } from 'lucide-react';
-import { useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
-import { aetherExtras, type ReadingListItem } from '../../services/aetherClient';
+import {
+  BookMarked,
+  BookOpen,
+  CheckCircle2,
+  Circle,
+  Globe,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { ReadingListItem } from '@shared/types';
+import { useOverlay, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { isInternalUrl } from '../../utils/format';
+import { formatDate, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
 
-type ReadingFilter = 'all' | 'unread';
+type ReadingFilter = 'all' | 'unread' | 'read';
 
-function estimateReadingMinutes(item: ReadingListItem): number {
-  const words = (item.title || '').trim().split(/\s+/).filter(Boolean).length;
-  let pathSegments = 0;
-  try {
-    const u = new URL(item.url);
-    pathSegments = u.pathname.split('/').filter(Boolean).length;
-  } catch {
-    pathSegments = 1;
+const FaviconBadge: React.FC<{ favicon?: string; url: string }> = ({ favicon, url }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [favicon]);
+
+  if (isSafeChromeImageSrc(favicon) && !failed) {
+    return (
+      <img
+        src={favicon}
+        alt=""
+        onError={() => setFailed(true)}
+        className="w-4 h-4 rounded-sm object-contain shrink-0 mt-0.5"
+      />
+    );
   }
-  const base = Math.max(2, Math.min(15, Math.round(2 + words * 0.45 + pathSegments * 1.1)));
-  return base;
-}
+
+  return (
+    <Globe
+      aria-label={getHostname(url)}
+      className="w-4 h-4 text-chrome-muted shrink-0 mt-0.5"
+    />
+  );
+};
 
 export const ReadingListPanel: React.FC = () => {
   const { api } = useSettings();
   const { showToast } = useToast();
-  const { activeTab, activeTabId } = useTabsCore();
-  const { t } = useI18n();
+  const { activeTab, activeTabId, toggleReaderMode } = useTabsCore();
+  const { setReaderContent } = useOverlay();
+  const { t, lang } = useI18n();
+
   const [items, setItems] = useState<ReadingListItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<ReadingFilter>('all');
+
+  const counts = useMemo(() => {
+    const unread = items.filter((item) => !item.isRead).length;
+    return {
+      all: items.length,
+      unread,
+      read: items.length - unread,
+    };
+  }, [items]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return items.filter((item) => {
       if (filter === 'unread' && item.isRead) return false;
+      if (filter === 'read' && !item.isRead) return false;
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
@@ -42,116 +79,226 @@ export const ReadingListPanel: React.FC = () => {
   }, [items, filter, search]);
 
   const load = useCallback(async () => {
-    const list = await aetherExtras.readingList.list();
-    setItems(list);
-  }, []);
+    try {
+      const list = await api.readingList.list();
+      setItems(list);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [api, showToast, t]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
+  useEffect(() => {
+    const onUpdated = () => {
+      void load();
+    };
+    window.addEventListener('aether:reading-list-updated', onUpdated);
+    window.addEventListener('focus', onUpdated);
+    return () => {
+      window.removeEventListener('aether:reading-list-updated', onUpdated);
+      window.removeEventListener('focus', onUpdated);
+    };
+  }, [load]);
+
+  const canSaveCurrent = Boolean(activeTab && !isInternalUrl(activeTab.url));
+
   const handleSaveCurrent = async () => {
-    if (!activeTab || isInternalUrl(activeTab.url)) return;
-    await aetherExtras.readingList.add({
-      url: activeTab.url,
-      title: activeTab.title || activeTab.url,
-      favicon: activeTab.favicon,
-    });
-    await load();
-    showToast(t('readingList.savedToast'), 'success');
+    if (!activeTab || isInternalUrl(activeTab.url) || saving) return;
+    setSaving(true);
+    try {
+      await api.readingList.add({
+        url: activeTab.url,
+        title: activeTab.title || activeTab.url,
+        favicon: activeTab.favicon,
+      });
+      await load();
+      showToast(t('readingList.savedToast'), 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const openUrl = (url: string) => {
-    if (activeTabId) api.tabs.navigate(activeTabId, url);
-    else api.tabs.create({ url, activate: true });
+  const openUrl = async (url: string) => {
+    try {
+      if (activeTabId) {
+        await api.tabs.navigate(activeTabId, url);
+      } else {
+        await api.tabs.create({ url, activate: true });
+      }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const openInReaderView = async (url: string) => {
+    try {
+      if (activeTab && activeTab.url === url) {
+        await toggleReaderMode();
+        return;
+      }
+      const created = await api.tabs.create({ url, activate: true });
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await new Promise((resolve) => window.setTimeout(resolve, 450));
+        const content = await api.tabs.getReaderContent(created.id).catch(() => null);
+        if (content) {
+          setReaderContent(content);
+          return;
+        }
+      }
+      showToast(t('reader.unavailable'), 'info');
+    } catch {
+      showToast(t('reader.unavailable'), 'error');
+    }
+  };
+
+  const handleToggleRead = async (id: string) => {
+    try {
+      await api.readingList.toggleRead(id);
+      await load();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await api.readingList.delete(id);
+      await load();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   return (
-    <div className="h-full flex flex-col bg-chrome-bg text-chrome p-3 gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[14px] font-bold flex items-center gap-2">
-          <BookMarked className="w-4 h-4 text-accent" />
-          {t('readingList.title')}
-        </h2>
+    <div className="h-full flex flex-col bg-chrome-bg text-chrome">
+      {/* Header */}
+      <div className="px-3 py-2.5 border-b border-chrome bg-chrome-surface/60 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center shrink-0">
+            <BookMarked className="w-3.5 h-3.5" />
+          </div>
+          <h2 className="text-[13px] font-bold truncate">{t('readingList.title')}</h2>
+        </div>
         <button
           type="button"
-          disabled={!activeTab || isInternalUrl(activeTab.url)}
-          onClick={handleSaveCurrent}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-medium disabled:opacity-40"
+          disabled={!canSaveCurrent || saving}
+          onClick={() => void handleSaveCurrent()}
+          className="aether-btn-primary py-1 px-2.5 text-[11px] shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />
           {t('readingList.saveCurrent')}
         </button>
       </div>
 
-      {items.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-2 h-8 px-2.5 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
-            <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('readingList.searchPlaceholder')}
-              aria-label={t('readingList.searchPlaceholder')}
-              className="flex-1 min-w-0 bg-transparent text-[12px] outline-none placeholder:text-chrome-muted"
-            />
-            {search && (
-              <button
-                type="button"
-                aria-label={t('common.clear')}
-                title={t('common.clear')}
-                onClick={() => setSearch('')}
-                className="p-0.5 rounded-full hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
+      <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5">
+        {items.length > 0 && (
+          <div className="space-y-2 shrink-0">
+            <div className="flex items-center gap-2 h-8 px-2.5 rounded-xl bg-chrome-input border border-chrome focus-within:border-accent">
+              <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t('readingList.searchPlaceholder')}
+                aria-label={t('readingList.searchPlaceholder')}
+                className="flex-1 min-w-0 bg-transparent text-[12px] outline-none placeholder:text-chrome-muted"
+              />
+              {search && (
+                <button
+                  type="button"
+                  aria-label={t('common.clear')}
+                  title={t('common.clear')}
+                  onClick={() => setSearch('')}
+                  className="p-0.5 rounded-full hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-chrome-surface border border-chrome">
+              {(
+                [
+                  { id: 'all', label: t('common.all'), count: counts.all },
+                  { id: 'unread', label: t('readingList.unread'), count: counts.unread },
+                  { id: 'read', label: t('readingList.read'), count: counts.read },
+                ] as const
+              ).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  aria-pressed={filter === pill.id}
+                  onClick={() => setFilter(pill.id)}
+                  className={`py-1 px-2 rounded-lg text-[11px] font-semibold transition-colors tabular-nums truncate ${
+                    filter === pill.id
+                      ? 'bg-accent-soft text-accent'
+                      : 'text-chrome-muted hover:text-chrome'
+                  }`}
+                >
+                  {pill.label} ({pill.count})
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            {(['all', 'unread'] as const).map((pill) => (
-              <button
-                key={pill}
-                type="button"
-                onClick={() => setFilter(pill)}
-                className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors ${
-                  filter === pill
-                    ? 'bg-accent-soft border-accent text-chrome'
-                    : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome'
-                }`}
-              >
-                {pill === 'all' ? t('common.all') : t('readingList.unread')}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+        )}
 
-      <div className="flex-1 overflow-y-auto space-y-1.5">
-        {items.length === 0 ? (
-          <div className="text-center py-12 text-chrome-muted text-[12px] px-4">
-            {t('readingList.empty')}
-          </div>
-        ) : filteredItems.length === 0 ? (
-          <div className="text-center py-12 text-chrome-muted text-[12px] px-4">
-            {t('readingList.noMatches')}
-          </div>
-        ) : (
-          filteredItems.map((item) => {
-            const estMin = estimateReadingMinutes(item);
-            return (
+        <div className="flex-1 overflow-y-auto space-y-1.5">
+          {loading ? (
+            <div className="space-y-2" aria-busy="true">
+              {[0, 1, 2].map((idx) => (
+                <div
+                  key={idx}
+                  className="p-3 rounded-xl bg-chrome-surface border border-chrome space-y-2"
+                >
+                  <div className="h-3.5 w-3/4 rounded bg-chrome-elevated" />
+                  <div className="h-3 w-1/2 rounded bg-chrome-elevated" />
+                </div>
+              ))}
+            </div>
+          ) : items.length === 0 ? (
+            <div className="text-center py-10 px-4 space-y-3">
+              <div className="w-11 h-11 rounded-2xl bg-chrome-surface border border-chrome flex items-center justify-center mx-auto text-chrome-muted">
+                <BookMarked className="w-5 h-5" />
+              </div>
+              <p className="text-[12px] text-chrome-muted leading-relaxed">
+                {t('readingList.empty')}
+              </p>
+              {canSaveCurrent && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveCurrent()}
+                  className="aether-btn-primary py-1.5 px-3 text-[11.5px]"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {t('readingList.saveCurrent')}
+                </button>
+              )}
+            </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="text-center py-10 text-chrome-muted text-[12px] px-4">
+              {t('readingList.noMatches')}
+            </div>
+          ) : (
+            filteredItems.map((item) => (
               <div
                 key={item.id}
                 role="button"
                 tabIndex={0}
-                onClick={() => openUrl(item.url)}
+                onClick={() => void openUrl(item.url)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     if (e.target !== e.currentTarget) return;
                     e.preventDefault();
-                    openUrl(item.url);
+                    void openUrl(item.url);
                   }
                 }}
-                className={`group flex items-start gap-2.5 p-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent/60 cursor-pointer ${
+                className={`group flex items-start gap-2.5 p-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-chrome-strong cursor-pointer transition-colors ${
                   item.isRead ? 'opacity-65' : ''
                 }`}
               >
@@ -159,12 +306,11 @@ export const ReadingListPanel: React.FC = () => {
                   type="button"
                   aria-label={item.isRead ? t('readingList.read') : t('readingList.unread')}
                   title={item.isRead ? t('readingList.read') : t('readingList.unread')}
-                  onClick={async (e) => {
+                  onClick={(e) => {
                     e.stopPropagation();
-                    await aetherExtras.readingList.toggleRead(item.id);
-                    await load();
+                    void handleToggleRead(item.id);
                   }}
-                  className="mt-0.5 text-chrome-muted hover:text-[var(--aether-success-fg)] shrink-0"
+                  className="mt-0.5 text-chrome-muted hover:text-[var(--aether-success-fg)] shrink-0 transition-colors"
                 >
                   {item.isRead ? (
                     <CheckCircle2 className="w-4 h-4 text-[var(--aether-success-fg)]" />
@@ -172,36 +318,52 @@ export const ReadingListPanel: React.FC = () => {
                     <Circle className="w-4 h-4" />
                   )}
                 </button>
+                <FaviconBadge favicon={item.favicon} url={item.url} />
                 <div className="flex-1 min-w-0">
-                  <div className={`text-[12px] font-medium truncate ${item.isRead ? 'line-through' : ''}`}>
+                  <div
+                    className={`text-[12px] font-semibold truncate text-chrome ${
+                      item.isRead ? 'line-through font-normal' : ''
+                    }`}
+                  >
                     {item.title}
                   </div>
-                  <div className="flex items-center gap-1.5 mt-0.5">
-                    <span className="text-[10px] text-chrome-muted truncate flex-1 min-w-0">
-                      {item.url}
+                  <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] text-chrome-muted">
+                    <span className="truncate min-w-0 font-mono">
+                      {getHostname(item.url) || item.url}
                     </span>
-                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-chrome-bg border border-chrome text-[9px] font-medium text-chrome-muted shrink-0 tabular-nums">
-                      <Clock className="w-2.5 h-2.5" />
-                      {t('readingList.estTime', { min: estMin })}
-                    </span>
+                    <span className="shrink-0 tabular-nums">{formatDate(item.addedAt, lang)}</span>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  aria-label={t('common.delete')}
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    await aetherExtras.readingList.delete(item.id);
-                    await load();
-                  }}
-                  className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    aria-label={t('reader.title')}
+                    title={t('reader.title')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void openInReaderView(item.url);
+                    }}
+                    className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-accent"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('common.delete')}
+                    title={t('common.delete')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleDelete(item.id);
+                    }}
+                    className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
-            );
-          })
-        )}
+            ))
+          )}
+        </div>
       </div>
     </div>
   );

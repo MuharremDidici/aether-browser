@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use rand::rngs::OsRng;
 use rand::RngCore;
+use sha2::{Digest, Sha256, Sha512};
 use zeroize::Zeroize;
 
-use aether_core::models::{TotpCode, VaultEntry, VaultHealthReport};
+use aether_core::models::{TotpCode, VaultEntry, VaultHealthIssue, VaultHealthReport};
 
 pub(crate) const OLD_PASSWORD_DAYS_MS: u64 = 180 * 24 * 60 * 60 * 1000;
 
@@ -33,66 +34,191 @@ const COMMON_WEAK_PASSWORDS: &[&str] = &[
     "aether",
 ];
 
-/// Generates an RFC 6238 SHA-1 6-digit TOTP code (30s period) from a Base32 secret.
-pub(crate) fn generate_totp(secret_base32: &str, now_secs: u64) -> Result<TotpCode, String> {
-    const PERIOD: u64 = 30;
-    let mut key = decode_base32(secret_base32)?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TotpAlgorithm {
+    Sha1,
+    Sha256,
+    Sha512,
+}
+
+struct ParsedTotpParams {
+    secret: String,
+    algorithm: TotpAlgorithm,
+    digits: u32,
+    period: u64,
+}
+
+fn parse_totp_input(secret_or_uri: &str) -> Result<ParsedTotpParams, String> {
+    let trimmed = secret_or_uri.trim();
+    if trimmed.is_empty() {
+        return Err("Empty TOTP secret".to_string());
+    }
+    if trimmed
+        .get(..10)
+        .map(|p| p.eq_ignore_ascii_case("otpauth://"))
+        .unwrap_or(false)
+    {
+        let parsed =
+            url::Url::parse(trimmed).map_err(|e| format!("Invalid otpauth URI: {e}"))?;
+        let kind = parsed.host_str().unwrap_or("");
+        if !kind.eq_ignore_ascii_case("totp") {
+            return Err("Only otpauth://totp/ URIs are supported".to_string());
+        }
+        let mut secret: Option<String> = None;
+        let mut algorithm = TotpAlgorithm::Sha1;
+        let mut digits = 6u32;
+        let mut period = 30u64;
+
+        for (k, v) in parsed.query_pairs() {
+            match k.to_ascii_lowercase().as_str() {
+                "secret" => {
+                    let s = v.trim();
+                    if !s.is_empty() {
+                        secret = Some(s.to_string());
+                    }
+                }
+                "algorithm" => {
+                    algorithm = match v.trim().to_ascii_uppercase().as_str() {
+                        "SHA1" | "SHA-1" => TotpAlgorithm::Sha1,
+                        "SHA256" | "SHA-256" => TotpAlgorithm::Sha256,
+                        "SHA512" | "SHA-512" => TotpAlgorithm::Sha512,
+                        other => {
+                            return Err(format!("Unsupported TOTP algorithm: {other}"));
+                        }
+                    };
+                }
+                "digits" => {
+                    let d = v
+                        .trim()
+                        .parse::<u32>()
+                        .map_err(|_| "Invalid TOTP digits parameter".to_string())?;
+                    if d != 6 && d != 8 {
+                        return Err(format!("Unsupported TOTP digits: {d} (expected 6 or 8)"));
+                    }
+                    digits = d;
+                }
+                "period" => {
+                    let p = v
+                        .trim()
+                        .parse::<u64>()
+                        .map_err(|_| "Invalid TOTP period parameter".to_string())?;
+                    if p == 0 {
+                        return Err("TOTP period must be > 0".to_string());
+                    }
+                    period = p;
+                }
+                _ => {}
+            }
+        }
+
+        let secret = secret.ok_or_else(|| "otpauth URI is missing 'secret'".to_string())?;
+        return Ok(ParsedTotpParams {
+            secret,
+            algorithm,
+            digits,
+            period,
+        });
+    }
+
+    Ok(ParsedTotpParams {
+        secret: trimmed.to_string(),
+        algorithm: TotpAlgorithm::Sha1,
+        digits: 6,
+        period: 30,
+    })
+}
+
+/// Generates an RFC 6238 TOTP code from either a raw Base32 secret or a full `otpauth://totp/...`
+/// URI (supporting `SHA1`/`SHA256`/`SHA512`, `6`/`8` digits, and custom `period`).
+pub(crate) fn generate_totp(secret_or_uri: &str, now_secs: u64) -> Result<TotpCode, String> {
+    let params = parse_totp_input(secret_or_uri)?;
+    let mut key = decode_base32(&params.secret)?;
     if key.is_empty() {
         return Err("Empty TOTP secret".to_string());
     }
 
-    let counter = now_secs / PERIOD;
+    let counter = now_secs / params.period;
     let counter_bytes = counter.to_be_bytes();
-    let mut mac = hmac_sha1(&key, &counter_bytes);
+    let mut mac: Vec<u8> = match params.algorithm {
+        TotpAlgorithm::Sha1 => hmac_sha1(&key, &counter_bytes).to_vec(),
+        TotpAlgorithm::Sha256 => hmac_sha256(&key, &counter_bytes).to_vec(),
+        TotpAlgorithm::Sha512 => hmac_sha512(&key, &counter_bytes).to_vec(),
+    };
     key.zeroize();
 
-    let offset = (mac[19] & 0x0f) as usize;
+    let offset = (mac[mac.len() - 1] & 0x0f) as usize;
     let binary = ((u32::from(mac[offset] & 0x7f)) << 24)
         | ((u32::from(mac[offset + 1])) << 16)
         | ((u32::from(mac[offset + 2])) << 8)
         | u32::from(mac[offset + 3]);
     mac.zeroize();
 
-    let code = format!("{:06}", binary % 1_000_000);
-    let remaining_secs = PERIOD - (now_secs % PERIOD);
+    let modulus = 10u32.pow(params.digits);
+    let code = format!(
+        "{:0width$}",
+        binary % modulus,
+        width = params.digits as usize
+    );
+    let remaining_secs = params.period - (now_secs % params.period);
     Ok(TotpCode {
         code,
         remaining_secs,
-        period: PERIOD,
+        period: params.period,
     })
 }
 
 /// Generates a cryptographically strong password using `OsRng` with rejection sampling
-/// and Fisher-Yates shuffling.
-pub(crate) fn generate_password(
+/// and Fisher-Yates shuffling, optionally excluding visually ambiguous characters (`0`, `O`, `1`, `l`, `I`).
+pub(crate) fn generate_password_with_options(
     length: usize,
     upper: bool,
     lower: bool,
     digits: bool,
     symbols: bool,
+    exclude_ambiguous: bool,
 ) -> String {
     let clamped_len = length.clamp(8, 128);
 
-    const LOWER: &[u8] = b"abcdefghijkmnopqrstuvwxyz";
-    const UPPER: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
-    const DIGITS: &[u8] = b"23456789";
+    const LOWER_ALL: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
+    const UPPER_ALL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const DIGITS_ALL: &[u8] = b"0123456789";
+
+    const LOWER_UNAMBIGUOUS: &[u8] = b"abcdefghijkmnopqrstuvwxyz";
+    const UPPER_UNAMBIGUOUS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ";
+    const DIGITS_UNAMBIGUOUS: &[u8] = b"23456789";
     const SYMBOLS: &[u8] = b"!@#$%^&*()-_=+[]{};:,.?";
+
+    let lower_pool = if exclude_ambiguous {
+        LOWER_UNAMBIGUOUS
+    } else {
+        LOWER_ALL
+    };
+    let upper_pool = if exclude_ambiguous {
+        UPPER_UNAMBIGUOUS
+    } else {
+        UPPER_ALL
+    };
+    let digit_pool = if exclude_ambiguous {
+        DIGITS_UNAMBIGUOUS
+    } else {
+        DIGITS_ALL
+    };
 
     let mut pools: Vec<&[u8]> = Vec::with_capacity(4);
     if lower {
-        pools.push(LOWER);
+        pools.push(lower_pool);
     }
     if upper {
-        pools.push(UPPER);
+        pools.push(upper_pool);
     }
     if digits {
-        pools.push(DIGITS);
+        pools.push(digit_pool);
     }
     if symbols {
         pools.push(SYMBOLS);
     }
     if pools.is_empty() {
-        pools.push(LOWER);
+        pools.push(lower_pool);
     }
 
     let mut all_chars: Vec<u8> = Vec::new();
@@ -144,23 +270,55 @@ pub(crate) fn analyze_health_at(
     let mut weak_ids = Vec::new();
     let mut reused_ids = Vec::new();
     let mut old_ids = Vec::new();
+    let mut issues = Vec::new();
     let mut short_count = 0usize;
     let mut missing_totp_count = 0usize;
 
     for entry in entries.values() {
         let len = entry.password.chars().count();
-        if len < 12 {
+        let is_short = len < 12;
+        if is_short {
             short_count += 1;
         }
-        if is_weak_password(&entry.password, &entry.username, &entry.origin) {
+        let is_weak = is_weak_password(&entry.password, &entry.username, &entry.origin);
+        if is_weak {
             weak_ids.push(entry.id.clone());
+            issues.push(VaultHealthIssue {
+                entry_id: entry.id.clone(),
+                title: entry.title.clone(),
+                origin: entry.origin.clone(),
+                username: entry.username.clone(),
+                issue: "weak".to_string(),
+                detail: Some(if is_short {
+                    format!("Password is too short ({len} characters)")
+                } else {
+                    "Password is easy to guess or lacks complexity".to_string()
+                }),
+            });
+        } else if is_short {
+            issues.push(VaultHealthIssue {
+                entry_id: entry.id.clone(),
+                title: entry.title.clone(),
+                origin: entry.origin.clone(),
+                username: entry.username.clone(),
+                issue: "short".to_string(),
+                detail: Some(format!("Password is under 12 characters ({len})")),
+            });
         }
-        if pw_groups
+        let reuse_count = pw_groups
             .get(entry.password.as_str())
-            .map(|ids| ids.len() > 1)
-            .unwrap_or(false)
-        {
+            .map(|ids| ids.len())
+            .unwrap_or(0);
+        if reuse_count > 1 {
             reused_ids.push(entry.id.clone());
+            issues.push(VaultHealthIssue {
+                entry_id: entry.id.clone(),
+                title: entry.title.clone(),
+                origin: entry.origin.clone(),
+                username: entry.username.clone(),
+                issue: "reused".to_string(),
+                detail: Some(format!("Password reused across {reuse_count} accounts")),
+            });
         }
         let pw_ts = if entry.password_updated_at > 0 {
             entry.password_updated_at
@@ -169,6 +327,15 @@ pub(crate) fn analyze_health_at(
         };
         if pw_ts > 0 && now_ms.saturating_sub(pw_ts) > OLD_PASSWORD_DAYS_MS {
             old_ids.push(entry.id.clone());
+            let age_days = now_ms.saturating_sub(pw_ts) / (24 * 60 * 60 * 1000);
+            issues.push(VaultHealthIssue {
+                entry_id: entry.id.clone(),
+                title: entry.title.clone(),
+                origin: entry.origin.clone(),
+                username: entry.username.clone(),
+                issue: "old".to_string(),
+                detail: Some(format!("Password unchanged for {age_days} days")),
+            });
         }
         let has_totp = entry
             .totp_secret
@@ -183,10 +350,12 @@ pub(crate) fn analyze_health_at(
     weak_ids.sort();
     reused_ids.sort();
     old_ids.sort();
+    issues.sort_by(|a, b| a.entry_id.cmp(&b.entry_id).then(a.issue.cmp(&b.issue)));
 
     let weak_count = weak_ids.len();
     let reused_count = reused_ids.len();
     let old_count = old_ids.len();
+    let totp_enabled_count = total.saturating_sub(missing_totp_count);
 
     let total_f = total as f64;
     let penalty = (weak_count as f64 / total_f) * 40.0
@@ -207,6 +376,8 @@ pub(crate) fn analyze_health_at(
         weak_ids,
         reused_ids,
         old_ids,
+        totp_enabled_count,
+        issues,
     }
 }
 
@@ -236,10 +407,23 @@ fn is_weak_password(password: &str, username: &str, origin: &str) -> bool {
         return true;
     }
     if let Some(parsed) = crate::parse_origin_strict(origin) {
-        let base = parsed.host.split('.').next().unwrap_or("");
-        if base.len() >= 4 && lower.contains(base) {
-            return true;
+        let host = parsed.host.as_str();
+        let meaningful_prefix = if let Some(ps) = crate::public_suffix_for_host(host) {
+            host.strip_suffix(&format!(".{ps}")).unwrap_or(host)
+        } else if let Some((prefix, _tld)) = host.rsplit_once('.') {
+            prefix
+        } else {
+            host
+        };
+        for label in meaningful_prefix.split('.') {
+            if label != "www" && label.len() >= 4 && lower.contains(label) {
+                return true;
+            }
         }
+    }
+
+    if has_repeated_run(password, 4) || has_sequential_run(&lower, 4) {
+        return true;
     }
 
     let has_lower = password.chars().any(|c| c.is_ascii_lowercase());
@@ -254,12 +438,68 @@ fn is_weak_password(password: &str, username: &str, origin: &str) -> bool {
     len < 14 && classes < 3
 }
 
+fn has_repeated_run(password: &str, min_run: usize) -> bool {
+    let mut prev: Option<char> = None;
+    let mut run = 0usize;
+    for ch in password.chars() {
+        if Some(ch) == prev {
+            run += 1;
+            if run >= min_run {
+                return true;
+            }
+        } else {
+            prev = Some(ch);
+            run = 1;
+        }
+    }
+    false
+}
+
+fn has_sequential_run(lower: &str, min_run: usize) -> bool {
+    const KEYBOARD_ROWS: &[&str] = &["qwertyuiop", "asdfghjkl", "zxcvbnm"];
+    for row in KEYBOARD_ROWS {
+        for win in row.as_bytes().windows(min_run) {
+            if let Ok(pat) = std::str::from_utf8(win) {
+                if lower.contains(pat) {
+                    return true;
+                }
+            }
+        }
+    }
+    let bytes = lower.as_bytes();
+    if bytes.len() < min_run {
+        return false;
+    }
+    let mut inc = 1usize;
+    let mut dec = 1usize;
+    for w in bytes.windows(2) {
+        let a = w[0];
+        let b = w[1];
+        let both_seq = (a.is_ascii_digit() && b.is_ascii_digit())
+            || (a.is_ascii_lowercase() && b.is_ascii_lowercase());
+        if both_seq && b == a.wrapping_add(1) {
+            inc += 1;
+            dec = 1;
+        } else if both_seq && a == b.wrapping_add(1) {
+            dec += 1;
+            inc = 1;
+        } else {
+            inc = 1;
+            dec = 1;
+        }
+        if inc >= min_run || dec >= min_run {
+            return true;
+        }
+    }
+    false
+}
+
 // ============================================================================
 // Pure-Rust RFC 4648 Base32 + RFC 3174 SHA-1 + RFC 2104 HMAC-SHA1 (for TOTP)
 // ============================================================================
 
 fn decode_base32(input: &str) -> Result<Vec<u8>, String> {
-    let cleaned: String = input
+    let mut cleaned: String = input
         .chars()
         .filter(|c| !c.is_ascii_whitespace() && *c != '-' && *c != '=')
         .map(|c| c.to_ascii_uppercase())
@@ -276,7 +516,10 @@ fn decode_base32(input: &str) -> Result<Vec<u8>, String> {
         let val = match ch {
             b'A'..=b'Z' => (ch - b'A') as u32,
             b'2'..=b'7' => (ch - b'2') as u32 + 26,
-            _ => return Err(format!("Invalid Base32 character: '{}'", ch as char)),
+            _ => {
+                cleaned.zeroize();
+                return Err(format!("Invalid Base32 character: '{}'", ch as char));
+            }
         };
         buffer = (buffer << 5) | val;
         bits_left += 5;
@@ -285,6 +528,7 @@ fn decode_base32(input: &str) -> Result<Vec<u8>, String> {
             out.push(((buffer >> bits_left) & 0xff) as u8);
         }
     }
+    cleaned.zeroize();
     Ok(out)
 }
 
@@ -322,6 +566,74 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     opad.zeroize();
     inner_buf.zeroize();
     outer_buf.zeroize();
+    out
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    const BLOCK_LEN: usize = 64;
+    let mut key_block = [0u8; BLOCK_LEN];
+    if key.len() > BLOCK_LEN {
+        let digest = Sha256::digest(key);
+        key_block[..32].copy_from_slice(&digest);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; BLOCK_LEN];
+    let mut opad = [0x5cu8; BLOCK_LEN];
+    for i in 0..BLOCK_LEN {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(data);
+    let mut inner_hash: [u8; 32] = inner.finalize().into();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let out: [u8; 32] = outer.finalize().into();
+
+    key_block.zeroize();
+    ipad.zeroize();
+    opad.zeroize();
+    inner_hash.zeroize();
+    out
+}
+
+fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
+    const BLOCK_LEN: usize = 128;
+    let mut key_block = [0u8; BLOCK_LEN];
+    if key.len() > BLOCK_LEN {
+        let digest = Sha512::digest(key);
+        key_block[..64].copy_from_slice(&digest);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = [0x36u8; BLOCK_LEN];
+    let mut opad = [0x5cu8; BLOCK_LEN];
+    for i in 0..BLOCK_LEN {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha512::new();
+    inner.update(ipad);
+    inner.update(data);
+    let mut inner_hash: [u8; 64] = inner.finalize().into();
+
+    let mut outer = Sha512::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let out: [u8; 64] = outer.finalize().into();
+
+    key_block.zeroize();
+    ipad.zeroize();
+    opad.zeroize();
+    inner_hash.zeroize();
     out
 }
 
@@ -367,9 +679,68 @@ mod tests {
         assert_eq!(report.short_count, 2);
         assert_eq!(report.old_count, 1);
         assert_eq!(report.missing_totp_count, 2);
+        assert_eq!(report.totp_enabled_count, 1);
+        assert!(!report.issues.is_empty());
+        assert!(report.issues.iter().any(|i| i.issue == "weak"));
+        assert!(report.issues.iter().any(|i| i.issue == "reused"));
+        assert!(report.issues.iter().any(|i| i.issue == "old"));
         assert!(report.score < 60);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn supports_otpauth_uris_sha256_sha512_8_digits_custom_period_and_domain_labels() {
+        // RFC 6238 SHA-256 8-digit test vector at T=59s (secret "12345678901234567890123456789012")
+        // Base32("12345678901234567890123456789012") = GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA
+        // Expected RFC 6238 SHA256 TOTP at T=59s = 46119246
+        let uri_256 = "otpauth://totp/Test:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA&algorithm=SHA256&digits=8&period=30";
+        let t256 = PasswordVault::generate_totp(uri_256, 59).unwrap();
+        assert_eq!(t256.code, "46119246");
+        assert_eq!(t256.period, 30);
+
+        // RFC 6238 SHA-512 8-digit test vector at T=59s (period=30, counter=1) and custom period=60 at T=60s (counter=1)
+        let secret_64 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA";
+        let uri_512_30 = format!(
+            "otpauth://totp/Test:alice?secret={secret_64}&algorithm=SHA512&digits=8&period=30"
+        );
+        let t512_30 = PasswordVault::generate_totp(&uri_512_30, 59).unwrap();
+        assert_eq!(t512_30.code, "90693936");
+        assert_eq!(t512_30.period, 30);
+        assert_eq!(t512_30.remaining_secs, 1);
+
+        let uri_512_60 = format!(
+            "otpauth://totp/Test:alice?secret={secret_64}&algorithm=SHA512&digits=8&period=60"
+        );
+        let t512_60 = PasswordVault::generate_totp(&uri_512_60, 60).unwrap();
+        assert_eq!(t512_60.code, "90693936");
+        assert_eq!(t512_60.period, 60);
+        assert_eq!(t512_60.remaining_secs, 60);
+
+        // Reject invalid otpauth URIs
+        assert!(PasswordVault::generate_totp("otpauth://hotp/Test?secret=JBSWY3DPEHPK3PXP", 59).is_err());
+        assert!(PasswordVault::generate_totp("otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&digits=7", 59).is_err());
+        assert!(PasswordVault::generate_totp("otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&period=0", 59).is_err());
+
+        // Weak password check inspects all meaningful domain labels (skipping www)
+        assert!(is_weak_password(
+            "MyGitHubSecret!2026",
+            "alice",
+            "https://www.github.com"
+        ));
+        assert!(is_weak_password(
+            "MyCompanyPass!2026",
+            "alice",
+            "https://auth.mycompany.co.uk"
+        ));
+        assert!(!is_weak_password(
+            "X9!kL2#mQ8$vP4&wR7",
+            "alice",
+            "https://www.github.com"
+        ));
+        // Repeated-character runs and keyboard walks are flagged weak
+        assert!(is_weak_password("aaaaaa999999!!", "alice", "https://example.org"));
+        assert!(is_weak_password("Qwerty123456!@", "alice", "https://example.org"));
     }
 
     #[test]
@@ -389,6 +760,16 @@ mod tests {
         let p_lower = vault.generate_password(16, false, true, false, false);
         assert_eq!(p_lower.len(), 16);
         assert!(p_lower.chars().all(|c| c.is_ascii_lowercase()));
+
+        // exclude_ambiguous omits 0, O, 1, l, I across many samples
+        for _ in 0..10 {
+            let p_unamb = vault.generate_password_with_options(64, true, true, true, false, true);
+            assert_eq!(p_unamb.len(), 64);
+            assert!(
+                !p_unamb.chars().any(|c| matches!(c, '0' | 'O' | '1' | 'l' | 'I')),
+                "Ambiguous char found in {p_unamb}"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

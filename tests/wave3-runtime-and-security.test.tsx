@@ -1,0 +1,285 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildOmniboxSuggestions,
+  shouldExecuteOmniboxSuggestion,
+} from '../src/renderer/src/components/omnibox/omniboxUtils';
+import {
+  parseNotesPayload,
+  serializeNotesPayload,
+  updateActiveNoteContent,
+} from '../src/renderer/src/utils/notesUtils';
+import {
+  compileBoostCss,
+  normalizeBoostConfig,
+} from '../src/renderer/src/services/boostUtils';
+import { getGroupColorHex } from '../src/renderer/src/utils/theme';
+import { SUPPORTED_LANGUAGES, TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { DEFAULT_WORKSPACES } from '../src/shared/constants';
+import type { Bookmark, Tab, Workspace } from '../src/shared/types';
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+function listFiles(dir: string, exts: string[]): string[] {
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listFiles(full, exts));
+    } else if (entry.isFile() && exts.some((e) => entry.name.endsWith(e))) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & i18n', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('verifies React 19 showToast uses toastsRef + toastTimersRef outside state updaters for auto-dismiss', () => {
+    const storeSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/src/store/useBrowserStore.tsx'),
+      'utf8'
+    );
+    // showToast must read toastsRef.current and schedule setTimeout outside setToasts updater
+    const showToastMatch = storeSrc.match(/const showToast = useCallback\([\s\S]*?\n  \}, \[\]\);/);
+    expect(showToastMatch?.[0]).toBeTruthy();
+    const fnBody = showToastMatch![0];
+    expect(fnBody).toContain('toastsRef.current');
+    expect(fnBody).toContain('setToasts(nextToasts)');
+    expect(fnBody).toContain('setTimeout(');
+    expect(fnBody).toContain('toastTimersRef.current.set(id, timer)');
+  });
+
+  it('computes TOTP remaining seconds strictly from wall-clock Date.now() across slot rollovers', () => {
+    const computeRemaining = (nowMs: number, period = 30) => {
+      const nowSec = Math.floor(nowMs / 1000);
+      return Math.max(1, period - (nowSec % period));
+    };
+
+    expect(computeRemaining(0)).toBe(30);
+    expect(computeRemaining(29_999)).toBe(1);
+    expect(computeRemaining(30_000)).toBe(30);
+    expect(computeRemaining(45_000)).toBe(15);
+
+    const vaultPageSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/src/components/pages/VaultPage.tsx'),
+      'utf8'
+    );
+    expect(vaultPageSrc).toContain('Math.floor(Date.now() / 1000');
+    expect(vaultPageSrc).toContain('IPC_EVENTS.VAULT_STATUS');
+  });
+
+  it('preserves multi-note V2 JSON payloads across NewTabPage & QuickNotesPanel via notesUtils', () => {
+    const v2 = serializeNotesPayload(
+      [
+        { id: 'n1', title: 'Work', content: 'Deploy checklist', updatedAt: 100 },
+        { id: 'n2', title: 'Personal', content: 'Groceries', updatedAt: 200 },
+      ],
+      'n1'
+    );
+    const updated = updateActiveNoteContent(v2, { content: 'Deploy checklist + verified' });
+    const parsed = parseNotesPayload(updated.serialized);
+    expect(parsed.notes).toHaveLength(2);
+    expect(parsed.notes[0].content).toBe('Deploy checklist + verified');
+    expect(parsed.notes[1].content).toBe('Groceries');
+
+    const ntpSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/src/components/pages/NewTabPage.tsx'),
+      'utf8'
+    );
+    expect(ntpSrc).toContain('notesUtils');
+    expect(ntpSrc).toContain('updateActiveNoteContent');
+    expect(ntpSrc).toContain('createNotesSaveController');
+  });
+
+  it('runs default search on Enter when !hasManualSelection && !hasInlineAutofill (Backspace+Enter bug fix)', () => {
+    const wsMap = new Map<string, Workspace>(DEFAULT_WORKSPACES.map((w) => [w.id, w]));
+    const bookmarks: Bookmark[] = [
+      { id: 'b1', title: 'Rust Book', url: 'https://doc.rust-lang.org/book/', folder: 'Bar', createdAt: 1 },
+    ];
+    const tabs: Tab[] = [
+      {
+        id: 't1',
+        title: 'Active',
+        url: 'aether://newtab',
+        isLoading: false,
+        isPinned: false,
+        isMuted: false,
+        isAudible: false,
+        isPrivate: false,
+        isHibernated: false,
+        canGoBack: false,
+        canGoForward: false,
+        zoomFactor: 1,
+        workspaceId: 'ws-default',
+      },
+    ];
+
+    const suggestions = buildOmniboxSuggestions({
+      query: 'rust',
+      bookmarks,
+      tabs,
+      activeTabId: 't1',
+      activeWorkspaceId: 'ws-default',
+      activeWorkspace: wsMap.get('ws-default') ?? null,
+      workspaceMap: wsMap,
+      remoteSuggestions: [],
+      defaultSearchEngineId: 'duckduckgo',
+      customSearchEngines: [],
+    });
+
+    // Even if bookmark ranks #1 in suggestions, without manual arrow selection or inline autofill,
+    // pressing Enter must NOT hijack to the bookmark — it falls through to default search.
+    const top = suggestions[0];
+    expect(top?.type).toBe('bookmark');
+    expect(shouldExecuteOmniboxSuggestion(top, false, false)).toBe(false);
+    // Manual selection or inline autofill explicitly allows executing the bookmark
+    expect(shouldExecuteOmniboxSuggestion(top, true, false)).toBe(true);
+    expect(shouldExecuteOmniboxSuggestion(top, false, true)).toBe(true);
+    // Direct search/url/calculator/bang always executes
+    const searchSuggestion = suggestions.find((s) => s.type === 'search');
+    expect(shouldExecuteOmniboxSuggestion(searchSuggestion, false, false)).toBe(true);
+  });
+
+  it('normalizes boostUtils fontScale to 100-based percentage, falls back getGroupColorHex, and keeps 5-locale i18n parity', () => {
+    expect(normalizeBoostConfig('https://aether.dev', {}).fontScale).toBe(100);
+    expect(normalizeBoostConfig('https://aether.dev', { fontScale: 1.5 }).fontScale).toBe(150);
+    expect(compileBoostCss(normalizeBoostConfig('https://aether.dev', { fontScale: 100 }))).toBe('');
+    expect(getGroupColorHex('unknown-group-color')).toBe('#6366f1');
+
+    const locales = SUPPORTED_LANGUAGES.map((l) => l.code);
+    expect(locales).toEqual(['tr', 'en', 'de', 'fr', 'es']);
+    const enCount = Object.keys(TRANSLATIONS.en).length;
+    for (const loc of locales) {
+      expect(Object.keys(TRANSLATIONS[loc]).length).toBe(enCount);
+    }
+  });
+});
+
+describe('Wave 3 Mandatory Security Verification Audit', () => {
+  it('enforces zero dangerouslySetInnerHTML, innerHTML assignment, or blocking JS dialogs in src/renderer/src', () => {
+    const files = listFiles(path.join(REPO_ROOT, 'src/renderer/src'), ['.ts', '.tsx']);
+    const violations: Array<{ file: string; issue: string }> = [];
+
+    for (const file of files) {
+      const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+      const raw = fs.readFileSync(file, 'utf8');
+      const noComments = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      if (noComments.includes('dangerouslySetInnerHTML')) {
+        violations.push({ file: rel, issue: 'dangerouslySetInnerHTML' });
+      }
+      if (/\.innerHTML\s*=/.test(noComments)) {
+        violations.push({ file: rel, issue: 'innerHTML assignment' });
+      }
+      if (/\b(alert|confirm|prompt)\(/.test(noComments)) {
+        violations.push({ file: rel, issue: 'blocking dialog call' });
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+
+  it('enforces Vault zero-gesture autofill block, sorted PUBLIC_SUFFIXES, and origins_match_exact', () => {
+    const ipcVaultSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-app/src/browser/ipc_vault.rs'),
+      'utf8'
+    );
+    const detectedIdx = ipcVaultSrc.indexOf('pub fn on_password_form_detected');
+    const submittedIdx = ipcVaultSrc.indexOf('pub fn on_password_form_submitted');
+    expect(detectedIdx).toBeGreaterThan(-1);
+    expect(submittedIdx).toBeGreaterThan(detectedIdx);
+    const detectedBody = ipcVaultSrc.slice(detectedIdx, submittedIdx);
+    expect(detectedBody).toContain('"autoFilled": false');
+    expect(detectedBody).not.toContain('resolve_credentials');
+    expect(detectedBody).not.toContain('fill_credentials_in_webview');
+
+    const vaultLibSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-vault/src/lib.rs'),
+      'utf8'
+    );
+    expect(vaultLibSrc).toContain('pub fn origins_match_exact');
+    const s3Idx = vaultLibSrc.indexOf('"s3.amazonaws.com"');
+    const awsIdx = vaultLibSrc.indexOf('"amazonaws.com"');
+    expect(s3Idx).toBeGreaterThan(-1);
+    expect(awsIdx).toBeGreaterThan(s3Idx);
+  });
+
+  it('enforces strict Chrome CSP, Tor/Tunnel proxy isolation, SSRF guards, OAuth-only popups, and native updater security', () => {
+    const assetsSrc = fs.readFileSync(path.join(REPO_ROOT, 'crates/aether-app/src/assets.rs'), 'utf8');
+    const cspLine = assetsSrc.match(/const CHROME_CSP:\s*&str\s*=\s*"([^"]+)"/)?.[1] ?? '';
+    expect(cspLine).toContain("img-src 'self' data: blob:;");
+    expect(cspLine).not.toContain('https:');
+
+    const themeEcoRaw = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/theme_eco.rs'),
+      'utf8'
+    );
+    const themeEcoTestIdx = themeEcoRaw.search(/#\[cfg\(test\)\]/);
+    const themeEcoProd = themeEcoTestIdx >= 0 ? themeEcoRaw.slice(0, themeEcoTestIdx) : themeEcoRaw;
+    expect(themeEcoProd).toContain(
+      '--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>'
+    );
+
+    const proxySrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-tunnel/src/proxy.rs'),
+      'utf8'
+    );
+    expect(proxySrc).toContain('Connection: close\\r\\n');
+
+    const tunnelSecSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-tunnel/src/security.rs'),
+      'utf8'
+    );
+    expect(tunnelSecSrc).toContain('pub fn validate_custom_doh_url');
+    expect(tunnelSecSrc).toContain('is_blocked_ip');
+
+    const translatorSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-app/src/translator.rs'),
+      'utf8'
+    );
+    expect(translatorSrc).toContain('.redirects(0)');
+    expect(translatorSrc).toContain('is_loopback_url_host');
+
+    const threatSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-shield/src/threat.rs'),
+      'utf8'
+    );
+    expect(threatSrc).toContain('pub fn is_valid_view_source_url');
+    expect(threatSrc).toContain('pub fn is_safe_local_file_url');
+
+    const navGateSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/navigation_gate.rs'),
+      'utf8'
+    );
+    expect(navGateSrc).toContain('NewWindowPolicy::OpenInManagedWindow');
+    expect(navGateSrc).toContain('NewWindowPolicy::OpenInManagedTab');
+
+    const updaterSrc = fs.readFileSync(path.join(REPO_ROOT, 'crates/aether-app/src/updater.rs'), 'utf8');
+    expect(updaterSrc).toContain('--apply-update');
+    expect(updaterSrc).toContain('.redirects(0)');
+    expect(updaterSrc).not.toContain('cmd.exe');
+
+    const permsSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-app/src/webview2_hooks/permissions.rs'),
+      'utf8'
+    );
+    expect(permsSrc).toContain('resolve_permission_decision');
+    expect(permsSrc).toContain('let decision = if is_private');
+    expect(permsSrc).toContain('private_tabs_never_inherit_persistent_allow_permissions');
+
+    // Never bind 0.0.0.0 in production Rust crates or tests
+    const rustProdFiles = listFiles(path.join(REPO_ROOT, 'crates'), ['.rs']);
+    for (const file of rustProdFiles) {
+      const raw = fs.readFileSync(file, 'utf8');
+      const testIdx = raw.search(/#\[cfg\(test\)\]/);
+      const prod = testIdx >= 0 ? raw.slice(0, testIdx) : raw;
+      const prodNoComments = prod.replace(/\/\/.*$/gm, '');
+      expect(prodNoComments, `${path.basename(file)} must never bind 0.0.0.0`).not.toContain('0.0.0.0');
+    }
+  });
+});

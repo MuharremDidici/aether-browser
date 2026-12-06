@@ -14,14 +14,48 @@ import {
   X,
 } from 'lucide-react';
 import type { Tab } from '@shared/types';
-import { TAB_GROUP_COLORS } from '@shared/constants';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
+import {
+  useOmniboxOverlay,
+  useOverlay,
+  useSettings,
+  useTabsCore,
+  useToast,
+} from '../store/useBrowserStore';
 import { segmentUnpinnedIntoIslands, useTabIslands } from '../store/tabIslands';
 import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
-import { useTabDrag } from '../hooks/useTabDrag';
+import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
+import { getGroupColorHex } from '../utils/theme';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
-import { TabItem } from './TabItem';
+import {
+  clearTabSelection,
+  getLocalizedWorkspaceName,
+  pruneTabSelection,
+  selectTabRange,
+  TabItem,
+  toggleTabSelection,
+  useSelectedTabIds,
+} from './TabItem';
+import { TabGroupContextMenu, type GroupContextMenuState } from './TabGroupContextMenu';
+
+const VERTICAL_WIDTH_KEY = 'aether.verticalTabsWidth';
+const DEFAULT_VERTICAL_WIDTH = 244;
+const MIN_VERTICAL_WIDTH = 180;
+const MAX_VERTICAL_WIDTH = 380;
+
+function loadSavedVerticalWidth(): number {
+  try {
+    const raw = localStorage.getItem(VERTICAL_WIDTH_KEY);
+    if (!raw) return DEFAULT_VERTICAL_WIDTH;
+    const n = Number(raw);
+    if (Number.isFinite(n)) {
+      return Math.max(MIN_VERTICAL_WIDTH, Math.min(MAX_VERTICAL_WIDTH, Math.round(n)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_VERTICAL_WIDTH;
+}
 
 export const VerticalTabBar: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
@@ -45,8 +79,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     setTabContextMenu,
     focusOmnibox,
     closeAllOverlays,
+    invalidateCutouts,
   } = useOverlay();
+  const { omniboxDropdownOpen } = useOmniboxOverlay();
   const { showToast } = useToast();
+  const selectedTabIds = useSelectedTabIds();
 
   const { t } = useI18n();
   const listRef = useRef<HTMLDivElement>(null);
@@ -55,9 +92,22 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   const userToggledRef = useRef(false);
   const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
   const [filter, setFilter] = useState('');
-  const [hoverInfo, setHoverInfo] = useState<{ tab: Tab; rect: DOMRect } | null>(null);
+  const [widthPx, setWidthPx] = useState<number>(() => loadSavedVerticalWidth());
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{ tabId: string; rect: DOMRect } | null>(null);
+  const [groupContextMenu, setGroupContextMenu] = useState<GroupContextMenuState | null>(null);
+  const [externalDropPreview, setExternalDropPreview] = useState<{
+    active: boolean;
+    ratio?: number;
+  }>({ active: false });
   const hoverTimerRef = useRef<number | null>(null);
   const lastHoverClosedAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    return api.on.tabDropPreview((payload) => {
+      setExternalDropPreview(payload);
+    });
+  }, [api]);
 
   const clearHoverTimer = useCallback(() => {
     if (hoverTimerRef.current !== null) {
@@ -66,7 +116,28 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     }
   }, []);
 
-  useEffect(() => () => clearHoverTimer(), [clearHoverTimer]);
+  useEffect(
+    () => () => {
+      clearHoverTimer();
+      resizeCleanupRef.current?.();
+    },
+    [clearHoverTimer]
+  );
+
+  useEffect(() => {
+    const validIds = new Set(workspaceTabs.map((tab) => tab.id));
+    pruneTabSelection(validIds);
+  }, [workspaceTabs]);
+
+  useEffect(() => {
+    const onBlur = () => {
+      clearHoverTimer();
+      setHoverInfo(null);
+    };
+    window.addEventListener('blur', onBlur);
+    return () => window.removeEventListener('blur', onBlur);
+  }, [clearHoverTimer]);
+
   const {
     ungroupedDomains,
     collapsedDomains,
@@ -108,44 +179,75 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     [api]
   );
 
-  const { dragState, handleTabPointerDown } = useTabDrag({
+  const handleDragHoverChange = useCallback(
+    (active: boolean) => {
+      void api.tabs.dragHover(active);
+    },
+    [api]
+  );
+
+  const { dragState, handleTabPointerDown, lastDragEndedAtRef } = useTabDrag({
     orientation: 'vertical',
     stripRef: listRef,
     totalWindowTabCount: tabs.length,
     onReorder: handleReorder,
     onDetachToWindow: handleDetachToWindow,
     onStartWindowDrag: startWindowDrag,
+    onDragHoverChange: handleDragHoverChange,
   });
 
   useEffect(() => {
-    if (dragState || activePopover !== 'none' || tabContextMenu !== null) {
+    if (
+      dragState ||
+      activePopover !== 'none' ||
+      tabContextMenu !== null ||
+      groupContextMenu !== null ||
+      omniboxDropdownOpen
+    ) {
       clearHoverTimer();
       setHoverInfo(null);
     }
-  }, [dragState, activePopover, tabContextMenu, clearHoverTimer]);
+  }, [dragState, activePopover, tabContextMenu, groupContextMenu, omniboxDropdownOpen, clearHoverTimer]);
 
   const handleHoverStart = useCallback(
     (tab: Tab, rect: DOMRect) => {
-      if (dragState || activePopover !== 'none' || tabContextMenu !== null) return;
+      if (
+        dragState ||
+        activePopover !== 'none' ||
+        tabContextMenu !== null ||
+        groupContextMenu !== null ||
+        omniboxDropdownOpen ||
+        Date.now() - (lastDragEndedAtRef?.current ?? 0) < 250
+      ) {
+        return;
+      }
       clearHoverTimer();
       const recentSwitch = Date.now() - lastHoverClosedAtRef.current < 160;
       if (recentSwitch) {
-        setHoverInfo({ tab, rect });
+        setHoverInfo({ tabId: tab.id, rect });
         return;
       }
       hoverTimerRef.current = window.setTimeout(() => {
         hoverTimerRef.current = null;
-        setHoverInfo({ tab, rect });
+        setHoverInfo({ tabId: tab.id, rect });
       }, 300);
     },
-    [dragState, activePopover, tabContextMenu, clearHoverTimer]
+    [
+      dragState,
+      activePopover,
+      tabContextMenu,
+      groupContextMenu,
+      omniboxDropdownOpen,
+      lastDragEndedAtRef,
+      clearHoverTimer,
+    ]
   );
 
   const handleHoverEnd = useCallback(
     (tabId: string) => {
       clearHoverTimer();
       setHoverInfo((prev) => {
-        if (prev && prev.tab.id === tabId) {
+        if (prev && prev.tabId === tabId) {
           lastHoverClosedAtRef.current = Date.now();
           return null;
         }
@@ -165,6 +267,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
   const pinnedTabs = useMemo(() => filteredTabs.filter((tab) => tab.isPinned), [filteredTabs]);
   const unpinnedTabs = useMemo(() => filteredTabs.filter((tab) => !tab.isPinned), [filteredTabs]);
+  const pinnedIds = useMemo(() => pinnedTabs.map((tab) => tab.id), [pinnedTabs]);
   const workspaceGroups = useMemo(
     () => tabGroups.filter((g) => g.workspaceId === activeWorkspaceId),
     [tabGroups, activeWorkspaceId]
@@ -183,12 +286,54 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     [ungroupedTabs, settings.autoTabIslands, ungroupedDomains]
   );
 
+  // Exact DOM-ordered visible unpinned tab IDs for useTabDrag & shift-selection
+  const visibleUnpinnedIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const group of workspaceGroups) {
+      if (group.collapsed) continue;
+      for (const tab of unpinnedTabs) {
+        if (tab.groupId === group.id) ids.push(tab.id);
+      }
+    }
+    for (const seg of ungroupedSegments) {
+      if (seg.type === 'single') {
+        ids.push(seg.tab.id);
+      } else {
+        const hasActive = seg.tabs.some((x) => x.id === activeTabId);
+        const isCollapsed = Boolean(collapsedDomains[seg.key]) && !hasActive;
+        if (!isCollapsed || verticalTabsCollapsed) {
+          for (const tab of seg.tabs) ids.push(tab.id);
+        }
+      }
+    }
+    return ids;
+  }, [workspaceGroups, unpinnedTabs, ungroupedSegments, activeTabId, collapsedDomains, verticalTabsCollapsed]);
+
+  const allVisibleTabIds = useMemo(
+    () => [...pinnedIds, ...visibleUnpinnedIds],
+    [pinnedIds, visibleUnpinnedIds]
+  );
+
+  const selectedSet = useMemo(() => new Set(selectedTabIds), [selectedTabIds]);
+
   const handleActivate = useCallback(
     (id: string) => {
+      clearTabSelection();
       closeAllOverlays(activeTabIdRef.current);
       api.tabs.activate(id);
     },
     [api, closeAllOverlays]
+  );
+
+  const handleMultiSelect = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => {
+      if (e.shiftKey) {
+        selectTabRange(allVisibleTabIds, tab.id, activeTabIdRef.current);
+      } else if (e.ctrlKey || e.metaKey) {
+        toggleTabSelection(tab.id, activeTabIdRef.current);
+      }
+    },
+    [allVisibleTabIds]
   );
 
   useEffect(() => {
@@ -197,11 +342,24 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     const activeEl = container.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     activeEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [activeTabId, workspaceTabs.length]);
+
+  useEffect(() => {
+    const container = listRef.current;
+    if (!container) return;
+    const onScroll = () => {
+      clearHoverTimer();
+      setHoverInfo(null);
+    };
+    container.addEventListener('scroll', onScroll, { passive: true });
+    return () => container.removeEventListener('scroll', onScroll);
+  }, [clearHoverTimer]);
+
   const handleClose = useCallback((id: string) => api.tabs.close(id), [api]);
   const handleToggleMute = useCallback((id: string) => api.tabs.toggleMute(id), [api]);
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, tabId: string) => {
       e.preventDefault();
+      setGroupContextMenu(null);
       setTabContextMenu({ tabId, x: e.clientX, y: e.clientY });
     },
     [setTabContextMenu]
@@ -212,44 +370,95 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     [workspaceTabs]
   );
 
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || verticalTabsCollapsed) return;
+    e.preventDefault();
+    resizeCleanupRef.current?.();
+    const startX = e.clientX;
+    const startWidth = widthPx;
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      targetEl.setPointerCapture(pointerId);
+    } catch {
+      // ignore synthetic events
+    }
+
+    let latestWidth = startWidth;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(
+        MIN_VERTICAL_WIDTH,
+        Math.min(MAX_VERTICAL_WIDTH, Math.round(startWidth + (ev.clientX - startX)))
+      );
+      latestWidth = next;
+      setWidthPx(next);
+      invalidateCutouts?.();
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove, true);
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onUp, true);
+      window.removeEventListener('blur', onUp);
+      try {
+        if (targetEl.hasPointerCapture?.(pointerId)) {
+          targetEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
+    };
+    const onUp = () => {
+      cleanup();
+      try {
+        localStorage.setItem(VERTICAL_WIDTH_KEY, String(latestWidth));
+      } catch {
+        // ignore
+      }
+      invalidateCutouts?.();
+    };
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove, true);
+    window.addEventListener('pointerup', onUp, true);
+    window.addEventListener('pointercancel', onUp, true);
+    window.addEventListener('blur', onUp);
+  };
+
+  const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
+
   return (
     <aside
-      className={`flex flex-col bg-chrome-bg border-r border-chrome shrink-0 select-none ${
-        verticalTabsCollapsed ? 'w-14' : 'w-[244px]'
+      style={!verticalTabsCollapsed ? { width: `${widthPx}px` } : undefined}
+      className={`relative flex flex-col bg-chrome-bg border-t border-r border-chrome shrink-0 select-none ${
+        verticalTabsCollapsed ? 'w-14' : ''
       }`}
     >
-      {/* Top Workspace Header + Tab Search + Collapse */}
+      {/* Top Workspace Header + Collapse (duplicate Tab Search button removed) */}
       <div className="flex items-center gap-1.5 px-2.5 py-2 border-b border-chrome">
         {!verticalTabsCollapsed && (
           <button
             type="button"
-            onClick={() => setActivePopover('workspace')}
-            className="flex items-center gap-2 flex-1 min-w-0 h-8 px-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-[var(--aether-border-strong)] text-[12px] font-semibold"
+            onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
+            className={`flex items-center gap-2 flex-1 min-w-0 h-8 px-2.5 rounded-xl border text-[12px] font-semibold transition-all ${
+              activePopover === 'workspace'
+                ? 'bg-accent-soft border-accent text-accent'
+                : 'bg-chrome-surface border-chrome hover:border-chrome-strong hover:bg-chrome-elevated text-chrome'
+            }`}
           >
             <span
-              className="w-2.5 h-2.5 rounded-full shrink-0"
+              className="w-2.5 h-2.5 rounded-full shrink-0 shadow-sm"
               style={{
                 backgroundColor: activeWorkspace
-                  ? TAB_GROUP_COLORS[activeWorkspace.color].hex
+                  ? getGroupColorHex(activeWorkspace.color)
                   : '#6366f1',
               }}
             />
             <span className="truncate flex-1 text-left">
-              {activeWorkspace?.name ?? t('containers.personal')}
+              {getLocalizedWorkspaceName(activeWorkspace, t)}
             </span>
             <ChevronDown className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-          </button>
-        )}
-
-        {!verticalTabsCollapsed && (
-          <button
-            type="button"
-            aria-label={t('tabs.searchTabs')}
-            title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
-            onClick={() => setActivePopover('tab-search')}
-            className="btn-ghost w-8 h-8 shrink-0"
-          >
-            <Search className="w-3.5 h-3.5" />
           </button>
         )}
 
@@ -274,14 +483,14 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       {/* Filter Input */}
       {!verticalTabsCollapsed && (
         <div className="px-2.5 pt-2">
-          <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
+          <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-xl bg-chrome-input border border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-all">
             <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
             <input
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder={t('tabs.filterTabs')}
               aria-label={t('tabs.filterTabs')}
-              className="w-full bg-transparent text-[12px] outline-none placeholder:text-chrome-muted"
+              className="w-full bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
             />
             {filter && (
               <button
@@ -327,8 +536,23 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           else if (e.key === 'End') nextIdx = els.length - 1;
           els[nextIdx]?.focus();
         }}
-        className="flex-1 overflow-y-auto px-2 py-2.5 space-y-1.5"
+        className={`relative flex-1 overflow-y-auto py-2.5 space-y-1.5 rounded-lg transition-colors ${
+          verticalTabsCollapsed ? 'px-1' : 'px-2'
+        } ${
+          externalDropPreview.active
+            ? 'ring-2 ring-inset ring-accent bg-accent-soft/50'
+            : ''
+        }`}
       >
+        {externalDropPreview.active && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-2 right-2 h-0.5 bg-accent rounded-full shadow-[0_0_8px_var(--aether-accent)] z-40"
+            style={{
+              top: `calc(${Math.max(0.02, Math.min(0.98, externalDropPreview.ratio ?? 0.5)) * 100}%)`,
+            }}
+          />
+        )}
         {filter.trim() && filteredTabs.length === 0 && (
           <div className="px-2 py-6 text-center text-[11px] text-chrome-muted">
             {t('tabs.noFilterMatches')}
@@ -347,6 +571,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 key={tab.id}
                 tab={tab}
                 isActive={tab.id === activeTabId}
+                isSelected={selectedSet.has(tab.id)}
                 tabIndex={tab.id === activeTabId ? 0 : -1}
                 isInSplit={
                   splitView.enabled &&
@@ -357,11 +582,20 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 favoriteTile={!verticalTabsCollapsed}
                 reducedMotion={ecoReducedMotion}
                 onActivate={handleActivate}
+                onMultiSelect={handleMultiSelect}
                 onClose={handleClose}
                 onToggleMute={handleToggleMute}
                 onContextMenu={handleContextMenu}
                 onPointerDownTab={handleTabPointerDown}
                 isDragging={dragState?.tabId === tab.id}
+                isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+                dragStyle={getTabDragTransformStyle(
+                  dragState,
+                  tab.id,
+                  true,
+                  'vertical',
+                  pinnedIds
+                )}
                 dropIndicator={
                   dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
                     ? dragState.dropTarget.placeAfter
@@ -376,17 +610,45 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           </div>
         )}
 
-        {/* Grouped Tabs */}
+        {/* Grouped Tabs (keep group headers reachable in collapsed mode too!) */}
         {workspaceGroups.map((group) => {
           const groupTabs = unpinnedTabs.filter((tab) => tab.groupId === group.id);
           if (groupTabs.length === 0) return null;
-          const hex = TAB_GROUP_COLORS[group.color].hex;
+          const hex = getGroupColorHex(group.color);
           return (
             <div key={group.id} className="space-y-1">
-              {!verticalTabsCollapsed && (
+              {verticalTabsCollapsed ? (
+                <button
+                  type="button"
+                  title={`${group.name} (${groupTabs.length})`}
+                  aria-label={`${group.name} (${groupTabs.length})`}
+                  onClick={() => api.groups.update(group.id, { collapsed: !group.collapsed })}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTabContextMenu(null);
+                    setGroupContextMenu({ group, x: e.clientX, y: e.clientY });
+                  }}
+                  className="flex items-center justify-center gap-0.5 w-9 h-7 mx-auto rounded-lg hover:bg-chrome-hover transition-colors"
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: hex }}
+                  />
+                  <span className="text-[9px] font-bold text-chrome-muted tabular-nums">
+                    {groupTabs.length}
+                  </span>
+                </button>
+              ) : (
                 <button
                   type="button"
                   onClick={() => api.groups.update(group.id, { collapsed: !group.collapsed })}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTabContextMenu(null);
+                    setGroupContextMenu({ group, x: e.clientX, y: e.clientY });
+                  }}
                   className="flex items-center gap-1.5 w-full px-2 py-1 rounded-lg text-[11px] font-semibold text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
                 >
                   {group.collapsed ? (
@@ -405,6 +667,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     key={tab.id}
                     tab={tab}
                     isActive={tab.id === activeTabId}
+                    isSelected={selectedSet.has(tab.id)}
                     tabIndex={tab.id === activeTabId ? 0 : -1}
                     isInSplit={
                       splitView.enabled &&
@@ -415,11 +678,20 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     reducedMotion={ecoReducedMotion}
                     groupColorHex={hex}
                     onActivate={handleActivate}
+                    onMultiSelect={handleMultiSelect}
                     onClose={handleClose}
                     onToggleMute={handleToggleMute}
                     onContextMenu={handleContextMenu}
                     onPointerDownTab={handleTabPointerDown}
                     isDragging={dragState?.tabId === tab.id}
+                    isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+                    dragStyle={getTabDragTransformStyle(
+                      dragState,
+                      tab.id,
+                      false,
+                      'vertical',
+                      visibleUnpinnedIds
+                    )}
                     dropIndicator={
                       dragState &&
                       !dragState.isDetaching &&
@@ -459,6 +731,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 key={tab.id}
                 tab={tab}
                 isActive={tab.id === activeTabId}
+                isSelected={selectedSet.has(tab.id)}
                 tabIndex={tab.id === activeTabId ? 0 : -1}
                 isInSplit={
                   splitView.enabled &&
@@ -468,11 +741,20 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 collapsed={verticalTabsCollapsed}
                 reducedMotion={ecoReducedMotion}
                 onActivate={handleActivate}
+                onMultiSelect={handleMultiSelect}
                 onClose={handleClose}
                 onToggleMute={handleToggleMute}
                 onContextMenu={handleContextMenu}
                 onPointerDownTab={handleTabPointerDown}
                 isDragging={dragState?.tabId === tab.id}
+                isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+                dragStyle={getTabDragTransformStyle(
+                  dragState,
+                  tab.id,
+                  false,
+                  'vertical',
+                  visibleUnpinnedIds
+                )}
                 dropIndicator={
                   dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
                     ? dragState.dropTarget.placeAfter
@@ -493,7 +775,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           return (
             <div
               key={`v-island-${seg.key}-${seg.startIndex}`}
-              className="space-y-1 rounded-xl p-1 border"
+              className={`space-y-1 rounded-xl border ${
+                verticalTabsCollapsed ? 'p-0.5' : 'p-1'
+              }`}
               style={{
                 backgroundColor: `${seg.colorHex}0d`,
                 borderColor: `${seg.colorHex}45`,
@@ -542,6 +826,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     key={tab.id}
                     tab={tab}
                     isActive={tab.id === activeTabId}
+                    isSelected={selectedSet.has(tab.id)}
                     tabIndex={tab.id === activeTabId ? 0 : -1}
                     isInSplit={
                       splitView.enabled &&
@@ -552,11 +837,20 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     reducedMotion={ecoReducedMotion}
                     islandColorHex={seg.colorHex}
                     onActivate={handleActivate}
+                    onMultiSelect={handleMultiSelect}
                     onClose={handleClose}
                     onToggleMute={handleToggleMute}
                     onContextMenu={handleContextMenu}
                     onPointerDownTab={handleTabPointerDown}
                     isDragging={dragState?.tabId === tab.id}
+                    isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+                    dragStyle={getTabDragTransformStyle(
+                      dragState,
+                      tab.id,
+                      false,
+                      'vertical',
+                      visibleUnpinnedIds
+                    )}
                     dropIndicator={
                       dragState &&
                       !dragState.isDetaching &&
@@ -649,16 +943,36 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         )}
       </div>
 
-      {hoverInfo && !dragState && (
+      {/* Drag-to-resize handle on right edge when expanded */}
+      {!verticalTabsCollapsed && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('split.dragToResize')}
+          onDoubleClick={() => {
+            setWidthPx(DEFAULT_VERTICAL_WIDTH);
+            try {
+              localStorage.setItem(VERTICAL_WIDTH_KEY, String(DEFAULT_VERTICAL_WIDTH));
+            } catch {
+              // ignore
+            }
+            invalidateCutouts?.();
+          }}
+          onPointerDown={handleResizePointerDown}
+          className="absolute top-0 bottom-0 -right-[3px] w-[6px] cursor-col-resize z-20 hover:bg-accent/40 transition-colors"
+        />
+      )}
+
+      {hoveredTab && hoverInfo && !dragState && (
         <TabHoverCard
-          tab={hoverInfo.tab}
+          tab={hoveredTab}
           anchorRect={hoverInfo.rect}
           orientation="vertical"
-          workspace={workspaces.find((w) => w.id === hoverInfo.tab.workspaceId) ?? null}
+          workspace={workspaces.find((w) => w.id === hoveredTab.workspaceId) ?? null}
           isInSplit={
             splitView.enabled &&
-            (splitView.leftTabId === hoverInfo.tab.id ||
-              splitView.rightTabId === hoverInfo.tab.id)
+            (splitView.leftTabId === hoveredTab.id ||
+              splitView.rightTabId === hoveredTab.id)
           }
         />
       )}
@@ -671,6 +985,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           isDetaching={dragState.isDetaching}
         />
       )}
+
+      <TabGroupContextMenu
+        state={groupContextMenu}
+        onClose={() => setGroupContextMenu(null)}
+      />
     </aside>
   );
 });

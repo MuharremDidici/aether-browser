@@ -117,18 +117,79 @@ pub fn write_motw(path: &Path, source_url: &str) {
     }
 }
 
-/// Removes stale `%TEMP%\AetherBrowserPrivate-*` directories left behind by prior crashes.
+pub const PRIVATE_PROFILE_PREFIX: &str = "AetherBrowserPrivate-";
+
+/// Formats an ephemeral private profile folder name encoding the owning process PID:
+/// `AetherBrowserPrivate-<pid>-<uuid>`.
+pub fn format_private_profile_dir_name(pid: u32, id: uuid::Uuid) -> String {
+    format!("{PRIVATE_PROFILE_PREFIX}{pid}-{id}")
+}
+
+/// Extracts the owning process PID from a `AetherBrowserPrivate-<pid>-<uuid>` folder name,
+/// returning `None` for legacy non-PID names or malformed entries.
+pub fn parse_private_profile_pid(folder_name: &str) -> Option<u32> {
+    let rest = folder_name.strip_prefix(PRIVATE_PROFILE_PREFIX)?;
+    let (pid_str, uuid_part) = rest.split_once('-')?;
+    if pid_str.is_empty() || !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if uuid::Uuid::parse_str(uuid_part).is_err() {
+        return None;
+    }
+    pid_str.parse::<u32>().ok().filter(|&p| p > 0)
+}
+
+/// Determines whether an `AetherBrowserPrivate-*` directory in `%TEMP%` belongs to a dead
+/// process and is safe to delete.
+pub fn should_sweep_private_profile_dir(
+    folder_name: &str,
+    live_pids: &std::collections::HashSet<u32>,
+    any_other_aether_running: bool,
+) -> bool {
+    if !folder_name.starts_with(PRIVATE_PROFILE_PREFIX) {
+        return false;
+    }
+    if let Some(pid) = parse_private_profile_pid(folder_name) {
+        !live_pids.contains(&pid)
+    } else {
+        !any_other_aether_running
+    }
+}
+
+/// Removes stale `%TEMP%\AetherBrowserPrivate-*` directories left behind by dead processes.
 pub fn sweep_orphan_private_profiles() -> usize {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+
     let temp_dir = std::env::temp_dir();
     let Ok(entries) = std::fs::read_dir(&temp_dir) else {
         return 0;
     };
+
+    let current_pid = std::process::id();
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let mut live_pids = std::collections::HashSet::new();
+    let mut any_other_aether_running = false;
+    for (pid, proc_info) in sys.processes() {
+        let p = pid.as_u32();
+        live_pids.insert(p);
+        if p != current_pid
+            && proc_info
+                .name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with("aether-browser")
+        {
+            any_other_aether_running = true;
+        }
+    }
+
     let mut removed = 0usize;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str.starts_with("AetherBrowserPrivate-")
-            && entry.path().is_dir()
+        if entry.path().is_dir()
+            && should_sweep_private_profile_dir(&name_str, &live_pids, any_other_aether_running)
             && std::fs::remove_dir_all(entry.path()).is_ok()
         {
             removed += 1;
@@ -487,5 +548,35 @@ mod tests {
         assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
         assert_eq!(sanitize_filename("nul"), "_nul");
         assert_eq!(sanitize_filename("   ...  "), "download.bin");
+    }
+
+    #[test]
+    fn private_profile_pid_encoding_sweeps_dead_pids_only() {
+        let id = uuid::Uuid::new_v4();
+        let dir_name = format_private_profile_dir_name(4242, id);
+        assert_eq!(parse_private_profile_pid(&dir_name), Some(4242));
+        assert_eq!(
+            parse_private_profile_pid(&format!("AetherBrowserPrivate-{id}")),
+            None
+        );
+
+        let mut live = std::collections::HashSet::new();
+        live.insert(4242);
+        assert!(!should_sweep_private_profile_dir(&dir_name, &live, true));
+        assert!(should_sweep_private_profile_dir(
+            &format_private_profile_dir_name(9999, id),
+            &live,
+            true
+        ));
+        assert!(!should_sweep_private_profile_dir(
+            &format!("AetherBrowserPrivate-{id}"),
+            &live,
+            true
+        ));
+        assert!(should_sweep_private_profile_dir(
+            &format!("AetherBrowserPrivate-{id}"),
+            &live,
+            false
+        ));
     }
 }

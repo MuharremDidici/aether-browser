@@ -14,6 +14,10 @@ export interface TabCandidateRect {
   isPinned: boolean;
   start: number;
   end: number;
+  left?: number;
+  right?: number;
+  top?: number;
+  bottom?: number;
 }
 
 export interface TabDropTarget {
@@ -26,11 +30,81 @@ export interface ActiveTabDragState {
   tab: Tab;
   clientX: number;
   clientY: number;
+  deltaX: number;
+  deltaY: number;
+  draggedSize: number;
+  draggedIndex: number;
+  targetIndex: number;
   isDetaching: boolean;
   dropTarget: TabDropTarget | null;
 }
 
 const DRAG_ACTIVATION_PX = 6;
+
+/**
+ * Computes each tab's live CSS transform during an active pointer drag so the dragged
+ * tab follows the cursor smoothly while sibling tabs glide out of the way.
+ */
+export function getTabDragTransformStyle(
+  dragState: ActiveTabDragState | null,
+  tabId: string,
+  tabIsPinned: boolean,
+  orientation: 'horizontal' | 'vertical',
+  orderedMatchingTabIds: string[]
+): React.CSSProperties | undefined {
+  if (!dragState || dragState.tab.isPinned !== tabIsPinned) {
+    return undefined;
+  }
+
+  if (tabId === dragState.tabId) {
+    if (dragState.isDetaching) {
+      return {
+        transform: 'scale(0.84)',
+        opacity: 0,
+        transition: 'transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 120ms ease',
+      };
+    }
+    const tx = orientation === 'horizontal' ? dragState.deltaX : 0;
+    const ty = orientation === 'vertical' ? dragState.deltaY : 0;
+    return {
+      transform: `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0) scale(1.02)`,
+      transition: 'none',
+      zIndex: 30,
+    };
+  }
+
+  if (dragState.isDetaching || dragState.draggedIndex < 0 || dragState.targetIndex < 0) {
+    return undefined;
+  }
+
+  const myIndex = orderedMatchingTabIds.indexOf(tabId);
+  if (myIndex === -1) return undefined;
+
+  const { draggedIndex, targetIndex, draggedSize } = dragState;
+  const shiftUnit = draggedSize + (orientation === 'horizontal' ? 2 : 6);
+  let shift = 0;
+
+  if (draggedIndex < targetIndex && myIndex > draggedIndex && myIndex <= targetIndex) {
+    shift = -shiftUnit;
+  } else if (draggedIndex > targetIndex && myIndex >= targetIndex && myIndex < draggedIndex) {
+    shift = shiftUnit;
+  }
+
+  if (shift === 0) {
+    return {
+      transform: 'translate3d(0px, 0px, 0)',
+      transition: 'transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+    };
+  }
+
+  return {
+    transform:
+      orientation === 'horizontal'
+        ? `translate3d(${Math.round(shift)}px, 0px, 0)`
+        : `translate3d(0px, ${Math.round(shift)}px, 0)`,
+    transition: 'transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+  };
+}
 
 /**
  * Determines whether the pointer has left the tab strip far enough to tear the tab off into a new window.
@@ -66,26 +140,87 @@ export function shouldTearOffTab(params: {
  */
 export function resolveTabDropTarget(params: {
   pointerPos: number;
+  pointerX?: number;
+  pointerY?: number;
   candidates: TabCandidateRect[];
   draggedTabId: string;
   draggedIsPinned: boolean;
 }): TabDropTarget | null {
-  const { pointerPos, candidates, draggedTabId, draggedIsPinned } = params;
+  const { pointerPos, pointerX, pointerY, candidates, draggedTabId, draggedIsPinned } = params;
   const matching = candidates.filter((c) => c.isPinned === draggedIsPinned);
   if (matching.length === 0) return null;
 
   const draggedIdx = matching.findIndex((c) => c.tabId === draggedTabId);
 
+  // Detect 2D grid layout (e.g., Arc-style pinned Favorite tiles) when multiple items share a row
+  const has2DCoords =
+    typeof pointerX === 'number' &&
+    typeof pointerY === 'number' &&
+    matching.every(
+      (c) =>
+        typeof c.left === 'number' &&
+        typeof c.right === 'number' &&
+        typeof c.top === 'number' &&
+        typeof c.bottom === 'number'
+    );
+  const is2DGrid =
+    has2DCoords &&
+    matching.length > 1 &&
+    matching.some((a, i) =>
+      matching.some(
+        (b, j) =>
+          i !== j &&
+          Math.abs((a.top! + a.bottom!) / 2 - (b.top! + b.bottom!) / 2) <
+            Math.min(a.bottom! - a.top!, b.bottom! - b.top!) * 0.5 &&
+          Math.abs((a.left! + a.right!) / 2 - (b.left! + b.right!) / 2) > 4
+      )
+    );
+
+  if (is2DGrid && typeof pointerX === 'number' && typeof pointerY === 'number') {
+    let chosenIdx = matching.findIndex(
+      (c) =>
+        pointerX >= c.left! &&
+        pointerX <= c.right! &&
+        pointerY >= c.top! &&
+        pointerY <= c.bottom!
+    );
+    if (chosenIdx === -1) {
+      let bestDist = Infinity;
+      for (let i = 0; i < matching.length; i++) {
+        const c = matching[i]!;
+        const cx = (c.left! + c.right!) / 2;
+        const cy = (c.top! + c.bottom!) / 2;
+        const d = Math.hypot(pointerX - cx, pointerY - cy);
+        if (d < bestDist) {
+          bestDist = d;
+          chosenIdx = i;
+        }
+      }
+    }
+    const chosen = matching[chosenIdx];
+    if (!chosen || chosen.tabId === draggedTabId) return null;
+    const cx = (chosen.left! + chosen.right!) / 2;
+    const placeAfter = pointerX >= cx;
+    if (draggedIdx !== -1) {
+      if (chosenIdx === draggedIdx - 1 && placeAfter) return null;
+      if (chosenIdx === draggedIdx + 1 && !placeAfter) return null;
+    }
+    return { targetTabId: chosen.tabId, placeAfter };
+  }
+
   let chosenIdx = matching.findIndex((c) => pointerPos >= c.start && pointerPos <= c.end);
   if (chosenIdx === -1) {
-    if (pointerPos < matching[0].start) {
+    const firstMatch = matching[0]!;
+    const lastMatch = matching[matching.length - 1]!;
+    if (pointerPos < firstMatch.start) {
       chosenIdx = 0;
-    } else if (pointerPos > matching[matching.length - 1].end) {
+    } else if (pointerPos > lastMatch.end) {
       chosenIdx = matching.length - 1;
     } else {
       let bestDist = Infinity;
       for (let i = 0; i < matching.length; i++) {
-        const mid = (matching[i].start + matching[i].end) / 2;
+        const item = matching[i]!;
+        const mid = (item.start + item.end) / 2;
         const d = Math.abs(pointerPos - mid);
         if (d < bestDist) {
           bestDist = d;
@@ -118,7 +253,8 @@ interface UseTabDragOptions {
     tabId: string,
     pos: { screenX: number; screenY: number }
   ) => void | Promise<void>;
-  onStartWindowDrag: () => void;
+  onStartWindowDrag: (tabId?: string) => void;
+  onDragHoverChange?: (active: boolean) => void;
 }
 
 export function useTabDrag({
@@ -128,9 +264,11 @@ export function useTabDrag({
   onReorder,
   onDetachToWindow,
   onStartWindowDrag,
+  onDragHoverChange,
 }: UseTabDragOptions) {
   const [dragState, setDragState] = useState<ActiveTabDragState | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const lastDragEndedAtRef = useRef<number>(0);
 
   const totalCountRef = useRef(totalWindowTabCount);
   totalCountRef.current = totalWindowTabCount;
@@ -140,6 +278,8 @@ export function useTabDrag({
   onDetachRef.current = onDetachToWindow;
   const onStartWindowDragRef = useRef(onStartWindowDrag);
   onStartWindowDragRef.current = onStartWindowDrag;
+  const onDragHoverChangeRef = useRef(onDragHoverChange);
+  onDragHoverChangeRef.current = onDragHoverChange;
 
   useEffect(() => {
     return () => {
@@ -158,9 +298,51 @@ export function useTabDrag({
 
       const startX = e.clientX;
       const startY = e.clientY;
+      const sourceEl = e.currentTarget;
+      const initialRect = sourceEl.getBoundingClientRect();
+      const draggedSize =
+        orientation === 'horizontal'
+          ? Math.max(36, initialRect.width || 120)
+          : Math.max(28, initialRect.height || 36);
+      const initialScrollOffset =
+        stripRef.current
+          ? orientation === 'horizontal'
+            ? stripRef.current.scrollLeft
+            : stripRef.current.scrollTop
+          : 0;
+
+      const pointerId = e.pointerId;
       let active = false;
       let latestState: ActiveTabDragState | null = null;
       let prevUserSelect = '';
+      let rafId = 0;
+      let autoScrollRafId = 0;
+      let lastClientX = startX;
+      let lastClientY = startY;
+      let pendingEv: PointerEvent | null = null;
+      let lastHoverSent = false;
+      let lastHoverSentAt = 0;
+
+      const getElementTransformOffset = (el: HTMLElement): { tx: number; ty: number } => {
+        if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+          return { tx: 0, ty: 0 };
+        }
+        const transform = window.getComputedStyle(el).transform;
+        if (!transform || transform === 'none') return { tx: 0, ty: 0 };
+        if (typeof DOMMatrix !== 'undefined') {
+          try {
+            const m = new DOMMatrix(transform);
+            return { tx: m.m41, ty: m.m42 };
+          } catch {
+            // fallback regex below
+          }
+        }
+        const m2d = /^matrix\([^,]+,[^,]+,[^,]+,[^,]+,\s*([-\d.]+),\s*([-\d.]+)\)$/.exec(transform);
+        if (m2d) {
+          return { tx: Number(m2d[1]) || 0, ty: Number(m2d[2]) || 0 };
+        }
+        return { tx: 0, ty: 0 };
+      };
 
       const collectCandidates = (): TabCandidateRect[] => {
         const container = stripRef.current;
@@ -172,24 +354,62 @@ export function useTabDrag({
           if (!tid) return;
           const r = el.getBoundingClientRect();
           if (r.width <= 0 && r.height <= 0) return;
+          const { tx, ty } = getElementTransformOffset(el);
+          const left = r.left - tx;
+          const right = r.right - tx;
+          const top = r.top - ty;
+          const bottom = r.bottom - ty;
+          const start = orientation === 'horizontal' ? left : top;
+          const end = orientation === 'horizontal' ? right : bottom;
+          if (end - start <= 0) return;
           list.push({
             tabId: tid,
             isPinned: el.dataset.tabPinned === 'true',
-            start: orientation === 'horizontal' ? r.left : r.top,
-            end: orientation === 'horizontal' ? r.right : r.bottom,
+            start,
+            end,
+            left,
+            right,
+            top,
+            bottom,
           });
         });
         return list;
       };
 
+      const stopAutoScroll = () => {
+        if (autoScrollRafId) {
+          window.cancelAnimationFrame(autoScrollRafId);
+          autoScrollRafId = 0;
+        }
+      };
+
       const cleanup = () => {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        stopAutoScroll();
+        pendingEv = null;
         window.removeEventListener('pointermove', onPointerMove, true);
         window.removeEventListener('pointerup', onPointerUp, true);
         window.removeEventListener('pointercancel', onCancel, true);
         window.removeEventListener('keydown', onKeyDown, true);
         window.removeEventListener('blur', onCancel);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
         if (active) {
+          try {
+            if (sourceEl.hasPointerCapture?.(pointerId)) {
+              sourceEl.releasePointerCapture(pointerId);
+            }
+          } catch {
+            // ignore
+          }
+          if (lastHoverSent) {
+            lastHoverSent = false;
+            onDragHoverChangeRef.current?.(false);
+          }
           document.body.style.userSelect = prevUserSelect;
+          lastDragEndedAtRef.current = Date.now();
         }
         if (cleanupRef.current === cleanup) {
           cleanupRef.current = null;
@@ -202,6 +422,12 @@ export function useTabDrag({
         cleanup();
       };
 
+      const onVisibilityChange = () => {
+        if (document.hidden) {
+          cleanup();
+        }
+      };
+
       const onKeyDown = (ev: KeyboardEvent) => {
         if (ev.key === 'Escape') {
           ev.preventDefault();
@@ -210,7 +436,7 @@ export function useTabDrag({
         }
       };
 
-      const onPointerMove = (ev: PointerEvent) => {
+      const processPointerMove = (ev: PointerEvent) => {
         if ((ev.buttons & 1) !== 1) {
           cleanup();
           return;
@@ -219,6 +445,11 @@ export function useTabDrag({
         if (!active) {
           if (dist < DRAG_ACTIVATION_PX) return;
           active = true;
+          try {
+            sourceEl.setPointerCapture?.(pointerId);
+          } catch {
+            // ignore synthetic events without active pointer capture
+          }
           prevUserSelect = document.body.style.userSelect;
           document.body.style.userSelect = 'none';
         }
@@ -239,33 +470,158 @@ export function useTabDrag({
 
         if (isDetaching && totalCountRef.current <= 1) {
           cleanup();
-          onStartWindowDragRef.current();
+          onStartWindowDragRef.current(tab.id);
           return;
         }
 
-        const dropTarget = isDetaching
-          ? null
-          : resolveTabDropTarget({
-              pointerPos: orientation === 'horizontal' ? ev.clientX : ev.clientY,
-              candidates: collectCandidates(),
-              draggedTabId: tab.id,
-              draggedIsPinned: tab.isPinned,
-            });
+        const now = Date.now();
+        if (isDetaching) {
+          if (!lastHoverSent || now - lastHoverSentAt >= 40) {
+            lastHoverSent = true;
+            lastHoverSentAt = now;
+            onDragHoverChangeRef.current?.(true);
+          }
+        } else if (lastHoverSent) {
+          lastHoverSent = false;
+          lastHoverSentAt = now;
+          onDragHoverChangeRef.current?.(false);
+        }
 
-        const nextState: ActiveTabDragState = {
-          tabId: tab.id,
-          tab,
-          clientX: ev.clientX,
-          clientY: ev.clientY,
-          isDetaching,
-          dropTarget,
+        lastClientX = ev.clientX;
+        lastClientY = ev.clientY;
+
+        const computeAutoScrollStep = (): { dx: number; dy: number } => {
+          if (isDetaching || !stripEl) return { dx: 0, dy: 0 };
+          const edgePx = 36;
+          if (orientation === 'horizontal' && stripEl.scrollWidth > stripEl.clientWidth) {
+            if (lastClientX < stripRect.left + edgePx) {
+              const ratio = Math.min(1, (stripRect.left + edgePx - lastClientX) / edgePx);
+              return { dx: -Math.max(3, Math.round(ratio * 14)), dy: 0 };
+            }
+            if (lastClientX > stripRect.right - edgePx) {
+              const ratio = Math.min(1, (lastClientX - (stripRect.right - edgePx)) / edgePx);
+              return { dx: Math.max(3, Math.round(ratio * 14)), dy: 0 };
+            }
+          } else if (orientation === 'vertical' && stripEl.scrollHeight > stripEl.clientHeight) {
+            if (lastClientY < stripRect.top + edgePx) {
+              const ratio = Math.min(1, (stripRect.top + edgePx - lastClientY) / edgePx);
+              return { dx: 0, dy: -Math.max(3, Math.round(ratio * 14)) };
+            }
+            if (lastClientY > stripRect.bottom - edgePx) {
+              const ratio = Math.min(1, (lastClientY - (stripRect.bottom - edgePx)) / edgePx);
+              return { dx: 0, dy: Math.max(3, Math.round(ratio * 14)) };
+            }
+          }
+          return { dx: 0, dy: 0 };
         };
-        latestState = nextState;
-        setDragState(nextState);
-        window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+
+        const updateDragSnapshot = (cx: number, cy: number) => {
+          const currentScrollOffset = stripEl
+            ? orientation === 'horizontal'
+              ? stripEl.scrollLeft
+              : stripEl.scrollTop
+            : 0;
+          const scrollDelta = currentScrollOffset - initialScrollOffset;
+
+          const candidates = isDetaching ? [] : collectCandidates();
+          const dropTarget = isDetaching
+            ? null
+            : resolveTabDropTarget({
+                pointerPos: orientation === 'horizontal' ? cx : cy,
+                pointerX: cx,
+                pointerY: cy,
+                candidates,
+                draggedTabId: tab.id,
+                draggedIsPinned: tab.isPinned,
+              });
+
+          const matching = candidates.filter((c) => c.isPinned === tab.isPinned);
+          const draggedIndex = matching.findIndex((c) => c.tabId === tab.id);
+          let targetIndex = draggedIndex;
+          if (dropTarget && draggedIndex !== -1) {
+            const hoveredIdx = matching.findIndex((c) => c.tabId === dropTarget.targetTabId);
+            if (hoveredIdx !== -1) {
+              if (draggedIndex < hoveredIdx) {
+                targetIndex = dropTarget.placeAfter ? hoveredIdx : hoveredIdx - 1;
+              } else {
+                targetIndex = dropTarget.placeAfter ? hoveredIdx + 1 : hoveredIdx;
+              }
+            }
+          }
+
+          const rawDeltaX = cx - startX + (orientation === 'horizontal' ? scrollDelta : 0);
+          const rawDeltaY = cy - startY + (orientation === 'vertical' ? scrollDelta : 0);
+
+          const nextState: ActiveTabDragState = {
+            tabId: tab.id,
+            tab,
+            clientX: cx,
+            clientY: cy,
+            deltaX: orientation === 'horizontal' ? rawDeltaX : 0,
+            deltaY: orientation === 'vertical' ? rawDeltaY : 0,
+            draggedSize,
+            draggedIndex,
+            targetIndex,
+            isDetaching,
+            dropTarget,
+          };
+          latestState = nextState;
+          setDragState(nextState);
+          window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+        };
+
+        // Smooth continuous rAF edge auto-scroll for both horizontal & vertical strips
+        const stepAutoScroll = () => {
+          autoScrollRafId = 0;
+          if (!active || !stripEl) return;
+          const { dx, dy } = computeAutoScrollStep();
+          if (dx === 0 && dy === 0) return;
+          const beforeLeft = stripEl.scrollLeft;
+          const beforeTop = stripEl.scrollTop;
+          if (dx !== 0) stripEl.scrollLeft += dx;
+          if (dy !== 0) stripEl.scrollTop += dy;
+          if (stripEl.scrollLeft !== beforeLeft || stripEl.scrollTop !== beforeTop) {
+            updateDragSnapshot(lastClientX, lastClientY);
+            autoScrollRafId = window.requestAnimationFrame(stepAutoScroll);
+          }
+        };
+
+        const { dx: needScrollX, dy: needScrollY } = computeAutoScrollStep();
+        if (needScrollX !== 0 || needScrollY !== 0) {
+          if (!autoScrollRafId) {
+            autoScrollRafId = window.requestAnimationFrame(stepAutoScroll);
+          }
+        } else {
+          stopAutoScroll();
+        }
+
+        updateDragSnapshot(ev.clientX, ev.clientY);
+      };
+
+      const onPointerMove = (ev: PointerEvent) => {
+        pendingEv = ev;
+        if (!active) {
+          processPointerMove(ev);
+          pendingEv = null;
+          return;
+        }
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = 0;
+            const latest = pendingEv;
+            pendingEv = null;
+            if (latest) {
+              processPointerMove(latest);
+            }
+          });
+        }
       };
 
       const onPointerUp = (ev: PointerEvent) => {
+        if (pendingEv) {
+          processPointerMove(pendingEv);
+          pendingEv = null;
+        }
         const finalState = latestState;
         cleanup();
         if (!active || !finalState) return;
@@ -289,9 +645,10 @@ export function useTabDrag({
       window.addEventListener('pointercancel', onCancel, true);
       window.addEventListener('keydown', onKeyDown, true);
       window.addEventListener('blur', onCancel);
+      document.addEventListener('visibilitychange', onVisibilityChange);
     },
     [orientation, stripRef]
   );
 
-  return { dragState, handleTabPointerDown };
+  return { dragState, handleTabPointerDown, lastDragEndedAtRef };
 }

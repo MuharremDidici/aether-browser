@@ -4,6 +4,36 @@ use std::sync::{Arc, Mutex};
 /// Shared per-origin permission store keyed by `(origin, permission_kind)` -> `"allow" | "deny" | "ask"`.
 pub type PermissionsStore = Arc<Mutex<HashMap<(String, String), String>>>;
 
+/// Resolves an immediate permission decision for `(origin, perm_name)`.
+/// Private tabs auto-deny sensitive capabilities and never inherit persistent `"allow"` entries.
+pub(crate) fn resolve_permission_decision(
+    permissions: &HashMap<(String, String), String>,
+    origin: &str,
+    perm_name: &str,
+    sensitive_in_private: bool,
+    is_private: bool,
+) -> Option<String> {
+    if is_private {
+        return if sensitive_in_private {
+            Some("deny".to_string())
+        } else {
+            None
+        };
+    }
+    let origin_key = origin.to_string();
+    permissions
+        .get(&(origin_key.clone(), perm_name.to_string()))
+        .cloned()
+        .or_else(|| {
+            let legacy = match perm_name {
+                "clipboard-read" => Some("clipboard"),
+                "media" => Some("autoplay"),
+                _ => None,
+            }?;
+            permissions.get(&(origin_key, legacy.to_string())).cloned()
+        })
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::PermissionsStore;
@@ -195,27 +225,31 @@ mod imp {
                         .map(|u| u.origin().ascii_serialization())
                         .unwrap_or_else(|| uri.clone());
 
-                    let decision = perms_req.lock().ok().and_then(|map| {
-                        map.get(&(origin.clone(), perm_name.to_string()))
-                            .cloned()
-                            .or_else(|| {
-                                let legacy = match perm_name {
-                                    "clipboard-read" => Some("clipboard"),
-                                    "media" => Some("autoplay"),
-                                    _ => None,
-                                }?;
-                                map.get(&(origin.clone(), legacy.to_string())).cloned()
-                            })
-                    });
+                    let decision = if is_private {
+                        super::resolve_permission_decision(
+                            &HashMap::new(),
+                            &origin,
+                            perm_name,
+                            sensitive_in_private,
+                            true,
+                        )
+                    } else {
+                        perms_req.lock().ok().and_then(|map| {
+                            super::resolve_permission_decision(
+                                &map,
+                                &origin,
+                                perm_name,
+                                sensitive_in_private,
+                                false,
+                            )
+                        })
+                    };
 
                     match decision.as_deref() {
                         Some("allow") => {
                             let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW);
                         }
                         Some("deny") => {
-                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
-                        }
-                        _ if is_private && sensitive_in_private => {
                             let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
                         }
                         _ => {
@@ -290,6 +324,10 @@ mod imp {
                             .map(|u| u.origin().ascii_serialization())
                             .unwrap_or(origin_src);
 
+                        if is_private {
+                            let _ = args.SetCancel(true);
+                            return Ok(());
+                        }
                         let decision = perms_ext.lock().ok().and_then(|map| {
                             map.get(&(origin, "openExternal".to_string())).cloned()
                         });
@@ -298,9 +336,6 @@ mod imp {
                                 let _ = args.SetCancel(false);
                             }
                             Some("deny") => {
-                                let _ = args.SetCancel(true);
-                            }
-                            _ if is_private => {
                                 let _ = args.SetCancel(true);
                             }
                             _ => {}
@@ -341,3 +376,52 @@ pub(in crate::webview2_hooks) use imp::{register_tab_context, unregister_tab_con
 pub use imp::{
     attach_permission_handler, cancel_pending_permissions_for_tab, resolve_pending_permission,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_permission_decision;
+    use std::collections::HashMap;
+
+    #[test]
+    fn private_tabs_never_inherit_persistent_allow_permissions() {
+        let mut store = HashMap::new();
+        store.insert(
+            ("https://example.com".to_string(), "camera".to_string()),
+            "allow".to_string(),
+        );
+        store.insert(
+            ("https://example.com".to_string(), "media".to_string()),
+            "allow".to_string(),
+        );
+        store.insert(
+            ("https://example.com".to_string(), "autoplay".to_string()),
+            "allow".to_string(),
+        );
+        store.insert(
+            ("https://example.com".to_string(), "other".to_string()),
+            "allow".to_string(),
+        );
+
+        assert_eq!(
+            resolve_permission_decision(&store, "https://example.com", "camera", true, true).as_deref(),
+            Some("deny")
+        );
+        assert_eq!(
+            resolve_permission_decision(&store, "https://example.com", "media", false, true),
+            None
+        );
+        assert_eq!(
+            resolve_permission_decision(&store, "https://example.com", "other", false, true),
+            None
+        );
+
+        assert_eq!(
+            resolve_permission_decision(&store, "https://example.com", "camera", true, false).as_deref(),
+            Some("allow")
+        );
+        assert_eq!(
+            resolve_permission_decision(&store, "https://example.com", "media", false, false).as_deref(),
+            Some("allow")
+        );
+    }
+}

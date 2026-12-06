@@ -2,9 +2,85 @@
 //! workspace partition wipe queuing and disk cleanup.
 
 use super::ipc_vault::extract_origin_strict;
+use crate::events::UserEvent;
+use crate::webview2_hooks;
 use aether_core::models::Tab;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use uuid::Uuid;
+
+const PENDING_FORGETFUL_BURNS_FILE: &str = "pending-forgetful-burns.json";
+
+/// Queued origin-level CDP storage burn persisted across tab close / shutdown races
+/// and flushed when that partition's WebView2 context next mounts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingOriginBurn {
+    pub partition: String,
+    pub origin: String,
+}
+
+fn pending_burns_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(PENDING_FORGETFUL_BURNS_FILE)
+}
+
+pub fn load_pending_origin_burns(data_dir: &Path) -> Vec<PendingOriginBurn> {
+    let path = pending_burns_path(data_dir);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<PendingOriginBurn>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_pending_origin_burns(data_dir: &Path, items: &[PendingOriginBurn]) {
+    let path = pending_burns_path(data_dir);
+    if items.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(items) {
+        let _ = aether_core::storage::write_bytes_atomic(&path, json.as_bytes());
+    }
+}
+
+pub fn enqueue_pending_origin_burns(data_dir: &Path, new_items: &[PendingOriginBurn]) {
+    if new_items.is_empty() {
+        return;
+    }
+    let mut existing = load_pending_origin_burns(data_dir);
+    let mut changed = false;
+    for item in new_items {
+        if !item.partition.trim().is_empty()
+            && !item.origin.trim().is_empty()
+            && !existing.contains(item)
+        {
+            existing.push(item.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        save_pending_origin_burns(data_dir, &existing);
+    }
+}
+
+pub fn complete_pending_origin_burn(data_dir: &Path, partition: &str, origin: &str) {
+    let mut existing = load_pending_origin_burns(data_dir);
+    let before = existing.len();
+    existing.retain(|item| !(item.partition == partition && item.origin == origin));
+    if existing.len() != before {
+        save_pending_origin_burns(data_dir, &existing);
+    }
+}
+
+pub fn pending_origin_burns_for_partition(data_dir: &Path, partition: &str) -> Vec<PendingOriginBurn> {
+    load_pending_origin_burns(data_dir)
+        .into_iter()
+        .filter(|item| item.partition == partition)
+        .collect()
+}
 
 /// Queued browsing-data wipe for a workspace partition whose WebView2 profile is not
 /// currently mounted (e.g. all tabs in that workspace are hibernated or closed).
@@ -227,6 +303,34 @@ pub(crate) fn is_url_forgetful(raw_url: &str, forgetful_domains: &[String]) -> b
     is_host_forgetful(&host, forgetful_domains)
 }
 
+/// Returns `true` when `h1` and `h2` belong to the same forgetful domain scope or share the same
+/// PSL-aware registrable domain (so closing `a.example.com` does not wipe `.example.com` / root
+/// `example.com` while `b.example.com` is still open, whereas `alice.github.io` vs `bob.github.io`
+/// remain isolated).
+pub(crate) fn hosts_share_registrable_domain(
+    h1: &str,
+    h2: &str,
+    forgetful_domains: &[String],
+) -> bool {
+    let n1 = normalize_domain_host(h1);
+    let n2 = normalize_domain_host(h2);
+    if n1.is_empty() || n2.is_empty() {
+        return false;
+    }
+    if n1 == n2 {
+        return true;
+    }
+    if let (Some(r1), Some(r2)) = (
+        matched_forgetful_domain(&n1, forgetful_domains),
+        matched_forgetful_domain(&n2, forgetful_domains),
+    ) {
+        if r1 == r2 {
+            return true;
+        }
+    }
+    aether_vault::origins_match(&format!("https://{n1}"), &format!("https://{n2}"))
+}
+
 pub(crate) fn should_burn_domain_for_tabs(
     tabs: &[Tab],
     forgetful_domains: &[String],
@@ -237,13 +341,27 @@ pub(crate) fn should_burn_domain_for_tabs(
     if norm.is_empty() || !is_host_forgetful(&norm, forgetful_domains) {
         return false;
     }
+    let excluding_ws = tabs
+        .iter()
+        .find(|t| t.id == excluding_tab_id)
+        .map(|t| t.workspace_id.as_str());
+
     !tabs.iter().any(|t| {
-        t.id != excluding_tab_id
-            && !t.is_private
-            && extract_domain_host_from_url(&t.url).as_deref() == Some(norm.as_str())
+        if t.id == excluding_tab_id || t.is_private {
+            return false;
+        }
+        if let Some(ws) = excluding_ws {
+            if t.workspace_id != ws {
+                return false;
+            }
+        }
+        extract_domain_host_from_url(&t.url)
+            .map(|rem_host| hosts_share_registrable_domain(&norm, &rem_host, forgetful_domains))
+            .unwrap_or(false)
     })
 }
 
+#[cfg(test)]
 pub(crate) fn collect_origins_to_burn_for_tabs(
     tabs: &[Tab],
     forgetful_domains: &[String],
@@ -253,11 +371,18 @@ pub(crate) fn collect_origins_to_burn_for_tabs(
         return Vec::new();
     }
     let closing_set: HashSet<&str> = closing_tab_ids.iter().map(String::as_str).collect();
-    let remaining_hosts: HashSet<String> = tabs
-        .iter()
-        .filter(|t| !t.is_private && !closing_set.contains(t.id.as_str()))
-        .filter_map(|t| extract_domain_host_from_url(&t.url))
-        .collect();
+    let mut remaining_hosts_by_ws: HashMap<&str, Vec<String>> = HashMap::new();
+    for tab in tabs {
+        if tab.is_private || closing_set.contains(tab.id.as_str()) {
+            continue;
+        }
+        if let Some(host) = extract_domain_host_from_url(&tab.url) {
+            remaining_hosts_by_ws
+                .entry(tab.workspace_id.as_str())
+                .or_default()
+                .push(host);
+        }
+    }
 
     let mut origins = Vec::new();
     let mut seen_origins = HashSet::new();
@@ -268,7 +393,18 @@ pub(crate) fn collect_origins_to_burn_for_tabs(
         let Some(host) = extract_domain_host_from_url(&tab.url) else {
             continue;
         };
-        if is_host_forgetful(&host, forgetful_domains) && !remaining_hosts.contains(&host) {
+        if !is_host_forgetful(&host, forgetful_domains) {
+            continue;
+        }
+        let overlaps_remaining = remaining_hosts_by_ws
+            .get(tab.workspace_id.as_str())
+            .map(|rem_list| {
+                rem_list
+                    .iter()
+                    .any(|rem| hosts_share_registrable_domain(&host, rem, forgetful_domains))
+            })
+            .unwrap_or(false);
+        if !overlaps_remaining {
             if let Some(origin) = extract_origin_strict(&tab.url) {
                 if seen_origins.insert(origin.clone()) {
                     origins.push(origin);
@@ -279,101 +415,303 @@ pub(crate) fn collect_origins_to_burn_for_tabs(
     origins
 }
 
+/// Strictly selects a mounted non-private tab ID within `workspace_id` for CDP origin burn.
+/// Never falls back to another workspace's WebView. Returns `(tab_id, is_closing)`.
+pub(crate) fn select_burn_webview_tab_id<'a>(
+    tabs: &'a [Tab],
+    mounted_tab_ids: &HashSet<&str>,
+    workspace_id: &str,
+    preferred_tab_id: &str,
+    closing_set: &HashSet<&str>,
+) -> Option<(&'a str, bool)> {
+    if let Some(surviving) = tabs.iter().find(|t| {
+        !t.is_private
+            && t.workspace_id == workspace_id
+            && !closing_set.contains(t.id.as_str())
+            && mounted_tab_ids.contains(t.id.as_str())
+    }) {
+        return Some((surviving.id.as_str(), false));
+    }
+
+    if let Some(preferred) = tabs.iter().find(|t| {
+        t.id == preferred_tab_id
+            && !t.is_private
+            && t.workspace_id == workspace_id
+            && mounted_tab_ids.contains(t.id.as_str())
+    }) {
+        return Some((preferred.id.as_str(), closing_set.contains(preferred.id.as_str())));
+    }
+
+    tabs.iter()
+        .find(|t| {
+            !t.is_private
+                && t.workspace_id == workspace_id
+                && mounted_tab_ids.contains(t.id.as_str())
+        })
+        .map(|t| (t.id.as_str(), closing_set.contains(t.id.as_str())))
+}
+
 impl super::BrowserEngine {
-    pub(crate) fn should_burn_domain_on_leave(&self, host: &str, excluding_tab_id: &str) -> bool {
-        let forgetful = &self.storage.settings_ref().shield.forgetful_domains;
-        should_burn_domain_for_tabs(&self.tabs, forgetful, host, excluding_tab_id)
-    }
-
-    pub(crate) fn collect_origins_to_burn_on_close(
-        &self,
-        closing_tab_ids: &[String],
-    ) -> Vec<String> {
-        let forgetful = &self.storage.settings_ref().shield.forgetful_domains;
-        collect_origins_to_burn_for_tabs(&self.tabs, forgetful, closing_tab_ids)
-    }
-
     fn pick_webview_for_origin_burn(
         &self,
+        workspace_id: &str,
         preferred_tab_id: &str,
         closing_set: &HashSet<&str>,
-    ) -> Option<&wry::WebView> {
-        let preferred_ws = self
-            .tabs
-            .iter()
-            .find(|t| t.id == preferred_tab_id)
-            .map(|t| t.workspace_id.as_str());
+    ) -> Option<(&wry::WebView, String, bool)> {
+        let mounted: HashSet<&str> = self.tab_webviews.keys().map(String::as_str).collect();
+        let (tid, is_closing) = select_burn_webview_tab_id(
+            &self.tabs,
+            &mounted,
+            workspace_id,
+            preferred_tab_id,
+            closing_set,
+        )?;
+        let tid_owned = tid.to_string();
+        self.tab_webviews
+            .get(tid)
+            .map(|wv| (wv, tid_owned, is_closing))
+    }
 
-        if let Some(ws) = preferred_ws {
-            if let Some(wv) = self
-                .tabs
-                .iter()
-                .filter(|t| {
-                    !t.is_private
-                        && t.workspace_id == ws
-                        && !closing_set.contains(t.id.as_str())
-                })
-                .find_map(|t| self.tab_webviews.get(&t.id))
-            {
-                return Some(wv);
-            }
+    pub(crate) fn on_forgetful_origin_burn_completed(
+        &mut self,
+        burn_id: String,
+        partition: String,
+        origin: String,
+        ok: bool,
+    ) {
+        if !burn_id.is_empty() {
+            self.pending_burn_webviews.remove(&burn_id);
         }
-
-        if let Some(wv) = self.tab_webviews.get(preferred_tab_id) {
-            return Some(wv);
+        if ok && !partition.is_empty() && !origin.is_empty() {
+            let data_dir = self.storage_lock().data_dir().to_path_buf();
+            complete_pending_origin_burn(&data_dir, &partition, &origin);
         }
+    }
 
-        self.active_tab_id
-            .as_deref()
-            .and_then(|id| self.tab_webviews.get(id))
-            .or_else(|| self.tab_webviews.values().next())
+    #[allow(dead_code)]
+    pub(crate) fn flush_pending_forgetful_burns_for_partition(
+        &self,
+        partition: &str,
+        wv: &wry::WebView,
+    ) {
+        let data_dir = self.storage_lock().data_dir().to_path_buf();
+        let pending = pending_origin_burns_for_partition(&data_dir, partition);
+        for item in pending {
+            let proxy = self.proxy.clone();
+            let part = item.partition.clone();
+            let orig = item.origin.clone();
+            let _ = webview2_hooks::clear_origin_storage_cdp_with_done(
+                wv,
+                &item.origin,
+                Box::new(move |ok| {
+                    let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                        burn_id: String::new(),
+                        partition: part,
+                        origin: orig,
+                        ok,
+                    });
+                }),
+            );
+        }
     }
 
     pub(crate) fn burn_forgetful_origins_for_closing_tabs(&mut self, closing_tab_ids: &[String]) {
-        let origins = self.collect_origins_to_burn_on_close(closing_tab_ids);
-        let forgetful = self.storage.settings_ref().shield.forgetful_domains.clone();
-        if origins.is_empty() {
+        if closing_tab_ids.is_empty() {
+            return;
+        }
+        let (forgetful, data_dir) = {
+            let storage = self.storage_lock();
+            (
+                storage.settings_ref().shield.forgetful_domains.clone(),
+                storage.data_dir().to_path_buf(),
+            )
+        };
+        if forgetful.is_empty() {
             return;
         }
         let closing_set: HashSet<&str> = closing_tab_ids.iter().map(String::as_str).collect();
+
+        // Remaining non-private hosts grouped by workspace_id AND global list for history scrub.
+        let mut remaining_by_ws: HashMap<String, Vec<String>> = HashMap::new();
+        let mut all_remaining_hosts: Vec<String> = Vec::new();
+        for tab in &self.tabs {
+            if tab.is_private || closing_set.contains(tab.id.as_str()) {
+                continue;
+            }
+            if let Some(host) = extract_domain_host_from_url(&tab.url) {
+                remaining_by_ws
+                    .entry(tab.workspace_id.clone())
+                    .or_default()
+                    .push(host.clone());
+                all_remaining_hosts.push(host);
+            }
+        }
+
+        // Collect (ws_id, partition, origin, preferred_tab_id) per workspace.
+        let mut burns_by_ws: HashMap<String, (String, Vec<String>, String)> = HashMap::new();
+        let mut seen_ws_origins: HashSet<(String, String)> = HashSet::new();
         let mut domains_to_scrub: Vec<String> = Vec::new();
-        for origin in origins {
-            let origin_host = extract_domain_host_from_url(&origin);
-            let matched_root = origin_host
-                .as_deref()
-                .and_then(|h| matched_forgetful_domain(h, &forgetful));
-            if let Some(ref root) = matched_root {
-                if !domains_to_scrub.contains(root) {
-                    domains_to_scrub.push(root.clone());
-                }
-            } else if let Some(ref h) = origin_host {
-                if !domains_to_scrub.contains(h) {
-                    domains_to_scrub.push(h.clone());
+
+        for tab in &self.tabs {
+            if tab.is_private || !closing_set.contains(tab.id.as_str()) {
+                continue;
+            }
+            let Some(host) = extract_domain_host_from_url(&tab.url) else {
+                continue;
+            };
+            if !is_host_forgetful(&host, &forgetful) {
+                continue;
+            }
+            let overlaps_ws = remaining_by_ws
+                .get(&tab.workspace_id)
+                .map(|list| {
+                    list.iter()
+                        .any(|rem| hosts_share_registrable_domain(&host, rem, &forgetful))
+                })
+                .unwrap_or(false);
+            if overlaps_ws {
+                continue;
+            }
+
+            let matched_root = matched_forgetful_domain(&host, &forgetful);
+            let overlaps_global = all_remaining_hosts
+                .iter()
+                .any(|rem| hosts_share_registrable_domain(&host, rem, &forgetful));
+            if !overlaps_global {
+                let scrub = matched_root.clone().unwrap_or_else(|| host.clone());
+                if !domains_to_scrub.contains(&scrub) {
+                    domains_to_scrub.push(scrub);
                 }
             }
-            let preferred_tab_id = self
-                .tabs
-                .iter()
-                .find(|t| {
-                    !t.is_private
-                        && closing_set.contains(t.id.as_str())
-                        && extract_domain_host_from_url(&t.url) == origin_host
-                })
-                .map(|t| t.id.as_str())
-                .or_else(|| closing_tab_ids.first().map(String::as_str))
-                .unwrap_or("");
-            if let Some(wv) = self.pick_webview_for_origin_burn(preferred_tab_id, &closing_set) {
-                let _ = crate::webview2_hooks::clear_origin_storage_cdp(wv, &origin);
-                if let Some(ref root) = matched_root {
-                    if origin_host.as_deref() != Some(root.as_str()) {
-                        let root_origin = format!("https://{root}");
-                        let _ = crate::webview2_hooks::clear_origin_storage_cdp(wv, &root_origin);
+
+            let Some(origin) = extract_origin_strict(&tab.url) else {
+                continue;
+            };
+            let part = self.workspace_partition(&tab.workspace_id);
+            let entry = burns_by_ws
+                .entry(tab.workspace_id.clone())
+                .or_insert_with(|| (part, Vec::new(), tab.id.clone()));
+            if seen_ws_origins.insert((tab.workspace_id.clone(), origin.clone())) {
+                entry.1.push(origin);
+            }
+            if let Some(ref root) = matched_root {
+                if host != *root {
+                    let root_origin = format!("https://{root}");
+                    if seen_ws_origins.insert((tab.workspace_id.clone(), root_origin.clone())) {
+                        entry.1.push(root_origin);
                     }
                 }
             }
         }
-        for domain in domains_to_scrub {
-            self.storage.delete_history_matching_domain(&domain);
+
+        if !burns_by_ws.is_empty() {
+            let mut to_enqueue: Vec<PendingOriginBurn> = Vec::new();
+            for (part, origins, _) in burns_by_ws.values() {
+                for orig in origins {
+                    to_enqueue.push(PendingOriginBurn {
+                        partition: part.clone(),
+                        origin: orig.clone(),
+                    });
+                }
+            }
+            enqueue_pending_origin_burns(&data_dir, &to_enqueue);
+        }
+
+        for (ws_id, (part, origins, preferred_tid)) in burns_by_ws {
+            if origins.is_empty() {
+                continue;
+            }
+            let Some((_, picked_tid, is_closing)) =
+                self.pick_webview_for_origin_burn(&ws_id, &preferred_tid, &closing_set)
+            else {
+                // No mounted WebView in this workspace; pending-forgetful-burns.json will flush
+                // when a WebView in this partition next mounts.
+                continue;
+            };
+
+            if is_closing && !self.shutdown_done {
+                // Move the closing tab's WebView into pending_burn_webviews (hidden & muted) so
+                // remove_tab_webview does not drop the COM controller before CDP finishes!
+                if let Some(wv) = self.tab_webviews.remove(&picked_tid) {
+                    let _ = wv.set_visible(false);
+                    webview2_hooks::set_webview_muted(&wv, true);
+                    self.pending_suspend_tabs.remove(&picked_tid);
+                    self.tab_visual_state.remove(&picked_tid);
+                    webview2_hooks::cleanup_tab_hooks(&picked_tid);
+
+                    let burn_id = format!("burn-{}", Uuid::new_v4());
+                    let remaining_count = Arc::new(AtomicUsize::new(origins.len()));
+                    let mut dispatched_any = false;
+                    for orig in origins {
+                        let proxy = self.proxy.clone();
+                        let part_c = part.clone();
+                        let orig_c = orig.clone();
+                        let burn_id_c = burn_id.clone();
+                        let rem_c = Arc::clone(&remaining_count);
+                        let started = webview2_hooks::clear_origin_storage_cdp_with_done(
+                            &wv,
+                            &orig,
+                            Box::new(move |ok| {
+                                let prev = rem_c.fetch_sub(1, Ordering::AcqRel);
+                                let release_id = if prev == 1 { burn_id_c } else { String::new() };
+                                let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                                    burn_id: release_id,
+                                    partition: part_c,
+                                    origin: orig_c,
+                                    ok,
+                                });
+                            }),
+                        );
+                        if started {
+                            dispatched_any = true;
+                        } else {
+                            remaining_count.fetch_sub(1, Ordering::AcqRel);
+                        }
+                    }
+
+                    if dispatched_any && remaining_count.load(Ordering::Acquire) > 0 {
+                        self.pending_burn_webviews.insert(burn_id.clone(), wv);
+                        let proxy_timeout = self.proxy.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                            let _ = proxy_timeout.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                                burn_id,
+                                partition: String::new(),
+                                origin: String::new(),
+                                ok: false,
+                            });
+                        });
+                    }
+                    continue;
+                }
+            }
+
+            if let Some(wv) = self.tab_webviews.get(&picked_tid) {
+                for orig in origins {
+                    let proxy = self.proxy.clone();
+                    let part_c = part.clone();
+                    let orig_c = orig.clone();
+                    let _ = webview2_hooks::clear_origin_storage_cdp_with_done(
+                        wv,
+                        &orig,
+                        Box::new(move |ok| {
+                            let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                                burn_id: String::new(),
+                                partition: part_c,
+                                origin: orig_c,
+                                ok,
+                            });
+                        }),
+                    );
+                }
+            }
+        }
+
+        if !domains_to_scrub.is_empty() {
+            let mut storage = self.storage_lock();
+            for domain in domains_to_scrub {
+                storage.delete_history_matching_domain(&domain);
+            }
         }
         self.closed_tabs
             .retain(|c| !is_url_forgetful(&c.url, &forgetful));
@@ -385,12 +723,14 @@ impl super::BrowserEngine {
         old_url: &str,
         new_url: &str,
     ) {
-        let is_private = self
+        let Some((is_private, ws_id)) = self
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
-            .map(|t| t.is_private)
-            .unwrap_or(false);
+            .map(|t| (t.is_private, t.workspace_id.clone()))
+        else {
+            return;
+        };
         if is_private {
             return;
         }
@@ -400,26 +740,69 @@ impl super::BrowserEngine {
         if extract_domain_host_from_url(new_url).as_deref() == Some(old_host.as_str()) {
             return;
         }
-        if !self.should_burn_domain_on_leave(&old_host, tab_id) {
+        let (forgetful, data_dir) = {
+            let storage = self.storage_lock();
+            (
+                storage.settings_ref().shield.forgetful_domains.clone(),
+                storage.data_dir().to_path_buf(),
+            )
+        };
+        if !should_burn_domain_for_tabs(&self.tabs, &forgetful, &old_host, tab_id) {
             return;
         }
         let Some(old_origin) = extract_origin_strict(old_url) else {
             return;
         };
-        let forgetful = self.storage.settings_ref().shield.forgetful_domains.clone();
         let matched_root = matched_forgetful_domain(&old_host, &forgetful);
-        let empty = HashSet::new();
-        if let Some(wv) = self.pick_webview_for_origin_burn(tab_id, &empty) {
-            let _ = crate::webview2_hooks::clear_origin_storage_cdp(wv, &old_origin);
-            if let Some(ref root) = matched_root {
-                if old_host != *root {
-                    let root_origin = format!("https://{root}");
-                    let _ = crate::webview2_hooks::clear_origin_storage_cdp(wv, &root_origin);
-                }
+        let part = self.workspace_partition(&ws_id);
+        let mut origins = vec![old_origin];
+        if let Some(ref root) = matched_root {
+            if old_host != *root {
+                origins.push(format!("https://{root}"));
             }
         }
-        let scrub_domain = matched_root.as_deref().unwrap_or(&old_host);
-        self.storage.delete_history_matching_domain(scrub_domain);
+
+        let enqueue_items: Vec<PendingOriginBurn> = origins
+            .iter()
+            .map(|orig| PendingOriginBurn {
+                partition: part.clone(),
+                origin: orig.clone(),
+            })
+            .collect();
+        enqueue_pending_origin_burns(&data_dir, &enqueue_items);
+
+        let empty = HashSet::new();
+        if let Some((wv, _, _)) = self.pick_webview_for_origin_burn(&ws_id, tab_id, &empty) {
+            for orig in origins {
+                let proxy = self.proxy.clone();
+                let part_c = part.clone();
+                let orig_c = orig.clone();
+                let _ = webview2_hooks::clear_origin_storage_cdp_with_done(
+                    wv,
+                    &orig,
+                    Box::new(move |ok| {
+                        let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                            burn_id: String::new(),
+                            partition: part_c,
+                            origin: orig_c,
+                            ok,
+                        });
+                    }),
+                );
+            }
+        }
+
+        let any_other_ws_open = self.tabs.iter().any(|t| {
+            t.id != tab_id
+                && !t.is_private
+                && extract_domain_host_from_url(&t.url)
+                    .map(|h| hosts_share_registrable_domain(&old_host, &h, &forgetful))
+                    .unwrap_or(false)
+        });
+        if !any_other_ws_open {
+            let scrub_domain = matched_root.as_deref().unwrap_or(&old_host);
+            self.storage_lock().delete_history_matching_domain(scrub_domain);
+        }
         self.closed_tabs
             .retain(|c| !is_url_forgetful(&c.url, &forgetful));
     }
@@ -428,12 +811,14 @@ impl super::BrowserEngine {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_origins_to_burn_for_tabs, consume_partition_wipe, partition_profile_dir,
-        queue_partition_wipe, safely_remove_unmounted_partition_files, should_burn_domain_for_tabs,
-        PendingPartitionWipe,
+        collect_origins_to_burn_for_tabs, complete_pending_origin_burn, consume_partition_wipe,
+        enqueue_pending_origin_burns, load_pending_origin_burns, partition_profile_dir,
+        pending_origin_burns_for_partition, queue_partition_wipe,
+        safely_remove_unmounted_partition_files, select_burn_webview_tab_id,
+        should_burn_domain_for_tabs, PendingOriginBurn, PendingPartitionWipe,
     };
     use aether_core::models::Tab;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use uuid::Uuid;
 
     fn dummy_tab(id: &str, ws: &str, url: &str, is_private: bool) -> Tab {
@@ -462,6 +847,7 @@ mod tests {
             island_id: None,
             is_suspended: false,
             media_paused: false,
+            is_pip: false,
         }
     }
 
@@ -491,6 +877,124 @@ mod tests {
         let origins_both =
             collect_origins_to_burn_for_tabs(&tabs, &forgetful, &["t1".into(), "t2".into()]);
         assert_eq!(origins_both, vec!["https://bank.example".to_string()]);
+    }
+
+    #[test]
+    fn registrable_domain_overlap_prevents_wiping_root_while_sibling_subdomain_open() {
+        let a = dummy_tab("t-a", "ws-default", "https://a.example.com/1", false);
+        let b = dummy_tab("t-b", "ws-default", "https://b.example.com/2", false);
+        let gh_a = dummy_tab("t-gha", "ws-default", "https://alice.github.io/", false);
+        let gh_b = dummy_tab("t-ghb", "ws-default", "https://bob.github.io/", false);
+
+        let tabs = vec![a, b, gh_a, gh_b];
+        let forgetful = vec![
+            "example.com".to_string(),
+            "alice.github.io".to_string(),
+            "bob.github.io".to_string(),
+        ];
+
+        // Closing a.example.com while b.example.com is open MUST NOT burn!
+        assert!(!should_burn_domain_for_tabs(
+            &tabs,
+            &forgetful,
+            "a.example.com",
+            "t-a"
+        ));
+        assert!(collect_origins_to_burn_for_tabs(&tabs, &forgetful, &["t-a".into()]).is_empty());
+
+        // Closing BOTH a.example.com and b.example.com burns both!
+        let both = collect_origins_to_burn_for_tabs(&tabs, &forgetful, &["t-a".into(), "t-b".into()]);
+        assert_eq!(
+            both,
+            vec![
+                "https://a.example.com".to_string(),
+                "https://b.example.com".to_string(),
+            ]
+        );
+
+        // Multi-tenant public suffix: closing alice.github.io DOES burn even while bob.github.io is open!
+        assert!(should_burn_domain_for_tabs(
+            &tabs,
+            &forgetful,
+            "alice.github.io",
+            "t-gha"
+        ));
+        assert_eq!(
+            collect_origins_to_burn_for_tabs(&tabs, &forgetful, &["t-gha".into()]),
+            vec!["https://alice.github.io".to_string()]
+        );
+    }
+
+    #[test]
+    fn select_burn_webview_tab_id_never_falls_back_across_workspaces() {
+        let t_def = dummy_tab("t-def", "ws-default", "https://other.example/", false);
+        let t_work_close = dummy_tab("t-work-1", "ws-work", "https://bank.example/", false);
+        let t_work_surv = dummy_tab("t-work-2", "ws-work", "https://docs.example/", false);
+
+        let tabs = vec![t_def, t_work_close, t_work_surv];
+        let mut mounted = HashSet::new();
+        mounted.insert("t-def");
+        mounted.insert("t-work-1");
+
+        let mut closing = HashSet::new();
+        closing.insert("t-work-1");
+
+        // ws-work has no surviving mounted tab (t-work-2 isn't mounted), so it picks closing t-work-1
+        assert_eq!(
+            select_burn_webview_tab_id(&tabs, &mounted, "ws-work", "t-work-1", &closing),
+            Some(("t-work-1", true))
+        );
+
+        // When ws-work has NO mounted tabs at all, it MUST return None instead of falling back to t-def!
+        mounted.remove("t-work-1");
+        assert_eq!(
+            select_burn_webview_tab_id(&tabs, &mounted, "ws-work", "t-work-1", &closing),
+            None
+        );
+
+        // When t-work-2 IS mounted, surviving t-work-2 is preferred over closing t-work-1
+        mounted.insert("t-work-1");
+        mounted.insert("t-work-2");
+        assert_eq!(
+            select_burn_webview_tab_id(&tabs, &mounted, "ws-work", "t-work-1", &closing),
+            Some(("t-work-2", false))
+        );
+    }
+
+    #[test]
+    fn pending_origin_burn_queue_persists_dedups_and_completes() {
+        let root = std::env::temp_dir().join(format!("aether-burn-q-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let items = vec![
+            PendingOriginBurn {
+                partition: "persist:work".into(),
+                origin: "https://bank.example".into(),
+            },
+            PendingOriginBurn {
+                partition: "persist:work".into(),
+                origin: "https://bank.example".into(),
+            },
+            PendingOriginBurn {
+                partition: "persist:personal".into(),
+                origin: "https://news.example".into(),
+            },
+        ];
+        enqueue_pending_origin_burns(&root, &items);
+        assert_eq!(load_pending_origin_burns(&root).len(), 2);
+        assert_eq!(
+            pending_origin_burns_for_partition(&root, "persist:work").len(),
+            1
+        );
+
+        complete_pending_origin_burn(&root, "persist:work", "https://bank.example");
+        assert!(pending_origin_burns_for_partition(&root, "persist:work").is_empty());
+        assert_eq!(load_pending_origin_burns(&root).len(), 1);
+
+        complete_pending_origin_burn(&root, "persist:personal", "https://news.example");
+        assert!(load_pending_origin_burns(&root).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

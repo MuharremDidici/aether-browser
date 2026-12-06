@@ -1,8 +1,27 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Eye, EyeOff, RefreshCw, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { PasswordStrengthMeter } from './PasswordStrengthMeter';
+import { scorePasswordStrength } from './vaultUtils';
+
+export function isValidTotpInput(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (/^otpauth:\/\/totp\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const sec = (parsed.searchParams.get('secret') ?? '').replace(/\s+/g, '');
+      return /^[A-Z2-7]{8,}=*$/i.test(sec);
+    } catch {
+      return false;
+    }
+  }
+  const cleaned = trimmed.replace(/[\s-]+/g, '');
+  return /^[A-Z2-7]{8,}=*$/i.test(cleaned);
+}
 
 export interface VaultEntryFormProps {
+  compact?: boolean;
   editId?: string;
   title: string;
   origin: string;
@@ -24,6 +43,7 @@ export interface VaultEntryFormProps {
 }
 
 export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
+  compact = false,
   editId,
   title,
   origin,
@@ -45,9 +65,18 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
 }) => {
   const { t } = useI18n();
 
+  const passwordStrength = useMemo(() => scorePasswordStrength(password), [password]);
+  const totpValid = isValidTotpInput(totpSecret);
+
   return (
     <form
-      onSubmit={onSubmit}
+      onSubmit={(e) => {
+        if (!totpValid) {
+          e.preventDefault();
+          return;
+        }
+        onSubmit(e);
+      }}
       className="surface-specular p-4 rounded-2xl bg-chrome-surface border border-accent space-y-3"
     >
       <div className="flex items-center justify-between">
@@ -64,72 +93,111 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
         </button>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <input
-          required
-          value={title}
-          onChange={(e) => onChangeTitle(e.target.value)}
-          placeholder={t('vault.siteTitle')}
-          className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-        />
-        <input
-          value={origin}
-          onChange={(e) => onChangeOrigin(e.target.value)}
-          placeholder={t('vault.origin')}
-          className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-        />
-        <input
-          required
-          value={username}
-          onChange={(e) => onChangeUsername(e.target.value)}
-          placeholder={t('vault.username')}
-          className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-        />
-        <div className="flex gap-1.5">
-          <div className="relative flex-1">
-            <input
-              required
-              type={showFormPassword ? 'text' : 'password'}
-              value={password}
-              onChange={(e) => onChangePassword(e.target.value)}
-              placeholder={t('vault.password')}
-              className="w-full px-3 py-1.5 pr-8 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+      <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+        <label className="block space-y-1">
+          <span className="text-[11px] text-chrome-muted">{t('vault.siteTitle')}</span>
+          <input
+            required
+            value={title}
+            onChange={(e) => onChangeTitle(e.target.value)}
+            placeholder={t('vault.siteTitle')}
+            className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-[11px] text-chrome-muted">{t('vault.origin')}</span>
+          <input
+            value={origin}
+            onChange={(e) => onChangeOrigin(e.target.value)}
+            placeholder="https://github.com"
+            className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-[11px] text-chrome-muted">{t('vault.username')}</span>
+          <input
+            required
+            value={username}
+            onChange={(e) => onChangeUsername(e.target.value)}
+            placeholder={t('vault.username')}
+            className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+          />
+        </label>
+        <div className="space-y-1.5">
+          <label className="block space-y-1">
+            <span className="text-[11px] text-chrome-muted">{t('vault.password')}</span>
+            <div className="flex gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <input
+                  required
+                  type={showFormPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => onChangePassword(e.target.value)}
+                  placeholder={t('vault.password')}
+                  className="w-full px-3 py-1.5 pr-8 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                />
+                <button
+                  type="button"
+                  aria-label={showFormPassword ? t('vault.hidePassword') : t('vault.showPassword')}
+                  onClick={onToggleShowFormPassword}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
+                >
+                  {showFormPassword ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={onGeneratePassword}
+                title={t('vault.generate')}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] hover:opacity-90 text-[11px] font-medium shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {t('vault.generate')}
+              </button>
+            </div>
+          </label>
+          {password.length > 0 && (
+            <PasswordStrengthMeter
+              length={password.length}
+              level={passwordStrength.level}
+              bits={passwordStrength.bits}
+              showMinLength={false}
             />
-            <button
-              type="button"
-              aria-label={t('vault.password')}
-              onClick={onToggleShowFormPassword}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
-            >
-              {showFormPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={onGeneratePassword}
-            title={t('vault.generate')}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] hover:opacity-90 text-[11px] font-medium shrink-0"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            {t('vault.generate')}
-          </button>
+          )}
         </div>
       </div>
 
       {/* Optional TOTP 2FA Secret & Notes */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <input
-          value={totpSecret}
-          onChange={(e) => onChangeTotpSecret(e.target.value)}
-          placeholder={t('vault.totpSecret')}
-          className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
-        />
-        <input
-          value={notes}
-          onChange={(e) => onChangeNotes(e.target.value)}
-          placeholder={t('notes.title')}
-          className="px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-        />
+      <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+        <label className="block space-y-1">
+          <span className="text-[11px] text-chrome-muted">{t('vault.totpSecret')}</span>
+          <input
+            value={totpSecret}
+            onChange={(e) => onChangeTotpSecret(e.target.value)}
+            placeholder="JBSWY3DPEHPK3PXP / otpauth://totp/..."
+            className={`w-full px-3 py-1.5 rounded-lg bg-chrome-bg border text-[12px] font-mono outline-none focus:border-accent ${
+              totpValid ? 'border-chrome' : 'border-[var(--aether-danger-border)]'
+            }`}
+          />
+          {!totpValid && (
+            <span className="block text-[11px] text-[var(--aether-danger-fg)]">
+              {t('vault.invalidTotp')}
+            </span>
+          )}
+        </label>
+        <label className="block space-y-1">
+          <span className="text-[11px] text-chrome-muted">{t('notes.title')}</span>
+          <input
+            value={notes}
+            onChange={(e) => onChangeNotes(e.target.value)}
+            placeholder={t('notes.title')}
+            className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+          />
+        </label>
       </div>
 
       <div className="flex justify-end gap-2">
@@ -142,7 +210,8 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
         </button>
         <button
           type="submit"
-          className="px-3.5 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold"
+          disabled={!totpValid}
+          className="px-3.5 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-50"
         >
           {t('vault.saveEncrypted')}
         </button>

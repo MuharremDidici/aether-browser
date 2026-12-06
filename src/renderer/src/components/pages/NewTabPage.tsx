@@ -1,15 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Command,
+  ArrowRight,
   Download,
+  Lock,
+  Palette,
   Search,
   Shield,
   SlidersHorizontal,
-  Sparkles,
   StickyNote,
   X,
 } from 'lucide-react';
 import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
+import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { NtpWidgetConfig, OmniboxSuggestion } from '@shared/types';
 import {
   useBookmarks,
@@ -21,20 +23,29 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { formatDate, formatTime } from '../../utils/format';
+import {
+  createNotesSaveController,
+  getDisplayNoteTitle,
+  parseNotesPayload,
+  serializeNotesPayload,
+  updateActiveNoteContent,
+  type NotesStateV2,
+} from '../../utils/notesUtils';
 import { OmniboxSuggestions } from '../omnibox/OmniboxSuggestions';
 import {
   buildOmniboxSuggestions,
   buildSearchUrlForEngine,
+  shouldExecuteOmniboxSuggestion,
   shouldFetchRemoteOmniboxSuggestions,
 } from '../omnibox/omniboxUtils';
 import { NtpCustomizer } from './newtab/NtpCustomizer';
-import { NtpTelemetryBar, NtpTelemetryCards } from './newtab/NtpTelemetryBar';
+import { NtpTelemetryBar } from './newtab/NtpTelemetryBar';
 import { QuickDialGrid } from './newtab/QuickDialGrid';
 import {
   BACKDROP_KEY,
   BACKDROPS,
   IMPORT_CTA_DISMISSED_KEY,
-  ONBOARDING_DISMISSED_KEY,
   isDirectUrlOrBang,
   loadBackdrop,
   loadQuickDials,
@@ -63,7 +74,7 @@ export const NewTabPage: React.FC = () => {
     openInternalPage,
   } = useTabsCore();
   const { bookmarks } = useBookmarks();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const widgets: NtpWidgetConfig = {
@@ -79,7 +90,8 @@ export const NewTabPage: React.FC = () => {
   const defaultEngine = useMemo(
     () =>
       allSearchEngines.find((e) => e.id === settings.defaultSearchEngineId) ??
-      allSearchEngines[0],
+      allSearchEngines[0] ??
+      SEARCH_ENGINES[0]!,
     [allSearchEngines, settings.defaultSearchEngineId]
   );
 
@@ -93,10 +105,16 @@ export const NewTabPage: React.FC = () => {
     [allSearchEngines, selectedEngineId, defaultEngine]
   );
 
+  const commandPaletteShortcut = useMemo(
+    () => resolveEffectiveShortcuts(settings.shortcutOverrides)['view.commandPalette'] || 'Ctrl+K',
+    [settings.shortcutOverrides]
+  );
+
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [remoteSuggestions, setRemoteSuggestions] = useState<OmniboxSuggestion[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
   const latestRemoteQueryRef = useRef<string>('');
   const remoteSuggestSeqRef = useRef<number>(0);
   const hasManualSelectionRef = useRef(false);
@@ -111,31 +129,45 @@ export const NewTabPage: React.FC = () => {
       return false;
     }
   });
-  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
 
-  const [noteText, setNoteText] = useState('');
+  const [notesState, setNotesState] = useState<NotesStateV2>(() => parseNotesPayload(''));
   const [noteSaved, setNoteSaved] = useState(false);
-  const noteSaveTimerRef = useRef<number | null>(null);
+
+  const notesSaverRef = useRef(
+    createNotesSaveController(
+      (serialized) => api.notes.save(serialized),
+      () => setNoteSaved(true),
+      () => showToast(t('common.actionFailed'), 'error')
+    )
+  );
 
   useEffect(() => {
-    if (!widgets.showNotes) return;
+    notesSaverRef.current = createNotesSaveController(
+      (serialized) => api.notes.save(serialized),
+      () => setNoteSaved(true),
+      () => showToast(t('common.actionFailed'), 'error')
+    );
+  }, [api, showToast, t]);
+
+  useEffect(() => {
+    if (!widgets.showNotes || isPrivateMode) return;
+    let active = true;
     api.notes
       .get()
-      .then((txt) => setNoteText(txt ?? ''))
+      .then((txt) => {
+        if (active) {
+          setNotesState(parseNotesPayload(txt ?? ''));
+        }
+      })
       .catch(() => showToast(t('common.actionFailed'), 'error'));
-  }, [api, widgets.showNotes, showToast, t]);
+    return () => {
+      active = false;
+    };
+  }, [api, widgets.showNotes, isPrivateMode, showToast, t]);
 
   useEffect(() => {
     return () => {
-      if (noteSaveTimerRef.current !== null) {
-        window.clearTimeout(noteSaveTimerRef.current);
-      }
+      void notesSaverRef.current.flush();
       if (searchBlurTimerRef.current !== null) {
         window.clearTimeout(searchBlurTimerRef.current);
       }
@@ -210,10 +242,20 @@ export const NewTabPage: React.FC = () => {
   const safeSelectedIndex =
     ntpSuggestions.length > 0 ? Math.min(selectedIndex, ntpSuggestions.length - 1) : 0;
 
+  // Sync clock strictly on exact minute boundaries (zero idle timer drift)
   useEffect(() => {
     if (!widgets.showClock) return;
-    const timer = window.setInterval(() => setNow(new Date()), 30_000);
-    return () => window.clearInterval(timer);
+    setNow(new Date());
+    let intervalId: number | null = null;
+    const msUntilNextMinute = Math.max(250, 60_000 - (Date.now() % 60_000));
+    const alignTimer = window.setTimeout(() => {
+      setNow(new Date());
+      intervalId = window.setInterval(() => setNow(new Date()), 60_000);
+    }, msUntilNextMinute);
+    return () => {
+      window.clearTimeout(alignTimer);
+      if (intervalId !== null) window.clearInterval(intervalId);
+    };
   }, [widgets.showClock]);
 
   useEffect(() => {
@@ -262,18 +304,23 @@ export const NewTabPage: React.FC = () => {
       .catch(() => showToast(t('common.actionFailed'), 'error'));
   };
 
+  const activeNote = useMemo(
+    () => notesState.notes.find((n) => n.id === notesState.activeId) ?? notesState.notes[0],
+    [notesState]
+  );
+
   const handleNoteChange = (nextText: string) => {
-    setNoteText(nextText);
+    const updated = updateActiveNoteContent(notesState, nextText);
+    setNotesState({ notes: updated.notes, activeId: updated.activeId });
     setNoteSaved(false);
-    if (noteSaveTimerRef.current !== null) {
-      window.clearTimeout(noteSaveTimerRef.current);
-    }
-    noteSaveTimerRef.current = window.setTimeout(() => {
-      api.notes
-        .save(nextText)
-        .then(() => setNoteSaved(true))
-        .catch(() => showToast(t('common.actionFailed'), 'error'));
-    }, 400);
+    notesSaverRef.current.schedule(updated.serialized, 350);
+  };
+
+  const handleSelectNote = (noteId: string) => {
+    void notesSaverRef.current.flush();
+    const nextState: NotesStateV2 = { ...notesState, activeId: noteId };
+    setNotesState(nextState);
+    notesSaverRef.current.schedule(serializeNotesPayload(nextState.notes, noteId), 150);
   };
 
   const handleSelectBackdrop = (id: BackdropId) => {
@@ -285,6 +332,9 @@ export const NewTabPage: React.FC = () => {
     }
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('aether:ntp-backdrop-changed', { detail: id }));
+    }
+    if (widgets.customWallpaperUrl || settings.newTabPage === 'custom') {
+      handleClearWallpaper();
     }
   };
 
@@ -346,7 +396,7 @@ export const NewTabPage: React.FC = () => {
       ? Math.min(safeSelectedIndex, Math.max(0, activeSuggestions.length - 1))
       : 0;
     const chosen = activeSuggestions[targetIdx];
-    if (chosen) {
+    if (shouldExecuteOmniboxSuggestion(chosen, hasManualSelectionRef.current, false)) {
       await executeNtpSuggestion(chosen);
       return;
     }
@@ -365,7 +415,7 @@ export const NewTabPage: React.FC = () => {
     }
 
     const kwMatch = q.match(/^[@!]([a-z0-9_-]+)\s+(.+)$/i);
-    if (kwMatch) {
+    if (kwMatch && kwMatch[1] && kwMatch[2]) {
       const kw = kwMatch[1].toLowerCase();
       const term = kwMatch[2].trim();
       const matched = allSearchEngines.find((eng) => eng.keyword.toLowerCase() === kw);
@@ -383,15 +433,6 @@ export const NewTabPage: React.FC = () => {
     saveQuickDials(next);
   };
 
-  const dismissOnboarding = () => {
-    setOnboardingDismissed(true);
-    try {
-      localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1');
-    } catch {
-      // ignore
-    }
-  };
-
   const dismissImportCta = () => {
     setImportCtaDismissed(true);
     try {
@@ -403,19 +444,21 @@ export const NewTabPage: React.FC = () => {
 
   const hour = now.getHours();
   const greeting =
-    hour < 12
-      ? t('newtab.greetingMorning')
-      : hour < 18
-        ? t('newtab.greetingAfternoon')
-        : t('newtab.greetingEvening');
-  const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const dateStr = now.toLocaleDateString([], {
+    hour < 5 || hour >= 22
+      ? t('newtab.greetingNight')
+      : hour < 12
+        ? t('newtab.greetingMorning')
+        : hour < 18
+          ? t('newtab.greetingAfternoon')
+          : t('newtab.greetingEvening');
+  const timeStr = formatTime(now, lang, { hour: '2-digit', minute: '2-digit' });
+  const dateStr = formatDate(now, lang, {
     weekday: 'long',
     month: 'long',
     day: 'numeric',
   });
 
-  const activeBackdrop = BACKDROPS.find((b) => b.id === backdrop) ?? BACKDROPS[0];
+  const activeBackdrop = BACKDROPS.find((b) => b.id === backdrop) ?? BACKDROPS[0]!;
 
   const ecoModeLabels: Record<string, string> = {
     performance: t('eco.performance'),
@@ -438,9 +481,9 @@ export const NewTabPage: React.FC = () => {
           onClick={() => openInternalPage('settings')}
           aria-label={t('settings.title')}
           title={t('settings.title')}
-          className="absolute bottom-4 right-4 surface-specular btn-ghost w-8 h-8 rounded-full bg-chrome-surface border border-chrome flex"
+          className="absolute bottom-4 right-4 surface-specular btn-ghost w-9 h-9 rounded-full bg-chrome-surface border border-chrome flex"
         >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <SlidersHorizontal className="w-4 h-4" />
         </button>
       </div>
     );
@@ -449,7 +492,7 @@ export const NewTabPage: React.FC = () => {
   return (
     <div
       className={`relative h-full overflow-hidden bg-chrome-bg ${
-        safeWallpaperUrl ? '' : activeBackdrop.className
+        safeWallpaperUrl || activeBackdrop.backgroundImage ? '' : activeBackdrop.className
       } text-chrome`}
       style={
         safeWallpaperUrl
@@ -459,7 +502,9 @@ export const NewTabPage: React.FC = () => {
               backgroundPosition: 'center',
               backgroundRepeat: 'no-repeat',
             }
-          : undefined
+          : activeBackdrop.backgroundImage
+            ? { backgroundImage: activeBackdrop.backgroundImage }
+            : undefined
       }
     >
       {safeWallpaperUrl && (
@@ -470,38 +515,31 @@ export const NewTabPage: React.FC = () => {
         />
       )}
 
-      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-6 py-5">
-        <div className="max-w-3xl w-full mx-auto space-y-5 my-auto">
-          {isPrivateMode && (
-            <div className="max-w-xl mx-auto flex items-center gap-3 px-4 py-3 rounded-2xl bg-[var(--aether-info-bg)] border border-violet-500/40 text-[var(--aether-info-fg)]">
-              <Shield className="w-5 h-5 text-[var(--aether-info-fg)] shrink-0" />
-              <div className="min-w-0">
-                <div className="text-[13px] font-semibold">{t('newtab.privateBannerTitle')}</div>
-                <div className="text-[11px] opacity-90">{t('newtab.privateBannerDesc')}</div>
-              </div>
-            </div>
-          )}
-
+      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-6 py-7">
+        <div className="max-w-3xl w-full mx-auto space-y-8 my-auto py-4">
           {widgets.showClock && (
-            <div className="text-center space-y-1.5">
-              <div className="text-6xl font-light tracking-tight tabular-nums leading-none">
+            <div className="text-center space-y-2.5 select-none">
+              <div className="text-6xl sm:text-[72px] font-light tracking-[-0.04em] tabular-nums leading-none text-chrome">
                 {timeStr}
               </div>
-              <div className="text-[14px] text-chrome-muted font-normal pt-1">
+              <div className="inline-flex items-center gap-2 text-[13.5px] sm:text-[14.5px] text-chrome-muted font-medium tracking-tight">
                 <span>{greeting}</span>
-                <span className="mx-2 opacity-40">·</span>
+                <span aria-hidden="true" className="opacity-40">
+                  ·
+                </span>
                 <span className="capitalize">{dateStr}</span>
               </div>
             </div>
           )}
 
-          <form onSubmit={handleSearch} className="relative max-w-xl mx-auto">
-            <div className="surface-specular flex items-center gap-2 h-12 px-3 rounded-2xl bg-chrome-surface border border-chrome focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]">
+          {/* Hero Search Bar */}
+          <form onSubmit={handleSearch} className="relative max-w-[600px] mx-auto">
+            <div className="surface-specular flex items-center gap-2 h-[52px] px-3 rounded-2xl bg-chrome-surface/95 border border-chrome shadow-lg focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)] transition-all">
               <select
                 aria-label={t('settings.defaultSearch')}
                 value={activeEngine.id}
                 onChange={(e) => setSelectedEngineId(e.target.value)}
-                className="px-2 py-1 rounded-xl bg-chrome-elevated border border-chrome text-[11px] font-medium text-chrome focus:border-accent cursor-pointer max-w-[125px] truncate shrink-0"
+                className="h-8 px-2.5 rounded-xl bg-chrome-elevated border border-chrome text-[11.5px] font-semibold text-chrome focus:border-accent cursor-pointer max-w-[128px] truncate shrink-0 outline-none hover:bg-chrome-hover transition-colors"
               >
                 {allSearchEngines.map((eng) => (
                   <option key={eng.id} value={eng.id}>
@@ -509,7 +547,11 @@ export const NewTabPage: React.FC = () => {
                   </option>
                 ))}
               </select>
-              <Search className="w-4 h-4 text-chrome-muted shrink-0" />
+              <span
+                aria-hidden="true"
+                className="w-px h-5 bg-[var(--aether-border-strong)] shrink-0"
+              />
+              <Search className="w-4 h-4 text-chrome-muted shrink-0 ml-0.5" />
               <input
                 type="text"
                 value={query}
@@ -551,18 +593,40 @@ export const NewTabPage: React.FC = () => {
                 placeholder={t('newtab.searchPlaceholder', { engine: activeEngine.name })}
                 className="flex-1 min-w-0 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
               />
-              <button
-                type="button"
-                onClick={() => setCommandPaletteOpen(true)}
-                title={t('menu.commandPalette')}
-                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-chrome-elevated border border-chrome text-[10px] font-mono text-chrome-muted hover:text-chrome hover:border-accent shrink-0"
-              >
-                <Command className="w-3 h-3" />K
-              </button>
+              {query.length > 0 && (
+                <button
+                  type="button"
+                  aria-label={t('common.clear')}
+                  title={t('common.clear')}
+                  onClick={() => setQuery('')}
+                  className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {query.trim().length > 0 ? (
+                <button
+                  type="submit"
+                  aria-label={t('common.go')}
+                  title={t('common.go')}
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 shrink-0"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setCommandPaletteOpen(true)}
+                  title={`${t('menu.commandPalette')} (${commandPaletteShortcut})`}
+                  className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-chrome-elevated border border-chrome text-[11px] font-mono text-chrome-muted hover:text-chrome hover:border-accent shrink-0"
+                >
+                  {commandPaletteShortcut}
+                </button>
+              )}
             </div>
             {searchFocused && query.trim().length > 0 && ntpSuggestions.length > 0 && (
               <OmniboxSuggestions
-                topClassName="top-14"
+                topClassName="top-[58px]"
                 suggestions={ntpSuggestions}
                 selectedIndex={safeSelectedIndex}
                 inputValue={query}
@@ -577,41 +641,110 @@ export const NewTabPage: React.FC = () => {
             )}
           </form>
 
-          {!onboardingDismissed && (
-            <div className="max-w-2xl mx-auto flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-2xl bg-chrome-surface border border-chrome text-[11px] text-chrome-muted">
-              <span className="inline-flex items-center gap-1 font-semibold text-chrome">
-                <Sparkles className="w-3.5 h-3.5 text-accent" />
-                {t('newtab.onboardingTitle')}
-              </span>
+          {isPrivateMode ? (
+            <div className="max-w-xl mx-auto surface-specular rounded-2xl bg-chrome-surface/95 border border-chrome p-6 space-y-4">
+              <div className="flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-2xl bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] flex items-center justify-center shrink-0">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[15px] font-bold text-chrome">
+                      {t('newtab.privateBannerTitle')}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[11px] font-semibold">
+                      <Lock className="w-3 h-3" />
+                      {t('containers.ephemeralBadge')}
+                    </span>
+                  </div>
+                  <p className="text-[12.5px] text-chrome-muted leading-relaxed">
+                    {t('newtab.privateBannerDesc')}
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-[11.5px] text-chrome-muted">
+                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-chrome-bg border border-chrome">
+                  <Shield className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />
+                  <span className="truncate font-medium text-chrome">{t('shield.active')}</span>
+                </div>
+                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-chrome-bg border border-chrome">
+                  <Lock className="w-4 h-4 text-[var(--aether-info-fg)] shrink-0" />
+                  <span className="truncate font-medium text-chrome">
+                    {t('shield.block3pCookies')}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {widgets.showSpeedDial && (
+                <QuickDialGrid
+                  dials={dials}
+                  onChangeDials={handleChangeDials}
+                  onOpenUrl={openUrl}
+                />
+              )}
+
+              {widgets.showNotes && activeNote && (
+                <div className="max-w-2xl mx-auto surface-specular rounded-2xl bg-chrome-surface/95 border border-chrome p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                    <span className="font-semibold flex items-center gap-2 text-chrome">
+                      <StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />
+                      {t('notes.title')}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {notesState.notes.length > 1 && (
+                        <select
+                          aria-label={t('notes.title')}
+                          value={activeNote.id}
+                          onChange={(e) => handleSelectNote(e.target.value)}
+                          className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] text-chrome max-w-[170px] truncate"
+                        >
+                          {notesState.notes.map((note) => (
+                            <option key={note.id} value={note.id}>
+                              {getDisplayNoteTitle(note, t('notes.untitled'))}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {noteSaved && (
+                        <span className="px-2 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10.5px] font-medium">
+                          {t('notes.saved')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={activeNote.content}
+                    onChange={(e) => handleNoteChange(e.target.value)}
+                    onBlur={() => void notesSaverRef.current.flush()}
+                    placeholder={t('notes.placeholder')}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-chrome-bg border border-chrome text-[12.5px] leading-relaxed outline-none focus:border-accent resize-y"
+                  />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Unified Bottom Dock: Import CTA + Telemetry + Customizer */}
+        <div className="relative z-10 max-w-4xl w-full mx-auto pt-4 pb-1 flex flex-wrap items-center justify-center gap-2.5">
+          {bookmarks.length === 0 && !importCtaDismissed && !isPrivateMode && (
+            <div className="surface-specular inline-flex items-center gap-1.5 pl-3 pr-1.5 h-8 rounded-full bg-chrome-surface/90 border border-chrome text-[11.5px] text-chrome-muted">
               <button
                 type="button"
-                onClick={() => setCommandPaletteOpen(true)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome hover:border-accent text-chrome"
+                onClick={() => openInternalPage('settings?section=import')}
+                className="inline-flex items-center gap-1.5 hover:text-chrome transition-colors font-medium"
               >
-                <kbd className="font-mono text-[10px] text-accent">Ctrl+K</kbd>
-                <span>{t('menu.commandPalette')}</span>
+                <Download className="w-3.5 h-3.5 text-accent shrink-0" />
+                <span>{t('importer.importBtn')}</span>
               </button>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome">
-                <kbd className="font-mono text-[10px] text-accent">!bangs</kbd>
-                <span>{t('newtab.onboardingBangs')}</span>
-              </span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome">
-                <kbd className="font-mono text-[10px] text-accent">=calc</kbd>
-                <span>{t('newtab.onboardingCalc')}</span>
-              </span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome">
-                <kbd className="font-mono text-[10px] text-accent">Alt+Z</kbd>
-                <span>{t('newtab.onboardingZen')}</span>
-              </span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome">
-                <Sparkles className="w-3 h-3 text-accent" />
-                <span>{t('newtab.onboardingBoosts')}</span>
-              </span>
               <button
                 type="button"
                 aria-label={t('common.dismiss')}
                 title={t('common.dismiss')}
-                onClick={dismissOnboarding}
+                onClick={dismissImportCta}
                 className="p-1 rounded-full hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
               >
                 <X className="w-3 h-3" />
@@ -619,97 +752,41 @@ export const NewTabPage: React.FC = () => {
             </div>
           )}
 
-          <NtpTelemetryCards
-            widgets={widgets}
-            shieldStats={shieldStats}
-            metrics={metrics}
-            ecoLabel={ecoLabel}
-            onOpenInternalPage={openInternalPage}
-          />
-
-          {bookmarks.length === 0 && !importCtaDismissed && !isPrivateMode && (
-            <div className="max-w-2xl mx-auto surface-specular rounded-2xl bg-chrome-surface border border-accent/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                <div className="w-9 h-9 rounded-xl bg-accent-soft flex items-center justify-center shrink-0">
-                  <Download className="w-4 h-4 text-accent" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[13px] font-semibold truncate">{t('importer.title')}</div>
-                  <div className="text-[11px] text-chrome-muted truncate">{t('importer.desc')}</div>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => openInternalPage('settings?section=import')}
-                  className="px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
-                >
-                  {t('importer.importBtn')}
-                </button>
-                <button
-                  type="button"
-                  aria-label={t('common.close')}
-                  onClick={dismissImportCta}
-                  title={t('common.close')}
-                  className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {widgets.showSpeedDial && (
-            <QuickDialGrid
-              dials={dials}
-              onChangeDials={handleChangeDials}
-              onOpenUrl={openUrl}
-            />
-          )}
-
-          {widgets.showNotes && (
-            <div className="max-w-2xl mx-auto surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-2">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="font-semibold flex items-center gap-1.5">
-                  <StickyNote className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
-                  {t('notes.title')}
-                </span>
-                {noteSaved && (
-                  <span className="text-[11px] text-[var(--aether-success-fg)]">
-                    {t('notes.saved')}
-                  </span>
-                )}
-              </div>
-              <textarea
-                rows={3}
-                value={noteText}
-                onChange={(e) => handleNoteChange(e.target.value)}
-                placeholder={t('notes.placeholder')}
-                className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent resize-y"
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="relative z-10 max-w-4xl w-full mx-auto pt-4 pb-1 flex items-center justify-between gap-2">
-          <div className="hidden sm:block w-8 shrink-0" />
           <NtpTelemetryBar
             shieldStats={shieldStats}
             metrics={metrics}
             ecoLabel={ecoLabel}
+            showShieldStats={widgets.showShieldStats}
+            showEcoStats={widgets.showEcoStats}
             onOpenInternalPage={openInternalPage}
           />
-          <NtpCustomizer
-            widgets={widgets}
-            backdrop={backdrop}
-            safeWallpaperUrl={safeWallpaperUrl}
-            onUpdateWidgets={updateWidgets}
-            onSelectBackdrop={handleSelectBackdrop}
-            onApplyWallpaper={handleApplyWallpaper}
-            onClearWallpaper={handleClearWallpaper}
-          />
+
+          <button
+            type="button"
+            aria-label={t('newtab.customize')}
+            title={t('newtab.customize')}
+            aria-expanded={customizeOpen}
+            onClick={() => setCustomizeOpen((v) => !v)}
+            className="surface-specular inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-chrome-surface/90 border border-chrome hover:border-chrome-strong hover:bg-chrome-hover text-[11.5px] font-medium text-chrome-secondary hover:text-chrome transition-colors shrink-0"
+          >
+            <Palette className="w-3.5 h-3.5 text-accent" />
+            <span className="hidden sm:inline">{t('newtab.customize')}</span>
+          </button>
         </div>
       </div>
+
+      {/* Slide-over Customizer Drawer */}
+      <NtpCustomizer
+        open={customizeOpen}
+        onOpenChange={setCustomizeOpen}
+        widgets={widgets}
+        backdrop={backdrop}
+        safeWallpaperUrl={safeWallpaperUrl}
+        onUpdateWidgets={updateWidgets}
+        onSelectBackdrop={handleSelectBackdrop}
+        onApplyWallpaper={handleApplyWallpaper}
+        onClearWallpaper={handleClearWallpaper}
+      />
     </div>
   );
 };

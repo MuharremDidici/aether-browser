@@ -77,7 +77,8 @@ mod imp {
     use std::sync::{Arc, Mutex};
     use tao::event_loop::EventLoopProxy;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, ICoreWebView2DownloadOperation, ICoreWebView2_4,
+        ICoreWebView2, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+        ICoreWebView2DownloadStartingEventArgs, ICoreWebView2_4,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED,
@@ -88,7 +89,7 @@ mod imp {
         take_pwstr, BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
         StateChangedEventHandler,
     };
-    use windows::core::{w, Interface, HSTRING, PCWSTR, PWSTR};
+    use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -103,44 +104,75 @@ mod imp {
         FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
         FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
+
+    struct PendingSaveAsDownload {
+        args: ICoreWebView2DownloadStartingEventArgs,
+        op: ICoreWebView2DownloadOperation,
+        deferral: Option<ICoreWebView2Deferral>,
+        dl_url: String,
+        mime_type: String,
+        default_filename: String,
+        tab_id: String,
+        is_private: bool,
+        proxy: EventLoopProxy<UserEvent>,
+    }
 
     thread_local! {
         static DOWNLOAD_OPS: RefCell<HashMap<String, ICoreWebView2DownloadOperation>> = RefCell::new(HashMap::new());
+        static PENDING_SAVE_AS: RefCell<HashMap<String, PendingSaveAsDownload>> = RefCell::new(HashMap::new());
     }
 
     pub fn pause_download(id: &str) -> bool {
-        DOWNLOAD_OPS.with(|map| {
-            if let Some(op) = map.borrow().get(id) {
-                unsafe { op.Pause().is_ok() }
-            } else {
-                false
-            }
-        })
+        let op = DOWNLOAD_OPS.with(|map| map.borrow().get(id).cloned());
+        if let Some(op) = op {
+            unsafe { op.Pause().is_ok() }
+        } else {
+            false
+        }
     }
 
     pub fn resume_download(id: &str) -> bool {
-        DOWNLOAD_OPS.with(|map| {
-            if let Some(op) = map.borrow().get(id) {
-                unsafe { op.Resume().is_ok() }
-            } else {
-                false
-            }
-        })
+        let op = DOWNLOAD_OPS.with(|map| map.borrow().get(id).cloned());
+        if let Some(op) = op {
+            unsafe { op.Resume().is_ok() }
+        } else {
+            false
+        }
     }
 
     pub fn cancel_download(id: &str) -> bool {
+        let op = DOWNLOAD_OPS.with(|map| map.borrow_mut().remove(id));
+        if let Some(op) = op {
+            unsafe { op.Cancel().is_ok() }
+        } else {
+            false
+        }
+    }
+
+    pub fn cancel_all_downloads() {
         DOWNLOAD_OPS.with(|map| {
-            let mut guard = map.borrow_mut();
-            if let Some(op) = guard.remove(id) {
-                unsafe { op.Cancel().is_ok() }
-            } else {
-                false
+            let ops: Vec<ICoreWebView2DownloadOperation> =
+                map.borrow_mut().drain().map(|(_, op)| op).collect();
+            for op in ops {
+                unsafe {
+                    let _ = op.Cancel();
+                }
             }
-        })
+        });
     }
 
     /// Opens a native Win32 folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
+    #[allow(dead_code)]
     pub fn pick_folder_dialog(initial_dir: Option<&str>) -> Option<String> {
+        pick_folder_dialog_with_owner(initial_dir, None)
+    }
+
+    /// Opens a native Win32 folder picker owned by an optional parent HWND (safe on a dedicated STA thread).
+    pub fn pick_folder_dialog_with_owner(
+        initial_dir: Option<&str>,
+        owner_hwnd_raw: Option<isize>,
+    ) -> Option<String> {
         unsafe {
             let coinit_hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let should_uninit = coinit_hr.is_ok();
@@ -152,7 +184,9 @@ mod imp {
                 dialog
                     .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)
                     .ok()?;
-                let _ = dialog.SetTitle(w!("Select Download Folder"));
+                let title = crate::app_runtime::current_global_locale().select_download_folder;
+                let title_h = HSTRING::from(title);
+                let _ = dialog.SetTitle(&title_h);
 
                 if let Some(dir) = initial_dir.map(str::trim).filter(|s| !s.is_empty()) {
                     let dir_h = HSTRING::from(dir);
@@ -163,7 +197,10 @@ mod imp {
                     }
                 }
 
-                let owner = GetActiveWindow();
+                let owner = owner_hwnd_raw
+                    .filter(|&raw| raw != 0)
+                    .map(|raw| HWND(raw as *mut _))
+                    .unwrap_or_else(|| GetActiveWindow());
                 let owner_opt = if owner.is_invalid() { None } else { Some(owner) };
                 dialog.Show(owner_opt).ok()?;
 
@@ -226,7 +263,6 @@ mod imp {
 
     pub(in crate::webview2_hooks) unsafe fn attach_download_handler(
         core: &ICoreWebView2,
-        owner_hwnd: HWND,
         tab_id: String,
         is_private: bool,
         download_settings: Arc<Mutex<DownloadSettings>>,
@@ -267,7 +303,7 @@ mod imp {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or("download.bin");
-                    let mut filename = limiter::sanitize_filename(raw_filename);
+                    let filename = limiter::sanitize_filename(raw_filename);
 
                     let (live_dir, ask_where_to_save) = download_settings
                         .lock()
@@ -280,176 +316,61 @@ mod imp {
                         });
 
                     let _ = std::fs::create_dir_all(&live_dir);
-                    let target_path = if ask_where_to_save {
-                        let Some(chosen) = prompt_save_as_dialog(owner_hwnd, &live_dir, &filename)
-                        else {
-                            let _ = args.SetCancel(true);
-                            return Ok(());
-                        };
-                        if let Some(parent) = chosen.parent() {
-                            let _ = std::fs::create_dir_all(parent);
+                    if ask_where_to_save {
+                        let deferral = args.GetDeferral().ok();
+                        let mut root_owner = GetActiveWindow();
+                        if !root_owner.is_invalid() {
+                            let ga = GetAncestor(root_owner, GA_ROOT);
+                            if !ga.is_invalid() {
+                                root_owner = ga;
+                            }
                         }
-                        if let Some(chosen_name) = chosen.file_name().and_then(|n| n.to_str()) {
-                            filename = limiter::sanitize_filename(chosen_name);
-                        }
-                        chosen
-                    } else {
-                        resolve_unique_download_path(&live_dir, &filename)
-                    };
-
-                    let target_h = HSTRING::from(target_path.to_string_lossy().as_ref());
-                    let _ = args.SetResultFilePath(&target_h);
-
-                    let mut total_bytes = 0i64;
-                    let _ = op.TotalBytesToReceive(&mut total_bytes);
-                    let (is_dangerous, danger_reason) = inspect_download_safety(&filename);
-
-                    let id = uuid::Uuid::new_v4().to_string();
-                    let item = Arc::new(Mutex::new(DownloadItem {
-                        id: id.clone(),
-                        filename,
-                        url: dl_url,
-                        save_path: target_path.to_string_lossy().to_string(),
-                        mime_type,
-                        total_bytes: total_bytes.max(0) as u64,
-                        received_bytes: 0,
-                        speed_bytes_per_sec: 0,
-                        state: "progressing".into(),
-                        started_at: now_millis(),
-                        completed_at: None,
-                        sha256: None,
-                        is_dangerous,
-                        danger_reason,
-                    }));
-
-                    DOWNLOAD_OPS.with(|m| {
-                        m.borrow_mut().insert(id.clone(), op.clone());
-                    });
-                    if let Ok(g) = item.lock() {
-                        let _ = proxy.send_event(UserEvent::DownloadUpdated {
-                            item: g.clone(),
-                            tab_id: tab_id.clone(),
-                            is_private,
+                        let root_owner_raw = root_owner.0 as isize;
+                        let request_id = uuid::Uuid::new_v4().to_string();
+                        PENDING_SAVE_AS.with(|m| {
+                            m.borrow_mut().insert(
+                                request_id.clone(),
+                                PendingSaveAsDownload {
+                                    args: args.clone(),
+                                    op: op.clone(),
+                                    deferral,
+                                    dl_url,
+                                    mime_type,
+                                    default_filename: filename.clone(),
+                                    tab_id: tab_id.clone(),
+                                    is_private,
+                                    proxy: proxy.clone(),
+                                },
+                            );
                         });
+                        let proxy_thread = proxy.clone();
+                        std::thread::spawn(move || {
+                            let chosen = prompt_save_as_dialog(
+                                HWND(root_owner_raw as *mut _),
+                                &live_dir,
+                                &filename,
+                            );
+                            let _ = proxy_thread.send_event(UserEvent::DownloadSaveAsChosen {
+                                request_id,
+                                chosen,
+                            });
+                        });
+                        return Ok(());
                     }
 
-                    let item_bytes = item.clone();
-                    let proxy_bytes = proxy.clone();
-                    let tab_id_bytes = tab_id.clone();
-                    let last_sample = Arc::new(Mutex::new((0u64, now_millis())));
-                    let bytes_handler =
-                        BytesReceivedChangedEventHandler::create(Box::new(move |op_opt, _| {
-                            if let Some(op) = op_opt {
-                                let mut rec = 0i64;
-                                let mut tot = 0i64;
-                                let _ = op.BytesReceived(&mut rec);
-                                let _ = op.TotalBytesToReceive(&mut tot);
-                                let now = now_millis();
-                                let rec_u = rec.max(0) as u64;
-                                let speed = last_sample
-                                    .lock()
-                                    .map(|mut s| {
-                                        let dt =
-                                            (now.saturating_sub(s.1)).max(100) as f64 / 1000.0;
-                                        let spd = (rec_u.saturating_sub(s.0) as f64 / dt) as u64;
-                                        *s = (rec_u, now);
-                                        spd
-                                    })
-                                    .unwrap_or(0);
-                                if let Ok(mut g) = item_bytes.lock() {
-                                    g.received_bytes = rec_u;
-                                    if tot > 0 {
-                                        g.total_bytes = tot as u64;
-                                    }
-                                    g.speed_bytes_per_sec = speed;
-                                    let _ = proxy_bytes.send_event(UserEvent::DownloadUpdated {
-                                        item: g.clone(),
-                                        tab_id: tab_id_bytes.clone(),
-                                        is_private,
-                                    });
-                                }
-                            }
-                            Ok(())
-                        }));
-                    let mut token = 0i64;
-                    let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut token);
-
-                    let item_state = item.clone();
-                    let proxy_state = proxy.clone();
-                    let id_state = id.clone();
-                    let tab_id_state = tab_id.clone();
-                    let state_handler =
-                        StateChangedEventHandler::create(Box::new(move |op_opt, _| {
-                            if let Some(op) = op_opt {
-                                let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-                                let _ = op.State(&mut st);
-                                let mut rec = 0i64;
-                                let _ = op.BytesReceived(&mut rec);
-                                if let Ok(mut g) = item_state.lock() {
-                                    g.received_bytes = rec.max(0) as u64;
-                                    g.speed_bytes_per_sec = 0;
-                                    if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-                                        g.state = "completed".into();
-                                        g.completed_at = Some(now_millis());
-                                        let path_for_hash = PathBuf::from(&g.save_path);
-                                        let url_for_motw = g.url.clone();
-                                        let snapshot = g.clone();
-                                        let proxy_hash = proxy_state.clone();
-                                        let tab_id_hash = tab_id_state.clone();
-                                        DOWNLOAD_OPS.with(|m| {
-                                            m.borrow_mut().remove(&id_state);
-                                        });
-                                        std::thread::spawn(move || {
-                                            limiter::write_motw(&path_for_hash, &url_for_motw);
-                                            let mut done_item = snapshot;
-                                            done_item.sha256 =
-                                                compute_file_sha256(&path_for_hash);
-                                            let _ = proxy_hash.send_event(
-                                                UserEvent::DownloadUpdated {
-                                                    item: done_item,
-                                                    tab_id: tab_id_hash,
-                                                    is_private,
-                                                },
-                                            );
-                                        });
-                                    } else {
-                                        if st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
-                                            g.state = "progressing".into();
-                                            g.completed_at = None;
-                                        } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
-                                            let mut reason =
-                                                COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON(0);
-                                            let _ = op.InterruptReason(&mut reason);
-                                            if reason
-                                                == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED
-                                            {
-                                                g.state = "paused".into();
-                                            } else {
-                                                g.state = if reason
-                                                    == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED
-                                                {
-                                                    "cancelled".into()
-                                                } else {
-                                                    "interrupted".into()
-                                                };
-                                                g.completed_at = Some(now_millis());
-                                                DOWNLOAD_OPS.with(|m| {
-                                                    m.borrow_mut().remove(&id_state);
-                                                });
-                                            }
-                                        }
-                                        let _ = proxy_state.send_event(UserEvent::DownloadUpdated {
-                                            item: g.clone(),
-                                            tab_id: tab_id_state.clone(),
-                                            is_private,
-                                        });
-                                    }
-                                }
-                            }
-                            Ok(())
-                        }));
-                    let mut token = 0i64;
-                    let _ = op.add_StateChanged(&state_handler, &mut token);
+                    let target_path = resolve_unique_download_path(&live_dir, &filename);
+                    let target_h = HSTRING::from(target_path.to_string_lossy().as_ref());
+                    let _ = args.SetResultFilePath(&target_h);
+                    start_tracked_download(
+                        &op,
+                        dl_url,
+                        mime_type,
+                        filename,
+                        target_path,
+                        tab_id.clone(),
+                        is_private,
+                        &proxy,
+                    );
 
                     Ok(())
                 }));
@@ -457,10 +378,206 @@ mod imp {
             let _ = core4.add_DownloadStarting(&dl_handler, &mut token);
         }
     }
+
+    pub fn complete_save_as_download(request_id: &str, chosen: Option<PathBuf>) {
+        let Some(pending) = PENDING_SAVE_AS.with(|m| m.borrow_mut().remove(request_id)) else {
+            return;
+        };
+        unsafe {
+            if let Some(chosen_path) = chosen {
+                if let Some(parent) = chosen_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let filename = chosen_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(limiter::sanitize_filename)
+                    .unwrap_or(pending.default_filename);
+                let target_h = HSTRING::from(chosen_path.to_string_lossy().as_ref());
+                let _ = pending.args.SetResultFilePath(&target_h);
+                start_tracked_download(
+                    &pending.op,
+                    pending.dl_url,
+                    pending.mime_type,
+                    filename,
+                    chosen_path,
+                    pending.tab_id,
+                    pending.is_private,
+                    &pending.proxy,
+                );
+            } else {
+                let _ = pending.args.SetCancel(true);
+            }
+            if let Some(def) = pending.deferral {
+                let _ = def.Complete();
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn start_tracked_download(
+        op: &ICoreWebView2DownloadOperation,
+        dl_url: String,
+        mime_type: String,
+        filename: String,
+        target_path: PathBuf,
+        tab_id: String,
+        is_private: bool,
+        proxy: &EventLoopProxy<UserEvent>,
+    ) {
+        let mut total_bytes = 0i64;
+        let _ = op.TotalBytesToReceive(&mut total_bytes);
+        let (is_dangerous, danger_reason) = inspect_download_safety(&filename);
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let item = Arc::new(Mutex::new(DownloadItem {
+            id: id.clone(),
+            filename,
+            url: dl_url,
+            save_path: target_path.to_string_lossy().to_string(),
+            mime_type,
+            total_bytes: total_bytes.max(0) as u64,
+            received_bytes: 0,
+            speed_bytes_per_sec: 0,
+            state: "progressing".into(),
+            started_at: now_millis(),
+            completed_at: None,
+            sha256: None,
+            is_dangerous,
+            danger_reason,
+        }));
+
+        DOWNLOAD_OPS.with(|m| {
+            m.borrow_mut().insert(id.clone(), op.clone());
+        });
+        if let Ok(g) = item.lock() {
+            let _ = proxy.send_event(UserEvent::DownloadUpdated {
+                item: g.clone(),
+                tab_id: tab_id.clone(),
+                is_private,
+            });
+        }
+
+        let item_bytes = item.clone();
+        let proxy_bytes = proxy.clone();
+        let tab_id_bytes = tab_id.clone();
+        let last_sample = Arc::new(Mutex::new((0u64, now_millis())));
+        let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |op_opt, _| {
+            if let Some(op) = op_opt {
+                let mut rec = 0i64;
+                let mut tot = 0i64;
+                let _ = op.BytesReceived(&mut rec);
+                let _ = op.TotalBytesToReceive(&mut tot);
+                let now = now_millis();
+                let rec_u = rec.max(0) as u64;
+                let speed = last_sample
+                    .lock()
+                    .map(|mut s| {
+                        let dt = (now.saturating_sub(s.1)).max(100) as f64 / 1000.0;
+                        let spd = (rec_u.saturating_sub(s.0) as f64 / dt) as u64;
+                        *s = (rec_u, now);
+                        spd
+                    })
+                    .unwrap_or(0);
+                if let Ok(mut g) = item_bytes.lock() {
+                    g.received_bytes = rec_u;
+                    if tot > 0 {
+                        g.total_bytes = tot as u64;
+                    }
+                    g.speed_bytes_per_sec = speed;
+                    let _ = proxy_bytes.send_event(UserEvent::DownloadUpdated {
+                        item: g.clone(),
+                        tab_id: tab_id_bytes.clone(),
+                        is_private,
+                    });
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = op.add_BytesReceivedChanged(&bytes_handler, &mut token);
+
+        let item_state = item.clone();
+        let proxy_state = proxy.clone();
+        let id_state = id.clone();
+        let tab_id_state = tab_id.clone();
+        let state_handler = StateChangedEventHandler::create(Box::new(move |op_opt, _| {
+            if let Some(op) = op_opt {
+                let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                let _ = op.State(&mut st);
+                let mut rec = 0i64;
+                let _ = op.BytesReceived(&mut rec);
+                if let Ok(mut g) = item_state.lock() {
+                    g.received_bytes = rec.max(0) as u64;
+                    g.speed_bytes_per_sec = 0;
+                    if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                        g.state = "completed".into();
+                        g.completed_at = Some(now_millis());
+                        let path_for_hash = PathBuf::from(&g.save_path);
+                        let url_for_motw = g.url.clone();
+                        let snapshot = g.clone();
+                        let proxy_hash = proxy_state.clone();
+                        let tab_id_hash = tab_id_state.clone();
+                        DOWNLOAD_OPS.with(|m| {
+                            m.borrow_mut().remove(&id_state);
+                        });
+                        // Emit completion immediately so large downloads do not appear stuck at 99% while hashing.
+                        let _ = proxy_state.send_event(UserEvent::DownloadUpdated {
+                            item: snapshot.clone(),
+                            tab_id: tab_id_state.clone(),
+                            is_private,
+                        });
+                        std::thread::spawn(move || {
+                            limiter::write_motw(&path_for_hash, &url_for_motw);
+                            let mut done_item = snapshot;
+                            done_item.sha256 = compute_file_sha256(&path_for_hash);
+                            let _ = proxy_hash.send_event(UserEvent::DownloadUpdated {
+                                item: done_item,
+                                tab_id: tab_id_hash,
+                                is_private,
+                            });
+                        });
+                    } else {
+                        if st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS {
+                            g.state = "progressing".into();
+                            g.completed_at = None;
+                        } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON(0);
+                            let _ = op.InterruptReason(&mut reason);
+                            if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED {
+                                g.state = "paused".into();
+                            } else {
+                                g.state = if reason
+                                    == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED
+                                {
+                                    "cancelled".into()
+                                } else {
+                                    "interrupted".into()
+                                };
+                                g.completed_at = Some(now_millis());
+                                DOWNLOAD_OPS.with(|m| {
+                                    m.borrow_mut().remove(&id_state);
+                                });
+                            }
+                        }
+                        let _ = proxy_state.send_event(UserEvent::DownloadUpdated {
+                            item: g.clone(),
+                            tab_id: tab_id_state.clone(),
+                            is_private,
+                        });
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = op.add_StateChanged(&state_handler, &mut token);
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
+    use std::path::PathBuf;
     pub fn pause_download(_id: &str) -> bool {
         false
     }
@@ -470,11 +587,22 @@ mod imp {
     pub fn cancel_download(_id: &str) -> bool {
         false
     }
+    pub fn cancel_all_downloads() {}
     pub fn pick_folder_dialog(_initial_dir: Option<&str>) -> Option<String> {
         None
     }
+    pub fn pick_folder_dialog_with_owner(
+        _initial_dir: Option<&str>,
+        _owner_hwnd_raw: Option<isize>,
+    ) -> Option<String> {
+        None
+    }
+    pub fn complete_save_as_download(_request_id: &str, _chosen: Option<PathBuf>) {}
 }
 
 #[cfg(target_os = "windows")]
 pub(super) use imp::attach_download_handler;
-pub use imp::{cancel_download, pause_download, pick_folder_dialog, resume_download};
+pub use imp::{
+    cancel_all_downloads, cancel_download, complete_save_as_download, pause_download,
+    pick_folder_dialog, pick_folder_dialog_with_owner, resume_download,
+};

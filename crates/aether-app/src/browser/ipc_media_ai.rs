@@ -6,6 +6,13 @@ use aether_core::models::{TabMediaInfo, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
 use tao::window::Window;
 
+pub(crate) fn build_google_translate_url(page_url: &str, target_lang: &str) -> String {
+    let encoded_tl: String =
+        url::form_urlencoded::byte_serialize(target_lang.as_bytes()).collect();
+    let encoded_u: String = url::form_urlencoded::byte_serialize(page_url.as_bytes()).collect();
+    format!("https://translate.google.com/translate?sl=auto&tl={encoded_tl}&u={encoded_u}")
+}
+
 impl BrowserEngine {
     pub fn on_tab_media_state_changed(&mut self, tab_id: &str, is_pip: bool) {
         if is_pip {
@@ -93,7 +100,7 @@ impl BrowserEngine {
         page_text: String,
         summarize_lang: Option<String>,
     ) {
-        let settings = self.storage.settings();
+        let settings = self.storage_lock().settings();
         let provider = settings.ai_provider;
         let endpoint = settings.ai_endpoint;
         let model = settings.ai_model;
@@ -363,7 +370,7 @@ impl BrowserEngine {
                     .get("language")
                     .and_then(|v| v.as_str())
                     .map(String::from)
-                    .unwrap_or_else(|| self.storage.settings().language);
+                    .unwrap_or_else(|| self.storage_lock().settings().language);
                 let (page_title, page_url) = self
                     .tabs
                     .iter()
@@ -403,6 +410,42 @@ impl BrowserEngine {
                         "error": "No active web page to summarize",
                     }),
                 ))
+            }
+            "media:control" => {
+                let (tab_id, action) = if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
+                    (
+                        obj.get("tabId")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        obj.get("action")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        msg.args.first().and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        msg.args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    )
+                };
+                if action == "pip" {
+                    if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                        webview2_hooks::control_tab_media_async(
+                            wv,
+                            "pip",
+                            msg.id.clone(),
+                            self.proxy.clone(),
+                        );
+                        return Some(IpcReply::Deferred);
+                    }
+                    return Some(IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        json!({ "ok": false, "error": "Tab has no active WebView" }),
+                    ));
+                }
+                None
             }
             _ => None,
         }
@@ -468,11 +511,7 @@ impl BrowserEngine {
                     };
                 if let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() {
                     if !tab.url.starts_with(INTERNAL_PROTOCOL) {
-                        let encoded: String =
-                            url::form_urlencoded::byte_serialize(tab.url.as_bytes()).collect();
-                        let translate_url = format!(
-                            "https://translate.google.com/translate?sl=auto&tl={target_lang}&u={encoded}"
-                        );
+                        let translate_url = build_google_translate_url(&tab.url, &target_lang);
                         self.navigate(&id, &translate_url, window);
                         return Some(Ok(json!(true)));
                     }
@@ -534,30 +573,28 @@ impl BrowserEngine {
                 let ok = match action.as_str() {
                     "mute" | "unmute" => {
                         let muted = action == "mute";
-                        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                            t.is_muted = muted;
-                        }
                         if let Some(wv) = self.tab_webviews.get(&tab_id) {
                             webview2_hooks::set_webview_muted(wv, muted);
+                            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                t.is_muted = muted;
+                            }
                             self.emit_tabs_now();
                             true
                         } else {
                             false
                         }
                     }
-                    "pip" | "play" | "pause" | "toggle" => {
+                    "play" | "pause" | "toggle" => {
                         if let Some(wv) = self.tab_webviews.get(&tab_id) {
                             webview2_hooks::control_tab_media(wv, &action);
-                            if action != "pip" {
-                                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                                    t.media_paused = match action.as_str() {
-                                        "play" => false,
-                                        "pause" => true,
-                                        _ => !t.media_paused,
-                                    };
-                                }
-                                self.emit_tabs_now();
+                            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                t.media_paused = match action.as_str() {
+                                    "play" => false,
+                                    "pause" => true,
+                                    _ => !t.media_paused,
+                                };
                             }
+                            self.emit_tabs_now();
                             true
                         } else {
                             false
@@ -570,5 +607,22 @@ impl BrowserEngine {
             _ => return None,
         };
         Some(res)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_google_translate_url;
+
+    #[test]
+    fn build_google_translate_url_encodes_target_lang_and_page_url() {
+        let out = build_google_translate_url(
+            "https://example.com/a?x=1&y=2",
+            "zh-CN&evil=1#frag",
+        );
+        assert!(out.starts_with(
+            "https://translate.google.com/translate?sl=auto&tl=zh-CN%26evil%3D1%23frag&u="
+        ));
+        assert!(out.contains("u=https%3A%2F%2Fexample.com%2Fa%3Fx%3D1%26y%3D2"));
     }
 }

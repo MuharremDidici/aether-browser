@@ -7,8 +7,10 @@ export default {
       colors: {
         chrome: {
           DEFAULT: 'rgb(var(--aether-text-rgb) / <alpha-value>)',
+          secondary: 'rgb(var(--aether-text-secondary-rgb) / <alpha-value>)',
           bg: 'rgb(var(--aether-bg-rgb) / <alpha-value>)',
           surface: 'rgb(var(--aether-surface-rgb) / <alpha-value>)',
+          input: 'rgb(var(--aether-input-rgb) / <alpha-value>)',
           elevated: 'rgb(var(--aether-elevated-rgb) / <alpha-value>)',
           hover: 'rgb(var(--aether-hover-rgb) / <alpha-value>)',
           muted: 'rgb(var(--aether-text-muted-rgb) / <alpha-value>)',
@@ -21,8 +23,8 @@ export default {
         },
       },
       fontFamily: {
-        sans: ['Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
-        mono: ['JetBrains Mono', 'Cascadia Code', 'Consolas', 'monospace'],
+        sans: ['Segoe UI Variable Text', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['Cascadia Code', 'Consolas', 'ui-monospace', 'monospace'],
       },
     },
   },

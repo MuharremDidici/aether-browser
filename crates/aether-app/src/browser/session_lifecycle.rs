@@ -1,0 +1,324 @@
+//! Browser engine window/session lifecycle, snapshot generation, and batched event flushing.
+
+use super::{
+    check_chrome_theme_transition, clear_active_proxy_file_if_owned, forgetful, BrowserEngine,
+    DetachedWindowPayload, COALESCE_WINDOW, SESSION_SAVE_DEBOUNCE,
+};
+use crate::events::UserEvent;
+use crate::webview2_hooks;
+use aether_core::models::{
+    now_millis, BrowserSnapshot, ClosedTabEntry, SavedTab, SessionData, Tab, INTERNAL_PROTOCOL,
+};
+use serde_json::{json, Value};
+use std::time::Instant;
+use tao::window::Window;
+use uuid::Uuid;
+
+impl BrowserEngine {
+    pub fn merge_closed_tabs_from(&mut self, other_tabs: &[Tab]) {
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
+        for t in other_tabs.iter().rev() {
+            if !t.is_private
+                && !t.url.starts_with(INTERNAL_PROTOCOL)
+                && !forgetful::is_url_forgetful(&t.url, &forgetful_domains)
+            {
+                self.closed_tabs.insert(
+                    0,
+                    ClosedTabEntry {
+                        url: t.url.clone(),
+                        title: t.title.clone(),
+                        favicon: t.favicon.clone(),
+                        workspace_id: t.workspace_id.clone(),
+                        group_id: t.group_id.clone(),
+                        is_pinned: t.is_pinned,
+                        closed_at: now_millis(),
+                    },
+                );
+            }
+        }
+        self.closed_tabs.truncate(25);
+    }
+
+    pub fn shutdown_window_only(&mut self, keep_private_profile_dir: bool) {
+        if self.shutdown_done {
+            return;
+        }
+        self.shutdown_done = true;
+
+        if !self.is_secondary_window {
+            self.persist_session_now();
+        }
+        let all_tab_ids: Vec<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
+        self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
+        self.storage_lock().flush();
+
+        self.tabs.clear();
+        self.tab_webviews.clear();
+        self.pending_burn_webviews.clear();
+        self.workspace_contexts.clear();
+        self.private_web_context = None;
+        self.chrome_webview = None;
+
+        if !keep_private_profile_dir {
+            self.cleanup_private_profile();
+        } else if let Some(dir) = self.private_profile_dir.take() {
+            self.runtime.release_private_profile_dir(&dir);
+        }
+    }
+
+    pub fn shutdown_cleanly(&mut self) {
+        if self.shutdown_done {
+            return;
+        }
+        self.shutdown_done = true;
+
+        if !self.is_secondary_window {
+            self.persist_session_now();
+        }
+        let all_tab_ids: Vec<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
+        self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
+        self.vault_lock().lock();
+        let data_dir = self.storage_lock().data_dir().to_path_buf();
+        clear_active_proxy_file_if_owned(&data_dir, std::process::id());
+        if !self.is_secondary_window {
+            self.storage_lock().mark_session_clean_exit();
+        } else {
+            self.storage_lock().flush();
+        }
+
+        self.tabs.clear();
+        self.tab_webviews.clear();
+        self.pending_burn_webviews.clear();
+        self.workspace_contexts.clear();
+        self.private_web_context = None;
+        self.chrome_webview = None;
+
+        if let Some(ref tunnel) = self.tunnel {
+            tunnel.shutdown();
+        }
+        self.cleanup_private_profile();
+    }
+
+    pub fn spawn_new_browser_window(
+        &self,
+        payload: &DetachedWindowPayload,
+        source_window: &Window,
+    ) -> Result<bool, String> {
+        let mut clean_payload = payload.clone();
+        if let Some(raw_url) = clean_payload.url.take() {
+            clean_payload.url = self.sanitize_and_validate_url(raw_url);
+        }
+        if (clean_payload.width.is_none() || clean_payload.height.is_none())
+            && !source_window.is_minimized()
+        {
+            let size = source_window.inner_size();
+            if size.width > 0 && size.height > 0 {
+                clean_payload.width.get_or_insert(size.width);
+                clean_payload.height.get_or_insert(size.height);
+            }
+        }
+        self.proxy
+            .send_event(UserEvent::CreateWindow {
+                payload: clean_payload,
+                source_window_id: self.window_id,
+            })
+            .map_err(|e| format!("Failed to request in-process window: {e}"))?;
+        Ok(true)
+    }
+
+    pub fn snapshot(&self, window: &Window) -> BrowserSnapshot {
+        let shield_stats = self.shield.lock().map(|s| s.stats()).unwrap_or_default();
+        let active_site_security = self
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .map(|tab| self.site_security_with_permissions(&tab.url, Some(&tab.id)));
+
+        let settings = {
+            let storage = self.storage_lock();
+            let mut safe = storage.settings().redacted_for_ipc();
+            safe.ai_api_key_configured = storage.has_ai_api_key();
+            safe
+        };
+
+        BrowserSnapshot {
+            tabs: self.tabs.clone(),
+            active_tab_id: self.active_tab_id.clone(),
+            tab_groups: self.tab_groups.clone(),
+            workspaces: self.workspaces.clone(),
+            active_workspace_id: self.active_workspace_id.clone(),
+            split_view: self.split_view.clone(),
+            settings,
+            window_state: self.window_state(window),
+            shield_stats,
+            active_site_security,
+        }
+    }
+
+    pub(super) fn emit_tabs_now(&mut self) {
+        self.tabs_dirty = false;
+        self.last_tabs_emit = Instant::now();
+        self.emit(
+            "event:tabs-updated",
+            json!({
+                "tabs": self.tabs,
+                "activeTabId": self.active_tab_id,
+                "activeWorkspaceId": self.active_workspace_id,
+            }),
+        );
+    }
+
+    pub(super) fn emit_tabs_throttled(&mut self) {
+        if self.last_tabs_emit.elapsed() >= COALESCE_WINDOW {
+            self.emit_tabs_now();
+        } else {
+            self.tabs_dirty = true;
+            self.mark_coalesced_dirty();
+        }
+    }
+
+    pub(super) fn emit_downloads_throttled(&mut self) {
+        if self.last_downloads_emit.elapsed() >= COALESCE_WINDOW {
+            self.downloads_dirty = false;
+            self.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.downloads));
+        } else {
+            self.downloads_dirty = true;
+            self.mark_coalesced_dirty();
+        }
+    }
+
+    pub fn flush_coalesced(&mut self) {
+        if self.shield_stats_dirty && self.last_shield_emit.elapsed() >= COALESCE_WINDOW {
+            self.emit_shield_stats_now();
+        }
+        if self.tabs_dirty && self.last_tabs_emit.elapsed() >= COALESCE_WINDOW {
+            self.emit_tabs_now();
+        }
+        if self.downloads_dirty && self.last_downloads_emit.elapsed() >= COALESCE_WINDOW {
+            self.downloads_dirty = false;
+            self.last_downloads_emit = Instant::now();
+            self.emit("event:downloads-updated", json!(self.downloads));
+        }
+        if self.session_dirty && self.last_session_persist.elapsed() >= SESSION_SAVE_DEBOUNCE {
+            self.persist_session_now();
+        }
+        self.local_coalesced_dirty = self.shield_stats_dirty
+            || self.tabs_dirty
+            || self.downloads_dirty
+            || self.session_dirty;
+    }
+
+    pub(super) fn clear_pending_password_prompt(&mut self) {
+        if self.pending_password_prompt.take().is_some() {
+            self.emit("event:vault-password-prompt", Value::Null);
+        }
+    }
+
+    pub(super) fn sync_scheduled_themes_if_changed(&mut self) {
+        let active_effective = self.effective_theme_for_workspace(&self.active_workspace_id);
+        if let Some(next_chrome) =
+            check_chrome_theme_transition(&mut self.last_applied_chrome_theme, &active_effective)
+        {
+            for (tid, wv) in &self.tab_webviews {
+                let ws_theme = self
+                    .tabs
+                    .iter()
+                    .find(|t| &t.id == tid)
+                    .map(|t| self.effective_theme_for_workspace(&t.workspace_id))
+                    .unwrap_or_else(|| next_chrome.clone());
+                webview2_hooks::set_preferred_color_scheme(wv, &ws_theme);
+            }
+            if let Some(window_id) = self.window_id {
+                let _ = self.proxy.send_event(UserEvent::ThemeChanged {
+                    window_id,
+                    theme: next_chrome.clone(),
+                });
+            }
+            self.emit("event:chrome-theme-changed", json!({ "theme": next_chrome }));
+        }
+    }
+
+    pub fn save_multi_window_session_from(&self, other_engines: &[&BrowserEngine]) {
+        if self.is_secondary_window {
+            return;
+        }
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
+        let mut all_tabs: Vec<SavedTab> = Vec::new();
+        for eng in other_engines {
+            for t in &eng.tabs {
+                if !t.is_private && !forgetful::is_url_forgetful(&t.url, &forgetful_domains) {
+                    all_tabs.push(SavedTab {
+                        id: t.id.clone(),
+                        url: t.url.clone(),
+                        title: t.title.clone(),
+                        favicon: t.favicon.clone(),
+                        is_pinned: t.is_pinned,
+                        is_muted: t.is_muted,
+                        group_id: t.group_id.clone(),
+                        workspace_id: t.workspace_id.clone(),
+                        zoom_factor: t.zoom_factor,
+                        scroll_y: t.scroll_y,
+                        island_id: t.island_id.clone(),
+                    });
+                }
+            }
+        }
+        let closed_tabs: Vec<Tab> = self
+            .closed_tabs
+            .iter()
+            .filter(|c| !forgetful::is_url_forgetful(&c.url, &forgetful_domains))
+            .take(25)
+            .map(|c| Tab {
+                id: Uuid::new_v4().to_string(),
+                url: c.url.clone(),
+                title: c.title.clone(),
+                favicon: c.favicon.clone(),
+                is_loading: false,
+                can_go_back: false,
+                can_go_forward: false,
+                is_pinned: c.is_pinned,
+                is_muted: false,
+                is_audible: false,
+                is_hibernated: true,
+                group_id: c.group_id.clone(),
+                workspace_id: c.workspace_id.clone(),
+                memory_kb: 0,
+                cpu_percent: 0.0,
+                last_active_at: c.closed_at,
+                is_private: false,
+                zoom_factor: 1.0,
+                scroll_y: None,
+                blocked_count: None,
+                parent_tab_id: None,
+                island_id: None,
+                is_suspended: false,
+                media_paused: false,
+                is_pip: false,
+            })
+            .collect();
+        let session = SessionData {
+            version: 2,
+            saved_at: now_millis(),
+            active_workspace_id: self.active_workspace_id.clone(),
+            active_tab_id: self.active_tab_id.clone(),
+            split_view: self.split_view.clone(),
+            workspaces: self.workspaces.clone(),
+            tab_groups: self.tab_groups.clone(),
+            tabs: all_tabs,
+            closed_tabs,
+            unclean_shutdown: true,
+        };
+        self.storage_lock().save_session(session);
+    }
+}

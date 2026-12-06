@@ -35,48 +35,113 @@ impl ureq::Resolver for Ipv4FirstResolver {
     }
 }
 
+fn apply_updater_proxy_and_tls(mut builder: ureq::AgentBuilder) -> ureq::AgentBuilder {
+    builder = builder.redirects(0);
+    if let Some(raw_proxy) = crate::translator::active_proxy_url() {
+        if let Ok(proxy) = ureq::Proxy::new(&raw_proxy) {
+            return builder.proxy(proxy);
+        }
+    }
+    builder.resolver(Ipv4FirstResolver)
+}
+
 fn build_metadata_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .max_idle_connections(0)
-        .max_idle_connections_per_host(0)
-        .resolver(Ipv4FirstResolver)
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(15))
-        .timeout(Duration::from_secs(20))
-        .build()
+    apply_updater_proxy_and_tls(
+        ureq::AgentBuilder::new()
+            .max_idle_connections(0)
+            .max_idle_connections_per_host(0)
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(15))
+            .timeout(Duration::from_secs(20)),
+    )
+    .build()
 }
 
 fn build_redirect_probe_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .max_idle_connections(0)
-        .max_idle_connections_per_host(0)
-        .resolver(Ipv4FirstResolver)
-        .redirects(0)
-        .timeout_connect(Duration::from_secs(8))
-        .timeout_read(Duration::from_secs(15))
-        .timeout(Duration::from_secs(20))
-        .build()
+    build_metadata_agent()
 }
 
 fn build_download_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .max_idle_connections(0)
-        .max_idle_connections_per_host(0)
-        .resolver(Ipv4FirstResolver)
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(30))
-        .timeout(Duration::from_secs(240))
-        .build()
+    apply_updater_proxy_and_tls(
+        ureq::AgentBuilder::new()
+            .max_idle_connections(0)
+            .max_idle_connections_per_host(0)
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(30))
+            .timeout(Duration::from_secs(240)),
+    )
+    .build()
+}
+
+/// Performs a `GET` request with `redirects(0)` and validates every redirect hop against
+/// `is_allowed_release_url` before issuing the next request.
+#[allow(clippy::result_large_err)]
+fn get_with_validated_redirects(
+    agent: &ureq::Agent,
+    initial_url: &str,
+    ua: &str,
+    accept: Option<&str>,
+    close_conn: bool,
+) -> Result<ureq::Response, ureq::Error> {
+    const MAX_REDIRECTS: usize = 5;
+    let mut current_url = url::Url::parse(initial_url.trim())
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+    if !is_allowed_release_url(current_url.as_str()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "Blocked untrusted release URL",
+        )
+        .into());
+    }
+
+    for _hop in 0..=MAX_REDIRECTS {
+        let mut req = agent.get(current_url.as_str()).set("User-Agent", ua);
+        if let Some(acc) = accept {
+            req = req.set("Accept", acc);
+        }
+        if close_conn {
+            req = req.set("Connection", "close").set("Accept-Encoding", "identity");
+        }
+        let resp = req.call()?;
+        if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) {
+            let loc = resp.header("Location").ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Redirect missing Location header",
+                )
+            })?;
+            let next_url = current_url.join(loc).map_err(|e| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
+            })?;
+            if !is_allowed_release_url(next_url.as_str()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("Blocked untrusted redirect target: {next_url}"),
+                )
+                .into());
+            }
+            current_url = next_url;
+            continue;
+        }
+        return Ok(resp);
+    }
+
+    Err(std::io::Error::other("Too many redirects while fetching release asset").into())
 }
 
 pub fn is_allowed_release_url(raw: &str) -> bool {
     let Ok(parsed) = url::Url::parse(raw.trim()) else {
         return false;
     };
-    if parsed.scheme() != "https" {
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
         return false;
     }
-    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+    let Some(host) = parsed.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    else {
         return false;
     };
     matches!(
@@ -85,7 +150,7 @@ pub fn is_allowed_release_url(raw: &str) -> bool {
             | "api.github.com"
             | "objects.githubusercontent.com"
             | "release-assets.githubusercontent.com"
-    ) || host.ends_with(".githubusercontent.com")
+    ) || (host.ends_with(".githubusercontent.com") && host.len() > ".githubusercontent.com".len())
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -362,13 +427,14 @@ pub fn check_for_updates(current_version: &str) -> AppUpdateState {
         if attempt > 0 {
             std::thread::sleep(RETRY_BACKOFF);
         }
-        let resp = build_metadata_agent()
-            .get(LATEST_RELEASE_API)
-            .set("Accept", "application/vnd.github+json")
-            .set("User-Agent", &ua)
-            .set("Connection", "close")
-            .set("Accept-Encoding", "identity")
-            .call();
+        let agent = build_metadata_agent();
+        let resp = get_with_validated_redirects(
+            &agent,
+            LATEST_RELEASE_API,
+            &ua,
+            Some("application/vnd.github+json"),
+            true,
+        );
 
         match resp {
             Ok(response) => {
@@ -475,12 +541,8 @@ fn fetch_expected_sha256(
         if attempt > 0 {
             std::thread::sleep(RETRY_BACKOFF);
         }
-        let resp = build_metadata_agent()
-            .get(sha256_url)
-            .set("User-Agent", ua)
-            .set("Connection", "close")
-            .set("Accept-Encoding", "identity")
-            .call();
+        let agent = build_metadata_agent();
+        let resp = get_with_validated_redirects(&agent, sha256_url, ua, None, true);
         match resp {
             Ok(response) => {
                 let mut body = String::new();
@@ -582,10 +644,8 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     let final_path = dir.join(format!("aether-browser-{latest_ver}.exe"));
     let _ = fs::remove_file(&part_path);
 
-    let response = build_download_agent()
-        .get(download_url)
-        .set("User-Agent", &ua)
-        .call()
+    let dl_agent = build_download_agent();
+    let response = get_with_validated_redirects(&dl_agent, download_url, &ua, None, false)
         .map_err(|e| format!("Failed downloading update binary: {e}"))?;
 
     let header_len = response
@@ -667,6 +727,12 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     fs::rename(&part_path, &final_path)
         .map_err(|e| format!("Failed finalizing staged update binary: {e}"))?;
 
+    let actual_sha = if let Some(expected) = expected_sha.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        expected.to_ascii_lowercase()
+    } else {
+        compute_binary_sha256_hex(&final_path)?
+    };
+
     on_progress(downloaded, total_bytes.max(downloaded), 100);
 
     let mut ready = state.clone();
@@ -676,8 +742,42 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     ready.percent = 100;
     ready.sha256_verified = verified;
     ready.staged_path = Some(final_path.to_string_lossy().into_owned());
+    ready.staged_sha256 = Some(actual_sha);
     ready.error = None;
     Ok(ready)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyUpdateArgs {
+    pub pid: u32,
+    pub target_exe: PathBuf,
+    pub staged_exe: PathBuf,
+    pub sha256: String,
+    pub new_version: Option<String>,
+    pub elevated: bool,
+}
+
+pub fn compute_binary_sha256_hex(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("Failed opening binary: {e}"))?;
+    let mut magic = [0u8; 2];
+    file.read_exact(&mut magic)
+        .map_err(|_| "Staged update is not a valid Windows executable".to_string())?;
+    if &magic != b"MZ" {
+        return Err("Staged update failed Windows PE header verification".into());
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(magic);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Failed hashing update binary: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 pub fn cleanup_stale_update_artifacts() {
@@ -691,6 +791,7 @@ pub fn cleanup_stale_update_artifacts() {
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if (name.starts_with("aether-updater-") && name.ends_with(".cmd"))
+                || (name.starts_with("aether-apply-update-") && name.ends_with(".exe"))
                 || name.ends_with(".part")
             {
                 let _ = fs::remove_file(&path);
@@ -705,96 +806,214 @@ pub fn cleanup_stale_update_artifacts() {
     }
 }
 
-fn escape_batch_value(path: &Path) -> String {
-    path.to_string_lossy().replace('%', "%%")
+pub fn sanitize_update_version(raw: Option<&str>) -> Option<String> {
+    raw.map(|v| {
+        v.trim()
+            .trim_start_matches(['v', 'V'])
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+            .collect::<String>()
+    })
+    .filter(|s| !s.is_empty())
 }
 
-pub fn build_windows_updater_script(
-    pid: u32,
-    current_exe: &Path,
-    staged_exe: &Path,
-    elevated: bool,
-    new_version: Option<&str>,
-) -> String {
-    let cur = escape_batch_value(current_exe);
-    let old = format!("{cur}.old");
-    let stg = escape_batch_value(staged_exe);
+pub fn build_apply_update_cli_args(args: &ApplyUpdateArgs) -> Vec<String> {
+    let mut out = vec![
+        "--apply-update".to_string(),
+        "--pid".to_string(),
+        args.pid.to_string(),
+        "--target".to_string(),
+        args.target_exe.to_string_lossy().into_owned(),
+        "--staged".to_string(),
+        args.staged_exe.to_string_lossy().into_owned(),
+        "--sha256".to_string(),
+        args.sha256.clone(),
+    ];
+    if let Some(ver) = sanitize_update_version(args.new_version.as_deref()) {
+        out.push("--version".to_string());
+        out.push(ver);
+    }
+    if args.elevated {
+        out.push("--elevated".to_string());
+    }
+    out
+}
 
-    let sanitized_ver: Option<String> = new_version
-        .map(|v| {
-            v.trim()
-                .trim_start_matches(['v', 'V'])
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
-                .collect::<String>()
-        })
-        .filter(|s| !s.is_empty());
-
-    let reg_updates = if let Some(ver) = sanitized_ver {
-        let mut lines = String::new();
-        if elevated {
-            lines.push_str(&format!(
-                "reg query \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}}_is1\" /v DisplayName >NUL 2>&1 && reg add \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}}_is1\" /v DisplayVersion /t REG_SZ /d \"{ver}\" /f >NUL 2>&1\r\n"
-            ));
-        } else {
-            lines.push_str(&format!(
-                "reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}}_is1\" /v DisplayName >NUL 2>&1 && reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}}_is1\" /v DisplayVersion /t REG_SZ /d \"{ver}\" /f >NUL 2>&1\r\n\
-                 reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AetherBrowser\" /v DisplayName >NUL 2>&1 && reg add \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AetherBrowser\" /v DisplayVersion /t REG_SZ /d \"{ver}\" /f >NUL 2>&1\r\n"
-            ));
+#[cfg(target_os = "windows")]
+fn format_win32_cmdline_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                if backslashes > 0 {
+                    out.push_str(&"\\".repeat(backslashes));
+                    backslashes = 0;
+                }
+                out.push(ch);
+            }
         }
-        lines
-    } else {
-        String::new()
+    }
+    if backslashes > 0 {
+        out.push_str(&"\\".repeat(backslashes * 2));
+    }
+    out.push('"');
+    out
+}
+
+/// Replaces `args.target_exe` with `args.staged_exe` after post-elevation SHA-256 verification.
+pub fn apply_staged_update_to_target(args: &ApplyUpdateArgs) -> Result<(), String> {
+    let sha_trimmed = args.sha256.trim();
+    if sha_trimmed.len() != 64 || !sha_trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Post-elevation update requires a valid 64-char SHA-256 checksum".into());
+    }
+    let verified = verify_staged_binary(&args.staged_exe, Some(sha_trimmed))?;
+    if !verified {
+        return Err("Post-elevation SHA-256 verification returned false".into());
+    }
+
+    let old_path = PathBuf::from(format!("{}.old", args.target_exe.to_string_lossy()));
+    let _ = fs::remove_file(&old_path);
+
+    let mut moved_old = false;
+    for _ in 0..15 {
+        if fs::rename(&args.target_exe, &old_path).is_ok() {
+            moved_old = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    if !moved_old {
+        return Err("Timed out waiting to move previous executable aside".into());
+    }
+
+    if let Err(copy_err) = fs::copy(&args.staged_exe, &args.target_exe) {
+        let _ = fs::rename(&old_path, &args.target_exe);
+        return Err(format!("Failed copying staged update into target: {copy_err}"));
+    }
+
+    let _ = fs::remove_file(&args.staged_exe);
+    let _ = fs::remove_file(&old_path);
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_parent_exit(pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    unsafe {
+        if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(proc_h, 45_000);
+            let _ = CloseHandle(proc_h);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn update_uninstall_display_version(elevated: bool, version: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+        HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
     };
 
-    let relaunch_cmd = if elevated {
-        "explorer.exe \"%CUR%\""
+    fn to_wide(s: &str) -> Vec<u16> {
+        let mut w: Vec<u16> = OsStr::new(s).encode_wide().collect();
+        w.push(0);
+        w
+    }
+
+    let subkeys: &[(&str, HKEY)] = if elevated {
+        &[(
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}_is1",
+            HKEY_LOCAL_MACHINE,
+        )]
     } else {
-        "start \"\" \"%CUR%\""
+        &[
+            (
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}_is1",
+                HKEY_CURRENT_USER,
+            ),
+            (
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AetherBrowser",
+                HKEY_CURRENT_USER,
+            ),
+        ]
     };
 
-    format!(
-        "@echo off\r\n\
-chcp 65001 >NUL 2>&1\r\n\
-setlocal enableextensions\r\n\
-set \"PID={pid}\"\r\n\
-set \"CUR={cur}\"\r\n\
-set \"OLD={old}\"\r\n\
-set \"STG={stg}\"\r\n\
-for /L %%I in (1,1,45) do (\r\n\
-  tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL\r\n\
-  if errorlevel 1 goto :replace\r\n\
-  ping -n 2 127.0.0.1 >NUL\r\n\
-)\r\n\
-:replace\r\n\
-if exist \"%OLD%\" del /F /Q \"%OLD%\" >NUL 2>&1\r\n\
-set \"MOVED_OLD=0\"\r\n\
-for /L %%R in (1,1,15) do (\r\n\
-  move /Y \"%CUR%\" \"%OLD%\" >NUL 2>&1\r\n\
-  if not errorlevel 1 (\r\n\
-    set \"MOVED_OLD=1\"\r\n\
-    goto :copy_new\r\n\
-  )\r\n\
-  ping -n 2 127.0.0.1 >NUL\r\n\
-)\r\n\
-:copy_new\r\n\
-if not \"%MOVED_OLD%\"==\"1\" goto :fail\r\n\
-copy /Y \"%STG%\" \"%CUR%\" >NUL 2>&1\r\n\
-if errorlevel 1 (\r\n\
-  move /Y \"%OLD%\" \"%CUR%\" >NUL 2>&1\r\n\
-  goto :fail\r\n\
-)\r\n\
-del /F /Q \"%STG%\" >NUL 2>&1\r\n\
-{reg_updates}{relaunch_cmd}\r\n\
-del /F /Q \"%OLD%\" >NUL 2>&1\r\n\
-:fail\r\n\
-del /F /Q \"%~f0\" >NUL 2>&1\r\n"
-    )
+    let val_name = to_wide("DisplayName");
+    let ver_name = to_wide("DisplayVersion");
+    let ver_wide = to_wide(version);
+    let ver_bytes =
+        unsafe { std::slice::from_raw_parts(ver_wide.as_ptr().cast::<u8>(), ver_wide.len() * 2) };
+
+    for &(subkey, root) in subkeys {
+        let sub_w = to_wide(subkey);
+        let mut hkey = HKEY::default();
+        if unsafe { RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ | KEY_WRITE, &mut hkey) }
+            .is_ok()
+        {
+            if unsafe {
+                RegQueryValueExW(hkey, PCWSTR(val_name.as_ptr()), None, None, None, None)
+            }
+            .is_ok()
+            {
+                let _ = unsafe {
+                    RegSetValueExW(
+                        hkey,
+                        PCWSTR(ver_name.as_ptr()),
+                        Some(0),
+                        REG_SZ,
+                        Some(ver_bytes),
+                    )
+                };
+            }
+            let _ = unsafe { RegCloseKey(hkey) };
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
+    wait_for_parent_exit(args.pid);
+    apply_staged_update_to_target(args)?;
+    if let Some(ver) = sanitize_update_version(args.new_version.as_deref()) {
+        update_uninstall_display_version(args.elevated, &ver);
+    }
+    if args.elevated {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(&args.target_exe)
+            .spawn();
+    } else {
+        let _ = std::process::Command::new(&args.target_exe).spawn();
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn run_native_apply_update(_args: &ApplyUpdateArgs) -> Result<(), String> {
+    Err("Native self-update is only supported on Windows".into())
 }
 
 #[cfg(target_os = "windows")]
 pub fn spawn_windows_self_updater(
     staged_exe: &Path,
+    expected_sha256: Option<&str>,
+    strict_signature: bool,
     new_version: Option<&str>,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
@@ -803,16 +1022,39 @@ pub fn spawn_windows_self_updater(
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    if !staged_exe.exists() {
+    let updates_root = updates_dir();
+    let Ok(canon_updates) = updates_root.canonicalize() else {
+        return Err("Updates staging directory does not exist".into());
+    };
+    let Ok(canon_staged) = staged_exe.canonicalize() else {
         return Err("Staged update executable no longer exists on disk".into());
+    };
+    let mut updates_prefix = canon_updates.as_os_str().to_os_string();
+    let updates_s = canon_updates.to_string_lossy();
+    if !updates_s.ends_with(std::path::MAIN_SEPARATOR) {
+        updates_prefix.push(std::path::MAIN_SEPARATOR.to_string());
     }
-    let mut header = [0u8; 2];
-    File::open(staged_exe)
-        .and_then(|mut f| f.read_exact(&mut header))
-        .map_err(|_| "Staged update executable is unreadable or invalid".to_string())?;
-    if &header != b"MZ" {
-        return Err("Staged update executable failed PE header check".into());
+    if !canon_staged.is_file()
+        || !canon_staged
+            .as_os_str()
+            .to_string_lossy()
+            .starts_with(&*updates_prefix.to_string_lossy())
+    {
+        return Err("Staged update binary path is outside the updates staging directory".into());
     }
+
+    if strict_signature && expected_sha256.map(str::trim).filter(|s| !s.is_empty()).is_none() {
+        return Err("Strict update verification requires a verified SHA-256 checksum".into());
+    }
+    let verified = verify_staged_binary(&canon_staged, expected_sha256)?;
+    if strict_signature && !verified {
+        return Err("Pre-elevation SHA-256 verification failed".into());
+    }
+    let sha256 = if let Some(exp) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        exp.to_ascii_lowercase()
+    } else {
+        compute_binary_sha256_hex(&canon_staged)?
+    };
 
     let current_exe = std::env::current_exe()
         .map_err(|e| format!("Failed resolving current executable path: {e}"))?;
@@ -833,30 +1075,38 @@ pub fn spawn_windows_self_updater(
 
     let dir = updates_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating updates folder: {e}"))?;
-    let script_path = dir.join(format!("aether-updater-{}.cmd", std::process::id()));
-    let script = build_windows_updater_script(
-        std::process::id(),
-        &current_exe,
-        staged_exe,
-        needs_elevation,
-        new_version,
-    );
-    fs::write(&script_path, script)
-        .map_err(|e| format!("Failed writing self-updater script: {e}"))?;
+    let helper_exe = dir.join(format!("aether-apply-update-{}.exe", std::process::id()));
+    fs::copy(&current_exe, &helper_exe)
+        .map_err(|e| format!("Failed staging native update helper: {e}"))?;
+
+    let apply_args = ApplyUpdateArgs {
+        pid: std::process::id(),
+        target_exe: current_exe,
+        staged_exe: canon_staged,
+        sha256,
+        new_version: new_version.map(String::from),
+        elevated: needs_elevation,
+    };
+    let cli_args = build_apply_update_cli_args(&apply_args);
 
     if !needs_elevation {
-        if let Err(e) = std::process::Command::new("cmd.exe")
-            .args(["/C", "call", &script_path.to_string_lossy()])
+        if let Err(e) = std::process::Command::new(&helper_exe)
+            .args(&cli_args)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
         {
-            let _ = fs::remove_file(&script_path);
-            return Err(format!("Failed launching self-updater process: {e}"));
+            let _ = fs::remove_file(&helper_exe);
+            return Err(format!("Failed launching native self-updater process: {e}"));
         }
     } else {
         let verb = HSTRING::from("runas");
-        let file = HSTRING::from("cmd.exe");
-        let params = HSTRING::from(format!("/C call \"{}\"", script_path.to_string_lossy()));
+        let file = HSTRING::from(helper_exe.as_os_str());
+        let joined_params = cli_args
+            .iter()
+            .map(|a| format_win32_cmdline_arg(a))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let params = HSTRING::from(joined_params);
         let res = unsafe {
             ShellExecuteW(
                 None,
@@ -869,7 +1119,7 @@ pub fn spawn_windows_self_updater(
         };
         let code = res.0 as isize;
         if code <= 32 {
-            let _ = fs::remove_file(&script_path);
+            let _ = fs::remove_file(&helper_exe);
             if code == 5 {
                 return Err(
                     "Administrator permission (UAC) was cancelled. Approve the prompt to update Aether Browser in Program Files."
@@ -1025,41 +1275,41 @@ mod tests {
     }
 
     #[test]
-    fn build_windows_updater_script_includes_pid_wait_and_rollback() {
-        let script = build_windows_updater_script(
-            4242,
-            Path::new(r"C:\Apps\aether-browser.exe"),
-            Path::new(r"C:\Data\updates\aether-browser-2.2.3.exe"),
-            false,
-            Some("v2.2.3"),
-        );
-        assert!(script.contains("PID=4242"));
-        assert!(script.contains("ping -n 2 127.0.0.1"));
-        assert!(script.contains("move /Y \"%CUR%\" \"%OLD%\""));
-        assert!(script.contains("copy /Y \"%STG%\" \"%CUR%\""));
-        assert!(script.contains("move /Y \"%OLD%\" \"%CUR%\""));
-        assert!(script.contains("start \"\" \"%CUR%\""));
-        assert!(!script.contains("explorer.exe"));
-        assert!(script.contains(
-            r#"reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}_is1" /v DisplayVersion /t REG_SZ /d "2.2.3""#
-        ));
-    }
+    fn native_apply_update_cli_args_and_post_elevation_sha256_verify() {
+        let tmp_dir = std::env::temp_dir().join(format!("aether-apply-upd-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let target = tmp_dir.join("aether-browser.exe");
+        let staged = tmp_dir.join("aether-browser-2.3.2.exe");
+        fs::write(&target, b"MZ\x90\x00old-exe").unwrap();
+        let new_bytes = b"MZ\x90\x00new-exe-payload";
+        fs::write(&staged, new_bytes).unwrap();
+        let good_sha = compute_binary_sha256_hex(&staged).unwrap();
 
-    #[test]
-    fn build_windows_updater_script_elevated_relaunches_unelevated_and_updates_hklm() {
-        let script = build_windows_updater_script(
-            9001,
-            Path::new(r"C:\Program Files\Aether Browser\aether-browser.exe"),
-            Path::new(r"C:\Users\100%user\AppData\Local\AetherBrowser\updates\staged.exe"),
-            true,
-            Some("2.2.3"),
-        );
-        assert!(script.contains("explorer.exe \"%CUR%\""));
-        assert!(!script.contains("start \"\" \"%CUR%\""));
-        assert!(script.contains("100%%user"));
-        assert!(script.contains(
-            r#"reg add "HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}_is1" /v DisplayVersion /t REG_SZ /d "2.2.3""#
-        ));
+        let args = ApplyUpdateArgs {
+            pid: 4242,
+            target_exe: target.clone(),
+            staged_exe: staged.clone(),
+            sha256: good_sha.clone(),
+            new_version: Some("v2.3.2".into()),
+            elevated: true,
+        };
+        let cli = build_apply_update_cli_args(&args);
+        assert_eq!(cli[0], "--apply-update");
+        assert!(cli.contains(&"--elevated".to_string()));
+        assert!(cli.contains(&good_sha));
+
+        // Tampered SHA-256 must fail post-elevation verification without touching target
+        let mut bad_args = args.clone();
+        bad_args.sha256 = "0".repeat(64);
+        assert!(apply_staged_update_to_target(&bad_args).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"MZ\x90\x00old-exe");
+
+        // Valid SHA-256 replaces target atomically and cleans staged file
+        apply_staged_update_to_target(&args).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), new_bytes);
+        assert!(!staged.exists());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]
@@ -1217,5 +1467,19 @@ mod tests {
 
         let older_tag = build_web_fallback_state("2.2.6", "v2.2.5", 12345).unwrap();
         assert_eq!(older_tag.status, "up-to-date");
+    }
+
+    #[test]
+    fn apply_staged_update_requires_valid_64_hex_sha256() {
+        let bad = ApplyUpdateArgs {
+            pid: 0,
+            target_exe: PathBuf::from("aether.exe"),
+            staged_exe: PathBuf::from("staged.exe"),
+            sha256: "not-a-valid-sha256".to_string(),
+            elevated: false,
+            new_version: None,
+        };
+        let err = apply_staged_update_to_target(&bad).unwrap_err();
+        assert!(err.contains("64-char SHA-256"));
     }
 }

@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, Globe, Moon, Shield, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import type { Tab, Workspace } from '@shared/types';
-import { TAB_GROUP_COLORS } from '@shared/constants';
 import { useI18n } from '../i18n';
-import { formatKB, getHostname } from '../utils/format';
+import { formatKB, getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
+import { getGroupColorHex } from '../utils/theme';
+import { getLocalizedWorkspaceName } from './TabItem';
 
 function renderInFloatingLayer(node: React.ReactNode): React.ReactNode {
   if (typeof document === 'undefined') return node;
@@ -28,7 +29,9 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
   isInSplit,
 }) => {
   const { t } = useI18n();
-  const title = tab.title || (tab.url.startsWith('aether://') ? 'Aether' : tab.url) || t('tabs.newTab');
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [measuredHeight, setMeasuredHeight] = useState(96);
+  const title = getDisplayTabTitle(tab, t);
   const host = getHostname(tab.url) || tab.url;
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
@@ -39,29 +42,43 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
 
   if (orientation === 'vertical') {
     left = anchorRect.right + 10;
-    top = Math.max(8, Math.min(anchorRect.top, vh - 120));
+    top = Math.max(8, Math.min(anchorRect.top, vh - measuredHeight - 8));
     if (left + cardWidth > vw - 8) {
       left = Math.max(8, anchorRect.left - cardWidth - 10);
     }
   } else {
     left = Math.max(8, Math.min(anchorRect.left, vw - cardWidth - 8));
-    top = Math.min(anchorRect.bottom + 6, vh - 120);
+    top = Math.max(8, Math.min(anchorRect.bottom + 6, vh - measuredHeight - 8));
   }
 
-  const wsHex = workspace ? TAB_GROUP_COLORS[workspace.color]?.hex ?? '#6366f1' : null;
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (el) {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0 && Math.abs(h - measuredHeight) > 1) {
+        setMeasuredHeight(h);
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    }
+  }, [left, top, tab.id, title, host, measuredHeight]);
+
+  const wsHex = workspace ? getGroupColorHex(workspace.color) : null;
   const showWs = workspace && workspace.id !== 'ws-default';
 
   return renderInFloatingLayer(
     <div
+      ref={cardRef}
       data-aether-cutout="true"
-      className="surface-popover pointer-events-none fixed z-50 w-[264px] rounded-xl bg-chrome-surface border border-chrome p-2.5 text-[11px] text-chrome space-y-1.5"
+      className="aether-pop-in surface-popover pointer-events-none fixed z-50 w-[268px] rounded-xl bg-chrome-surface border border-chrome-strong p-3 text-[11px] text-chrome space-y-2"
       style={{ left, top }}
     >
       <div className="flex items-start gap-2">
         <div className="w-4 h-4 mt-0.5 shrink-0 flex items-center justify-center">
           {tab.url.startsWith('aether://') ? (
             <Sparkles className="w-3.5 h-3.5 text-accent" />
-          ) : tab.favicon ? (
+          ) : isSafeChromeImageSrc(tab.favicon) ? (
             <img src={tab.favicon} alt="" className="w-3.5 h-3.5 rounded-sm object-contain" />
           ) : (
             <Globe className="w-3.5 h-3.5 text-accent" />
@@ -113,14 +130,14 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
 
         {isInSplit && (
           <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent font-medium">
-            Split
+            {t('tabs.splitBadge')}
           </span>
         )}
 
         {showWs && wsHex && (
           <span className="inline-flex items-center gap-1 ml-auto">
             <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: wsHex }} />
-            <span className="truncate max-w-[70px]">{workspace.name}</span>
+            <span className="truncate max-w-[70px]">{getLocalizedWorkspaceName(workspace, t)}</span>
           </span>
         )}
       </div>
@@ -146,21 +163,57 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const left = Math.max(8, Math.min(clientX + 14, vw - 248));
-  const top = Math.max(8, Math.min(clientY + 14, vh - 68));
-  const title = tab.title || tab.url || t('tabs.newTab');
+  const cardW = 264;
+  const cardH = 124;
+  const left = Math.max(8, Math.min(clientX - 48, vw - cardW - 8));
+  const top = Math.max(8, Math.min(clientY + 14, vh - cardH - 8));
+  const title = getDisplayTabTitle(tab, t);
+  const host = getHostname(tab.url) || tab.url;
 
   return renderInFloatingLayer(
     <div
       data-aether-cutout="true"
-      className="surface-popover pointer-events-none fixed z-50 w-60 rounded-xl bg-chrome-surface border border-accent px-3 py-2 text-[11px] text-chrome"
+      className="surface-popover pointer-events-none fixed z-50 w-[264px] rounded-2xl overflow-hidden bg-chrome-surface border border-accent/70 text-[11px] text-chrome"
       style={{ left, top }}
     >
-      <div className="flex items-center gap-2">
-        <ExternalLink className="w-3.5 h-3.5 text-accent shrink-0" />
-        <span className="font-semibold truncate flex-1">{title}</span>
+      {/* Mini Window Chrome Header */}
+      <div className="flex items-center gap-2 px-2.5 py-2 bg-chrome-bg border-b border-chrome">
+        <div className="flex items-center gap-1 shrink-0" aria-hidden="true">
+          <span className="w-2 h-2 rounded-full bg-rose-400/80" />
+          <span className="w-2 h-2 rounded-full bg-amber-400/80" />
+          <span className="w-2 h-2 rounded-full bg-emerald-400/80" />
+        </div>
+        <div className="w-3.5 h-3.5 shrink-0 flex items-center justify-center">
+          {tab.url.startsWith('aether://') ? (
+            <Sparkles className="w-3 h-3 text-accent" />
+          ) : isSafeChromeImageSrc(tab.favicon) ? (
+            <img src={tab.favicon} alt="" className="w-3 h-3 rounded-sm object-contain" />
+          ) : (
+            <Globe className="w-3 h-3 text-accent" />
+          )}
+        </div>
+        <span className="font-semibold text-[11px] truncate flex-1">{title}</span>
       </div>
-      <div className="text-[10px] text-accent mt-0.5 truncate">{t('tabs.detachHint')}</div>
+
+      {/* Mini Viewport Preview */}
+      <div className="relative px-3 py-2.5 bg-gradient-to-br from-[var(--aether-surface)] via-[var(--aether-bg)] to-[var(--aether-elevated)] space-y-2">
+        {host && (
+          <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-chrome-bg/80 border border-chrome text-[10px] text-chrome-muted truncate">
+            <Globe className="w-2.5 h-2.5 shrink-0 text-accent" />
+            <span className="truncate">{host}</span>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="space-y-1 flex-1 opacity-40" aria-hidden="true">
+            <div className="h-1.5 w-3/4 rounded-full bg-[var(--aether-border-strong)]" />
+            <div className="h-1.5 w-1/2 rounded-full bg-[var(--aether-border)]" />
+          </div>
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[10px] font-semibold shrink-0">
+            <ExternalLink className="w-2.5 h-2.5" />
+            {t('tabs.detachHint')}
+          </span>
+        </div>
+      </div>
     </div>
   );
 };

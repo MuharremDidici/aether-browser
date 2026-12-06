@@ -1,4 +1,9 @@
-use tokio::io::{AsyncWrite, AsyncWriteExt};
+use std::net::IpAddr;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// Maximum TLS `ClientHello` record size buffered before SNI splitting (16 KiB + 5-byte TLS record header).
+pub const MAX_TLS_CLIENT_HELLO_BYTES: usize = 16 * 1024 + 5;
 
 /// Span of the SNI hostname inside a TLS `ClientHello` buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,9 +147,53 @@ pub fn find_tls_client_hello_sni_range(buf: &[u8]) -> Option<TlsSniSpan> {
 /// Splits a TLS `ClientHello` record into two RFC-compliant TLS Handshake records
 /// right across the SNI hostname midpoint, preserving any trailing bytes intact.
 ///
-/// Returns `None` if `buf` does not contain a complete TLS `ClientHello` with SNI.
+/// Returns `None` if `buf` does not contain a complete TLS `ClientHello` with a
+/// public/domain SNI (skips empty, `localhost`, or IP-literal SNIs).
 pub fn split_tls_client_hello_at_sni(buf: &[u8]) -> Option<Vec<u8>> {
+    split_tls_client_hello_parts(buf).map(|parts| parts.into_wire())
+}
+
+/// Structured split output so callers can apply targeted TCP segmentation around the SNI boundary
+/// without shattering the entire Post-Quantum ClientHello into hundreds of 2-byte syscalls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SplitClientHello {
+    /// First TLS record bytes (header + handshake prefix + first half of SNI).
+    pub record1: Vec<u8>,
+    /// Byte offset inside `record1` where the SNI hostname begins.
+    pub record1_sni_offset: usize,
+    /// Second TLS record bytes (header + second half of SNI + rest of ClientHello).
+    pub record2: Vec<u8>,
+    /// Byte offset inside `record2` immediately after the second half of the SNI hostname.
+    pub record2_sni_end: usize,
+    /// Any bytes that followed the first TLS record intact.
+    pub trailing: Vec<u8>,
+}
+
+impl SplitClientHello {
+    pub fn into_wire(self) -> Vec<u8> {
+        let mut out =
+            Vec::with_capacity(self.record1.len() + self.record2.len() + self.trailing.len());
+        out.extend_from_slice(&self.record1);
+        out.extend_from_slice(&self.record2);
+        out.extend_from_slice(&self.trailing);
+        out
+    }
+}
+
+pub fn split_tls_client_hello_parts(buf: &[u8]) -> Option<SplitClientHello> {
     let span = find_tls_client_hello_sni_range(buf)?;
+    let sni_bytes = &buf[span.sni_start..span.sni_end];
+    if let Ok(sni_str) = std::str::from_utf8(sni_bytes) {
+        let lower = sni_str.trim().trim_end_matches('.').to_ascii_lowercase();
+        if lower.is_empty()
+            || lower == "localhost"
+            || lower.ends_with(".localhost")
+            || lower.parse::<IpAddr>().is_ok()
+        {
+            return None;
+        }
+    }
+
     let payload = &buf[5..span.record_end];
     if payload.len() < 2 {
         return None;
@@ -166,13 +215,24 @@ pub fn split_tls_client_hello_at_sni(buf: &[u8]) -> Option<Vec<u8>> {
 
     let part1 = &payload[..split_offset];
     let part2 = &payload[split_offset..];
-    let trailing = &buf[span.record_end..];
+    let trailing = buf[span.record_end..].to_vec();
 
-    let mut out = Vec::with_capacity(buf.len() + 5);
-    write_tls_record(&mut out, span.record_version, part1)?;
-    write_tls_record(&mut out, span.record_version, part2)?;
-    out.extend_from_slice(trailing);
-    Some(out)
+    let mut record1 = Vec::with_capacity(5 + part1.len());
+    write_tls_record(&mut record1, span.record_version, part1)?;
+    let mut record2 = Vec::with_capacity(5 + part2.len());
+    write_tls_record(&mut record2, span.record_version, part2)?;
+
+    let record1_sni_offset = 5 + sni_rel_start;
+    let sni_second_half_len = sni_rel_end.saturating_sub(split_offset);
+    let record2_sni_end = (5 + sni_second_half_len).min(record2.len());
+
+    Some(SplitClientHello {
+        record1,
+        record1_sni_offset,
+        record2,
+        record2_sni_end,
+        trailing,
+    })
 }
 
 fn write_tls_record(out: &mut Vec<u8>, version: [u8; 2], fragment: &[u8]) -> Option<()> {
@@ -207,11 +267,80 @@ pub fn reassemble_tls_handshake_records(wire: &[u8]) -> Result<Vec<u8>, &'static
     Ok(out)
 }
 
+/// Reads a complete first TLS `ClientHello` record (`5 + record_len`, up to 16 KiB + 5)
+/// from `reader`, starting from any `initial` leftover bytes already read from the socket.
+/// Returns immediately without waiting as soon as any header byte proves the stream is non-TLS.
+pub async fn read_tls_client_hello<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    initial: Vec<u8>,
+    timeout: Duration,
+) -> std::io::Result<Vec<u8>> {
+    let mut buf = initial;
+    let read_fut = async {
+        let mut tmp = [0u8; 4096];
+        while buf.len() < 5 {
+            if !looks_like_tls_handshake_prefix(&buf) {
+                return Ok::<_, std::io::Error>(());
+            }
+            let n = reader.read(&mut tmp).await?;
+            if n == 0 {
+                return Ok::<_, std::io::Error>(());
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+
+        if !looks_like_tls_handshake_prefix(&buf) {
+            return Ok(());
+        }
+
+        let record_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+        let target_len = 5usize.saturating_add(record_len);
+        if record_len == 0 || target_len > MAX_TLS_CLIENT_HELLO_BYTES {
+            return Ok(());
+        }
+
+        while buf.len() < target_len {
+            let remaining = (MAX_TLS_CLIENT_HELLO_BYTES - buf.len()).min(tmp.len());
+            if remaining == 0 {
+                break;
+            }
+            let n = reader.read(&mut tmp[..remaining]).await?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        Ok(())
+    };
+
+    match tokio::time::timeout(timeout, read_fut).await {
+        Ok(res) => {
+            res?;
+            Ok(buf)
+        }
+        Err(_) => Ok(buf),
+    }
+}
+
+fn looks_like_tls_handshake_prefix(buf: &[u8]) -> bool {
+    if !buf.is_empty() && buf[0] != 0x16 {
+        return false;
+    }
+    if buf.len() >= 2 && buf[1] != 0x03 {
+        return false;
+    }
+    if buf.len() >= 3 && buf[2] > 0x04 {
+        return false;
+    }
+    true
+}
+
 /// Writes the initial client flight to `upstream`:
-/// - If `split_sni` is true and `buf` starts with a TLS `ClientHello` containing SNI,
+/// - If `split_sni` is true and `buf` starts with a TLS `ClientHello` containing a domain SNI,
 ///   splits the record at the SNI midpoint into two valid TLS records.
-/// - Writes the outgoing bytes in `chunk_size` (clamped `1..=32`) fragments so `TCP_NODELAY`
-///   pushes small TCP segments.
+/// - Segments ONLY around the SNI boundary in `chunk_size` (clamped `1..=32`) flushed slices
+///   so `TCP_NODELAY` pushes separate TCP segments across the SNI without fragmenting a large
+///   Post-Quantum ClientHello into hundreds of tinygrams.
 pub async fn write_initial_flight<W: AsyncWrite + Unpin>(
     upstream: &mut W,
     buf: &[u8],
@@ -219,18 +348,87 @@ pub async fn write_initial_flight<W: AsyncWrite + Unpin>(
     chunk_size: u16,
 ) -> std::io::Result<()> {
     if !split_sni {
-        return upstream.write_all(buf).await;
+        upstream.write_all(buf).await?;
+        return upstream.flush().await;
     }
 
     let step = (chunk_size.clamp(1, 32)) as usize;
-    if let Some(split_payload) = split_tls_client_hello_at_sni(buf) {
-        for chunk in split_payload.chunks(step) {
-            upstream.write_all(chunk).await?;
+    if let Some(parts) = split_tls_client_hello_parts(buf) {
+        let sni_off = parts.record1_sni_offset.min(parts.record1.len());
+        if sni_off > 0 {
+            upstream.write_all(&parts.record1[..sni_off]).await?;
+            upstream.flush().await?;
         }
-        Ok(())
+        for chunk in parts.record1[sni_off..].chunks(step) {
+            upstream.write_all(chunk).await?;
+            upstream.flush().await?;
+        }
+
+        let sni_end2 = parts.record2_sni_end.min(parts.record2.len());
+        for chunk in parts.record2[..sni_end2].chunks(step) {
+            upstream.write_all(chunk).await?;
+            upstream.flush().await?;
+        }
+        if sni_end2 < parts.record2.len() {
+            upstream.write_all(&parts.record2[sni_end2..]).await?;
+        }
+        if !parts.trailing.is_empty() {
+            upstream.write_all(&parts.trailing).await?;
+        }
+        upstream.flush().await
     } else {
-        upstream.write_all(buf).await
+        upstream.write_all(buf).await?;
+        upstream.flush().await
     }
+}
+
+/// Writes an initial plain HTTP request with optional `Host:` header segmentation when DPI bypass
+/// is active, preserving 100% identical HTTP wire bytes.
+pub async fn write_initial_http_request<W: AsyncWrite + Unpin>(
+    upstream: &mut W,
+    req_bytes: &[u8],
+    split_host: bool,
+    chunk_size: u16,
+) -> std::io::Result<()> {
+    if !split_host || req_bytes.len() < 16 {
+        upstream.write_all(req_bytes).await?;
+        return upstream.flush().await;
+    }
+
+    if let Some(split_pos) = find_http_host_value_midpoint(req_bytes) {
+        let step = (chunk_size.clamp(1, 32)) as usize;
+        upstream.write_all(&req_bytes[..split_pos]).await?;
+        upstream.flush().await?;
+        let end_seg = (split_pos + step).min(req_bytes.len());
+        upstream.write_all(&req_bytes[split_pos..end_seg]).await?;
+        upstream.flush().await?;
+        if end_seg < req_bytes.len() {
+            upstream.write_all(&req_bytes[end_seg..]).await?;
+        }
+        upstream.flush().await
+    } else {
+        upstream.write_all(req_bytes).await?;
+        upstream.flush().await
+    }
+}
+
+fn find_http_host_value_midpoint(req: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(req).ok()?;
+    let lower = text.to_ascii_lowercase();
+    let host_idx = lower.find("\r\nhost:")?;
+    let val_start_raw = host_idx + "\r\nhost:".len();
+    let rest = &text[val_start_raw..];
+    let line_end = rest.find("\r\n")?;
+    let val = &rest[..line_end];
+    let leading_ws = val.len() - val.trim_start().len();
+    let trimmed = val.trim();
+    if trimmed.len() < 2
+        || trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed.parse::<IpAddr>().is_ok()
+    {
+        return None;
+    }
+    Some(val_start_raw + leading_ws + (trimmed.len() / 2))
 }
 
 #[cfg(test)]
@@ -310,11 +508,118 @@ mod tests {
     }
 
     #[test]
-    fn ignores_non_tls_or_truncated_buffers() {
+    fn ignores_non_tls_localhost_sni_or_truncated_buffers() {
         assert!(find_tls_client_hello_sni_range(b"GET / HTTP/1.1\r\n").is_none());
         assert!(split_tls_client_hello_at_sni(b"GET / HTTP/1.1\r\n").is_none());
 
         let hello = build_sample_client_hello("example.org");
         assert!(find_tls_client_hello_sni_range(&hello[..hello.len() - 1]).is_none());
+
+        let local_hello = build_sample_client_hello("localhost");
+        assert!(split_tls_client_hello_at_sni(&local_hello).is_none());
+        let ip_hello = build_sample_client_hello("127.0.0.1");
+        assert!(split_tls_client_hello_at_sni(&ip_hello).is_none());
+    }
+
+    #[tokio::test]
+    async fn short_non_tls_returns_immediately_and_http_host_split_preserves_bytes() {
+        use tokio::io::AsyncWriteExt;
+
+        // 2-byte non-TLS prefix must return immediately without waiting for 5 bytes or timeout
+        let (mut w, mut r) = tokio::io::duplex(32);
+        w.write_all(b"OK").await.unwrap();
+        let started = std::time::Instant::now();
+        let got = read_tls_client_hello(&mut r, Vec::new(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(got, b"OK");
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // Plain HTTP Host split preserves exact wire bytes
+        let req = b"GET / HTTP/1.1\r\nHost: blocked.example.com\r\nConnection: close\r\n\r\n";
+        let mut sink = Vec::new();
+        write_initial_http_request(&mut sink, req, true, 2)
+            .await
+            .unwrap();
+        assert_eq!(sink.as_slice(), req);
+    }
+
+    #[tokio::test]
+    async fn read_tls_client_hello_reassembles_fragmented_and_large_records() {
+        use tokio::io::AsyncWriteExt;
+
+        let hello = build_sample_client_hello("fragmented.example.org");
+        // Pad a large extension so record exceeds 4 KiB (e.g. post-quantum ClientHello)
+        let pad_len = 5000usize;
+        let mut large = Vec::with_capacity(hello.len() + pad_len + 4);
+        // Re-wrap using a dummy padding extension inside ClientHello is easiest via direct build:
+        let host = "pq-large.example.com";
+        let host_bytes = host.as_bytes();
+        let sni_entry_len = 1 + 2 + host_bytes.len();
+        let sni_ext_payload_len = 2 + sni_entry_len;
+        let mut ext = Vec::new();
+        ext.extend_from_slice(&0x0000u16.to_be_bytes());
+        ext.extend_from_slice(&(sni_ext_payload_len as u16).to_be_bytes());
+        ext.extend_from_slice(&(sni_entry_len as u16).to_be_bytes());
+        ext.push(0x00);
+        ext.extend_from_slice(&(host_bytes.len() as u16).to_be_bytes());
+        ext.extend_from_slice(host_bytes);
+        // Padding extension (0x0015) of 5000 zero bytes
+        ext.extend_from_slice(&0x0015u16.to_be_bytes());
+        ext.extend_from_slice(&(pad_len as u16).to_be_bytes());
+        ext.resize(ext.len() + pad_len, 0u8);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&[0x03, 0x03]);
+        body.extend_from_slice(&[0xBB; 32]);
+        body.push(0);
+        body.extend_from_slice(&2u16.to_be_bytes());
+        body.extend_from_slice(&[0x13, 0x01]);
+        body.push(1);
+        body.push(0);
+        body.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+        body.extend_from_slice(&ext);
+
+        let hs_len = body.len();
+        let mut hs = Vec::with_capacity(4 + hs_len);
+        hs.push(0x01);
+        hs.push(((hs_len >> 16) & 0xff) as u8);
+        hs.push(((hs_len >> 8) & 0xff) as u8);
+        hs.push((hs_len & 0xff) as u8);
+        hs.extend_from_slice(&body);
+        large.push(0x16);
+        large.extend_from_slice(&[0x03, 0x01]);
+        large.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+        large.extend_from_slice(&hs);
+        assert!(large.len() > 4096 && large.len() < MAX_TLS_CLIENT_HELLO_BYTES);
+
+        let (mut client_w, mut server_r) = tokio::io::duplex(128);
+        let initial = large[..3].to_vec(); // Partial TLS header left over from HTTP read
+        let rest = large[3..].to_vec();
+        tokio::spawn(async move {
+            for chunk in rest.chunks(317) {
+                client_w.write_all(chunk).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+
+        let assembled = read_tls_client_hello(&mut server_r, initial, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(assembled, large);
+        let split = split_tls_client_hello_at_sni(&assembled).expect("splits >4KiB ClientHello");
+        assert_eq!(
+            reassemble_tls_handshake_records(&split).unwrap(),
+            &large[5..]
+        );
+
+        // Non-TLS returns immediately without waiting for EOF
+        let (mut non_tls_w, mut non_tls_r) = tokio::io::duplex(64);
+        non_tls_w.write_all(b"GET / HTTP/1.1\r\n").await.unwrap();
+        let non_tls = read_tls_client_hello(&mut non_tls_r, Vec::new(), Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(non_tls, b"GET / HTTP/1.1\r\n");
+        let _ = hello.len();
     }
 }

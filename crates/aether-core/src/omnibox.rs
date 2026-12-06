@@ -88,6 +88,46 @@ fn is_local_or_ip_input(trimmed: &str) -> bool {
     host == "localhost" || is_ipv4_host(host)
 }
 
+fn is_domain_like_input(trimmed: &str) -> bool {
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) || !trimmed.contains('.') {
+        return false;
+    }
+    let authority = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.starts_with('[') {
+        return false;
+    }
+    let host_part = match authority.rsplit_once(':') {
+        Some((h, p)) => {
+            if p.parse::<u16>().ok().filter(|&v| v > 0).is_none() {
+                return false;
+            }
+            h
+        }
+        None => authority,
+    };
+    if host_part.len() < 3
+        || host_part.starts_with('.')
+        || host_part.ends_with('.')
+        || host_part.contains("..")
+    {
+        return false;
+    }
+    let labels: Vec<&str> = host_part.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    if labels.iter().any(|lbl| {
+        lbl.is_empty()
+            || !lbl
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-')
+    }) {
+        return false;
+    }
+    let tld = labels.last().copied().unwrap_or("");
+    tld.len() >= 2 && tld.chars().any(char::is_alphabetic)
+}
+
 /// Resolves Omnibox input into a navigable URL (internal page, bang, direct URL, localhost, or search).
 pub fn resolve_omnibox_input(raw_input: &str, default_search_engine_id: &str) -> String {
     resolve_omnibox_input_with_custom(raw_input, default_search_engine_id, &[])
@@ -147,18 +187,9 @@ pub fn resolve_omnibox_input_with_custom(
         return format!("http://{trimmed}");
     }
 
-    // Domain-like token without whitespace (e.g. github.com/rust-lang)
-    if !trimmed.chars().any(char::is_whitespace) && trimmed.contains('.') {
-        let host_part = trimmed.split(&['/', '?', '#'][..]).next().unwrap_or("");
-        if host_part.len() >= 3
-            && !host_part.starts_with('.')
-            && !host_part.ends_with('.')
-            && host_part
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
-        {
-            return format!("https://{trimmed}");
-        }
+    // Domain-like token without whitespace (e.g. github.com/rust-lang; excludes decimals like 3.14)
+    if is_domain_like_input(trimmed) {
+        return format!("https://{trimmed}");
     }
 
     if let Some(custom) = custom_engines
@@ -384,10 +415,13 @@ fn strip_common_subdomains(host: &str) -> &str {
 }
 
 fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
-    let n = needle_lower.as_bytes();
-    if n.is_empty() {
+    if needle_lower.is_empty() {
         return true;
     }
+    if !haystack.is_ascii() || !needle_lower.is_ascii() {
+        return haystack.to_lowercase().contains(needle_lower);
+    }
+    let n = needle_lower.as_bytes();
     let h = haystack.as_bytes();
     if h.len() < n.len() {
         return false;
@@ -848,7 +882,11 @@ pub fn build_omnibox_suggestions_with_workspace(
             .unwrap_or(false)
     };
 
-    let lower = q.to_ascii_lowercase();
+    let lower = if q.is_ascii() {
+        q.to_ascii_lowercase()
+    } else {
+        q.to_lowercase()
+    };
     let tokens: Vec<&str> = lower.split_whitespace().collect();
     let now_ms = now_millis();
     let explicit_auth_query = lower.contains("signin")
@@ -1086,7 +1124,7 @@ pub fn build_omnibox_suggestions_with_workspace(
     let is_url = q.starts_with("http://")
         || q.starts_with("https://")
         || is_local_or_ip_input(q)
-        || (!q.chars().any(char::is_whitespace) && q.contains('.'));
+        || is_domain_like_input(q);
     if !q.starts_with('!') && !q.starts_with('@') {
         out.push(OmniboxSuggestion {
             kind: if is_url { "url" } else { "search" }.into(),
@@ -1225,6 +1263,7 @@ mod tests {
             island_id: None,
             is_suspended: false,
             media_paused: false,
+            is_pip: false,
         };
         let tabs = vec![
             make_tab("pub", "Secret Public", false),
@@ -1526,5 +1565,23 @@ mod tests {
         assert!(local_results
             .iter()
             .any(|s| s.url == "http://localhost:5173/dashboard"));
+
+        // Decimals & version numbers must resolve to search, never https://3.14
+        assert_eq!(
+            resolve_omnibox_input("3.14", "duckduckgo"),
+            "https://duckduckgo.com/?q=3.14"
+        );
+        assert_eq!(
+            resolve_omnibox_input("v2.1", "duckduckgo"),
+            "https://duckduckgo.com/?q=v2.1"
+        );
+        assert_eq!(
+            resolve_omnibox_input("hızlı tarayıcı", "duckduckgo"),
+            "https://duckduckgo.com/?q=h%C4%B1zl%C4%B1+taray%C4%B1c%C4%B1"
+        );
+        assert_eq!(
+            resolve_omnibox_input("türkiye.gov.tr", "duckduckgo"),
+            "https://türkiye.gov.tr"
+        );
     }
 }

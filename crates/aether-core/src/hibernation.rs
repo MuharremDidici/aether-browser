@@ -24,7 +24,7 @@ pub fn is_tab_eligible_for_hibernation(
     if threshold_minutes == 0 {
         return false;
     }
-    if tab.is_hibernated || tab.is_pinned || tab.is_audible {
+    if tab.is_hibernated || tab.is_pinned || tab.is_audible || tab.is_pip {
         return false;
     }
     if active_tab_id == Some(tab.id.as_str()) {
@@ -59,6 +59,7 @@ pub fn select_tabs_to_suspend(
                 && !t.is_suspended
                 && !t.is_pinned
                 && !t.is_audible
+                && !t.is_pip
                 && !active_ids.contains(&t.id.as_str())
                 && !is_protected_url(&t.url)
                 && now_ms.saturating_sub(t.last_active_at) >= delay_ms
@@ -85,6 +86,7 @@ pub fn select_tabs_for_ram_limit(
             !t.is_hibernated
                 && !t.is_pinned
                 && !t.is_audible
+                && !t.is_pip
                 && !active_ids.contains(&t.id.as_str())
                 && !is_protected_url(&t.url)
         })
@@ -166,6 +168,7 @@ impl HibernationEngine {
                 !t.is_hibernated
                     && !t.is_pinned
                     && !t.is_audible
+                    && !t.is_pip
                     && active_tab_id != Some(t.id.as_str())
                     && !is_in_split_view(&t.id, split_view)
                     && !is_protected_url(&t.url)
@@ -218,6 +221,7 @@ mod tests {
             island_id: None,
             is_suspended: false,
             media_paused: false,
+            is_pip: false,
         }
     }
 
@@ -307,5 +311,40 @@ mod tests {
 
         // Under limit -> nothing selected
         assert!(select_tabs_for_ram_limit(&tabs, &["active"], 900, 1000).is_empty());
+    }
+
+    #[test]
+    fn pip_tabs_are_never_suspended_or_hibernated() {
+        let now = 10_000_000;
+        let eco = EcoPolicy::for_mode(EcoMode::Eco);
+        let split = SplitViewState::default();
+        let engine = HibernationEngine::new(eco.clone());
+
+        let mut pip_tab = sample_tab("pip-tab", "https://video.example/watch", now - 60 * 60 * 1000);
+        pip_tab.is_pip = true;
+        pip_tab.memory_kb = 800 * 1024;
+        let bg_tab = sample_tab("bg-tab", "https://article.example", now - 60 * 60 * 1000);
+
+        assert!(!is_tab_eligible_for_hibernation(
+            &pip_tab,
+            Some("active"),
+            &split,
+            now,
+            5
+        ));
+        assert!(engine
+            .find_tabs_to_hibernate(&[pip_tab.clone(), bg_tab.clone()], Some("active"), &split, now)
+            == vec!["bg-tab".to_string()]);
+        assert!(engine
+            .find_all_inactive_tabs(&[pip_tab.clone(), bg_tab.clone()], Some("active"), &split)
+            == vec!["bg-tab".to_string()]);
+        assert!(
+            select_tabs_to_suspend(&[pip_tab.clone(), bg_tab.clone()], now, &["active"], &eco)
+                == vec!["bg-tab".to_string()]
+        );
+        assert!(
+            select_tabs_for_ram_limit(&[pip_tab, bg_tab], &["active"], 2000, 1000)
+                == vec!["bg-tab".to_string()]
+        );
     }
 }

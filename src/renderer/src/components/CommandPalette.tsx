@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   AppWindow,
@@ -12,6 +13,7 @@ import {
   FileDown,
   Flame,
   Globe,
+  GlobeLock,
   Headphones,
   History,
   KeyRound,
@@ -40,7 +42,7 @@ import { useBookmarks, useOverlay, useSettings, useTabsCore, useToast } from '..
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { fuzzyMatch, isInternalUrl } from '../utils/format';
+import { fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
 import { THEME_DEFINITIONS } from '../utils/theme';
 
 interface PaletteAction {
@@ -52,6 +54,28 @@ interface PaletteAction {
   icon: React.ReactNode;
   run: () => unknown;
 }
+
+const PaletteFavicon: React.FC<{ src?: string; fallback: React.ReactNode }> = ({
+  src,
+  fallback,
+}) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (isSafeChromeImageSrc(src) && !failed) {
+    return (
+      <img
+        src={src}
+        alt=""
+        className="w-4 h-4 rounded-sm object-contain"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return <>{fallback}</>;
+};
 
 export const CommandPalette: React.FC = () => {
   const { api, settings } = useSettings();
@@ -163,6 +187,14 @@ export const CommandPalette: React.FC = () => {
         run: () => setActivePopover('shield'),
       },
       {
+        id: 'cmd-tunnel-popover',
+        label: t('tunnel.title'),
+        subtitle: t('tunnel.subtitle'),
+        category: cmdCat,
+        icon: <GlobeLock className="w-4 h-4 text-accent" />,
+        run: () => setActivePopover('tunnel'),
+      },
+      {
         id: 'cmd-trim-memory',
         label: t('limiter.trimMemory'),
         subtitle: t('limiter.subtitle'),
@@ -191,7 +223,7 @@ export const CommandPalette: React.FC = () => {
             ? t('toolbar.horizontalTabs')
             : t('toolbar.verticalTabs'),
         category: cmdCat,
-        shortcut: 'Ctrl+Shift+V',
+        shortcut: 'Alt+Shift+V',
         icon: <PanelLeft className="w-4 h-4" />,
         run: () =>
           api.settings.update({
@@ -451,7 +483,16 @@ export const CommandPalette: React.FC = () => {
       icon: tab.isHibernated ? (
         <Moon className="w-4 h-4 text-[var(--aether-warning-fg)]" />
       ) : (
-        <Globe className="w-4 h-4 text-accent" />
+        <PaletteFavicon
+          src={tab.favicon}
+          fallback={
+            isInternalUrl(tab.url) ? (
+              <Sparkles className="w-4 h-4 text-accent" />
+            ) : (
+              <Globe className="w-4 h-4 text-accent" />
+            )
+          }
+        />
       ),
       run: () => api.tabs.activate(tab.id),
     }));
@@ -461,7 +502,12 @@ export const CommandPalette: React.FC = () => {
       label: b.title,
       subtitle: b.url,
       category: t('bookmarks.title'),
-      icon: <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
+      icon: (
+        <PaletteFavicon
+          src={b.favicon}
+          fallback={<BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
+        />
+      ),
       run: () =>
         activeTabId
           ? api.tabs.navigate(activeTabId, b.url)
@@ -473,7 +519,12 @@ export const CommandPalette: React.FC = () => {
       label: h.title || h.url,
       subtitle: h.url,
       category: t('history.title'),
-      icon: <History className="w-4 h-4 text-chrome-muted" />,
+      icon: (
+        <PaletteFavicon
+          src={h.favicon}
+          fallback={<History className="w-4 h-4 text-chrome-muted" />}
+        />
+      ),
       run: () =>
         activeTabId
           ? api.tabs.navigate(activeTabId, h.url)
@@ -544,9 +595,9 @@ export const CommandPalette: React.FC = () => {
     }
   };
 
-  return (
+  const modalNode = (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-20"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] bg-black/45"
       onClick={() => setCommandPaletteOpen(false)}
     >
       <div
@@ -556,10 +607,10 @@ export const CommandPalette: React.FC = () => {
         aria-label={t('menu.commandPalette')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover w-full max-w-xl mx-4 rounded-2xl bg-chrome-surface border border-chrome overflow-hidden"
+        className="surface-popover aether-pop-in w-full max-w-xl mx-4 rounded-2xl bg-chrome-surface border border-chrome-strong overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2.5 px-4 h-12 border-b border-chrome">
+        <div className="flex items-center gap-2.5 px-4 h-[52px] border-b border-chrome">
           <Search className="w-4 h-4 text-accent shrink-0" />
           <input
             ref={inputRef}
@@ -586,20 +637,20 @@ export const CommandPalette: React.FC = () => {
               }
             }}
             placeholder={t('palette.placeholder')}
-            className="flex-1 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
+            className="flex-1 min-w-0 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
           />
-          <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-chrome-elevated text-[10px] font-mono text-chrome-muted shrink-0">
+          <kbd className="aether-kbd shrink-0">
             {typeof navigator !== 'undefined' && /mac/i.test(navigator.platform) ? '⌘K' : 'Ctrl+K'}
-          </span>
+          </kbd>
         </div>
 
         <div
           id="aether-palette-listbox"
           role="listbox"
-          className="max-h-96 overflow-y-auto pt-1.5 pb-2.5 scroll-pb-2.5"
+          className="max-h-96 overflow-y-auto p-1.5 space-y-0.5 scroll-pb-2.5"
         >
           {actions.length === 0 ? (
-            <div className="py-8 text-center text-chrome-muted text-[13px]">
+            <div className="py-10 text-center text-chrome-muted text-[13px]">
               {t('palette.empty')}
             </div>
           ) : (
@@ -615,24 +666,34 @@ export const CommandPalette: React.FC = () => {
                 aria-selected={idx === selectedIdx}
                 onClick={() => execute(action)}
                 onMouseEnter={() => setSelectedIdx(idx)}
-                className={`w-full flex items-center gap-3 px-4 py-2.5 text-left transition-colors ${
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left transition-colors ${
                   idx === selectedIdx
                     ? 'bg-accent-soft text-chrome'
                     : 'hover:bg-chrome-hover text-chrome'
                 }`}
               >
-                <span className="text-chrome-muted shrink-0">{action.icon}</span>
+                <span
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center border shrink-0 ${
+                    idx === selectedIdx
+                      ? 'bg-chrome-surface border-accent/40 text-accent'
+                      : 'bg-chrome-bg border-chrome text-chrome-secondary'
+                  }`}
+                >
+                  {action.icon}
+                </span>
                 <div className="flex-1 min-w-0">
                   <div className="text-[13px] font-medium truncate">{action.label}</div>
                   {action.subtitle && (
                     <div className="text-[11px] text-chrome-muted truncate">{action.subtitle}</div>
                   )}
                 </div>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-chrome-elevated text-chrome-muted shrink-0">
-                  {action.category}
-                </span>
+                {action.category && action.category !== t('menu.commandPalette') && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-chrome-elevated border border-chrome text-chrome-muted shrink-0">
+                    {action.category}
+                  </span>
+                )}
                 {action.shortcut && (
-                  <kbd className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-chrome text-chrome-muted shrink-0">
+                  <kbd className="aether-kbd shrink-0">
                     {action.shortcut}
                   </kbd>
                 )}
@@ -643,4 +704,10 @@ export const CommandPalette: React.FC = () => {
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    const host = document.getElementById('aether-floating-layer');
+    if (host) return createPortal(modalNode, host);
+  }
+  return modalNode;
 };

@@ -1,21 +1,25 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  BookMarked,
   BookOpen,
   Check,
   FolderPlus,
   KeyRound,
   Languages,
+  Link2,
   Minus,
   Plus,
   QrCode,
   Shield,
   ShieldOff,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Trash2,
   X,
 } from 'lucide-react';
-import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR, TAB_GROUP_COLORS } from '@shared/constants';
+import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import type { Bookmark, Tab, Workspace } from '@shared/types';
 import {
   useOverlay,
@@ -23,15 +27,24 @@ import {
   useShieldStats,
   useToast,
 } from '../../store/useBrowserStore';
+import { aetherExtras } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import {
   computeAccessibleAccentText,
   getEffectiveSurfaceHex,
+  getGroupColorHex,
   normalizeHexColor,
   resolveScheduledTheme,
   resolveThemePolarity,
 } from '../../utils/theme';
+import { AnchoredPopover } from '../AnchoredPopover';
+
+function portalToFloatingLayer(node: React.ReactNode): React.ReactNode {
+  if (typeof document === 'undefined') return node;
+  const host = document.getElementById('aether-floating-layer');
+  return host ? createPortal(node, host) : node;
+}
 
 const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPage }) => {
   const { settings } = useSettings();
@@ -45,10 +58,14 @@ const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPag
       aria-label={t('shield.title')}
       title={`${t('shield.title')}: ${shieldStats.totalBlocked}`}
       onClick={() => setActivePopover(activePopover === 'shield' ? 'none' : 'shield')}
-      className={`relative flex items-center justify-center h-6 px-1.5 gap-1 rounded-full transition-colors ${
+      className={`relative flex items-center justify-center h-6 rounded-full transition-colors shrink-0 ${
+        blockedOnPage > 0 ? 'px-2 gap-1' : 'w-6'
+      } ${
         activePopover === 'shield'
           ? 'bg-accent-soft text-accent'
-          : 'hover:bg-chrome-hover text-chrome-muted hover:text-chrome'
+          : blockedOnPage > 0 && settings.shield.enabled
+            ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] hover:opacity-90'
+            : 'hover:bg-chrome-hover text-chrome-secondary hover:text-chrome'
       }`}
     >
       {settings.shield.enabled ? (
@@ -96,14 +113,24 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
     readerContent,
     passwordPrompt,
     autofillState,
+    registerDismissHandler,
   } = useOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const [pageActionsOpen, setPageActionsOpen] = useState(false);
+  const pageActionsBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    setPageActionsOpen(false);
+  }, [activeTab?.id, activeTab?.url]);
+
+  useEffect(() => {
+    if (!registerDismissHandler) return;
+    return registerDismissHandler(() => setPageActionsOpen(false));
+  }, [registerDismissHandler]);
 
   const activeWorkspaceHex = activeWorkspace
-    ? normalizeHexColor(activeWorkspace.accentOverride) ??
-      TAB_GROUP_COLORS[activeWorkspace.color]?.hex ??
-      '#6366f1'
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
     : '#6366f1';
 
   const activeWorkspaceTextColor = useMemo(() => {
@@ -121,6 +148,16 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
   }, [activeWorkspaceHex, activeWorkspace?.themeOverride, settings]);
 
   const blockedOnPage = activeTab?.blockedCount ?? 0;
+  const showPasswordKey =
+    isWebPage &&
+    (Boolean(passwordPrompt) ||
+      (autofillState?.entries.length ?? 0) > 0 ||
+      Boolean(autofillState?.hasForm));
+
+  const showReaderInline = isWebPage && readerContent !== null;
+  const showTranslateInline =
+    isWebPage && (isTranslated || activePopover === 'translate');
+  const showBoostInline = isWebPage && (hasActiveBoost || activePopover === 'boost');
 
   return (
     <div className="flex items-center gap-0.5 shrink-0">
@@ -145,7 +182,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
       )}
 
       {activeTab && Math.abs(activeTab.zoomFactor - 1) > 0.01 && (
-        <div className="inline-flex items-center rounded-md bg-chrome-elevated border border-chrome text-[10px] font-mono tabular-nums shrink-0 overflow-hidden">
+        <div className="inline-flex items-center h-6 rounded-full bg-chrome-elevated border border-chrome text-[10px] font-mono tabular-nums shrink-0 overflow-hidden">
           <button
             type="button"
             aria-label={`${t('menu.zoom')} -`}
@@ -157,7 +194,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               );
               await api.tabs.setZoom(activeTab.id, next);
             }}
-            className="px-1 py-0.5 text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+            className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
           >
             <Minus className="w-2.5 h-2.5" />
           </button>
@@ -168,7 +205,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               showToast(`${t('menu.zoom')} 100%`, 'info');
             }}
             title={`${t('menu.zoom')} 100%`}
-            className="px-1.5 py-0.5 text-chrome-muted hover:text-chrome hover:bg-chrome-hover border-x border-chrome"
+            className="px-1.5 h-6 text-chrome-muted hover:text-chrome hover:bg-chrome-hover border-x border-chrome"
           >
             {Math.round(activeTab.zoomFactor * 100)}%
           </button>
@@ -183,103 +220,89 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               );
               await api.tabs.setZoom(activeTab.id, next);
             }}
-            className="px-1 py-0.5 text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+            className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
           >
             <Plus className="w-2.5 h-2.5" />
           </button>
         </div>
       )}
 
-      {isWebPage && (
+      {showBoostInline && (
         <button
           type="button"
           aria-label={t('boost.title')}
           title={t('boost.title')}
           onClick={() => setActivePopover(activePopover === 'boost' ? 'none' : 'boost')}
-          className={`hidden md:flex items-center justify-center w-6 h-6 rounded-full transition-colors ${
-            activePopover === 'boost' || hasActiveBoost
-              ? 'bg-accent-soft text-accent'
-              : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-          }`}
+          className="flex items-center justify-center w-6 h-6 rounded-full bg-accent-soft text-accent transition-colors shrink-0"
         >
           <Sparkles className="w-3.5 h-3.5" />
         </button>
       )}
 
-      {isWebPage && (
-        <button
-          type="button"
-          aria-label={t('qr.title')}
-          title={t('qr.title')}
-          onClick={() => setQrModalOpen(true)}
-          className="hidden md:flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
-        >
-          <QrCode className="w-3.5 h-3.5" />
-        </button>
-      )}
-
-      {isWebPage && (
+      {showTranslateInline && (
         <button
           type="button"
           aria-label={t('toolbar.translate')}
           title={t('toolbar.translate')}
           onClick={() => setActivePopover(activePopover === 'translate' ? 'none' : 'translate')}
-          className={`hidden md:flex items-center justify-center w-6 h-6 rounded-lg transition-colors ${
-            activePopover === 'translate' || isTranslated
-              ? 'bg-accent-soft text-accent'
-              : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-          }`}
+          className="flex items-center justify-center w-6 h-6 rounded-full bg-accent-soft text-accent transition-colors shrink-0"
         >
           <Languages className="w-3.5 h-3.5" />
         </button>
       )}
 
-      {isWebPage && (
+      {showReaderInline && (
         <button
           type="button"
           aria-label={t('toolbar.readerMode')}
           title={t('toolbar.readerMode')}
           onClick={onToggleReaderMode}
-          className={`flex items-center justify-center w-6 h-6 rounded-lg transition-colors ${
-            readerContent !== null
-              ? 'bg-accent-soft text-accent'
-              : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-          }`}
+          className="flex items-center justify-center w-6 h-6 rounded-full bg-accent-soft text-accent transition-colors shrink-0"
         >
           <BookOpen className="w-3.5 h-3.5" />
         </button>
       )}
 
-      {isWebPage &&
-        (Boolean(passwordPrompt) ||
-          (autofillState?.entries.length ?? 0) > 0 ||
-          Boolean(
-            autofillState?.hasForm &&
-              autofillState.locked &&
-              autofillState.initialized &&
-              autofillState.hasAnyEntries
-          )) && (
-          <button
-            type="button"
-            aria-label={t('vault.keyButtonTitle')}
-            title={t('vault.keyButtonTitle')}
-            onClick={() => setActivePopover(activePopover === 'password' ? 'none' : 'password')}
-            className={`relative flex items-center justify-center w-6 h-6 rounded-full transition-colors ${
-              activePopover === 'password'
-                ? 'bg-accent-soft text-accent'
-                : passwordPrompt
-                  ? 'text-[var(--aether-warning-fg)] hover:bg-chrome-hover'
-                  : (autofillState?.entries.length ?? 0) > 0
-                    ? 'text-[var(--aether-success-fg)] hover:bg-chrome-hover'
-                    : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-            }`}
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            {passwordPrompt && (
-              <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)]" />
-            )}
-          </button>
-        )}
+      {showPasswordKey && (
+        <button
+          type="button"
+          aria-label={t('vault.keyButtonTitle')}
+          title={t('vault.keyButtonTitle')}
+          onClick={() => setActivePopover(activePopover === 'password' ? 'none' : 'password')}
+          className={`relative flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
+            activePopover === 'password'
+              ? 'bg-accent-soft text-accent'
+              : passwordPrompt
+                ? 'text-[var(--aether-warning-fg)] hover:bg-chrome-hover'
+                : (autofillState?.entries.length ?? 0) > 0
+                  ? 'text-[var(--aether-success-fg)] hover:bg-chrome-hover'
+                  : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+          }`}
+        >
+          <KeyRound className="w-3.5 h-3.5" />
+          {passwordPrompt && (
+            <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)]" />
+          )}
+        </button>
+      )}
+
+      {isWebPage && (
+        <button
+          ref={pageActionsBtnRef}
+          type="button"
+          aria-label={t('boost.title')}
+          aria-expanded={pageActionsOpen}
+          title={`${t('reader.title')} · ${t('toolbar.translate')} · ${t('boost.title')} · ${t('qr.title')}`}
+          onClick={() => setPageActionsOpen((o) => !o)}
+          className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
+            pageActionsOpen
+              ? 'bg-accent-soft text-accent'
+              : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+          }`}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+        </button>
+      )}
 
       {isWebPage && (
         <button
@@ -288,7 +311,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           aria-expanded={bookmarkPopoverOpen}
           title={isBookmarked ? t('bookmarks.editBookmark') : t('toolbar.bookmarkPage')}
           onClick={onOpenBookmarkPopover}
-          className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors ${
+          className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
             isBookmarked
               ? 'text-[var(--aether-warning-fg)] hover:bg-chrome-hover'
               : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
@@ -298,10 +321,114 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         </button>
       )}
 
+      {isWebPage && (
+        <span aria-hidden="true" className="w-px h-3.5 bg-[var(--aether-border-strong)] mx-0.5 opacity-60 shrink-0" />
+      )}
       <ShieldOmniboxButton blockedOnPage={blockedOnPage} />
+
+      {isWebPage && (
+        <AnchoredPopover
+          isOpen={pageActionsOpen}
+          onClose={() => setPageActionsOpen(false)}
+          anchorRef={pageActionsBtnRef}
+          align="end"
+          widthClassName="w-56 max-w-[calc(100vw-16px)]"
+          ariaLabel={t('boost.title')}
+        >
+          <div className="py-1.5 text-[12px] text-chrome">
+            <PageActionItem
+              icon={<BookOpen className="w-3.5 h-3.5" />}
+              label={t('toolbar.readerMode')}
+              active={readerContent !== null}
+              onClick={() => {
+                setPageActionsOpen(false);
+                onToggleReaderMode();
+              }}
+            />
+            <PageActionItem
+              icon={<Languages className="w-3.5 h-3.5" />}
+              label={t('toolbar.translate')}
+              active={isTranslated}
+              onClick={() => {
+                setPageActionsOpen(false);
+                setActivePopover('translate');
+              }}
+            />
+            <PageActionItem
+              icon={<Sparkles className="w-3.5 h-3.5" />}
+              label={t('boost.title')}
+              active={hasActiveBoost}
+              onClick={() => {
+                setPageActionsOpen(false);
+                setActivePopover('boost');
+              }}
+            />
+            <PageActionItem
+              icon={<QrCode className="w-3.5 h-3.5" />}
+              label={t('qr.title')}
+              onClick={() => {
+                setPageActionsOpen(false);
+                setQrModalOpen(true);
+              }}
+            />
+            <div className="my-1 border-t border-chrome" />
+            <PageActionItem
+              icon={<BookMarked className="w-3.5 h-3.5" />}
+              label={t('toolbar.saveReadingList')}
+              onClick={async () => {
+                setPageActionsOpen(false);
+                if (!activeTab) return;
+                try {
+                  await aetherExtras.readingList.add({
+                    url: activeTab.url,
+                    title: activeTab.title || activeTab.url,
+                    favicon: activeTab.favicon,
+                  });
+                  showToast(t('readingList.savedToast'), 'success');
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
+              }}
+            />
+            <PageActionItem
+              icon={<Link2 className="w-3.5 h-3.5" />}
+              label={t('qr.copyClean')}
+              onClick={async () => {
+                setPageActionsOpen(false);
+                if (!activeTab) return;
+                try {
+                  await api.tabs.copyCleanUrl(activeTab.id, activeTab.url);
+                  showToast(t('qr.copiedClean'), 'success');
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
+              }}
+            />
+          </div>
+        </AnchoredPopover>
+      )}
     </div>
   );
 };
+
+const PageActionItem: React.FC<{
+  icon: React.ReactNode;
+  label: string;
+  active?: boolean;
+  onClick: () => void;
+}> = ({ icon, label, active, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-left transition-colors ${
+      active ? 'bg-accent-soft text-accent font-medium' : 'hover:bg-chrome-hover text-chrome'
+    }`}
+  >
+    <span className="shrink-0">{icon}</span>
+    <span className="truncate flex-1">{label}</span>
+    {active && <Check className="w-3 h-3 shrink-0" />}
+  </button>
+);
 
 interface BookmarkEditPopoverProps {
   open: boolean;
@@ -362,7 +489,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
     return trimmed;
   };
 
-  return (
+  return portalToFloatingLayer(
     <div className="fixed inset-0 z-50" onClick={onClose}>
       <form
         ref={dialogRef}

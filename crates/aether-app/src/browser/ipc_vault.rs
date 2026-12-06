@@ -5,9 +5,31 @@ use aether_core::models::{
     now_millis, VaultBreachEntry, VaultBreachReport, VaultEntry, APP_VERSION,
 };
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::time::Duration;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+const MAX_HIBP_CONCURRENCY: usize = 4;
+
+fn zeroize_vault_entry(entry: &mut VaultEntry) {
+    aether_vault::zeroize_string(&mut entry.username);
+    aether_vault::zeroize_string(&mut entry.password);
+    if let Some(ref mut notes) = entry.notes {
+        aether_vault::zeroize_string(notes);
+    }
+    if let Some(ref mut totp) = entry.totp_secret {
+        aether_vault::zeroize_string(totp);
+    }
+}
+
+fn zeroize_existing_pairs(pairs: &mut Vec<(String, String, String)>) {
+    for (id, user, pass) in pairs.iter_mut() {
+        aether_vault::zeroize_string(id);
+        aether_vault::zeroize_string(user);
+        aether_vault::zeroize_string(pass);
+    }
+    pairs.clear();
+}
 
 /// Parses HIBP `range/{prefix}` response body (`SUFFIX:COUNT` lines), ignoring `Add-Padding` zero counts.
 pub(crate) fn parse_hibp_range_suffixes(body: &str) -> std::collections::HashMap<String, u64> {
@@ -33,6 +55,7 @@ pub(crate) fn parse_hibp_range_suffixes(body: &str) -> std::collections::HashMap
 
 /// Executes k-anonymity HIBP breach check over `(entry_id, title, sha1_upper_hex)` tuples using `fetcher`,
 /// deduplicating 5-char prefixes and zeroizing all temporary hash/prefix/suffix strings.
+#[cfg(test)]
 pub(crate) fn run_hibp_breach_check_with_fetcher<F>(
     mut hashes: Vec<(String, String, String)>,
     mut fetcher: F,
@@ -81,6 +104,107 @@ where
                 if first_error.is_none() {
                     first_error = Some(err);
                 }
+                for (_, _, mut suffix) in items.drain(..) {
+                    aether_vault::zeroize_string(&mut suffix);
+                }
+            }
+        }
+        aether_vault::zeroize_string(&mut prefix);
+    }
+
+    VaultBreachReport {
+        checked_count,
+        breached_entries,
+        checked_at: now_millis(),
+        error: first_error,
+    }
+}
+
+/// Bounded-concurrency HIBP k-anonymity check deduplicating prefixes across at most
+/// `MAX_HIBP_CONCURRENCY` worker threads and zeroizing all intermediate secrets.
+pub(crate) fn run_hibp_breach_check_bounded<F>(
+    mut hashes: Vec<(String, String, String)>,
+    max_concurrency: usize,
+    fetcher: F,
+) -> VaultBreachReport
+where
+    F: Fn(&str) -> Result<String, String> + Send + Sync,
+{
+    let checked_count = hashes.len();
+    if checked_count == 0 {
+        return VaultBreachReport {
+            checked_count: 0,
+            breached_entries: Vec::new(),
+            checked_at: now_millis(),
+            error: None,
+        };
+    }
+
+    let mut prefix_groups: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    for (id, title, mut hex) in hashes.drain(..) {
+        if hex.len() == 40 {
+            let prefix = hex[..5].to_string();
+            let suffix = hex[5..].to_string();
+            prefix_groups
+                .entry(prefix)
+                .or_default()
+                .push((id, title, suffix));
+        }
+        aether_vault::zeroize_string(&mut hex);
+    }
+
+    let unique_prefixes: Vec<String> = prefix_groups.keys().cloned().collect();
+    let worker_count = max_concurrency.clamp(1, MAX_HIBP_CONCURRENCY).min(unique_prefixes.len().max(1));
+    let queue = Arc::new(Mutex::new(VecDeque::from(unique_prefixes)));
+    let results = Arc::new(Mutex::new(BTreeMap::<String, Result<String, String>>::new()));
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let queue_ref = Arc::clone(&queue);
+            let results_ref = Arc::clone(&results);
+            let fetcher_ref = &fetcher;
+            scope.spawn(move || loop {
+                let next_prefix = queue_ref.lock().ok().and_then(|mut q| q.pop_front());
+                let Some(mut prefix) = next_prefix else {
+                    break;
+                };
+                let res = fetcher_ref(&prefix);
+                if let Ok(mut map) = results_ref.lock() {
+                    map.insert(prefix.clone(), res);
+                }
+                aether_vault::zeroize_string(&mut prefix);
+            });
+        }
+    });
+
+    let mut fetched_map = results
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+
+    let mut breached_entries = Vec::new();
+    let mut first_error: Option<String> = None;
+
+    for (mut prefix, mut items) in prefix_groups {
+        match fetched_map.remove(&prefix) {
+            Some(Ok(body)) => {
+                let suffix_counts = parse_hibp_range_suffixes(&body);
+                for (id, title, mut suffix) in items.drain(..) {
+                    if let Some(&count) = suffix_counts.get(&suffix) {
+                        breached_entries.push(VaultBreachEntry { id, title, count });
+                    }
+                    aether_vault::zeroize_string(&mut suffix);
+                }
+            }
+            Some(Err(err)) => {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+                for (_, _, mut suffix) in items.drain(..) {
+                    aether_vault::zeroize_string(&mut suffix);
+                }
+            }
+            None => {
                 for (_, _, mut suffix) in items.drain(..) {
                     aether_vault::zeroize_string(&mut suffix);
                 }
@@ -168,10 +292,26 @@ pub fn should_auto_show_autofill_picker(
     focused && !is_private && vault_unlocked && matching_entries > 1
 }
 
+fn zeroize_pending_prompt(mut prompt: PendingPasswordPrompt) {
+    aether_vault::zeroize_string(&mut prompt.username);
+    aether_vault::zeroize_string(&mut prompt.password);
+}
+
 impl BrowserEngine {
     pub(super) fn build_autofill_state_payload(&mut self, tab_id: Option<&str>) -> Value {
-        self.vault.check_auto_lock(now_millis());
-        let status = self.vault.status();
+        let (auto_locked, status) = {
+            let mut vault = self.vault_lock();
+            let locked_now = vault.check_auto_lock(now_millis());
+            (locked_now, vault.status())
+        };
+        if auto_locked {
+            if let Some(p) = self.pending_password_prompt.take() {
+                zeroize_pending_prompt(p);
+                self.emit("event:vault-password-prompt", Value::Null);
+            }
+            self.emit("event:vault-status", json!(status));
+        }
+
         let target_tab = tab_id
             .or(self.active_tab_id.as_deref())
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
@@ -195,7 +335,7 @@ impl BrowserEngine {
         let has_form = self.password_form_tabs.contains(&tab.id);
         let entries = if status.unlocked && !tab.is_private {
             if let Some(ref orig) = origin {
-                self.vault.list(Some(orig))
+                self.vault_lock().list(Some(orig))
             } else {
                 Vec::new()
             }
@@ -219,47 +359,27 @@ impl BrowserEngine {
     /// Checks idle auto-lock; when transitioning unlocked -> locked, clears pending prompts
     /// and notifies the Chrome UI so its lock badge stays synced even when the Vault tab is closed.
     pub fn check_vault_auto_lock(&mut self) -> bool {
-        if self.vault.check_auto_lock(now_millis()) {
-            self.clear_pending_password_prompt();
+        let (locked_now, status) = {
+            let mut vault = self.vault_lock();
+            let locked = vault.check_auto_lock_monotonic();
+            (locked, vault.status())
+        };
+        if locked_now {
+            if let Some(p) = self.pending_password_prompt.take() {
+                zeroize_pending_prompt(p);
+                self.emit("event:vault-password-prompt", Value::Null);
+            }
             self.emit_autofill_state_for_active_tab(false);
-            self.emit("event:vault-status", json!(self.vault.status()));
+            self.emit("event:vault-status", json!(status));
             true
         } else {
             false
         }
     }
 
-    pub fn emit_autofill_state_for_active_tab(&mut self, auto_fill_if_single: bool) {
+    pub fn emit_autofill_state_for_active_tab(&mut self, _auto_fill_if_single: bool) {
         let active_id = self.active_tab_id.clone();
-        let mut payload = self.build_autofill_state_payload(active_id.as_deref());
-        if auto_fill_if_single {
-            if let Some(ref active_id) = active_id {
-                if self.password_form_tabs.contains(active_id) {
-                    if let Some(tab) = self.tabs.iter().find(|t| &t.id == active_id).cloned() {
-                        if !tab.is_private && self.vault.is_unlocked() {
-                            if let Some(orig) = extract_origin_strict(&tab.url) {
-                                let matches = self.vault.list(Some(&orig));
-                                if matches.len() == 1 {
-                                    if let (Some(entry), Some(wv)) = (
-                                        self.vault.get(&matches[0].id),
-                                        self.tab_webviews.get(active_id),
-                                    ) {
-                                        webview2_hooks::fill_credentials_in_tab(
-                                            wv,
-                                            &entry.username,
-                                            &entry.password,
-                                        );
-                                        if let Some(obj) = payload.as_object_mut() {
-                                            obj.insert("autoFilled".into(), json!(true));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let payload = self.build_autofill_state_payload(active_id.as_deref());
         self.emit("event:vault-autofill-state", payload);
     }
 
@@ -274,37 +394,26 @@ impl BrowserEngine {
             return;
         }
         self.password_form_tabs.insert(tab_id.clone());
-        self.vault.check_auto_lock(now_millis());
-        let status = self.vault.status();
-
-        let (entries, auto_filled) = if status.unlocked && !tab.is_private {
-            let list = self.vault.list(Some(&origin));
-            let mut filled = false;
-            if list.len() == 1 {
-                if let (Some(entry), Some(wv)) =
-                    (self.vault.get(&list[0].id), self.tab_webviews.get(&tab_id))
-                {
-                    if focused {
-                        webview2_hooks::fill_credentials_in_tab_if_empty(
-                            wv,
-                            &entry.username,
-                            &entry.password,
-                        );
-                    } else {
-                        webview2_hooks::fill_credentials_in_tab(
-                            wv,
-                            &entry.username,
-                            &entry.password,
-                        );
-                        filled = true;
-                    }
-                }
-            }
-            (list, filled)
-        } else {
-            (Vec::new(), false)
+        let (auto_locked, status, entries) = {
+            let mut vault = self.vault_lock();
+            let locked_now = vault.check_auto_lock_monotonic();
+            let st = vault.status();
+            let list = if st.unlocked && !tab.is_private {
+                vault.list(Some(&origin))
+            } else {
+                Vec::new()
+            };
+            (locked_now, st, list)
         };
+        if auto_locked {
+            if let Some(p) = self.pending_password_prompt.take() {
+                zeroize_pending_prompt(p);
+                self.emit("event:vault-password-prompt", Value::Null);
+            }
+            self.emit("event:vault-status", json!(status));
+        }
 
+        // Security invariant: never fill credentials passively without explicit user gesture.
         if self.active_tab_id.as_deref() == Some(tab_id.as_str()) {
             let show_picker = should_auto_show_autofill_picker(
                 focused,
@@ -322,7 +431,7 @@ impl BrowserEngine {
                     "initialized": status.initialized,
                     "hasAnyEntries": status.entry_count > 0,
                     "entries": entries,
-                    "autoFilled": auto_filled,
+                    "autoFilled": false,
                     "showPicker": show_picker,
                 }),
             );
@@ -335,43 +444,69 @@ impl BrowserEngine {
         origin: String,
         title: String,
         username: String,
-        password: String,
+        mut password: String,
     ) {
         if password.is_empty() {
             return;
         }
         let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+            aether_vault::zeroize_string(&mut password);
             return;
         };
         if tab.is_private {
+            aether_vault::zeroize_string(&mut password);
             return;
         }
         let Some(tab_origin) = extract_origin_strict(&tab.url) else {
+            aether_vault::zeroize_string(&mut password);
             return;
         };
         if tab_origin != origin && !aether_vault::origins_match(&origin, &tab_origin) {
+            aether_vault::zeroize_string(&mut password);
             return;
         }
 
-        self.vault.check_auto_lock(now_millis());
-        let status = self.vault.status();
+        let (auto_locked, status, mut existing) = {
+            let mut vault = self.vault_lock();
+            let locked_now = vault.check_auto_lock_monotonic();
+            let st = vault.status();
+            let pairs: Vec<(String, String, String)> = if st.unlocked {
+                vault
+                    .list(Some(&origin))
+                    .into_iter()
+                    .filter_map(|sum| {
+                        vault.get(&sum.id).map(|mut e| {
+                            let id = e.id.clone();
+                            let u = e.username.clone();
+                            let p = e.password.clone();
+                            zeroize_vault_entry(&mut e);
+                            (id, u, p)
+                        })
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (locked_now, st, pairs)
+        };
+        if auto_locked {
+            if let Some(p) = self.pending_password_prompt.take() {
+                zeroize_pending_prompt(p);
+                self.emit("event:vault-password-prompt", Value::Null);
+            }
+            self.emit("event:vault-status", json!(status));
+        }
 
         let (mode, existing_id) = if status.unlocked {
-            let existing: Vec<(String, String, String)> = self
-                .vault
-                .list(Some(&origin))
-                .into_iter()
-                .filter_map(|sum| {
-                    self.vault
-                        .get(&sum.id)
-                        .map(|e| (e.id, e.username, e.password))
-                })
-                .collect();
-            let Some((m, ex_id)) = classify_password_prompt(&existing, &username, &password) else {
+            let classified = classify_password_prompt(&existing, &username, &password);
+            zeroize_existing_pairs(&mut existing);
+            let Some((m, ex_id)) = classified else {
+                aether_vault::zeroize_string(&mut password);
                 return;
             };
             (m, ex_id)
         } else {
+            zeroize_existing_pairs(&mut existing);
             ("save".to_string(), None)
         };
 
@@ -385,6 +520,9 @@ impl BrowserEngine {
         let pass_len = password.chars().count();
         let prompt_id = Uuid::new_v4().to_string();
 
+        if let Some(prev) = self.pending_password_prompt.take() {
+            zeroize_pending_prompt(prev);
+        }
         self.pending_password_prompt = Some(PendingPasswordPrompt {
             id: prompt_id.clone(),
             tab_id: tab_id.clone(),
@@ -413,11 +551,108 @@ impl BrowserEngine {
 
     pub(super) fn handle_ipc_vault_deferred(&mut self, msg: &IpcMessage) -> Option<IpcReply> {
         match msg.channel.as_str() {
+            "vault:setup" => {
+                let mut pw = arg_str(&msg.args, 0);
+                let vault = self.runtime.vault.clone();
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let (res, status) = {
+                        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        let r = guard.setup(&pw);
+                        (r, guard.status())
+                    };
+                    aether_vault::zeroize_string(&mut pw);
+                    match res {
+                        Ok(ok) => {
+                            if ok {
+                                let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
+                            }
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: true,
+                                payload: json!(ok),
+                            });
+                        }
+                        Err(err) => {
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: false,
+                                payload: json!(err),
+                            });
+                        }
+                    }
+                });
+                Some(IpcReply::Deferred)
+            }
+            "vault:unlock" => {
+                let mut pw = arg_str(&msg.args, 0);
+                let vault = self.runtime.vault.clone();
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let (res, status) = {
+                        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        let r = guard.unlock(&pw);
+                        (r, guard.status())
+                    };
+                    aether_vault::zeroize_string(&mut pw);
+                    let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
+                    match res {
+                        Ok(ok) => {
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: true,
+                                payload: json!(ok),
+                            });
+                        }
+                        Err(err) => {
+                            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                                id: ipc_id,
+                                ok: false,
+                                payload: json!(err),
+                            });
+                        }
+                    }
+                });
+                Some(IpcReply::Deferred)
+            }
+            "vault:change-master-password" => {
+                let mut cur = arg_str(&msg.args, 0);
+                let mut next = arg_str(&msg.args, 1);
+                let vault = self.runtime.vault.clone();
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let (res, status) = {
+                        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        let r = guard.change_master_password(&cur, &next);
+                        (r, guard.status())
+                    };
+                    aether_vault::zeroize_string(&mut cur);
+                    aether_vault::zeroize_string(&mut next);
+                    let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
+                    let payload = match res {
+                        Ok(()) => json!({ "ok": true }),
+                        Err(err) => json!({ "ok": false, "error": err }),
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
             "vault:check-breaches" => {
                 self.check_vault_auto_lock();
-                self.vault.touch(now_millis());
+                let hashes_res = {
+                    let mut vault = self.vault_lock();
+                    vault.touch(now_millis());
+                    vault.entry_password_sha1_hashes()
+                };
 
-                let hashes = match self.vault.entry_password_sha1_hashes() {
+                let hashes: Vec<(String, String, String)> = match hashes_res {
                     Ok(h) => h,
                     Err(err) => {
                         let report = VaultBreachReport {
@@ -440,15 +675,20 @@ impl BrowserEngine {
                     return Some(IpcReply::Immediate(msg.id.clone(), true, json!(report)));
                 }
 
+                let proxy_url = self.runtime.active_http_proxy_url();
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
-                    let agent = ureq::AgentBuilder::new()
-                        .timeout(Duration::from_secs(10))
-                        .build();
-                    let report = run_hibp_breach_check_with_fetcher(hashes, |prefix| {
-                        fetch_hibp_range(&agent, prefix)
-                    });
+                    let agent = crate::translator::build_proxy_ureq_agent(
+                        proxy_url.as_deref(),
+                        10,
+                        0,
+                    );
+                    let report = run_hibp_breach_check_bounded(
+                        hashes,
+                        MAX_HIBP_CONCURRENCY,
+                        |prefix| fetch_hibp_range(&agent, prefix),
+                    );
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,
@@ -469,29 +709,19 @@ impl BrowserEngine {
         let res = match channel {
             "vault:get-status" => {
                 self.check_vault_auto_lock();
-                Ok(json!(self.vault.status()))
+                Ok(json!(self.vault_lock().status()))
             }
-            "vault:setup" => match self.vault.setup(&arg_str(args, 0)) {
-                Ok(res) => {
-                    if res {
-                        self.emit_autofill_state_for_active_tab(true);
-                    }
-                    Ok(json!(res))
-                }
-                Err(e) => Err(e),
-            },
-            "vault:unlock" => match self.vault.unlock(&arg_str(args, 0)) {
-                Ok(res) => {
-                    if res {
-                        self.emit_autofill_state_for_active_tab(true);
-                    }
-                    Ok(json!(res))
-                }
-                Err(e) => Err(e),
-            },
             "vault:lock" => {
-                self.vault.lock();
-                self.clear_pending_password_prompt();
+                let status = {
+                    let mut vault = self.vault_lock();
+                    vault.lock();
+                    vault.status()
+                };
+                if let Some(p) = self.pending_password_prompt.take() {
+                    zeroize_pending_prompt(p);
+                    self.emit("event:vault-password-prompt", Value::Null);
+                }
+                self.emit("event:vault-status", json!(status));
                 self.emit_autofill_state_for_active_tab(false);
                 Ok(Value::Null)
             }
@@ -506,98 +736,140 @@ impl BrowserEngine {
                 match raw_minutes {
                     Ok(m) => {
                         let minutes = u32::try_from(m).unwrap_or(u32::MAX);
-                        self.vault.set_auto_lock_minutes(minutes);
-                        let mut s = self.storage.settings();
-                        if s.vault_auto_lock_minutes != minutes {
-                            s.vault_auto_lock_minutes = minutes;
-                            let saved = self.storage.update_settings(s);
-                            self.emit("event:settings-updated", json!(saved));
+                        self.vault_lock().set_auto_lock_minutes(minutes);
+                        let safe_opt = {
+                            let mut storage = self.storage_lock();
+                            let mut s = storage.settings();
+                            if s.vault_auto_lock_minutes != minutes {
+                                s.vault_auto_lock_minutes = minutes;
+                                let saved = storage.update_settings(s);
+                                let mut safe = saved.redacted_for_ipc();
+                                safe.ai_api_key_configured = storage.has_ai_api_key();
+                                Some(safe)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(safe) = safe_opt {
+                            self.emit("event:settings-updated", json!(safe));
                         }
-                        self.check_vault_auto_lock();
-                        Ok(json!(self.vault.status()))
+                        let locked = self.check_vault_auto_lock();
+                        let status = self.vault_lock().status();
+                        if !locked {
+                            self.emit("event:vault-status", json!(status));
+                        }
+                        Ok(json!(status))
                     }
                     Err(e) => Err(e),
                 }
             }
-            "vault:change-master-password" => {
-                let cur = arg_str(args, 0);
-                let next = arg_str(args, 1);
-                match self.vault.change_master_password(&cur, &next) {
-                    Ok(()) => Ok(json!({ "ok": true })),
-                    Err(err) => Ok(json!({ "ok": false, "error": err })),
-                }
-            }
             "vault:list" => {
-                self.vault.check_auto_lock(now_millis());
-                self.vault.touch(now_millis());
+                self.check_vault_auto_lock();
                 let origin = args.first().and_then(|v| v.as_str());
-                Ok(json!(self.vault.list(origin)))
+                let mut vault = self.vault_lock();
+                vault.touch(now_millis());
+                Ok(json!(vault.list(origin)))
             }
             "vault:get" => {
-                self.vault.check_auto_lock(now_millis());
-                self.vault.touch(now_millis());
-                Ok(json!(self.vault.get(&arg_str(args, 0))))
+                self.check_vault_auto_lock();
+                let id = arg_str(args, 0);
+                let mut vault = self.vault_lock();
+                vault.touch(now_millis());
+                Ok(json!(vault.get(&id)))
             }
             "vault:save" | "vault:update" => {
+                self.check_vault_auto_lock();
                 let obj = args.first().cloned().unwrap_or(json!({}));
                 let now = now_millis();
-                let entry = VaultEntry {
-                    id: obj
-                        .get("id")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                        .unwrap_or_else(|| Uuid::new_v4().to_string()),
-                    title: obj
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .into(),
-                    origin: obj
-                        .get("origin")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .into(),
-                    username: obj
-                        .get("username")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .into(),
-                    password: obj
-                        .get("password")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .into(),
-                    notes: obj.get("notes").and_then(|v| v.as_str()).map(String::from),
-                    created_at: now,
-                    updated_at: now,
-                    last_used_at: None,
-                    totp_secret: obj
-                        .get("totpSecret")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                        .map(String::from),
-                    password_updated_at: obj
-                        .get("passwordUpdatedAt")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(now),
+                let req_id = obj
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let new_password = obj
+                    .get("password")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+
+                let save_res = {
+                    let mut vault = self.vault_lock();
+                    let mut existing = req_id.as_deref().and_then(|id| vault.get(id));
+                    let (created_at, last_used_at, password_updated_at) =
+                        if let Some(ref ex) = existing {
+                            let pw_changed = ex.password != new_password;
+                            (
+                                ex.created_at,
+                                ex.last_used_at,
+                                if pw_changed {
+                                    now
+                                } else {
+                                    ex.password_updated_at
+                                },
+                            )
+                        } else {
+                            (now, None, now)
+                        };
+                    if let Some(ref mut ex) = existing {
+                        zeroize_vault_entry(ex);
+                    }
+
+                    let entry = VaultEntry {
+                        id: req_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+                        title: obj
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .into(),
+                        origin: obj
+                            .get("origin")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .into(),
+                        username: obj
+                            .get("username")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .into(),
+                        password: new_password,
+                        notes: obj.get("notes").and_then(|v| v.as_str()).map(String::from),
+                        created_at,
+                        updated_at: now,
+                        last_used_at,
+                        totp_secret: obj
+                            .get("totpSecret")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                            .map(String::from),
+                        password_updated_at,
+                    };
+                    vault.save(entry)
                 };
-                self.vault.save(entry).map(|saved| {
+
+                save_res.map(|saved| {
                     self.emit_autofill_state_for_active_tab(false);
                     json!(saved)
                 })
             }
-            "vault:delete" => self.vault.delete(&arg_str(args, 0)).map(|res| {
-                self.emit_autofill_state_for_active_tab(false);
-                json!(res)
-            }),
+            "vault:delete" => {
+                self.check_vault_auto_lock();
+                let id = arg_str(args, 0);
+                let del_res = self.vault_lock().delete(&id);
+                del_res.map(|res| {
+                    self.emit_autofill_state_for_active_tab(false);
+                    json!(res)
+                })
+            }
             "vault:commit-prompt" => self.commit_password_prompt(args),
             "vault:dismiss-prompt" => {
-                self.pending_password_prompt = None;
+                if let Some(p) = self.pending_password_prompt.take() {
+                    zeroize_pending_prompt(p);
+                }
                 self.emit("event:vault-password-prompt", Value::Null);
                 Ok(Value::Null)
             }
-            "vault:fill-tab" => Ok(self.fill_vault_tab(args)),
+            "vault:fill-tab" | "vault:fill" => Ok(self.fill_vault_tab(args)),
             "vault:autofill-state" => {
                 let tab_id = args
                     .first()
@@ -606,27 +878,24 @@ impl BrowserEngine {
                 Ok(self.build_autofill_state_payload(tab_id))
             }
             "vault:totp" => {
-                self.vault.check_auto_lock(now_millis());
-                self.vault.touch(now_millis());
+                self.check_vault_auto_lock();
                 let id = arg_str(args, 0);
                 let now_secs = now_millis() / 1000;
-                match self.vault.entry_totp(&id, now_secs) {
+                let mut vault = self.vault_lock();
+                vault.touch(now_millis());
+                match vault.entry_totp(&id, now_secs) {
                     Ok(code) => Ok(json!(code)),
                     Err(_) => Ok(Value::Null),
                 }
             }
             "vault:health" => {
-                self.vault.check_auto_lock(now_millis());
-                self.vault.touch(now_millis());
-                let report = self.vault.analyze_health();
-                let totp_enabled = report
-                    .total_entries
-                    .saturating_sub(report.missing_totp_count);
-                let mut val = json!(report);
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("totpEnabledCount".into(), json!(totp_enabled));
-                }
-                Ok(val)
+                self.check_vault_auto_lock();
+                let report = {
+                    let mut vault = self.vault_lock();
+                    vault.touch(now_millis());
+                    vault.analyze_health()
+                };
+                Ok(json!(report))
             }
             "vault:generate-password" => {
                 let len = args.first().and_then(|v| v.as_u64()).unwrap_or(20) as usize;
@@ -647,10 +916,20 @@ impl BrowserEngine {
                     .get("lowercase")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-                Ok(json!(
-                    self.vault
-                        .generate_password(len, upper, lower, numbers, symbols)
-                ))
+                let exclude_ambiguous = opts
+                    .get("excludeAmbiguous")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                Ok(json!(self
+                    .vault_lock()
+                    .generate_password_with_options(
+                        len,
+                        upper,
+                        lower,
+                        numbers,
+                        symbols,
+                        exclude_ambiguous
+                    )))
             }
             _ => return None,
         };
@@ -658,12 +937,12 @@ impl BrowserEngine {
     }
 
     fn commit_password_prompt(&mut self, args: &[Value]) -> Result<Value, String> {
-        self.vault.check_auto_lock(now_millis());
-        if !self.vault.is_unlocked() {
+        self.check_vault_auto_lock();
+        if !self.vault_lock().is_unlocked() {
             return Err("Password vault is locked".to_string());
         }
         let prompt_id = arg_str(args, 0);
-        let Some(prompt) = self.pending_password_prompt.take() else {
+        let Some(mut prompt) = self.pending_password_prompt.take() else {
             return Ok(json!({ "ok": false, "action": "missing" }));
         };
         if !prompt_id.is_empty() && prompt.id != prompt_id {
@@ -684,55 +963,68 @@ impl BrowserEngine {
             .map(String::from)
             .unwrap_or_else(|| prompt.title.clone());
 
-        let existing_pairs: Vec<(String, String, String)> = self
-            .vault
-            .list(Some(&prompt.origin))
-            .into_iter()
-            .filter_map(|s| self.vault.get(&s.id).map(|e| (e.id, e.username, e.password)))
-            .collect();
+        let (classification, mut existing_target) = {
+            let vault = self.vault_lock();
+            let mut existing_pairs: Vec<(String, String, String)> = vault
+                .list(Some(&prompt.origin))
+                .into_iter()
+                .filter_map(|s| {
+                    vault.get(&s.id).map(|mut e| {
+                        let tuple = (e.id.clone(), e.username.clone(), e.password.clone());
+                        zeroize_vault_entry(&mut e);
+                        tuple
+                    })
+                })
+                .collect();
 
-        let classification =
-            classify_password_prompt(&existing_pairs, &final_username, &prompt.password);
+            let cls = classify_password_prompt(&existing_pairs, &final_username, &prompt.password);
+            zeroize_existing_pairs(&mut existing_pairs);
+            let target = cls
+                .as_ref()
+                .filter(|(action, _)| action == "update")
+                .and_then(|(_, id)| id.as_deref().and_then(|eid| vault.get(eid)));
+            (cls, target)
+        };
 
-        let Some((action, target_existing_id)) = classification else {
+        let Some((action, _)) = classification else {
+            zeroize_pending_prompt(prompt);
             self.emit("event:vault-password-prompt", Value::Null);
             return Ok(json!({ "ok": true, "action": "unchanged" }));
         };
 
         let now = now_millis();
         let entry = if action == "update" {
-            if let Some(ex) = target_existing_id
-                .as_deref()
-                .and_then(|id| self.vault.get(id))
-            {
-                VaultEntry {
-                    id: ex.id,
+            if let Some(ref mut ex) = existing_target {
+                let out = VaultEntry {
+                    id: ex.id.clone(),
                     title: if final_title.is_empty() {
-                        ex.title
+                        ex.title.clone()
                     } else {
                         final_title
                     },
-                    origin: ex.origin,
+                    origin: ex.origin.clone(),
                     username: if final_username.is_empty() {
-                        ex.username
+                        ex.username.clone()
                     } else {
                         final_username
                     },
-                    password: prompt.password.clone(),
-                    notes: ex.notes,
+                    password: std::mem::take(&mut prompt.password),
+                    notes: ex.notes.take(),
                     created_at: ex.created_at,
                     updated_at: now,
                     last_used_at: ex.last_used_at,
-                    totp_secret: ex.totp_secret,
+                    totp_secret: ex.totp_secret.take(),
                     password_updated_at: now,
-                }
+                };
+                zeroize_vault_entry(ex);
+                out
             } else {
                 VaultEntry {
                     id: Uuid::new_v4().to_string(),
                     title: final_title,
                     origin: prompt.origin.clone(),
                     username: final_username,
-                    password: prompt.password.clone(),
+                    password: std::mem::take(&mut prompt.password),
                     notes: None,
                     created_at: now,
                     updated_at: now,
@@ -747,7 +1039,7 @@ impl BrowserEngine {
                 title: final_title,
                 origin: prompt.origin.clone(),
                 username: final_username,
-                password: prompt.password.clone(),
+                password: std::mem::take(&mut prompt.password),
                 notes: None,
                 created_at: now,
                 updated_at: now,
@@ -756,8 +1048,9 @@ impl BrowserEngine {
                 password_updated_at: now,
             }
         };
+        zeroize_pending_prompt(prompt);
 
-        let saved = self.vault.save(entry)?;
+        let saved = self.vault_lock().save(entry)?;
         self.emit("event:vault-password-prompt", Value::Null);
         self.emit_autofill_state_for_active_tab(false);
         Ok(json!({
@@ -768,18 +1061,27 @@ impl BrowserEngine {
     }
 
     fn fill_vault_tab(&mut self, args: &[Value]) -> Value {
-        self.vault.check_auto_lock(now_millis());
-        self.vault.touch(now_millis());
-        if !self.vault.is_unlocked() {
-            return json!({ "ok": false });
-        }
-        let tab_id = arg_str(args, 0);
-        let target_tab_id = if tab_id.is_empty() {
+        self.check_vault_auto_lock();
+        let (raw_tab_id, entry_id) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+            (
+                obj.get("tabId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                obj.get("entryId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        } else {
+            (arg_str(args, 0), arg_str(args, 1))
+        };
+
+        let target_tab_id = if raw_tab_id.is_empty() {
             self.active_tab_id.clone().unwrap_or_default()
         } else {
-            tab_id
+            raw_tab_id
         };
-        let entry_id = arg_str(args, 1);
         let Some(tab) = self.tabs.iter().find(|t| t.id == target_tab_id).cloned() else {
             return json!({ "ok": false });
         };
@@ -789,16 +1091,70 @@ impl BrowserEngine {
         let Some(tab_origin) = extract_origin_strict(&tab.url) else {
             return json!({ "ok": false });
         };
-        let Some(entry) = self.vault.get(&entry_id) else {
-            return json!({ "ok": false });
+
+        let mut entry = {
+            let mut vault = self.vault_lock();
+            vault.touch(now_millis());
+            if !vault.is_unlocked() {
+                return json!({ "ok": false });
+            }
+            let Some(e) = vault.get(&entry_id) else {
+                return json!({ "ok": false });
+            };
+            e
         };
         if !aether_vault::origins_match(&entry.origin, &tab_origin) {
+            zeroize_vault_entry(&mut entry);
             return json!({ "ok": false });
         }
         if let Some(wv) = self.tab_webviews.get(&target_tab_id) {
             webview2_hooks::fill_credentials_in_tab(wv, &entry.username, &entry.password);
+            zeroize_vault_entry(&mut entry);
+            let _ = self.vault_lock().touch_last_used(&entry_id, now_millis());
             return json!({ "ok": true });
         }
+        zeroize_vault_entry(&mut entry);
         json!({ "ok": false })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn hibp_bounded_concurrency_deduplicates_prefixes_and_caps_workers() {
+        let hashes = vec![
+            ("1".into(), "A".into(), "5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8".into()),
+            ("2".into(), "B".into(), "5BAA6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()),
+            ("3".into(), "C".into(), "11111BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".into()),
+            ("4".into(), "D".into(), "22222CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC".into()),
+            ("5".into(), "E".into(), "33333DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD".into()),
+            ("6".into(), "F".into(), "44444EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE".into()),
+        ];
+        let active = AtomicUsize::new(0);
+        let max_seen = AtomicUsize::new(0);
+        let calls = AtomicUsize::new(0);
+
+        let report = run_hibp_breach_check_bounded(hashes, 4, |prefix| {
+            let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+            max_seen.fetch_max(cur, Ordering::SeqCst);
+            calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            active.fetch_sub(1, Ordering::SeqCst);
+            if prefix == "5BAA6" {
+                Ok("1E4C9B93F3F0682250B6CF8331B7EE68FD8:42\n".into())
+            } else {
+                Ok("00000000000000000000000000000000000:0\n".into())
+            }
+        });
+
+        assert_eq!(calls.load(Ordering::SeqCst), 5);
+        assert!(max_seen.load(Ordering::SeqCst) <= 4);
+        assert_eq!(report.checked_count, 6);
+        assert_eq!(report.breached_entries.len(), 1);
+        assert_eq!(report.breached_entries[0].id, "1");
+        assert_eq!(report.breached_entries[0].count, 42);
     }
 }

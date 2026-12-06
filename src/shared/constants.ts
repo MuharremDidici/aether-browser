@@ -14,7 +14,7 @@ import type {
 import type { ShieldConfig } from './security-types';
 
 export const APP_NAME = 'Aether Browser';
-export const APP_VERSION = '2.3.1';
+export const APP_VERSION = '2.4.0';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
 export const INTERNAL_ERROR_URL = 'aether://error';
 export const INTERNAL_PROTOCOL = 'aether:';
@@ -43,6 +43,8 @@ export const DEFAULT_SHIELD_CONFIG: ShieldConfig = {
   customWhitelist: [],
   customBlocklist: [],
   forgetfulDomains: [],
+  disabledFilterLists: [],
+  customFilterUrls: [],
   siteOverrides: {},
 };
 
@@ -157,6 +159,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   aiEndpoint: 'http://127.0.0.1:11434',
   aiModel: 'llama3.2',
   aiApiKey: '',
+  aiApiKeyConfigured: false,
   sidebarApps: DEFAULT_SIDEBAR_APPS.map((a) => ({ ...a })),
   ntpWidgets: { ...DEFAULT_NTP_WIDGETS },
   resourceLimiter: { ...DEFAULT_RESOURCE_LIMITER },
@@ -166,6 +169,8 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
     customWhitelist: [],
     customBlocklist: [],
     forgetfulDomains: [],
+    disabledFilterLists: [],
+    customFilterUrls: [],
     siteOverrides: {},
   },
   autoCheckUpdates: true,
@@ -281,26 +286,35 @@ export const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [
   { id: 'tab.search', label: 'Search Open Tabs', accelerator: 'Ctrl+Shift+A', category: 'tabs' },
   { id: 'tab.hibernateAll', label: 'Hibernate Inactive Tabs', accelerator: 'Ctrl+Shift+E', category: 'tabs' },
   { id: 'tab.visual-switcher', label: 'Visual Tab Switcher', accelerator: 'Ctrl+Shift+Y', category: 'tabs' },
+  { id: 'tab.mute', label: 'Mute / Unmute Tab', accelerator: 'Ctrl+M', category: 'tabs' },
   { id: 'nav.focusOmnibox', label: 'Focus Address Bar', accelerator: 'Ctrl+L', category: 'navigation' },
+  { id: 'nav.focusSearch', label: 'Focus Web Search', accelerator: 'Ctrl+E', category: 'navigation' },
   { id: 'nav.reload', label: 'Reload Page', accelerator: 'Ctrl+R', category: 'navigation' },
   { id: 'nav.hardReload', label: 'Hard Reload (Bypass Cache)', accelerator: 'Ctrl+Shift+R', category: 'navigation' },
   { id: 'nav.back', label: 'Go Back', accelerator: 'Alt+Left', category: 'navigation' },
   { id: 'nav.forward', label: 'Go Forward', accelerator: 'Alt+Right', category: 'navigation' },
+  { id: 'nav.home', label: 'Go Home', accelerator: 'Alt+Home', category: 'navigation' },
   { id: 'nav.copy-clean-url', label: 'Copy Clean URL', accelerator: 'Ctrl+Shift+C', category: 'navigation' },
   { id: 'view.commandPalette', label: 'Open Command Palette', accelerator: 'Ctrl+K', category: 'view' },
   { id: 'view.splitView', label: 'Toggle Split View', accelerator: 'Ctrl+\\', category: 'view' },
   { id: 'view.sidebar', label: 'Toggle Sidebar', accelerator: 'Ctrl+B', category: 'view' },
   { id: 'view.bookmarksBar', label: 'Toggle Bookmarks Bar', accelerator: 'Ctrl+Shift+B', category: 'view' },
-  { id: 'view.verticalTabs', label: 'Toggle Vertical Tabs', accelerator: 'Ctrl+Shift+V', category: 'view' },
+  { id: 'view.verticalTabs', label: 'Toggle Vertical Tabs', accelerator: 'Alt+Shift+V', category: 'view' },
   { id: 'view.readerMode', label: 'Toggle Reader Mode', accelerator: 'Ctrl+Alt+R', category: 'view' },
   { id: 'ui.toggle-zen-mode', label: 'Toggle Zen Mode', accelerator: 'Alt+Z', category: 'view' },
   { id: 'view.zoomIn', label: 'Zoom In', accelerator: 'Ctrl+=', category: 'view' },
   { id: 'view.zoomOut', label: 'Zoom Out', accelerator: 'Ctrl+-', category: 'view' },
   { id: 'view.zoomReset', label: 'Reset Zoom', accelerator: 'Ctrl+0', category: 'view' },
+  { id: 'window.new', label: 'New Window', accelerator: 'Ctrl+N', category: 'view' },
+  { id: 'window.fullscreen', label: 'Toggle Fullscreen', accelerator: 'F11', category: 'view' },
+  { id: 'app.settings', label: 'Open Settings', accelerator: 'Ctrl+,', category: 'tools' },
   { id: 'tools.findInPage', label: 'Find in Page', accelerator: 'Ctrl+F', category: 'tools' },
+  { id: 'tools.findNext', label: 'Find Next Match', accelerator: 'Ctrl+G', category: 'tools' },
+  { id: 'tools.findPrev', label: 'Find Previous Match', accelerator: 'Ctrl+Shift+G', category: 'tools' },
   { id: 'tools.devTools', label: 'Toggle DevTools', accelerator: 'F12', category: 'tools' },
   { id: 'tools.downloads', label: 'Open Downloads', accelerator: 'Ctrl+J', category: 'tools' },
   { id: 'tools.history', label: 'Open History', accelerator: 'Ctrl+H', category: 'tools' },
+  { id: 'tools.bookmarks', label: 'Open Bookmarks', accelerator: 'Ctrl+Shift+O', category: 'tools' },
   { id: 'tools.bookmark', label: 'Bookmark Current Page', accelerator: 'Ctrl+D', category: 'tools' },
   { id: 'tools.print', label: 'Print Page', accelerator: 'Ctrl+P', category: 'tools' },
   { id: 'tools.screenshot', label: 'Capture Screenshot', accelerator: 'Ctrl+Shift+S', category: 'tools' },

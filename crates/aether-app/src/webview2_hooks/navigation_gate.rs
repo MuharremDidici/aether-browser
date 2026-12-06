@@ -1,0 +1,651 @@
+use super::build_site_boost_script;
+use super::security_cert::map_web_error_status_code;
+use crate::events::UserEvent;
+use aether_core::models::INTERNAL_ERROR_URL;
+use aether_shield::ShieldEngine;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tao::event_loop::EventLoopProxy;
+use tao::window::WindowId;
+
+/// Returns `true` when `raw_url` is an `https://` interactive OAuth / SSO sign-in popup URL
+/// whose `window.opener` and cookie flow must stay intact.
+pub(crate) fn is_trusted_oauth_popup_url(raw_url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let host = parsed
+        .host_str()
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let path = parsed.path().to_ascii_lowercase();
+
+    match host.as_str() {
+        "accounts.google.com"
+        | "appleid.apple.com"
+        | "login.microsoftonline.com"
+        | "login.live.com" => true,
+        "github.com" => path.starts_with("/login/oauth") || path.starts_with("/sessions/"),
+        "x.com" | "api.x.com" | "twitter.com" | "api.twitter.com" => {
+            path.starts_with("/i/oauth") || path.starts_with("/oauth/") || path.starts_with("/i/flow/")
+        }
+        _ => false,
+    }
+}
+
+/// Builds a canonical `aether://error?url=...&kind=...&code=...` display URL.
+pub fn build_aether_error_url(failed_url: &str, kind: &str, code: &str) -> String {
+    let enc_url: String = url::form_urlencoded::byte_serialize(failed_url.as_bytes()).collect();
+    let enc_kind: String = url::form_urlencoded::byte_serialize(kind.as_bytes()).collect();
+    let enc_code: String = url::form_urlencoded::byte_serialize(code.as_bytes()).collect();
+    format!("{INTERNAL_ERROR_URL}?url={enc_url}&kind={enc_kind}&code={enc_code}")
+}
+
+/// Decides how `NewWindowRequested` should route a popup/new-window request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NewWindowPolicy {
+    Block,
+    AllowOAuthOpener,
+    OpenInManagedWindow {
+        url: String,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    OpenInManagedTab {
+        url: String,
+        activate: bool,
+    },
+}
+
+pub(crate) fn decide_new_window_policy(
+    raw_url: &str,
+    is_popup: bool,
+    popup_width: Option<u32>,
+    popup_height: Option<u32>,
+    open_in_background: bool,
+) -> NewWindowPolicy {
+    if is_trusted_oauth_popup_url(raw_url) {
+        return NewWindowPolicy::AllowOAuthOpener;
+    }
+    if raw_url.eq_ignore_ascii_case("about:blank") || raw_url.trim().is_empty() {
+        return NewWindowPolicy::Block;
+    }
+    if is_popup {
+        NewWindowPolicy::OpenInManagedWindow {
+            url: raw_url.to_string(),
+            width: popup_width.map(|w| w.clamp(480, 1600)),
+            height: popup_height.map(|h| h.clamp(360, 1200)),
+        }
+    } else {
+        NewWindowPolicy::OpenInManagedTab {
+            url: raw_url.to_string(),
+            activate: !open_in_background,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+pub(super) unsafe fn attach_navigation_handlers(
+    core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
+    tab_id: &str,
+    window_id: WindowId,
+    workspace_id: String,
+    is_private: bool,
+    initial_scroll_y: Option<u32>,
+    allowed_user_local_file: Option<String>,
+    shield: Arc<Mutex<ShieldEngine>>,
+    boost_css_map: Arc<Mutex<HashMap<String, String>>>,
+    current_top_url: Arc<Mutex<String>>,
+    proxy: EventLoopProxy<UserEvent>,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_2, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
+    };
+    use webview2_com::{
+        take_pwstr, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+        DOMContentLoadedEventHandler, NavigationCompletedEventHandler,
+        NavigationStartingEventHandler, NewWindowRequestedEventHandler, SourceChangedEventHandler,
+    };
+    use windows::core::{Interface, HSTRING, PWSTR};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyState, VK_CONTROL, VK_MBUTTON, VK_SHIFT,
+    };
+
+    #[derive(Default)]
+    struct NavScriptState {
+        generation: u64,
+        script_id: Option<String>,
+    }
+
+    let pending_nav: Arc<Mutex<(u64, String)>> = Arc::new(Mutex::new((0, String::new())));
+
+    // NavigationStarting
+    {
+        enum NavOutcome {
+            Disallow,
+            Threat {
+                kind: String,
+                rule: Option<String>,
+            },
+            Redirect(String),
+            Allow {
+                is_http: bool,
+                site_js: String,
+            },
+        }
+
+        let shield_nav = shield.clone();
+        let proxy_nav = proxy.clone();
+        let tab_id_nav = tab_id.to_string();
+        let top_url_nav = current_top_url.clone();
+        let pending_nav_start = pending_nav.clone();
+        let https_guard = Arc::new(Mutex::new(
+            super::resource_filter::HttpsUpgradeLoopGuard::default(),
+        ));
+        let nav_script_state = Arc::new(Mutex::new(NavScriptState::default()));
+        let local_file_slot = Arc::new(Mutex::new(allowed_user_local_file));
+
+        let nav_handler = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+            let (Some(sender), Some(args)) = (sender, args) else {
+                return Ok(());
+            };
+            let mut uri_raw = PWSTR::null();
+            if args.Uri(&mut uri_raw).is_err() {
+                return Ok(());
+            }
+            let uri = take_pwstr(uri_raw);
+            if uri.is_empty() || uri.eq_ignore_ascii_case("about:blank") {
+                return Ok(());
+            }
+
+            let mut nav_id = 0u64;
+            let _ = args.NavigationId(&mut nav_id);
+            if let Ok(mut pending) = pending_nav_start.lock() {
+                *pending = (nav_id, uri.clone());
+            }
+
+            // Allow one initial user-initiated safe local file:// URL without opening web-initiated file://
+            if uri.starts_with("file://") {
+                let allowed_local = local_file_slot
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .map(|expected| expected == uri && aether_shield::is_safe_local_file_url(&uri))
+                    .unwrap_or(false);
+                if allowed_local {
+                    return Ok(());
+                }
+            }
+
+            let is_http = uri.starts_with("http://") || uri.starts_with("https://");
+            let is_oauth = is_http && is_trusted_oauth_popup_url(&uri);
+
+            let outcome = shield_nav
+                .lock()
+                .map(|mut g| {
+                    if !g.is_url_allowed(&uri) {
+                        return NavOutcome::Disallow;
+                    }
+                    if is_http {
+                        if let Some(t) = g.check_main_frame_threat(&uri) {
+                            return NavOutcome::Threat {
+                                kind: t.kind,
+                                rule: t.rule,
+                            };
+                        }
+                        if !is_oauth && g.config().enabled {
+                            let (clean, stripped) = g.sanitize_url_with_count(&uri);
+                            let upgraded_https =
+                                uri.starts_with("http://") && clean.starts_with("https://");
+                            if upgraded_https {
+                                let allow_upgrade = https_guard
+                                    .lock()
+                                    .map(|mut hg| hg.allow_upgrade_at(&uri, std::time::Instant::now()))
+                                    .unwrap_or(true);
+                                if !allow_upgrade {
+                                    // Loop breaker triggered: let original http:// load without upgrading back to https://.
+                                    let site_js = g.cosmetic_script(&uri);
+                                    return NavOutcome::Allow {
+                                        is_http: true,
+                                        site_js,
+                                    };
+                                }
+                            }
+                            if (stripped > 0 || upgraded_https)
+                                && clean != uri
+                                && clean != "about:blank"
+                            {
+                                return NavOutcome::Redirect(clean);
+                            }
+                        }
+                        let site_js = g.cosmetic_script(&uri);
+                        return NavOutcome::Allow {
+                            is_http: true,
+                            site_js,
+                        };
+                    }
+                    NavOutcome::Allow {
+                        is_http: false,
+                        site_js: String::new(),
+                    }
+                })
+                .unwrap_or(NavOutcome::Disallow);
+
+            match outcome {
+                NavOutcome::Disallow => {
+                    let _ = args.SetCancel(true);
+                }
+                NavOutcome::Threat { kind, rule } => {
+                    let _ = args.SetCancel(true);
+                    let _ = proxy_nav.send_event(UserEvent::ShieldBlockedRequest {
+                        tab_id: tab_id_nav.clone(),
+                        url: uri.clone(),
+                        resource_type: "document".to_string(),
+                        category: kind,
+                        rule_matched: rule.unwrap_or_else(|| "aether:safe-browsing".to_string()),
+                        timestamp: aether_core::models::now_millis(),
+                    });
+                    let _ = proxy_nav.send_event(UserEvent::ShieldStatsChanged);
+                    let _ = proxy_nav.send_event(UserEvent::TabNavigationError {
+                        tab_id: tab_id_nav.clone(),
+                        url: uri,
+                        kind: "blocked".to_string(),
+                        code: "SAFE_BROWSING".to_string(),
+                    });
+                }
+                NavOutcome::Redirect(clean_url) => {
+                    let _ = args.SetCancel(true);
+                    let _ = sender.Navigate(&HSTRING::from(clean_url));
+                    let _ = proxy_nav.send_event(UserEvent::ShieldStatsChanged);
+                }
+                NavOutcome::Allow { is_http, site_js } => {
+                    if is_http {
+                        if let Ok(mut top) = top_url_nav.lock() {
+                            *top = uri;
+                        }
+                        let (my_gen, old_id) = nav_script_state
+                            .lock()
+                            .map(|mut st| {
+                                st.generation = st.generation.wrapping_add(1);
+                                (st.generation, st.script_id.take())
+                            })
+                            .unwrap_or((0, None));
+                        if let Some(old) = old_id {
+                            let _ = sender.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old));
+                        }
+                        if !site_js.trim().is_empty() {
+                            let h = HSTRING::from(site_js);
+                            let st_cb = nav_script_state.clone();
+                            let sender_cb = sender.clone();
+                            let done =
+                                AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(
+                                    Box::new(move |_hr, id_str| {
+                                        if !id_str.is_empty() {
+                                            let stale = st_cb
+                                                .lock()
+                                                .map(|mut st| {
+                                                    if st.generation == my_gen {
+                                                        st.script_id = Some(id_str.clone());
+                                                        false
+                                                    } else {
+                                                        true
+                                                    }
+                                                })
+                                                .unwrap_or(true);
+                                            if stale {
+                                                let _ = sender_cb
+                                                    .RemoveScriptToExecuteOnDocumentCreated(
+                                                        &HSTRING::from(id_str),
+                                                    );
+                                            }
+                                        }
+                                        Ok(())
+                                    }),
+                                );
+                            let _ = sender.AddScriptToExecuteOnDocumentCreated(&h, &done);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = core.add_NavigationStarting(&nav_handler, &mut token);
+    }
+
+    // NavigationCompleted
+    {
+        let tab_id_nc = tab_id.to_string();
+        let proxy_nc = proxy.clone();
+        let top_url_nc = current_top_url.clone();
+        let pending_nav_done = pending_nav;
+        let pending_scroll = Arc::new(Mutex::new(initial_scroll_y.filter(|&y| y > 0)));
+        let nav_completed_handler =
+            NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                let (Some(sender), Some(args)) = (sender, args) else {
+                    return Ok(());
+                };
+                let mut completed_nav_id = 0u64;
+                let _ = args.NavigationId(&mut completed_nav_id);
+                let pending_url = pending_nav_done
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| {
+                        if g.0 == completed_nav_id && !g.1.is_empty() {
+                            Some(std::mem::take(&mut g.1))
+                        } else {
+                            None
+                        }
+                    });
+                let mut is_success = windows::core::BOOL(0);
+                let _ = args.IsSuccess(&mut is_success);
+                if is_success.as_bool() {
+                    if let Some(y) = pending_scroll.lock().ok().and_then(|mut g| g.take()) {
+                        let script = format!(
+                            "(() => {{ try {{ requestAnimationFrame(() => window.scrollTo(0, {y})); setTimeout(() => window.scrollTo(0, {y}), 120); }} catch (_) {{}} }})()"
+                        );
+                        let _ = sender.ExecuteScript(&HSTRING::from(script), None);
+                    }
+                    return Ok(());
+                }
+                let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                let _ = args.WebErrorStatus(&mut status);
+                let Some((kind, code)) = map_web_error_status_code(status.0) else {
+                    return Ok(());
+                };
+                let mut src_raw = PWSTR::null();
+                let src_url = if sender.Source(&mut src_raw).is_ok() {
+                    take_pwstr(src_raw)
+                } else {
+                    String::new()
+                };
+                let failed_url = if let Some(p_url) = pending_url {
+                    p_url
+                } else if !src_url.is_empty()
+                    && !src_url.eq_ignore_ascii_case("about:blank")
+                    && !src_url.starts_with("data:")
+                {
+                    src_url
+                } else {
+                    top_url_nc.lock().map(|g| g.clone()).unwrap_or_default()
+                };
+                if failed_url.is_empty()
+                    || failed_url.eq_ignore_ascii_case("about:blank")
+                    || failed_url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
+                {
+                    return Ok(());
+                }
+                let _ = proxy_nc.send_event(UserEvent::TabNavigationError {
+                    tab_id: tab_id_nc.clone(),
+                    url: failed_url,
+                    kind: kind.to_string(),
+                    code: code.to_string(),
+                });
+                Ok(())
+            }));
+        let mut token = 0i64;
+        let _ = core.add_NavigationCompleted(&nav_completed_handler, &mut token);
+    }
+
+    // SourceChanged (SPA pushState/replaceState URL changes)
+    {
+        let shield_src = shield.clone();
+        let top_url_src = current_top_url;
+        let tab_id_src = tab_id.to_string();
+        let proxy_src = proxy.clone();
+        let src_handler = SourceChangedEventHandler::create(Box::new(move |sender, _args| {
+            let Some(sender) = sender else {
+                return Ok(());
+            };
+            let mut src_raw = PWSTR::null();
+            if sender.Source(&mut src_raw).is_ok() {
+                let current_url = take_pwstr(src_raw);
+                if current_url.starts_with("http://") || current_url.starts_with("https://") {
+                    let changed = if let Ok(mut top) = top_url_src.lock() {
+                        if *top != current_url {
+                            *top = current_url.clone();
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if changed {
+                        let _ = proxy_src.send_event(UserEvent::TabNavigated {
+                            tab_id: tab_id_src.clone(),
+                            url: current_url.clone(),
+                        });
+                    }
+                    let site_js = shield_src
+                        .lock()
+                        .map(|g| g.site_cosmetic_delta_script(&current_url))
+                        .unwrap_or_default();
+                    if !site_js.is_empty() {
+                        let _ = sender.ExecuteScript(&HSTRING::from(site_js), None);
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = core.add_SourceChanged(&src_handler, &mut token);
+    }
+
+    // DOMContentLoaded (site cosmetics + Site Boost CSS)
+    if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
+        let shield_dom = shield.clone();
+        let boosts_dom = boost_css_map;
+        let dom_handler = DOMContentLoadedEventHandler::create(Box::new(move |sender, _args| {
+            let Some(sender) = sender else {
+                return Ok(());
+            };
+            let mut src_raw = PWSTR::null();
+            if sender.Source(&mut src_raw).is_ok() {
+                let current_url = take_pwstr(src_raw);
+                if !current_url.is_empty() {
+                    if let Ok(guard) = shield_dom.lock() {
+                        let site_js = guard.site_cosmetic_delta_script(&current_url);
+                        if !site_js.is_empty() {
+                            let _ = sender.ExecuteScript(&HSTRING::from(site_js), None);
+                        }
+                    }
+                    if let Ok(parsed) = url::Url::parse(&current_url) {
+                        let origin = parsed.origin().ascii_serialization();
+                        let boost_css = boosts_dom
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&origin).cloned());
+                        if let Some(css) = boost_css {
+                            if !css.trim().is_empty() {
+                                let boost_js = build_site_boost_script(&css);
+                                let _ = sender.ExecuteScript(&HSTRING::from(boost_js), None);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = core2.add_DOMContentLoaded(&dom_handler, &mut token);
+    }
+
+    // NewWindowRequested: never SetHandled(false) for arbitrary popups; manage in Aether tabs/windows
+    {
+        let tab_id_nw = tab_id.to_string();
+        let proxy_nw = proxy;
+        let shield_nw = shield;
+        let nw_handler =
+            NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut uri_raw = PWSTR::null();
+                if args.Uri(&mut uri_raw).is_ok() {
+                    let raw_url = take_pwstr(uri_raw);
+                    if raw_url.is_empty() {
+                        let _ = args.SetHandled(true);
+                        return Ok(());
+                    }
+
+                    let allowed = shield_nw
+                        .lock()
+                        .map(|g| g.is_url_allowed(&raw_url))
+                        .unwrap_or(false);
+                    if !allowed {
+                        let _ = args.SetHandled(true);
+                        return Ok(());
+                    }
+
+                    let popup_threat = shield_nw
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.check_main_frame_threat(&raw_url));
+                    if let Some(t) = popup_threat {
+                        let _ = args.SetHandled(true);
+                        let _ = proxy_nw.send_event(UserEvent::ShieldBlockedRequest {
+                            tab_id: tab_id_nw.clone(),
+                            url: raw_url,
+                            resource_type: "document".to_string(),
+                            category: t.kind,
+                            rule_matched: t
+                                .rule
+                                .unwrap_or_else(|| "aether:safe-browsing".to_string()),
+                            timestamp: aether_core::models::now_millis(),
+                        });
+                        let _ = proxy_nw.send_event(UserEvent::ShieldStatsChanged);
+                        return Ok(());
+                    }
+
+                    let is_oauth = is_trusted_oauth_popup_url(&raw_url);
+                    let mut user_initiated = windows::core::BOOL(0);
+                    let _ = args.IsUserInitiated(&mut user_initiated);
+                    if !user_initiated.as_bool() && !is_oauth {
+                        let block_popup = shield_nw
+                            .lock()
+                            .map(|mut g| {
+                                if g.config().enabled && g.config().block_popups {
+                                    g.record_popup_blocked();
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if block_popup {
+                            let _ = args.SetHandled(true);
+                            let _ = proxy_nw.send_event(UserEvent::ShieldStatsChanged);
+                            return Ok(());
+                        }
+                    }
+
+                    let mut is_popup = false;
+                    let mut popup_w = None;
+                    let mut popup_h = None;
+                    if let Ok(features) = args.WindowFeatures() {
+                        let mut has_size = windows::core::BOOL(0);
+                        let mut has_pos = windows::core::BOOL(0);
+                        let _ = features.HasSize(&mut has_size);
+                        let _ = features.HasPosition(&mut has_pos);
+                        is_popup = has_size.as_bool() || has_pos.as_bool();
+                        if has_size.as_bool() {
+                            let (mut w, mut h) = (0u32, 0u32);
+                            if features.Width(&mut w).is_ok() && w > 0 {
+                                popup_w = Some(w);
+                            }
+                            if features.Height(&mut h).is_ok() && h > 0 {
+                                popup_h = Some(h);
+                            }
+                        }
+                    }
+
+                    let clean_url = shield_nw
+                        .lock()
+                        .map(|mut g| g.sanitize_url(&raw_url))
+                        .unwrap_or(raw_url);
+                    let ctrl = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+                    let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                    let middle = (GetKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000) != 0;
+                    let open_in_background = (ctrl || middle) && !shift;
+
+                    match decide_new_window_policy(
+                        &clean_url,
+                        is_popup,
+                        popup_w,
+                        popup_h,
+                        open_in_background,
+                    ) {
+                        NewWindowPolicy::AllowOAuthOpener => {
+                            let _ = args.SetHandled(false);
+                        }
+                        NewWindowPolicy::Block => {
+                            let _ = args.SetHandled(true);
+                        }
+                        NewWindowPolicy::OpenInManagedWindow { url, width, height } => {
+                            let _ = args.SetHandled(true);
+                            let _ = proxy_nw.send_event(UserEvent::CreateWindow {
+                                payload: crate::browser::DetachedWindowPayload {
+                                    url: Some(url),
+                                    workspace_id: Some(workspace_id.clone()),
+                                    is_private: Some(is_private),
+                                    width,
+                                    height,
+                                    size_is_logical: true,
+                                    ..Default::default()
+                                },
+                                source_window_id: Some(window_id),
+                            });
+                        }
+                        NewWindowPolicy::OpenInManagedTab { url, activate } => {
+                            let _ = args.SetHandled(true);
+                            let _ = proxy_nw.send_event(UserEvent::OpenNewTab {
+                                url,
+                                source_tab_id: tab_id_nw.clone(),
+                                activate,
+                            });
+                        }
+                    }
+                }
+                Ok(())
+            }));
+        let mut token = 0i64;
+        let _ = core.add_NewWindowRequested(&nw_handler, &mut token);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_window_policy_never_passes_arbitrary_popups_to_unhooked_edge() {
+        assert_eq!(
+            decide_new_window_policy("https://evil.example/pop", true, Some(500), Some(400), false),
+            NewWindowPolicy::OpenInManagedWindow {
+                url: "https://evil.example/pop".into(),
+                width: Some(500),
+                height: Some(400),
+            }
+        );
+        assert_eq!(
+            decide_new_window_policy("about:blank", true, Some(500), Some(400), false),
+            NewWindowPolicy::Block
+        );
+        assert_eq!(
+            decide_new_window_policy(
+                "https://accounts.google.com/o/oauth2/v2/auth",
+                true,
+                Some(500),
+                Some(600),
+                false
+            ),
+            NewWindowPolicy::AllowOAuthOpener
+        );
+    }
+}

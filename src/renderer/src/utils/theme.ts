@@ -1,4 +1,5 @@
-import type { BrowserSettings, ThemeMode } from '@shared/types';
+import type { BrowserSettings, TabGroupColor, ThemeMode } from '@shared/types';
+import { TAB_GROUP_COLORS } from '@shared/constants';
 
 export interface AccentPreset {
   id: string;
@@ -29,11 +30,11 @@ export const THEME_DEFINITIONS: ThemeDefinition[] = [
     polarity: 'dark',
     labelKey: 'settings.themeDark',
     swatches: {
-      bg: '#090a0f',
-      surface: '#0f1118',
-      elevated: '#161a25',
-      border: 'rgba(255,255,255,0.12)',
-      text: '#f1f5f9',
+      bg: '#0e1016',
+      surface: '#161a24',
+      elevated: '#1f2433',
+      border: 'rgba(255,255,255,0.08)',
+      text: '#f3f5f9',
     },
   },
   {
@@ -41,10 +42,10 @@ export const THEME_DEFINITIONS: ThemeDefinition[] = [
     polarity: 'light',
     labelKey: 'settings.themeLight',
     swatches: {
-      bg: '#f4f5f8',
+      bg: '#eceff5',
       surface: '#ffffff',
-      elevated: '#eceff5',
-      border: '#dce1ec',
+      elevated: '#e6eaf2',
+      border: '#d3dae8',
       text: '#0f172a',
     },
   },
@@ -148,12 +149,17 @@ const THEME_CLASS_LIST = [
 const EFFECTIVE_SURFACE_HEX: Record<Exclude<ThemeMode, 'system'>, string> = {
   light: '#ffffff',
   paper: '#fdfaf3',
-  dark: '#0f1118',
-  midnight: '#0a0b0f',
+  dark: '#161a24',
+  midnight: '#0b0d13',
   nord: '#2e3440',
   'rose-pine': '#1f1d2e',
-  forest: '#111d17',
+  forest: '#122019',
 };
+
+export function getGroupColorHex(color?: TabGroupColor | string | null): string {
+  if (!color) return '#6366f1';
+  return (TAB_GROUP_COLORS as Record<string, { hex: string }>)[color]?.hex ?? '#6366f1';
+}
 
 export function normalizeHexColor(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -368,7 +374,7 @@ export function resolveActiveAccent(
   if ((accentId === 'custom' || Boolean(custom)) && custom && (accentId === 'custom' || !ACCENT_PRESETS.some((p) => p.id === accentId))) {
     return { id: 'custom', hex: custom, isCustom: true };
   }
-  const preset = ACCENT_PRESETS.find((p) => p.id === accentId) ?? ACCENT_PRESETS[0];
+  const preset = ACCENT_PRESETS.find((p) => p.id === accentId) ?? ACCENT_PRESETS[0]!;
   return { id: preset.id, hex: preset.hex, isCustom: false };
 }
 
@@ -426,16 +432,19 @@ export function applyThemeToDocument(
     surfaceHex,
     highContrast ? 7.0 : 4.5
   );
-  const softAlpha = darkPolarity ? (effective === 'midnight' ? 0.2 : 0.18) : 0.13;
-  const ambientAlpha = darkPolarity ? (effective === 'midnight' ? 0.12 : 0.16) : 0.11;
+  const softAlpha = darkPolarity ? (effective === 'midnight' ? 0.2 : 0.17) : 0.12;
+  const ringAlpha = darkPolarity ? 0.36 : 0.28;
+  const ambientAlpha = darkPolarity ? (effective === 'midnight' ? 0.12 : 0.15) : 0.11;
   const tintColor = normalizeHexColor(workspaceTintHex) ?? activeAccent.hex;
   const tintRgb = hexToRgb(tintColor);
-  const tintAlpha = workspaceTintHex ? 0.09 : darkPolarity ? 0.08 : 0.06;
+  const tintAlpha = workspaceTintHex ? (darkPolarity ? 0.085 : 0.055) : darkPolarity ? 0.075 : 0.055;
 
   root.style.setProperty('--aether-accent', activeAccent.hex);
   root.style.setProperty('--aether-accent-rgb', `${r} ${g} ${b}`);
   root.style.setProperty('--aether-accent-hover', accentHover);
   root.style.setProperty('--aether-accent-soft', `rgba(${r}, ${g}, ${b}, ${softAlpha})`);
+  root.style.setProperty('--aether-accent-soft-30', `rgba(${r}, ${g}, ${b}, 0.28)`);
+  root.style.setProperty('--aether-accent-ring', `rgba(${r}, ${g}, ${b}, ${ringAlpha})`);
   root.style.setProperty('--aether-accent-fg', accentFg);
   root.style.setProperty('--aether-accent-text', accentText);
   root.style.setProperty(

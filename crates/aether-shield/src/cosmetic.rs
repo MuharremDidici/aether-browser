@@ -23,10 +23,16 @@ impl ShieldEngine {
         selectors: &[String],
         excluded_cosmetic_json: &str,
     ) -> String {
-        let css_rule = format!(
-            "{} {{ display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; }}",
-            selectors.join(", ")
-        );
+        let mut css_chunks: Vec<String> = Vec::new();
+        for chunk in selectors.chunks(200) {
+            if !chunk.is_empty() {
+                css_chunks.push(format!(
+                    "{} {{ display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; }}",
+                    chunk.join(", ")
+                ));
+            }
+        }
+        let css_rule = css_chunks.join("\n");
         let css_json = serde_json::to_string(&css_rule).unwrap_or_else(|_| "\"\"".into());
         let id_json =
             serde_json::to_string(element_id).unwrap_or_else(|_| "\"aether-cosmetic-shield\"".into());
@@ -280,10 +286,11 @@ const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
     if (window.__aetherVideoAdSkipper) return;
     Object.defineProperty(window, '__aetherVideoAdSkipper', { value: true, enumerable: false });
 
-    var AD_CONTAINER_SEL = '[class*="ad-showing"], [class*="ad-interrupting"]';
+    var AD_CONTAINER_SEL = '.html5-video-player.ad-showing, [class*="ad-showing"], [class*="ad-interrupting"]';
     var SKIP_BTN_SEL = 'button[class*="skip-ad"], button[class*="ad-skip"], .ytp-skip-ad-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytp-ad-overlay-close-button';
 
     var activeTimer = null;
+    var mutTimer = null;
     var savedMuteState = null;
     var savedPlaybackRate = null;
     var trackedVideo = null;
@@ -345,7 +352,15 @@ const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
       }
     };
 
-    var observer = new MutationObserver(tickAdState);
+    var onMutate = function() {
+      if (mutTimer) return;
+      mutTimer = setTimeout(function() {
+        mutTimer = null;
+        tickAdState();
+      }, 120);
+    };
+
+    var observer = new MutationObserver(onMutate);
     var start = function() {
       tickAdState();
       if (document.body) {

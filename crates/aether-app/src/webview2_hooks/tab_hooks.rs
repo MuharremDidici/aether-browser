@@ -1,0 +1,517 @@
+use super::{
+    accelerators, context_menu, downloads, ipc_bridge, navigation_gate, permissions,
+    resource_filter, security_cert, theme_eco, DownloadSettings, ShortcutMap,
+};
+use crate::app_runtime::LocaleStrings;
+use crate::events::UserEvent;
+use aether_shield::ShieldEngine;
+use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use tao::event_loop::EventLoopProxy;
+use tao::window::WindowId;
+use wry::WebView;
+
+/// Maps a `COREWEBVIEW2_PROCESS_FAILED_KIND` raw integer for fatal main-frame crashes/hangs,
+/// ignoring recoverable subframe, GPU, or utility process exits.
+pub(crate) fn map_process_failed_kind_raw(kind_raw: i32) -> Option<&'static str> {
+    match kind_raw {
+        0 => Some("ERR_BROWSER_PROCESS_EXITED"),
+        1 => Some("STATUS_BREAKPOINT"),
+        2 => Some("ERR_TAB_UNRESPONSIVE"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use super::*;
+    use base64::Engine as _;
+    use std::io::Read;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2_12, ICoreWebView2_15,
+        ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    };
+    use webview2_com::{
+        take_pwstr, ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
+        FocusChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
+        IsDocumentPlayingAudioChangedEventHandler, NavigationStartingEventHandler,
+        ProcessFailedEventHandler, StatusBarTextChangedEventHandler,
+        WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
+    };
+    use windows::core::{Interface, PWSTR};
+    use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
+    use wry::WebViewExtWindows;
+
+    fn read_favicon_stream_bytes(stream: &IStream) -> Vec<u8> {
+        unsafe {
+            let mut stat = STATSTG::default();
+            let exact_len = if stream.Stat(&mut stat, STATFLAG_NONAME).is_ok() {
+                (stat.cbSize as usize).min(256 * 1024)
+            } else {
+                0
+            };
+            let mut bytes = Vec::new();
+            if let Ok(hglobal) = GetHGlobalFromStream(stream) {
+                let alloc_size = GlobalSize(hglobal).min(256 * 1024);
+                let copy_len = if exact_len > 0 {
+                    exact_len.min(alloc_size)
+                } else {
+                    alloc_size
+                };
+                if copy_len > 0 {
+                    let ptr = GlobalLock(hglobal) as *const u8;
+                    if !ptr.is_null() {
+                        bytes.extend_from_slice(std::slice::from_raw_parts(ptr, copy_len));
+                        let _ = GlobalUnlock(hglobal);
+                    }
+                }
+            } else {
+                let mut buf = [0u8; 4096];
+                while bytes.len() < 256 * 1024 {
+                    let mut read_n = 0u32;
+                    let hr = stream.Read(
+                        buf.as_mut_ptr().cast(),
+                        buf.len() as u32,
+                        Some(&mut read_n),
+                    );
+                    if hr.is_err() || read_n == 0 {
+                        break;
+                    }
+                    let _ = (&buf[..read_n as usize]).read_to_end(&mut bytes);
+                }
+            }
+            bytes
+        }
+    }
+
+    pub fn cleanup_tab_hooks(tab_id: &str) {
+        accelerators::unregister_tab_window_id(tab_id);
+        resource_filter::cleanup_tab_generic_script(tab_id);
+        theme_eco::cleanup_tab_eco_script(tab_id);
+        permissions::unregister_tab_context(tab_id);
+        permissions::cancel_pending_permissions_for_tab(tab_id);
+    }
+
+    /// Hooks focus, accelerator keys, and ProcessFailed crash recovery on the Chrome UI WebView2.
+    pub fn attach_chrome_webview_hooks(
+        webview: &WebView,
+        window_id: WindowId,
+        shortcut_map: Arc<Mutex<ShortcutMap>>,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        accelerators::attach_accelerator_keys(
+            webview,
+            window_id,
+            None,
+            true,
+            shortcut_map,
+            proxy.clone(),
+        );
+        unsafe {
+            let controller = webview.controller();
+            let focus_proxy = proxy.clone();
+            let focus_handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+                let _ = focus_proxy.send_event(UserEvent::ChromeWebViewFocused(window_id));
+                Ok(())
+            }));
+            let mut tok = 0i64;
+            let _ = controller.add_GotFocus(&focus_handler, &mut tok);
+
+            if let Ok(core) = controller.CoreWebView2() {
+                if let Ok(settings) = core.Settings() {
+                    let _ = settings.SetAreDefaultContextMenusEnabled(false);
+                    let _ = settings.SetIsZoomControlEnabled(false);
+                    if let Ok(s5) = settings.cast::<ICoreWebView2Settings5>() {
+                        let _ = s5.SetIsPinchZoomEnabled(false);
+                    }
+                }
+                let chrome_nav_handler =
+                    NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let mut uri_raw = PWSTR::null();
+                        if args.Uri(&mut uri_raw).is_ok() {
+                            let uri = take_pwstr(uri_raw);
+                            if !crate::assets::is_allowed_chrome_uri(&uri) {
+                                let _ = args.SetCancel(true);
+                            }
+                        } else {
+                            let _ = args.SetCancel(true);
+                        }
+                        Ok(())
+                    }));
+                let mut nav_tok = 0i64;
+                let _ = core.add_NavigationStarting(&chrome_nav_handler, &mut nav_tok);
+
+                let pf_proxy = proxy;
+                let pf_handler =
+                    ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                        let _ = args.ProcessFailedKind(&mut kind);
+                        if let Some(code) = map_process_failed_kind_raw(kind.0) {
+                            if code != "ERR_TAB_UNRESPONSIVE" {
+                                let _ = pf_proxy.send_event(UserEvent::ChromeProcessFailed {
+                                    window_id,
+                                    code: code.to_string(),
+                                });
+                            }
+                        }
+                        Ok(())
+                    }));
+                let mut pf_tok = 0i64;
+                let _ = core.add_ProcessFailed(&pf_handler, &mut pf_tok);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_tab_hooks(
+        webview: &WebView,
+        tab_id: String,
+        window_id: WindowId,
+        workspace_id: String,
+        is_private: bool,
+        initial_scroll_y: Option<u32>,
+        allowed_user_local_file: Option<String>,
+        shield: Arc<Mutex<ShieldEngine>>,
+        boost_css_map: Arc<Mutex<HashMap<String, String>>>,
+        download_settings: Arc<Mutex<DownloadSettings>>,
+        block_heavy_media: Arc<AtomicBool>,
+        shortcut_map: Arc<Mutex<ShortcutMap>>,
+        locale_strings: Arc<Mutex<LocaleStrings>>,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        accelerators::attach_accelerator_keys(
+            webview,
+            window_id,
+            Some(tab_id.clone()),
+            false,
+            shortcut_map,
+            proxy.clone(),
+        );
+
+        unsafe {
+            let controller = webview.controller();
+            let Ok(core) = controller.CoreWebView2() else {
+                return;
+            };
+
+            permissions::register_tab_context(core.as_raw() as usize, tab_id.clone(), proxy.clone());
+
+            {
+                let focus_tab_id = tab_id.clone();
+                let focus_proxy = proxy.clone();
+                let focus_handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    let _ = focus_proxy
+                        .send_event(UserEvent::TabWebViewFocused(focus_tab_id.clone()));
+                    Ok(())
+                }));
+                let mut token = 0i64;
+                let _ = controller.add_GotFocus(&focus_handler, &mut token);
+            }
+
+            {
+                let zoom_tab_id = tab_id.clone();
+                let zoom_proxy = proxy.clone();
+                let zoom_handler = ZoomFactorChangedEventHandler::create(Box::new(move |ctrl, _| {
+                    if let Some(c) = ctrl {
+                        let mut factor = 1.0f64;
+                        if c.ZoomFactor(&mut factor).is_ok() && factor.is_finite() {
+                            let _ = zoom_proxy.send_event(UserEvent::TabZoomChanged {
+                                tab_id: zoom_tab_id.clone(),
+                                zoom_factor: factor.clamp(0.25, 3.0),
+                            });
+                        }
+                    }
+                    Ok(())
+                }));
+                let mut token = 0i64;
+                let _ = controller.add_ZoomFactorChanged(&zoom_handler, &mut token);
+            }
+
+            if let Ok(settings) = core.Settings() {
+                let _ = settings.SetAreDefaultScriptDialogsEnabled(true);
+                let _ = settings.SetIsWebMessageEnabled(true);
+                let _ = settings.SetAreHostObjectsAllowed(false);
+                let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+                let _ = settings.SetIsStatusBarEnabled(false);
+                if let Ok(settings4) = settings.cast::<ICoreWebView2Settings4>() {
+                    let _ = settings4.SetIsGeneralAutofillEnabled(false);
+                    let _ = settings4.SetIsPasswordAutosaveEnabled(false);
+                }
+            }
+
+            let init_shield = shield.lock().ok().map(|guard| {
+                let cfg = guard.config();
+                let block_3p = cfg.enabled && cfg.block_third_party_cookies;
+                let cosmetic_js = guard.cosmetic_script("*");
+                (block_3p, cosmetic_js)
+            });
+            if let Some((block_3p, cosmetic_js)) = init_shield {
+                theme_eco::update_tracking_prevention(webview, block_3p);
+                resource_filter::refresh_tab_shield_script_with_js(webview, &tab_id, &cosmetic_js);
+            }
+
+            let locale_snap = locale_strings
+                .lock()
+                .map(|l| l.clone())
+                .unwrap_or_else(|_| LocaleStrings::for_language("en"));
+            ipc_bridge::attach_page_webmessage_bridge(&core, &tab_id, &locale_snap, proxy.clone());
+
+            let current_top_url: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+            navigation_gate::attach_navigation_handlers(
+                &core,
+                &tab_id,
+                window_id,
+                workspace_id,
+                is_private,
+                initial_scroll_y,
+                allowed_user_local_file,
+                shield.clone(),
+                boost_css_map,
+                current_top_url.clone(),
+                proxy.clone(),
+            );
+            security_cert::attach_certificate_handlers(
+                &core,
+                &tab_id,
+                current_top_url.clone(),
+                proxy.clone(),
+            );
+            resource_filter::attach_resource_filter(
+                &core,
+                &tab_id,
+                shield,
+                current_top_url,
+                block_heavy_media,
+                proxy.clone(),
+            );
+
+            if let Ok(core8) = core.cast::<ICoreWebView2_8>() {
+                let tab_id_aud = tab_id.clone();
+                let proxy_aud = proxy.clone();
+                let aud_handler = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+                    move |sender, _args| {
+                        if let Some(sender) = sender {
+                            if let Ok(c8) = sender.cast::<ICoreWebView2_8>() {
+                                let mut playing = windows::core::BOOL(0);
+                                if c8.IsDocumentPlayingAudio(&mut playing).is_ok() {
+                                    let _ = proxy_aud.send_event(UserEvent::TabAudibleChanged {
+                                        tab_id: tab_id_aud.clone(),
+                                        is_audible: playing.as_bool(),
+                                    });
+                                }
+                            }
+                        }
+                        Ok(())
+                    },
+                ));
+                let mut token = 0i64;
+                let _ = core8.add_IsDocumentPlayingAudioChanged(&aud_handler, &mut token);
+            }
+
+            {
+                let tab_id_fs = tab_id.clone();
+                let proxy_fs = proxy.clone();
+                let fs_handler = ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                    move |sender, _args| {
+                        if let Some(sender) = sender {
+                            let mut is_fs = windows::core::BOOL(0);
+                            if sender.ContainsFullScreenElement(&mut is_fs).is_ok() {
+                                let _ = proxy_fs.send_event(UserEvent::HtmlFullScreenChanged {
+                                    tab_id: tab_id_fs.clone(),
+                                    is_fullscreen: is_fs.as_bool(),
+                                });
+                            }
+                        }
+                        Ok(())
+                    },
+                ));
+                let mut token = 0i64;
+                let _ = core.add_ContainsFullScreenElementChanged(&fs_handler, &mut token);
+            }
+
+            {
+                let tab_id_hist = tab_id.clone();
+                let proxy_hist = proxy.clone();
+                let hist_handler =
+                    HistoryChangedEventHandler::create(Box::new(move |sender, _args| {
+                        if let Some(sender) = sender {
+                            let mut back = windows::core::BOOL(0);
+                            let mut fwd = windows::core::BOOL(0);
+                            let _ = sender.CanGoBack(&mut back);
+                            let _ = sender.CanGoForward(&mut fwd);
+                            let _ = proxy_hist.send_event(UserEvent::TabHistoryChanged {
+                                tab_id: tab_id_hist.clone(),
+                                can_go_back: back.as_bool(),
+                                can_go_forward: fwd.as_bool(),
+                            });
+                        }
+                        Ok(())
+                    }));
+                let mut token = 0i64;
+                let _ = core.add_HistoryChanged(&hist_handler, &mut token);
+            }
+
+            if let Ok(core12) = core.cast::<ICoreWebView2_12>() {
+                let tab_id_status = tab_id.clone();
+                let proxy_status = proxy.clone();
+                let status_handler =
+                    StatusBarTextChangedEventHandler::create(Box::new(move |sender, _args| {
+                        if let Some(sender) = sender {
+                            if let Ok(c12) = sender.cast::<ICoreWebView2_12>() {
+                                let mut text_raw = PWSTR::null();
+                                if c12.StatusBarText(&mut text_raw).is_ok() {
+                                    let text = take_pwstr(text_raw);
+                                    let _ = proxy_status.send_event(UserEvent::StatusBarTextChanged {
+                                        tab_id: tab_id_status.clone(),
+                                        text,
+                                    });
+                                }
+                            }
+                        }
+                        Ok(())
+                    }));
+                let mut token = 0i64;
+                let _ = core12.add_StatusBarTextChanged(&status_handler, &mut token);
+            }
+
+            context_menu::attach_context_menu_handler(
+                &core,
+                &tab_id,
+                locale_strings,
+                proxy.clone(),
+            );
+
+            // Fetch favicons via ICoreWebView2_15::GetFavicon as data:image/png;base64,... URLs
+            // so Chrome UI never issues clearnet https:// image requests!
+            if let Ok(core15) = core.cast::<ICoreWebView2_15>() {
+                let tab_id_fav = tab_id.clone();
+                let proxy_fav = proxy.clone();
+                let fav_handler =
+                    FaviconChangedEventHandler::create(Box::new(move |sender, _args| {
+                        let Some(sender) = sender else {
+                            return Ok(());
+                        };
+                        let Ok(c15) = sender.cast::<ICoreWebView2_15>() else {
+                            return Ok(());
+                        };
+                        let tid = tab_id_fav.clone();
+                        let prx = proxy_fav.clone();
+                        let done = GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
+                            if hr.is_ok() {
+                                if let Some(s) = stream {
+                                    let bytes = read_favicon_stream_bytes(&s);
+                                    if !bytes.is_empty() {
+                                        let data_url = format!(
+                                            "data:image/png;base64,{}",
+                                            base64::engine::general_purpose::STANDARD.encode(&bytes)
+                                        );
+                                        let _ = prx.send_event(UserEvent::TabFaviconChanged {
+                                            tab_id: tid.clone(),
+                                            favicon: data_url,
+                                        });
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                            Ok(())
+                        }));
+                        let _ = c15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done);
+                        Ok(())
+                    }));
+                let mut token = 0i64;
+                let _ = core15.add_FaviconChanged(&fav_handler, &mut token);
+            }
+
+            {
+                let tab_id_close = tab_id.clone();
+                let proxy_close = proxy.clone();
+                let close_handler =
+                    WindowCloseRequestedEventHandler::create(Box::new(move |_sender, _args| {
+                        let _ = proxy_close
+                            .send_event(UserEvent::TabWindowCloseRequested(tab_id_close.clone()));
+                        Ok(())
+                    }));
+                let mut token = 0i64;
+                let _ = core.add_WindowCloseRequested(&close_handler, &mut token);
+            }
+
+            {
+                let tab_id_pf = tab_id.clone();
+                let proxy_pf = proxy.clone();
+                let pf_handler =
+                    ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                        let _ = args.ProcessFailedKind(&mut kind);
+                        if let Some(code) = map_process_failed_kind_raw(kind.0) {
+                            let _ = proxy_pf.send_event(UserEvent::TabProcessFailed {
+                                tab_id: tab_id_pf.clone(),
+                                code: code.to_string(),
+                            });
+                        }
+                        Ok(())
+                    }));
+                let mut token = 0i64;
+                let _ = core.add_ProcessFailed(&pf_handler, &mut token);
+            }
+
+            downloads::attach_download_handler(
+                &core,
+                tab_id,
+                is_private,
+                download_settings,
+                proxy,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod imp {
+    use super::*;
+
+    pub fn cleanup_tab_hooks(tab_id: &str) {
+        permissions::cancel_pending_permissions_for_tab(tab_id);
+    }
+
+    pub fn attach_chrome_webview_hooks(
+        _webview: &WebView,
+        _window_id: WindowId,
+        _shortcut_map: Arc<Mutex<ShortcutMap>>,
+        _proxy: EventLoopProxy<UserEvent>,
+    ) {
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_tab_hooks(
+        _webview: &WebView,
+        _tab_id: String,
+        _window_id: WindowId,
+        _workspace_id: String,
+        _is_private: bool,
+        _initial_scroll_y: Option<u32>,
+        _allowed_user_local_file: Option<String>,
+        _shield: Arc<Mutex<ShieldEngine>>,
+        _boost_css_map: Arc<Mutex<HashMap<String, String>>>,
+        _download_settings: Arc<Mutex<DownloadSettings>>,
+        _block_heavy_media: Arc<AtomicBool>,
+        _shortcut_map: Arc<Mutex<ShortcutMap>>,
+        _locale_strings: Arc<Mutex<LocaleStrings>>,
+        _proxy: EventLoopProxy<UserEvent>,
+    ) {
+    }
+}
+
+pub use imp::{attach_chrome_webview_hooks, attach_tab_hooks, cleanup_tab_hooks};

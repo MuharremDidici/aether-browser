@@ -6,14 +6,50 @@ import {
   Edit2,
   ExternalLink,
   Folder,
+  FolderPlus,
+  GripVertical,
   Plus,
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
 import { useBookmarks, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { isSafeChromeImageSrc } from '../../utils/format';
+import { Checkbox } from '../Checkbox';
+
+const DEFAULT_BOOKMARK_FOLDER = 'Bookmarks Bar';
+
+function validateBookmarkUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.hostname ? parsed.toString() : null;
+      }
+      if (parsed.protocol === 'aether:') {
+        return parsed.toString();
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  if (/\s/.test(trimmed)) return null;
+  try {
+    const candidate = new URL(`https://${trimmed}`);
+    if (!candidate.hostname || (!candidate.hostname.includes('.') && candidate.hostname !== 'localhost')) {
+      return null;
+    }
+    return candidate.toString();
+  } catch {
+    return null;
+  }
+}
 
 export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api } = useSettings();
@@ -30,19 +66,46 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const [adding, setAdding] = useState(false);
   const [formTitle, setFormTitle] = useState('');
   const [formUrl, setFormUrl] = useState('');
-  const [formFolder, setFormFolder] = useState('Bookmarks Bar');
+  const [formFolder, setFormFolder] = useState(DEFAULT_BOOKMARK_FOLDER);
+  const [urlError, setUrlError] = useState('');
+
+  const [customFolders, setCustomFolders] = useState<string[]>([]);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
+  const [renameFolderInput, setRenameFolderInput] = useState('');
+  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<string | null>(null);
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [failedFavicons, setFailedFavicons] = useState<Record<string, boolean>>({});
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const getFolderDisplay = (folderName: string) =>
+    folderName === DEFAULT_BOOKMARK_FOLDER ? t('bookmarks.barDefault') : folderName;
+
   const folders = useMemo(() => {
-    const set = new Set<string>(['Bookmarks Bar']);
-    bookmarks.forEach((b) => set.add(b.folder || 'Bookmarks Bar'));
+    const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER, ...customFolders]);
+    bookmarks.forEach((b) => set.add(b.folder || DEFAULT_BOOKMARK_FOLDER));
     return Array.from(set);
+  }, [bookmarks, customFolders]);
+
+  const folderCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const bm of bookmarks) {
+      const f = bm.folder || DEFAULT_BOOKMARK_FOLDER;
+      counts.set(f, (counts.get(f) ?? 0) + 1);
+    }
+    return counts;
   }, [bookmarks]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return bookmarks.filter((b) => {
-      if (selectedFolder !== 'ALL' && (b.folder || 'Bookmarks Bar') !== selectedFolder) {
+      if (selectedFolder !== 'ALL' && (b.folder || DEFAULT_BOOKMARK_FOLDER) !== selectedFolder) {
         return false;
       }
       if (!q) return true;
@@ -54,29 +117,64 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     setVisibleCount(100);
   }, [search, selectedFolder]);
 
-  const visibleBookmarks = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
+  useEffect(() => {
+    const validIds = new Set(bookmarks.map((b) => b.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [bookmarks]);
 
-  const openBookmark = (url: string) => {
-    if (activeTabId) api.tabs.navigate(activeTabId, url);
-    else api.tabs.create({ url, activate: true });
+  const visibleBookmarks = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
+  const canDragReorder = !search.trim();
+
+  const openBookmark = (url: string, background = false) => {
+    if (background) {
+      void api.tabs.create({ url, activate: false }).catch(() => {
+        showToast(t('common.actionFailed'), 'error');
+      });
+      return;
+    }
+    if (activeTabId) {
+      void api.tabs.navigate(activeTabId, url).catch(() => {
+        showToast(t('common.actionFailed'), 'error');
+      });
+    } else {
+      void api.tabs.create({ url, activate: true }).catch(() => {
+        showToast(t('common.actionFailed'), 'error');
+      });
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formTitle.trim() || !formUrl.trim()) return;
+    const titleVal = formTitle.trim();
+    const validUrl = validateBookmarkUrl(formUrl);
+    if (!titleVal) return;
+    if (!validUrl) {
+      setUrlError(t('bookmarks.invalidUrl'));
+      showToast(t('bookmarks.invalidUrl'), 'error');
+      return;
+    }
+    setUrlError('');
+    const folderVal = formFolder.trim() || DEFAULT_BOOKMARK_FOLDER;
     try {
       if (editing) {
         await api.bookmarks.update(editing.id, {
-          title: formTitle.trim(),
-          url: formUrl.trim(),
-          folder: formFolder.trim() || 'Bookmarks Bar',
+          title: titleVal,
+          url: validUrl,
+          folder: folderVal,
         });
         showToast(t('bookmarks.savedToast'), 'success');
       } else {
         await api.bookmarks.add({
-          title: formTitle.trim(),
-          url: formUrl.trim(),
-          folder: formFolder.trim() || 'Bookmarks Bar',
+          title: titleVal,
+          url: validUrl,
+          folder: folderVal,
         });
         showToast(t('bookmarks.new'), 'success');
       }
@@ -84,6 +182,86 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       setAdding(false);
       setFormTitle('');
       setFormUrl('');
+      await refreshBookmarks();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleCreateFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newFolderName.trim();
+    if (!name) return;
+    if (!folders.includes(name)) {
+      setCustomFolders((prev) => [...prev, name]);
+    }
+    setSelectedFolder(name);
+    setFormFolder(name);
+    setNewFolderName('');
+    setCreatingFolder(false);
+  };
+
+  const handleRenameFolder = async (oldName: string) => {
+    const nextName = renameFolderInput.trim();
+    if (!nextName || nextName === oldName || oldName === DEFAULT_BOOKMARK_FOLDER) {
+      setRenamingFolder(null);
+      return;
+    }
+    try {
+      await api.bookmarks.renameFolder(oldName, nextName);
+      setCustomFolders((prev) => prev.map((f) => (f === oldName ? nextName : f)));
+      if (selectedFolder === oldName) setSelectedFolder(nextName);
+      setRenamingFolder(null);
+      await refreshBookmarks();
+      showToast(t('bookmarks.savedToast'), 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleDeleteFolder = async (name: string) => {
+    if (name === DEFAULT_BOOKMARK_FOLDER) return;
+    try {
+      await api.bookmarks.deleteFolder(name);
+      setCustomFolders((prev) => prev.filter((f) => f !== name));
+      if (selectedFolder === name) setSelectedFolder('ALL');
+      setConfirmDeleteFolder(null);
+      await refreshBookmarks();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleDropReorder = async (targetId: string) => {
+    if (!draggedId || draggedId === targetId || !canDragReorder) {
+      setDraggedId(null);
+      setDragOverId(null);
+      return;
+    }
+    const allIds = bookmarks.map((b) => b.id);
+    const fromIdx = allIds.indexOf(draggedId);
+    const toIdx = allIds.indexOf(targetId);
+    setDraggedId(null);
+    setDragOverId(null);
+    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+    const [moved] = allIds.splice(fromIdx, 1);
+    if (!moved) return;
+    allIds.splice(toIdx, 0, moved);
+    try {
+      await api.bookmarks.reorder(allIds);
+      await refreshBookmarks();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    try {
+      await Promise.all(ids.map((id) => api.bookmarks.remove(id)));
+      setSelectedIds(new Set());
+      setConfirmBulkDelete(false);
       await refreshBookmarks();
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -130,17 +308,40 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     }
   };
 
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (selectedIds.size > 0) {
+      setSelectedIds(new Set());
+      setConfirmBulkDelete(false);
+    } else {
+      setSelectedIds(new Set(visibleBookmarks.map((b) => b.id)));
+    }
+  };
+
   return (
-    <div className={`h-full flex flex-col bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-8'}`}>
+    <div className={`h-full flex flex-col bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-6 sm:p-8'}`}>
       <div
-        className={`${compact ? 'w-full' : 'max-w-5xl mx-auto w-full'} flex flex-col h-full gap-4`}
+        className={`${compact ? 'w-full' : 'max-w-5xl mx-auto w-full'} flex flex-col h-full gap-4 min-h-0`}
       >
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h1 className="text-lg font-bold flex items-center gap-2">
-            <BookmarkIcon className="w-5 h-5 text-[var(--aether-warning-fg)]" />
-            {t('bookmarks.title')}
-          </h1>
+        <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] flex items-center justify-center shrink-0">
+              <BookmarkIcon className="w-4 h-4" />
+            </div>
+            <h1 className="text-xl font-bold tracking-tight truncate">{t('bookmarks.title')}</h1>
+            <span className="px-2 py-0.5 rounded-full bg-chrome-surface border border-chrome text-[11px] font-mono text-chrome-muted tabular-nums">
+              {bookmarks.length}
+            </span>
+          </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -148,20 +349,32 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 setEditing(null);
                 setFormTitle('');
                 setFormUrl('https://');
-                setFormFolder('Bookmarks Bar');
+                setFormFolder(
+                  selectedFolder === 'ALL' ? DEFAULT_BOOKMARK_FOLDER : selectedFolder
+                );
+                setUrlError('');
                 setAdding(true);
               }}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 shadow-sm"
             >
               <Plus className="w-3.5 h-3.5" />
               {t('common.add')}
             </button>
             <button
               type="button"
-              onClick={handleExport}
+              onClick={() => setCreatingFolder((v) => !v)}
+              aria-label={t('bookmarks.folderNew')}
+              title={t('bookmarks.folderNew')}
+              className="p-2 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-chrome-secondary hover:text-chrome"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExport()}
               aria-label={t('bookmarks.exportHtml')}
               title={t('bookmarks.exportHtml')}
-              className="p-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover"
+              className="p-2 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-chrome-secondary hover:text-chrome"
             >
               <Download className="w-3.5 h-3.5" />
             </button>
@@ -170,7 +383,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               onClick={() => fileInputRef.current?.click()}
               aria-label={t('bookmarks.importHtml')}
               title={t('bookmarks.importHtml')}
-              className="p-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover"
+              className="p-2 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-chrome-secondary hover:text-chrome"
             >
               <Upload className="w-3.5 h-3.5" />
             </button>
@@ -178,212 +391,241 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               ref={fileInputRef}
               type="file"
               accept=".html,.htm"
-              onChange={handleImportFile}
+              onChange={(e) => void handleImportFile(e)}
               className="hidden"
             />
           </div>
         </div>
 
-        {/* Search & Folder Pills */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2 flex-1 min-w-[180px] h-9 px-3 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
-            <Search className="w-4 h-4 text-chrome-muted" />
+        {/* New Folder Inline Form */}
+        {creatingFolder && (
+          <form
+            onSubmit={handleCreateFolder}
+            className="flex items-center gap-2 p-2.5 rounded-xl bg-chrome-surface border border-accent shrink-0"
+          >
+            <FolderPlus className="w-4 h-4 text-accent shrink-0" />
             <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('bookmarks.searchPlaceholder')}
-              className="flex-1 bg-transparent text-[13px] outline-none placeholder:text-chrome-muted"
+              autoFocus
+              required
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder={t('bookmarks.folderNamePlaceholder')}
+              className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
-          </div>
-          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            <button
+              type="submit"
+              className="px-3 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium shrink-0"
+            >
+              {t('common.add')}
+            </button>
             <button
               type="button"
-              onClick={() => setSelectedFolder('ALL')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
-                selectedFolder === 'ALL'
-                  ? 'bg-accent text-[var(--aether-accent-fg)]'
-                  : 'bg-chrome-surface border border-chrome text-chrome-muted hover:text-chrome'
-              }`}
+              onClick={() => setCreatingFolder(false)}
+              className="px-2.5 py-1 rounded-lg bg-chrome-elevated text-[12px] text-chrome-muted shrink-0"
             >
-              {t('bookmarks.allBookmarks')} ({bookmarks.length})
+              {t('common.cancel')}
             </button>
-            {folders.map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => setSelectedFolder(f)}
-                className={`flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
-                  selectedFolder === f
-                    ? 'bg-accent text-[var(--aether-accent-fg)]'
-                    : 'bg-chrome-surface border border-chrome text-chrome-muted hover:text-chrome'
-                }`}
-              >
-                <Folder className="w-3 h-3" />
-                {f}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Add / Edit Form */}
-        {(adding || editing) && (
-          <form
-            onSubmit={handleSave}
-            className="surface-specular p-3.5 rounded-xl bg-chrome-surface border border-accent space-y-2.5"
-          >
-            <div className="text-[12px] font-semibold">
-              {editing ? t('bookmarks.edit') : t('bookmarks.new')}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input
-                required
-                value={formTitle}
-                onChange={(e) => setFormTitle(e.target.value)}
-                placeholder={t('bookmarks.titlePlaceholder')}
-                className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-              />
-              <input
-                required
-                value={formUrl}
-                onChange={(e) => setFormUrl(e.target.value)}
-                placeholder="https://example.com"
-                className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-              />
-              <input
-                value={formFolder}
-                onChange={(e) => setFormFolder(e.target.value)}
-                placeholder={t('bookmarks.folderPlaceholder')}
-                className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setAdding(false);
-                  setEditing(null);
-                }}
-                className="px-3 py-1 rounded-lg bg-chrome-elevated text-[12px]"
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="submit"
-                className="px-3 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
-              >
-                {t('common.save')}
-              </button>
-            </div>
           </form>
         )}
 
-        {/* List */}
-        <div className="flex-1 overflow-y-auto space-y-1.5">
-          {filtered.length === 0 ? (
-            <div className="text-center py-12 text-chrome-muted text-[13px]">
-              {t('bookmarks.empty')}
-            </div>
-          ) : (
-            <>
-              {visibleBookmarks.map((bm) => (
-                <div
-                  key={bm.id}
-                  className="group flex items-center gap-3 px-3 py-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent/60"
-                >
-                  <button
-                    type="button"
-                    onClick={() => openBookmark(bm.url)}
-                    className="flex-1 min-w-0 flex items-center gap-3 text-left cursor-pointer"
-                  >
-                    {bm.favicon ? (
-                      <img
-                        src={bm.favicon}
-                        alt=""
-                        className="w-4 h-4 rounded-sm shrink-0 object-contain"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
+        {/* Main Two-Pane Body (Sidebar Tree in Full Mode, Responsive Stacked in Narrow / Compact Mode) */}
+        <div
+          className={`flex-1 min-h-0 flex ${
+            compact ? 'flex-col gap-3' : 'flex-col md:flex-row gap-3 md:gap-5'
+          }`}
+        >
+          {!compact ? (
+            <aside className="aether-card w-full md:w-56 md:self-start max-h-48 md:max-h-full shrink-0 rounded-2xl p-2.5 space-y-1 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => setSelectedFolder('ALL')}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12px] font-medium transition-colors ${
+                  selectedFolder === 'ALL'
+                    ? 'bg-accent-soft text-accent font-semibold'
+                    : 'text-chrome-secondary hover:text-chrome hover:bg-chrome-hover'
+                }`}
+              >
+                <span className="truncate">{t('bookmarks.allBookmarks')}</span>
+                <span className="text-[11px] tabular-nums opacity-75">{bookmarks.length}</span>
+              </button>
+
+              {folders.map((f) => {
+                const isDefault = f === DEFAULT_BOOKMARK_FOLDER;
+                const isRenaming = renamingFolder === f;
+                const isDeleting = confirmDeleteFolder === f;
+                const count = folderCounts.get(f) ?? 0;
+
+                if (isRenaming) {
+                  return (
+                    <form
+                      key={f}
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleRenameFolder(f);
+                      }}
+                      className="flex items-center gap-1 p-1"
+                    >
+                      <input
+                        autoFocus
+                        value={renameFolderInput}
+                        onChange={(e) => setRenameFolderInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') setRenamingFolder(null);
                         }}
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-chrome-bg border border-accent text-[11px] outline-none"
                       />
-                    ) : (
-                      <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-medium truncate">{bm.title}</div>
-                      <div className="text-[11px] text-chrome-muted truncate">{bm.url}</div>
-                    </div>
-                  </button>
-                  <span className="text-[10px] px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted shrink-0">
-                    {bm.folder}
-                  </span>
-                  <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 shrink-0">
-                    <button
-                      type="button"
-                      aria-label={t('bookmarks.openNewTab')}
-                      title={t('bookmarks.openNewTab')}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        api.tabs.create({ url: bm.url, activate: false });
-                      }}
-                      className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t('bookmarks.copyUrl')}
-                      title={t('bookmarks.copyUrl')}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleCopyUrl(bm.url);
-                      }}
-                      className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t('common.edit')}
-                      title={t('common.edit')}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setEditing(bm);
-                        setAdding(false);
-                        setFormTitle(bm.title);
-                        setFormUrl(bm.url);
-                        setFormFolder(bm.folder);
-                      }}
-                      className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    {confirmDeleteId === bm.id ? (
-                      <div
-                        className="inline-flex items-center gap-1"
-                        onClick={(e) => e.stopPropagation()}
+                      <button
+                        type="submit"
+                        className="px-2 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px]"
                       >
+                        {t('common.save')}
+                      </button>
+                    </form>
+                  );
+                }
+
+                return (
+                  <div
+                    key={f}
+                    className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-xl text-[12px] transition-colors ${
+                      selectedFolder === f
+                        ? 'bg-accent-soft text-accent font-semibold'
+                        : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFolder(f)}
+                      className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                    >
+                      <Folder className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{getFolderDisplay(f)}</span>
+                    </button>
+                    {isDeleting ? (
+                      <div className="flex items-center gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            try {
-                              await api.bookmarks.remove(bm.id);
-                              setConfirmDeleteId(null);
-                              await refreshBookmarks();
-                            } catch {
-                              showToast(t('common.actionFailed'), 'error');
-                            }
-                          }}
-                          className="px-2 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)]/40 text-[var(--aether-danger-fg)] text-[10px] font-medium hover:opacity-90"
+                          onClick={() => void handleDeleteFolder(f)}
+                          className="px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[10px] font-semibold"
                         >
                           {t('common.confirm')}
                         </button>
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmDeleteId(null);
-                          }}
-                          className="px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted text-[10px] hover:text-chrome"
+                          onClick={() => setConfirmDeleteFolder(null)}
+                          className="px-1 py-0.5 rounded bg-chrome-elevated text-[10px]"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <span
+                          className={`text-[11px] tabular-nums opacity-75 ${
+                            !isDefault ? 'group-hover:hidden group-focus-within:hidden' : ''
+                          }`}
+                        >
+                          {count}
+                        </span>
+                        {!isDefault && (
+                          <div className="hidden group-hover:flex group-focus-within:flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              aria-label={`${t('bookmarks.folderRename')}: ${f}`}
+                              title={t('bookmarks.folderRename')}
+                              onClick={() => {
+                                setRenamingFolder(f);
+                                setRenameFolderInput(f);
+                              }}
+                              className="p-0.5 rounded hover:bg-chrome-elevated text-chrome-muted hover:text-chrome"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${t('bookmarks.folderDelete')}: ${f}`}
+                              title={t('bookmarks.folderDelete')}
+                              onClick={() => setConfirmDeleteFolder(f)}
+                              className="p-0.5 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </aside>
+          ) : (
+            <div className="flex items-center gap-2 shrink-0">
+              <select
+                aria-label={t('bookmarks.folder')}
+                value={selectedFolder}
+                onChange={(e) => setSelectedFolder(e.target.value)}
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-chrome-surface border border-chrome text-[12px] text-chrome"
+              >
+                <option value="ALL">
+                  {t('bookmarks.allBookmarks')} ({bookmarks.length})
+                </option>
+                {folders.map((f) => (
+                  <option key={f} value={f}>
+                    {getFolderDisplay(f)} ({folderCounts.get(f) ?? 0})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Right Content Pane */}
+          <div className="flex-1 min-w-0 flex flex-col gap-3 min-h-0">
+            {/* Search & Bulk Actions */}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 flex-1 min-w-[160px] h-9 px-3 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
+                <Search className="w-4 h-4 text-chrome-muted shrink-0" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={t('bookmarks.searchPlaceholder')}
+                  className="flex-1 min-w-0 bg-transparent text-[13px] outline-none placeholder:text-chrome-muted"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    aria-label={t('common.clear')}
+                    onClick={() => setSearch('')}
+                    className="p-0.5 rounded-full hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              {visibleBookmarks.length > 0 && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={toggleSelectAll}
+                    className="px-2.5 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px] font-medium"
+                  >
+                    {selectedIds.size > 0
+                      ? t('bookmarks.clearSelection')
+                      : t('bookmarks.selectAll')}
+                  </button>
+                  {selectedIds.size > 0 &&
+                    (confirmBulkDelete ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleBulkDelete()}
+                          className="px-2.5 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                        >
+                          {t('common.confirm')} ({selectedIds.size})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmBulkDelete(false)}
+                          className="px-2 py-1.5 rounded-xl bg-chrome-surface border border-chrome text-[11px]"
                         >
                           {t('common.cancel')}
                         </button>
@@ -391,33 +633,305 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                     ) : (
                       <button
                         type="button"
-                        aria-label={t('bookmarks.deleteBookmark')}
-                        title={t('bookmarks.deleteBookmark')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setConfirmDeleteId(bm.id);
-                        }}
-                        className="p-1 rounded hover:bg-rose-500/20 text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                        onClick={() => setConfirmBulkDelete(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3 h-3" />
+                        {t('bookmarks.deleteSelected')} ({selectedIds.size})
                       </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-              {filtered.length > visibleCount && (
-                <div className="flex justify-center pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setVisibleCount((c) => c + 100)}
-                    className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
-                  >
-                    {t('common.loadMore')} ({filtered.length - visibleCount})
-                  </button>
+                    ))}
                 </div>
               )}
-            </>
-          )}
+            </div>
+
+            {/* Add / Edit Form */}
+            {(adding || editing) && (
+              <form
+                onSubmit={(e) => void handleSave(e)}
+                className="surface-specular p-3.5 rounded-xl bg-chrome-surface border border-accent space-y-2.5 shrink-0"
+              >
+                <div className="text-[12px] font-semibold">
+                  {editing ? t('bookmarks.edit') : t('bookmarks.new')}
+                </div>
+                <div
+                  className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}
+                >
+                  <input
+                    required
+                    value={formTitle}
+                    onChange={(e) => setFormTitle(e.target.value)}
+                    placeholder={t('bookmarks.titlePlaceholder')}
+                    className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+                  />
+                  <input
+                    required
+                    value={formUrl}
+                    onChange={(e) => {
+                      setFormUrl(e.target.value);
+                      if (urlError) setUrlError('');
+                    }}
+                    placeholder="https://example.com"
+                    className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+                  />
+                  <input
+                    value={formFolder}
+                    onChange={(e) => setFormFolder(e.target.value)}
+                    list="aether-bookmark-folders"
+                    placeholder={t('bookmarks.folderPlaceholder')}
+                    className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+                  />
+                  <datalist id="aether-bookmark-folders">
+                    {folders.map((f) => (
+                      <option key={f} value={f} />
+                    ))}
+                  </datalist>
+                </div>
+                {urlError && (
+                  <p className="text-[11px] text-[var(--aether-danger-fg)]">{urlError}</p>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAdding(false);
+                      setEditing(null);
+                      setUrlError('');
+                    }}
+                    className="px-3 py-1 rounded-lg bg-chrome-elevated text-[12px]"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-3 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
+                  >
+                    {t('common.save')}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* List */}
+            <div className="flex-1 overflow-y-auto space-y-2 min-h-0">
+              {filtered.length === 0 ? (
+                <div className="aether-card rounded-2xl text-center py-14 px-6 space-y-3">
+                  <div className="w-11 h-11 mx-auto rounded-2xl bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] flex items-center justify-center">
+                    <BookmarkIcon className="w-5 h-5" />
+                  </div>
+                  <div className="text-[13.5px] font-semibold text-chrome">
+                    {t('bookmarks.empty')}
+                  </div>
+                  {!search.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditing(null);
+                        setFormTitle('');
+                        setFormUrl('https://');
+                        setFormFolder(
+                          selectedFolder === 'ALL' ? DEFAULT_BOOKMARK_FOLDER : selectedFolder
+                        );
+                        setUrlError('');
+                        setAdding(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {t('bookmarks.new')}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {visibleBookmarks.map((bm) => {
+                    const showIcon =
+                      isSafeChromeImageSrc(bm.favicon) &&
+                      !failedFavicons[bm.id];
+                    const isChecked = selectedIds.has(bm.id);
+
+                    return (
+                      <div
+                        key={bm.id}
+                        draggable={canDragReorder}
+                        onDragStart={() => setDraggedId(bm.id)}
+                        onDragOver={(e) => {
+                          if (!canDragReorder) return;
+                          e.preventDefault();
+                          if (dragOverId !== bm.id) setDragOverId(bm.id);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverId === bm.id) setDragOverId(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          void handleDropReorder(bm.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedId(null);
+                          setDragOverId(null);
+                        }}
+                        className={`group flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-chrome-surface border transition-colors ${
+                          dragOverId === bm.id && draggedId !== bm.id
+                            ? 'border-accent ring-1 ring-[var(--aether-accent-soft)]'
+                            : isChecked
+                              ? 'border-accent bg-accent-soft/40'
+                              : 'border-chrome hover:border-accent'
+                        } ${draggedId === bm.id ? 'opacity-50' : ''}`}
+                      >
+                        {canDragReorder && !compact && (
+                          <GripVertical className="w-3.5 h-3.5 text-chrome-muted opacity-40 group-hover:opacity-100 cursor-grab shrink-0" />
+                        )}
+                        <Checkbox
+                          checked={isChecked}
+                          onChange={() => toggleSelect(bm.id)}
+                          ariaLabel={bm.title}
+                        />
+                        <button
+                          type="button"
+                          onClick={(e) => openBookmark(bm.url, e.ctrlKey || e.metaKey)}
+                          onAuxClick={(e) => {
+                            if (e.button === 1) {
+                              e.preventDefault();
+                              openBookmark(bm.url, true);
+                            }
+                          }}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                        >
+                          {showIcon && bm.favicon ? (
+                            <img
+                              src={bm.favicon}
+                              alt=""
+                              className="w-4 h-4 rounded-sm shrink-0 object-contain"
+                              onError={() =>
+                                setFailedFavicons((prev) => ({ ...prev, [bm.id]: true }))
+                              }
+                            />
+                          ) : (
+                            <BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <div className="text-[13px] font-medium truncate">{bm.title}</div>
+                            <div className="text-[11px] text-chrome-muted truncate">{bm.url}</div>
+                          </div>
+                        </button>
+                        {!compact && (
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted shrink-0">
+                            {getFolderDisplay(bm.folder || DEFAULT_BOOKMARK_FOLDER)}
+                          </span>
+                        )}
+                        <div
+                          className={`flex items-center gap-0.5 shrink-0 ${
+                            confirmDeleteId === bm.id
+                              ? 'opacity-100'
+                              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            aria-label={t('bookmarks.openNewTab')}
+                            title={t('bookmarks.openNewTab')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openBookmark(bm.url, true);
+                            }}
+                            className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={t('bookmarks.copyUrl')}
+                            title={t('bookmarks.copyUrl')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleCopyUrl(bm.url);
+                            }}
+                            className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={t('common.edit')}
+                            title={t('common.edit')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditing(bm);
+                              setAdding(false);
+                              setFormTitle(bm.title);
+                              setFormUrl(bm.url);
+                              setFormFolder(bm.folder || DEFAULT_BOOKMARK_FOLDER);
+                              setUrlError('');
+                            }}
+                            className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          {confirmDeleteId === bm.id ? (
+                            <div
+                              className="inline-flex items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={async (e) => {
+                                  e.stopPropagation();
+                                  try {
+                                    await api.bookmarks.remove(bm.id);
+                                    setConfirmDeleteId(null);
+                                    await refreshBookmarks();
+                                  } catch {
+                                    showToast(t('common.actionFailed'), 'error');
+                                  }
+                                }}
+                                className="px-2 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-medium hover:opacity-90"
+                              >
+                                {t('common.confirm')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteId(null);
+                                }}
+                                className="px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted text-[11px] hover:text-chrome"
+                              >
+                                {t('common.cancel')}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={t('bookmarks.deleteBookmark')}
+                              title={t('bookmarks.deleteBookmark')}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteId(bm.id);
+                              }}
+                              className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {filtered.length > visibleCount && (
+                    <div className="flex justify-center pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleCount((c) => c + 100)}
+                        className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
+                      >
+                        {t('common.loadMore')} ({filtered.length - visibleCount})
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </div>

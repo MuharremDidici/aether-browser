@@ -115,7 +115,7 @@ mod imp {
     }
 
     /// Applies real Opera GX+ per-tab network throttling via Chrome DevTools Protocol
-    /// (`Network.enable` + `Network.emulateNetworkConditions`).
+    /// (`Network.enable` + `Network.emulateNetworkConditions`, and `Network.disable` when off).
     pub fn apply_network_throttle_cdp(
         webview: &WebView,
         enabled: bool,
@@ -126,13 +126,30 @@ mod imp {
             let Ok(core) = webview.controller().CoreWebView2() else {
                 return false;
             };
+            if !enabled {
+                let reset = json!({
+                    "offline": false,
+                    "latency": 0,
+                    "downloadThroughput": -1,
+                    "uploadThroughput": -1
+                })
+                .to_string();
+                let _ = core.CallDevToolsProtocolMethod(
+                    w!("Network.emulateNetworkConditions"),
+                    &HSTRING::from(reset),
+                    None,
+                );
+                return core
+                    .CallDevToolsProtocolMethod(w!("Network.disable"), w!("{}"), None)
+                    .is_ok();
+            }
             let _ = core.CallDevToolsProtocolMethod(w!("Network.enable"), w!("{}"), None);
-            let dl_bps: i64 = if enabled && download_kbps > 0 {
+            let dl_bps: i64 = if download_kbps > 0 {
                 (download_kbps.saturating_mul(1024)) as i64
             } else {
                 -1
             };
-            let ul_bps: i64 = if enabled && upload_kbps > 0 {
+            let ul_bps: i64 = if upload_kbps > 0 {
                 (upload_kbps.saturating_mul(1024)) as i64
             } else {
                 -1
@@ -151,19 +168,56 @@ mod imp {
     }
 
     /// Clears origin storage (`cookies,local_storage,indexeddb,cache_storage,service_workers`)
-    /// via CDP `Storage.clearDataForOrigin` for Forgetful Browsing.
-    pub fn clear_origin_storage_cdp(webview: &WebView, origin: &str) -> bool {
+    /// via CDP `Storage.clearDataForOrigin`, invoking `on_done(ok)` when CDP completes.
+    pub fn clear_origin_storage_cdp_with_done<F>(
+        webview: &WebView,
+        origin: &str,
+        on_done: F,
+    ) -> bool
+    where
+        F: FnOnce(bool) + Send + 'static,
+    {
+        let cb_slot = Arc::new(Mutex::new(Some(on_done)));
         let Some(params) = build_clear_origin_storage_cdp_params(origin) else {
+            if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                cb(false);
+            }
             return false;
         };
         unsafe {
             let Ok(core) = webview.controller().CoreWebView2() else {
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(false);
+                }
                 return false;
             };
             let params_h = HSTRING::from(params);
-            core.CallDevToolsProtocolMethod(w!("Storage.clearDataForOrigin"), &params_h, None)
-                .is_ok()
+            let cb_done = cb_slot.clone();
+            let handler =
+                CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, _raw| {
+                    if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take()) {
+                        cb(hr.is_ok());
+                    }
+                    Ok(())
+                }));
+            if core
+                .CallDevToolsProtocolMethod(w!("Storage.clearDataForOrigin"), &params_h, &handler)
+                .is_err()
+            {
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(false);
+                }
+                return false;
+            }
+            true
         }
+    }
+
+    /// Clears origin storage (`cookies,local_storage,indexeddb,cache_storage,service_workers`)
+    /// via CDP `Storage.clearDataForOrigin` for Forgetful Browsing.
+    #[allow(dead_code)]
+    pub fn clear_origin_storage_cdp(webview: &WebView, origin: &str) -> bool {
+        clear_origin_storage_cdp_with_done(webview, origin, |_| {})
     }
 
     /// Captures a PNG screenshot via CDP `Page.captureScreenshot` with optional `clip` or
@@ -222,7 +276,8 @@ mod imp {
         capture_screenshot_cdp(webview, None, true, callback);
     }
 
-    /// Captures a clipped region PNG screenshot via CDP `Page.captureScreenshot`.
+    /// Captures a clipped region PNG screenshot via CDP `Page.captureScreenshot`, offsetting
+    /// viewport-relative `clip` coordinates by `(window.scrollX, window.scrollY)`.
     pub fn capture_region_screenshot_cdp<F>(
         webview: &WebView,
         clip: ScreenshotClip,
@@ -230,7 +285,66 @@ mod imp {
     ) where
         F: FnOnce(Option<Vec<u8>>) + Send + 'static,
     {
-        capture_screenshot_cdp(webview, Some(clip), false, callback);
+        let cb_slot = Arc::new(Mutex::new(Some(callback)));
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(None);
+                }
+                return;
+            };
+            let core_for_cdp = core.clone();
+            let cb_scroll = cb_slot.clone();
+            let scroll_handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, raw| {
+                let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                let sx = val.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i32;
+                let sy = val.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i32;
+                let page_clip = ScreenshotClip {
+                    x: (clip.x as i64 + sx as i64).max(0) as u32,
+                    y: (clip.y as i64 + sy as i64).max(0) as u32,
+                    width: clip.width,
+                    height: clip.height,
+                };
+                let params_str = build_cdp_capture_screenshot_params(Some(page_clip), false);
+                let params_h = HSTRING::from(params_str);
+                let cb_cdp = cb_scroll.clone();
+                let handler =
+                    CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
+                        let bytes = if hr.is_ok() {
+                            serde_json::from_str::<Value>(&raw)
+                                .ok()
+                                .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(String::from))
+                                .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+                        } else {
+                            None
+                        };
+                        if let Some(cb) = cb_cdp.lock().ok().and_then(|mut g| g.take()) {
+                            cb(bytes);
+                        }
+                        Ok(())
+                    }));
+                if core_for_cdp
+                    .CallDevToolsProtocolMethod(w!("Page.captureScreenshot"), &params_h, &handler)
+                    .is_err()
+                {
+                    if let Some(cb) = cb_scroll.lock().ok().and_then(|mut g| g.take()) {
+                        cb(None);
+                    }
+                }
+                Ok(())
+            }));
+            if core
+                .ExecuteScript(
+                    w!("({ x: window.scrollX || window.pageXOffset || 0, y: window.scrollY || window.pageYOffset || 0 })"),
+                    &scroll_handler,
+                )
+                .is_err()
+            {
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(None);
+                }
+            }
+        }
     }
 
     pub fn extract_translatable_nodes_async(
@@ -240,7 +354,26 @@ mod imp {
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        let script = r#"(() => {
+        let is_ai_extract = ipc_id.starts_with("__aether_ai__:");
+        let script = if is_ai_extract {
+            r#"(() => {
+  const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SVG','MATH','KBD']);
+  const texts = [];
+  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+  let n;
+  while ((n = walker.nextNode()) && texts.length < 400) {
+    const parent = n.parentElement;
+    if (!parent || SKIP.has(parent.tagName)) continue;
+    if (parent.closest && parent.closest('script,style,code,pre,textarea,input,svg,[contenteditable="true"]')) continue;
+    const trimmed = (n.nodeValue || '').trim();
+    if (trimmed.length < 2 || /^[\d\s\p{P}\p{S}]+$/u.test(trimmed)) continue;
+    texts.push(trimmed);
+  }
+  window.__aetherAiExtract = texts;
+  return texts;
+})()"#
+        } else {
+            r#"(() => {
   const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','CODE','PRE','TEXTAREA','INPUT','SVG','MATH','KBD']);
   if (!window.__aetherOrigText) window.__aetherOrigText = new WeakMap();
   const nodes = [];
@@ -260,7 +393,8 @@ mod imp {
   }
   window.__aetherTransNodes = nodes;
   return texts;
-})()"#;
+})()"#
+        };
 
         unsafe {
             let Ok(core) = webview.controller().CoreWebView2() else {
@@ -328,48 +462,115 @@ mod imp {
         );
     }
 
+    pub fn print_to_pdf_with_done<F>(webview: &WebView, download_dir: PathBuf, on_done: F)
+    where
+        F: FnOnce(Result<PathBuf, String>) + Send + 'static,
+    {
+        let slot: std::sync::Arc<std::sync::Mutex<Option<F>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
+        let finish = |slot: &std::sync::Arc<std::sync::Mutex<Option<F>>>, res: Result<PathBuf, String>| {
+            if let Some(cb) = slot.lock().ok().and_then(|mut g| g.take()) {
+                cb(res);
+            }
+        };
+
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                finish(&slot, Err("WebView2 CoreWebView2 unavailable".to_string()));
+                return;
+            };
+            let Ok(core7) = core.cast::<ICoreWebView2_7>() else {
+                finish(&slot, Err("WebView2 ICoreWebView2_7 unavailable".to_string()));
+                return;
+            };
+            if let Err(e) = std::fs::create_dir_all(&download_dir) {
+                finish(&slot, Err(format!("Failed to create PDF output directory: {e}")));
+                return;
+            }
+            let pdf_path =
+                download_dir.join(format!("aether-page-{}.pdf", aether_core::models::now_millis()));
+            let path_str = pdf_path.to_string_lossy().to_string();
+            let path_h = HSTRING::from(&path_str);
+            let cb_slot = std::sync::Arc::clone(&slot);
+            let handler = PrintToPdfCompletedHandler::create(Box::new(move |hr, ok| {
+                let res = if hr.is_ok() && ok {
+                    Ok(pdf_path.clone())
+                } else {
+                    Err(format!("PrintToPdf failed (hr={hr:?}, ok={ok})"))
+                };
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(res);
+                }
+                Ok(())
+            }));
+            if let Err(e) = core7.PrintToPdf(&path_h, None, &handler) {
+                finish(&slot, Err(format!("PrintToPdf COM call failed: {e}")));
+            }
+        }
+    }
+
     pub fn print_to_pdf_async(
         webview: &WebView,
         download_dir: PathBuf,
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: true,
-                    payload: json!({ "ok": false, "path": Value::Null }),
-                });
+        print_to_pdf_with_done(webview, download_dir, move |res| {
+            if ipc_id.is_empty() {
+                if let Ok(path) = res {
+                    std::thread::spawn(move || {
+                        let filename = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "aether-page.pdf".into());
+                        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                        let sha = super::super::downloads::compute_file_sha256(&path);
+                        let now = aether_core::models::now_millis();
+                        let item = aether_core::models::DownloadItem {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            filename,
+                            url: "about:print-to-pdf".into(),
+                            save_path: path.to_string_lossy().to_string(),
+                            mime_type: "application/pdf".into(),
+                            total_bytes: size,
+                            received_bytes: size,
+                            speed_bytes_per_sec: 0,
+                            state: "completed".into(),
+                            started_at: now,
+                            completed_at: Some(now),
+                            sha256: sha,
+                            is_dangerous: false,
+                            danger_reason: None,
+                        };
+                        let _ = proxy.send_event(UserEvent::DownloadUpdated {
+                            item,
+                            tab_id: String::new(),
+                            is_private: false,
+                        });
+                    });
+                }
                 return;
-            };
-            let Ok(core7) = core.cast::<ICoreWebView2_7>() else {
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: true,
-                    payload: json!({ "ok": false, "path": Value::Null }),
-                });
-                return;
-            };
-            let _ = std::fs::create_dir_all(&download_dir);
-            let pdf_path =
-                download_dir.join(format!("aether-page-{}.pdf", aether_core::models::now_millis()));
-            let path_str = pdf_path.to_string_lossy().to_string();
-            let path_h = HSTRING::from(&path_str);
-            let handler = PrintToPdfCompletedHandler::create(Box::new(move |hr, ok| {
-                let success = hr.is_ok() && ok;
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id.clone(),
-                    ok: true,
-                    payload: json!({
-                        "ok": success,
-                        "path": if success { Value::String(path_str.clone()) } else { Value::Null },
-                    }),
-                });
-                Ok(())
-            }));
-            let _ = core7.PrintToPdf(&path_h, None, &handler);
-        }
+            }
+            match res {
+                Ok(path) => {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!({
+                            "ok": true,
+                            "path": path.to_string_lossy().to_string(),
+                        }),
+                    });
+                }
+                Err(err) => {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: false,
+                        payload: Value::String(err),
+                    });
+                }
+            }
+        });
     }
 
     pub fn find_in_page(
@@ -382,65 +583,100 @@ mod imp {
         proxy: EventLoopProxy<UserEvent>,
     ) {
         let q_json = serde_json::to_string(query).unwrap_or_else(|_| "\"\"".into());
+        // Non-destructive CSS Custom Highlight API + Unicode-safe UTF-16 offset mapping
+        // (avoids mutating React/Vue DOM with <mark> elements and handles Turkish İ -> i\u0307 expansion).
         let script = format!(
             r#"(() => {{
   const query = {q_json};
   const forward = {forward};
   const matchCase = {match_case};
   const findNext = {find_next};
-  const clearMarks = () => {{
-    document.querySelectorAll('mark[data-aether-find="1"]').forEach(m => {{
-      const p = m.parentNode;
-      if (p) {{ p.replaceChild(document.createTextNode(m.textContent || ''), m); p.normalize(); }}
-    }});
+  const clearHighlights = () => {{
+    try {{
+      if (window.CSS && CSS.highlights) {{
+        CSS.highlights.delete('aether-find');
+        CSS.highlights.delete('aether-find-active');
+      }}
+      window.getSelection()?.removeAllRanges();
+    }} catch (_) {{}}
   }};
-  if (!query) {{ clearMarks(); window.__aetherFind = null; return {{ activeMatchOrdinal: 0, matches: 0 }}; }}
+  const ensureHighlightStyle = () => {{
+    if (document.getElementById('aether-find-style')) return;
+    const style = document.createElement('style');
+    style.id = 'aether-find-style';
+    style.textContent = '::highlight(aether-find){{background:#f59e0b;color:#000;}}::highlight(aether-find-active){{background:#6366f1;color:#fff;}}';
+    (document.head || document.documentElement).appendChild(style);
+  }};
+  const foldedWithMap = (str) => {{
+    if (matchCase) return {{ folded: str, map: null }};
+    let folded = '';
+    const map = [];
+    for (let i = 0; i < str.length; ) {{
+      const cp = str.codePointAt(i);
+      const ch = String.fromCodePoint(cp);
+      const unitLen = cp > 0xFFFF ? 2 : 1;
+      const low = ch.toLocaleLowerCase();
+      for (let j = 0; j < low.length; j++) map.push([i, i + unitLen]);
+      folded += low;
+      i += unitLen;
+    }}
+    map.push([str.length, str.length]);
+    return {{ folded, map }};
+  }};
+  if (!query) {{ clearHighlights(); window.__aetherFind = null; return {{ activeMatchOrdinal: 0, matches: 0 }}; }}
   const state = window.__aetherFind;
   if (!findNext || !state || state.query !== query || state.matchCase !== matchCase) {{
-    clearMarks();
-    const needle = matchCase ? query : query.toLowerCase();
-    const marks = [];
-    const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    let n;
-    while ((n = walker.nextNode())) {{
-      const tag = n.parentElement?.tagName;
-      if (!tag || /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|INPUT|MARK)$/i.test(tag)) continue;
-      if ((matchCase ? n.nodeValue : n.nodeValue.toLowerCase()).includes(needle)) nodes.push(n);
-    }}
-    for (const node of nodes) {{
-      if (marks.length >= 500) break;
-      const text = node.nodeValue || '';
-      const hay = matchCase ? text : text.toLowerCase();
-      let idx = 0, pos;
-      const frag = document.createDocumentFragment();
-      while ((pos = hay.indexOf(needle, idx)) !== -1 && marks.length < 500) {{
-        if (pos > idx) frag.appendChild(document.createTextNode(text.slice(idx, pos)));
-        const mark = document.createElement('mark');
-        mark.setAttribute('data-aether-find', '1');
-        mark.style.cssText = 'background:#f59e0b;color:#000;border-radius:2px;padding:0 1px;';
-        mark.textContent = text.slice(pos, pos + query.length);
-        frag.appendChild(mark);
-        marks.push(mark);
-        idx = pos + query.length;
+    clearHighlights();
+    const needle = matchCase ? query : query.toLocaleLowerCase();
+    const ranges = [];
+    if (needle.length > 0) {{
+      const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = walker.nextNode()) && ranges.length < 500) {{
+        const tag = n.parentElement?.tagName;
+        if (!tag || /^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|INPUT)$/i.test(tag)) continue;
+        const text = n.nodeValue || '';
+        if (!text) continue;
+        const {{ folded, map }} = foldedWithMap(text);
+        let idx = 0, pos;
+        while ((pos = folded.indexOf(needle, idx)) !== -1 && ranges.length < 500) {{
+          const startOrig = map ? map[pos][0] : pos;
+          const endFold = pos + needle.length - 1;
+          const endOrig = map ? map[Math.min(endFold, map.length - 2)][1] : (pos + needle.length);
+          const range = document.createRange();
+          range.setStart(n, startOrig);
+          range.setEnd(n, endOrig);
+          ranges.push(range);
+          idx = pos + needle.length;
+        }}
       }}
-      if (idx < text.length) frag.appendChild(document.createTextNode(text.slice(idx)));
-      node.parentNode?.replaceChild(frag, node);
     }}
-    window.__aetherFind = {{ query, matchCase, marks, index: marks.length > 0 ? 0 : -1 }};
-  }} else if (state.marks.length > 0) {{
+    window.__aetherFind = {{ query, matchCase, ranges, index: ranges.length > 0 ? 0 : -1 }};
+  }} else if (state.ranges.length > 0) {{
     state.index = forward
-      ? (state.index + 1) % state.marks.length
-      : (state.index - 1 + state.marks.length) % state.marks.length;
+      ? (state.index + 1) % state.ranges.length
+      : (state.index - 1 + state.ranges.length) % state.ranges.length;
   }}
   const st = window.__aetherFind;
-  if (st && st.marks.length > 0 && st.index >= 0) {{
-    st.marks.forEach((m, i) => {{
-      m.style.background = i === st.index ? '#6366f1' : '#f59e0b';
-      m.style.color = i === st.index ? '#fff' : '#000';
-    }});
-    st.marks[st.index].scrollIntoView({{ behavior: 'smooth', block: 'center' }});
-    return {{ activeMatchOrdinal: st.index + 1, matches: st.marks.length }};
+  if (st && st.ranges.length > 0 && st.index >= 0) {{
+    const activeRange = st.ranges[st.index];
+    try {{
+      if (window.CSS && CSS.highlights && typeof Highlight !== 'undefined') {{
+        ensureHighlightStyle();
+        const inactive = st.ranges.filter((_, i) => i !== st.index);
+        if (inactive.length > 0) CSS.highlights.set('aether-find', new Highlight(...inactive));
+        else CSS.highlights.delete('aether-find');
+        CSS.highlights.set('aether-find-active', new Highlight(activeRange));
+      }} else {{
+        const sel = window.getSelection();
+        if (sel) {{ sel.removeAllRanges(); sel.addRange(activeRange); }}
+      }}
+    }} catch (_) {{}}
+    const scrollTarget = activeRange.startContainer?.parentElement;
+    if (scrollTarget && scrollTarget.scrollIntoView) {{
+      scrollTarget.scrollIntoView({{ behavior: 'smooth', block: 'center', inline: 'nearest' }});
+    }}
+    return {{ activeMatchOrdinal: st.index + 1, matches: st.ranges.length }};
   }}
   return {{ activeMatchOrdinal: 0, matches: 0 }};
 }})()"#
@@ -473,11 +709,84 @@ mod imp {
 
     pub fn stop_find(webview: &WebView) {
         let _ = webview.evaluate_script(
-            r#"document.querySelectorAll('mark[data-aether-find="1"]').forEach(m => {
-              const p = m.parentNode;
-              if (p) { p.replaceChild(document.createTextNode(m.textContent || ''), m); p.normalize(); }
-            }); window.__aetherFind = null;"#,
+            r#"(() => {
+              try {
+                if (window.CSS && CSS.highlights) {
+                  CSS.highlights.delete('aether-find');
+                  CSS.highlights.delete('aether-find-active');
+                }
+                window.getSelection()?.removeAllRanges();
+              } catch (_) {}
+              window.__aetherFind = null;
+            })();"#,
         );
+    }
+
+    pub fn capture_screenshot_with_done<F>(webview: &WebView, on_done: F)
+    where
+        F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
+    {
+        let slot: std::sync::Arc<std::sync::Mutex<Option<F>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
+        let finish = |slot: &std::sync::Arc<std::sync::Mutex<Option<F>>>,
+                      res: Result<(PathBuf, String, u32, u32), String>| {
+            if let Some(cb) = slot.lock().ok().and_then(|mut g| g.take()) {
+                cb(res);
+            }
+        };
+
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                finish(&slot, Err("WebView2 CoreWebView2 unavailable".to_string()));
+                return;
+            };
+            let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else {
+                finish(&slot, Err("Failed to allocate screenshot stream".to_string()));
+                return;
+            };
+
+            let stream_clone = stream.clone();
+            let cb_slot = std::sync::Arc::clone(&slot);
+            let handler = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+                let res = if hr.is_err() {
+                    Err(format!("CapturePreview failed (hr={hr:?})"))
+                } else {
+                    let bytes = read_exact_istream_bytes(&stream_clone);
+                    if bytes.is_empty() {
+                        Err("CapturePreview returned empty PNG stream".to_string())
+                    } else {
+                        let dir = dirs::picture_dir()
+                            .or_else(dirs::download_dir)
+                            .unwrap_or_else(|| PathBuf::from("."))
+                            .join("AetherBrowser");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let file_path = dir.join(format!(
+                            "aether-screenshot-{}.png",
+                            aether_core::models::now_millis()
+                        ));
+                        let _ = std::fs::write(&file_path, &bytes);
+                        let (width, height) = parse_png_dimensions(&bytes).unwrap_or((0, 0));
+                        let data_url = format!(
+                            "data:image/png;base64,{}",
+                            base64::engine::general_purpose::STANDARD.encode(&bytes)
+                        );
+                        Ok((file_path, data_url, width, height))
+                    }
+                };
+                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    cb(res);
+                }
+                Ok(())
+            }));
+
+            if let Err(e) = core.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
+                &stream,
+                &handler,
+            ) {
+                finish(&slot, Err(format!("CapturePreview COM call failed: {e}")));
+            }
+        }
     }
 
     pub fn capture_screenshot_async(
@@ -485,60 +794,10 @@ mod imp {
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        unsafe {
-            let Ok(core) = webview.controller().CoreWebView2() else {
+        capture_screenshot_with_done(webview, move |res| match res {
+            Ok((file_path, data_url, width, height)) => {
                 let _ = proxy.send_event(UserEvent::ResolveIpc {
                     id: ipc_id,
-                    ok: true,
-                    payload: Value::Null,
-                });
-                return;
-            };
-            let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else {
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: true,
-                    payload: Value::Null,
-                });
-                return;
-            };
-
-            let stream_clone = stream.clone();
-            let handler = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
-                if hr.is_err() {
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id.clone(),
-                        ok: true,
-                        payload: Value::Null,
-                    });
-                    return Ok(());
-                }
-                let bytes = read_exact_istream_bytes(&stream_clone);
-                if bytes.is_empty() {
-                    let _ = proxy.send_event(UserEvent::ResolveIpc {
-                        id: ipc_id.clone(),
-                        ok: true,
-                        payload: Value::Null,
-                    });
-                    return Ok(());
-                }
-                let dir = dirs::picture_dir()
-                    .or_else(dirs::download_dir)
-                    .unwrap_or_else(|| PathBuf::from("."))
-                    .join("AetherBrowser");
-                let _ = std::fs::create_dir_all(&dir);
-                let file_path = dir.join(format!(
-                    "aether-screenshot-{}.png",
-                    aether_core::models::now_millis()
-                ));
-                let _ = std::fs::write(&file_path, &bytes);
-                let (width, height) = parse_png_dimensions(&bytes).unwrap_or((0, 0));
-                let data_url = format!(
-                    "data:image/png;base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(&bytes)
-                );
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id.clone(),
                     ok: true,
                     payload: json!({
                         "ok": true,
@@ -549,15 +808,15 @@ mod imp {
                         "height": height,
                     }),
                 });
-                Ok(())
-            }));
-
-            let _ = core.CapturePreview(
-                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
-                &stream,
-                &handler,
-            );
-        }
+            }
+            Err(err) => {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: false,
+                    payload: Value::String(err),
+                });
+            }
+        });
     }
 
     /// XSS-safe Reader Mode extractor: extracts ONLY structured plain-text `{ tag, text }` blocks
@@ -586,6 +845,16 @@ mod imp {
     if (txt.length < 20 && !/^H[1-4]$/.test(el.tagName)) continue;
     blocks.push({ tag: el.tagName.toLowerCase(), text: txt.slice(0, 8000) });
   }
+  if (blocks.length < 3) {
+    const leafCandidates = Array.from(clone.querySelectorAll('div, section'));
+    for (const el of leafCandidates) {
+      if (blocks.length >= 600) break;
+      if (el.querySelector('p, div, article, section, ul, ol')) continue;
+      const txt = (el.textContent || '').trim();
+      if (txt.length < 40) continue;
+      blocks.push({ tag: 'p', text: txt.slice(0, 8000) });
+    }
+  }
   const fallbackText = (clone.textContent || '').trim().slice(0, 15000);
   return { title, byline, siteName, blocks, fallbackText };
 })()"#;
@@ -594,13 +863,23 @@ mod imp {
             let Ok(core) = webview.controller().CoreWebView2() else {
                 let _ = proxy.send_event(UserEvent::ResolveIpc {
                     id: ipc_id,
-                    ok: true,
-                    payload: Value::Null,
+                    ok: false,
+                    payload: Value::String("WebView2 CoreWebView2 unavailable".to_string()),
                 });
                 return;
             };
             let script_h = HSTRING::from(script);
-            let handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, raw| {
+            let err_ipc_id = ipc_id.clone();
+            let err_proxy = proxy.clone();
+            let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
+                if hr.is_err() {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id.clone(),
+                        ok: false,
+                        payload: Value::String(format!("Reader extraction script failed (hr={hr:?})")),
+                    });
+                    return Ok(());
+                }
                 let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
                 let title = val
                     .get("title")
@@ -694,7 +973,13 @@ mod imp {
                 });
                 Ok(())
             }));
-            let _ = core.ExecuteScript(&script_h, &handler);
+            if let Err(e) = core.ExecuteScript(&script_h, &handler) {
+                let _ = err_proxy.send_event(UserEvent::ResolveIpc {
+                    id: err_ipc_id,
+                    ok: false,
+                    payload: Value::String(format!("Reader ExecuteScript COM call failed: {e}")),
+                });
+            }
         }
     }
 }
@@ -711,8 +996,15 @@ mod imp {
     ) -> bool {
         false
     }
+    #[allow(dead_code)]
     pub fn clear_origin_storage_cdp(_webview: &WebView, _origin: &str) -> bool {
         false
+    }
+    pub fn clear_origin_storage_cdp_with_done<F>(_webview: &WebView, _origin: &str, on_done: F)
+    where
+        F: FnOnce(bool) + Send + 'static,
+    {
+        on_done(false);
     }
     pub fn capture_fullpage_screenshot_cdp<F>(_webview: &WebView, callback: F)
     where
@@ -740,6 +1032,12 @@ mod imp {
     }
     pub fn apply_translated_nodes(_webview: &WebView, _translations: &[String]) {}
     pub fn restore_translated_nodes(_webview: &WebView) {}
+    pub fn print_to_pdf_with_done<F>(_webview: &WebView, _download_dir: PathBuf, on_done: F)
+    where
+        F: FnOnce(Result<PathBuf, String>) + Send + 'static,
+    {
+        on_done(Err("PrintToPdf is only supported on Windows".to_string()));
+    }
     pub fn print_to_pdf_async(
         _webview: &WebView,
         _download_dir: PathBuf,
@@ -748,8 +1046,8 @@ mod imp {
     ) {
         let _ = proxy.send_event(UserEvent::ResolveIpc {
             id: ipc_id,
-            ok: true,
-            payload: json!({ "ok": false, "path": Value::Null }),
+            ok: false,
+            payload: Value::String("PrintToPdf is only supported on Windows".to_string()),
         });
     }
     pub fn find_in_page(
@@ -763,6 +1061,12 @@ mod imp {
     ) {
     }
     pub fn stop_find(_webview: &WebView) {}
+    pub fn capture_screenshot_with_done<F>(_webview: &WebView, on_done: F)
+    where
+        F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
+    {
+        on_done(Err("CapturePreview is only supported on Windows".to_string()));
+    }
     pub fn capture_screenshot_async(
         _webview: &WebView,
         ipc_id: String,
@@ -770,8 +1074,8 @@ mod imp {
     ) {
         let _ = proxy.send_event(UserEvent::ResolveIpc {
             id: ipc_id,
-            ok: true,
-            payload: Value::Null,
+            ok: false,
+            payload: Value::String("CapturePreview is only supported on Windows".to_string()),
         });
     }
     pub fn extract_reader_content_async(
@@ -783,17 +1087,18 @@ mod imp {
     ) {
         let _ = proxy.send_event(UserEvent::ResolveIpc {
             id: ipc_id,
-            ok: true,
-            payload: Value::Null,
+            ok: false,
+            payload: Value::String("Reader extraction unavailable".to_string()),
         });
     }
 }
 
 pub use imp::{
     apply_network_throttle_cdp, apply_translated_nodes, capture_fullpage_screenshot_cdp,
-    capture_region_screenshot_cdp, capture_screenshot_async, clear_origin_storage_cdp,
-    extract_reader_content_async, extract_translatable_nodes_async, find_in_page,
-    print_to_pdf_async, restore_translated_nodes, stop_find,
+    capture_region_screenshot_cdp, capture_screenshot_async, capture_screenshot_with_done,
+    clear_origin_storage_cdp, clear_origin_storage_cdp_with_done, extract_reader_content_async,
+    extract_translatable_nodes_async, find_in_page, print_to_pdf_async, print_to_pdf_with_done,
+    restore_translated_nodes, stop_find,
 };
 
 #[cfg(test)]

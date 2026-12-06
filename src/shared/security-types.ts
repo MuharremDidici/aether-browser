@@ -67,6 +67,8 @@ export interface ShieldConfig {
   customWhitelist: string[];
   customBlocklist: string[];
   forgetfulDomains?: string[];
+  disabledFilterLists?: string[];
+  customFilterUrls?: string[];
   siteOverrides: Record<string, SiteShieldOverride>;
 }
 
@@ -280,7 +282,7 @@ export interface SecurityAuditSummary {
   vaultStatus: VaultStatus;
 }
 
-export type TunnelMode = 'off' | 'fast-dpi' | 'tor';
+export type TunnelMode = 'off' | 'doh' | 'fast-dpi' | 'tor';
 
 export type TunnelConnectionState = 'off' | 'connecting' | 'connected' | 'error';
 
@@ -302,6 +304,15 @@ export interface TunnelStatus {
   bytesProxied: number;
   dohProvider: string;
   lastError?: string | null;
+  dohEnabled?: boolean;
+  dohCustomUrl?: string;
+  dohQueriesTotal?: number;
+  dohCacheHits?: number;
+  dohLastLatencyMs?: number | null;
+  blockedLeaks?: number;
+  torCircuitGeneration?: number;
+  torEngine?: string;
+  dpiActive?: boolean;
 }
 
 export interface TunnelTestResult {
@@ -310,4 +321,7 @@ export interface TunnelTestResult {
   latencyMs?: number | null;
   dohOk: boolean;
   message: string;
+  dohLatencyMs?: number | null;
+  dohProvider?: string;
+  proxyReachable?: boolean;
 }

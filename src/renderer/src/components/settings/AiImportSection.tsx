@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Download,
+  CheckCircle2,
   Eye,
   EyeOff,
   FileSpreadsheet,
   Globe,
+  Loader2,
   Lock,
   PanelLeft,
   Plus,
@@ -15,8 +16,9 @@ import {
 import { DEFAULT_SIDEBAR_APPS } from '@shared/constants';
 import type { DetectedBrowser, ImportOptions, ImportResult, SidebarApp } from '@shared/types';
 import type { VaultStatus } from '@shared/security-types';
-import { useBookmarks, useSettings, useToast } from '../../store/useBrowserStore';
+import { useBookmarks, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { Checkbox } from '../Checkbox';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard } from './SettingsPrimitives';
 
@@ -27,7 +29,7 @@ const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> 
   custom: { endpoint: '', model: '' },
 };
 
-export const AiAssistantSection: React.FC = () => {
+export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api, settings } = useSettings();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -35,21 +37,41 @@ export const AiAssistantSection: React.FC = () => {
   const sidebarApps: SidebarApp[] = settings.sidebarApps ?? DEFAULT_SIDEBAR_APPS;
   const defaultSidebarIds = new Set(DEFAULT_SIDEBAR_APPS.map((a) => a.id));
 
-  const [aiProvider, setAiProvider] = useState(settings.aiProvider || 'ollama');
-  const [aiEndpoint, setAiEndpoint] = useState(settings.aiEndpoint || 'http://127.0.0.1:11434');
-  const [aiModel, setAiModel] = useState(settings.aiModel || 'llama3.2');
+  const initialProvider = settings.aiProvider || 'ollama';
+  const initialDefaults = AI_PROVIDER_DEFAULTS[initialProvider];
+  const [aiProvider, setAiProvider] = useState(initialProvider);
+  const [aiEndpoint, setAiEndpoint] = useState(
+    settings.aiEndpoint || initialDefaults?.endpoint || 'http://127.0.0.1:11434'
+  );
+  const [aiModel, setAiModel] = useState(
+    settings.aiModel || initialDefaults?.model || 'llama3.2'
+  );
   const [aiApiKey, setAiApiKey] = useState(settings.aiApiKey || '');
+  const [aiKeyDirty, setAiKeyDirty] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [connectionResult, setConnectionResult] = useState<{ ok: boolean; msg: string } | null>(
+    null
+  );
 
   const [appName, setAppName] = useState('');
   const [appUrl, setAppUrl] = useState('');
 
   useEffect(() => {
-    setAiProvider(settings.aiProvider || 'ollama');
-    setAiEndpoint(settings.aiEndpoint || '');
-    setAiModel(settings.aiModel || '');
+    const prov = settings.aiProvider || 'ollama';
+    const def = AI_PROVIDER_DEFAULTS[prov];
+    setAiProvider(prov);
+    setAiEndpoint(settings.aiEndpoint || def?.endpoint || '');
+    setAiModel(settings.aiModel || def?.model || '');
     setAiApiKey(settings.aiApiKey || '');
-  }, [settings.aiProvider, settings.aiEndpoint, settings.aiModel, settings.aiApiKey]);
+    setAiKeyDirty(false);
+  }, [
+    settings.aiProvider,
+    settings.aiEndpoint,
+    settings.aiModel,
+    settings.aiApiKey,
+    settings.aiApiKeyConfigured,
+  ]);
 
   const handleProviderChange = (nextProvider: string) => {
     setAiProvider(nextProvider);
@@ -70,24 +92,64 @@ export const AiAssistantSection: React.FC = () => {
     }
   };
 
+  const buildAiUpdatePatch = () => {
+    const patch: Partial<typeof settings> = {
+      aiProvider,
+      aiEndpoint: aiEndpoint.trim(),
+      aiModel: aiModel.trim(),
+    };
+    if (aiKeyDirty) {
+      patch.aiApiKey = aiApiKey.trim();
+    }
+    return patch;
+  };
+
   const handleSaveAiConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await api.settings.update({
-        aiProvider,
-        aiEndpoint: aiEndpoint.trim(),
-        aiModel: aiModel.trim(),
-        aiApiKey: aiApiKey.trim(),
-      });
+      await api.settings.update(buildAiUpdatePatch());
+      setAiKeyDirty(false);
       showToast(`${t('ai.title')} — ${t('common.save')}`, 'success');
     } catch {
-      showToast(t('ai.title'), 'info');
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleTestConnection = async () => {
+    if (testingConnection) return;
+    setTestingConnection(true);
+    setConnectionResult(null);
+    try {
+      await api.settings.update(buildAiUpdatePatch());
+      setAiKeyDirty(false);
+      const res = await api.ai.chat(
+        [{ role: 'user', content: 'Reply with OK.' }],
+        { includePageContext: false }
+      );
+      if (res.ok) {
+        setConnectionResult({ ok: true, msg: t('ai.connectionOk') });
+        showToast(t('ai.connectionOk'), 'success');
+      } else {
+        const errText = res.error || t('ai.connectionFailed');
+        setConnectionResult({ ok: false, msg: errText });
+        showToast(errText, 'error');
+      }
+    } catch (err) {
+      const errText = err instanceof Error ? err.message : t('ai.connectionFailed');
+      setConnectionResult({ ok: false, msg: errText });
+      showToast(errText, 'error');
+    } finally {
+      setTestingConnection(false);
     }
   };
 
   const handleToggleSidebarApp = async (id: string, enabled: boolean) => {
-    const next = sidebarApps.map((a) => (a.id === id ? { ...a, enabled } : a));
-    await api.settings.update({ sidebarApps: next });
+    try {
+      const next = sidebarApps.map((a) => (a.id === id ? { ...a, enabled } : a));
+      await api.settings.update({ sidebarApps: next });
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handleAddSidebarApp = async (e: React.FormEvent) => {
@@ -96,19 +158,38 @@ export const AiAssistantSection: React.FC = () => {
     let url = appUrl.trim();
     if (!name || !url) return;
     if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        showToast(t('common.actionFailed'), 'error');
+        return;
+      }
+      url = parsed.toString();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
     const next: SidebarApp[] = [
       ...sidebarApps,
       { id: `app-${Date.now()}`, name, url, icon: 'globe', enabled: true },
     ];
-    await api.settings.update({ sidebarApps: next });
-    setAppName('');
-    setAppUrl('');
-    showToast(`${t('sidebarApps.title')}: ${name}`, 'success');
+    try {
+      await api.settings.update({ sidebarApps: next });
+      setAppName('');
+      setAppUrl('');
+      showToast(`${t('sidebarApps.title')}: ${name}`, 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handleDeleteSidebarApp = async (id: string) => {
-    const next = sidebarApps.filter((a) => a.id !== id);
-    await api.settings.update({ sidebarApps: next });
+    try {
+      const next = sidebarApps.filter((a) => a.id !== id);
+      await api.settings.update({ sidebarApps: next });
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   return (
@@ -117,7 +198,7 @@ export const AiAssistantSection: React.FC = () => {
 
       <SettingCard title={t('ai.provider')}>
         <form onSubmit={handleSaveAiConfig} className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
             {[
               { id: 'ollama', label: t('ai.providerOllama') },
               { id: 'openai', label: t('ai.providerOpenAi') },
@@ -164,15 +245,25 @@ export const AiAssistantSection: React.FC = () => {
                 <input
                   type={showApiKey ? 'text' : 'password'}
                   value={aiApiKey}
-                  onChange={(e) => setAiApiKey(e.target.value)}
-                  placeholder={aiProvider === 'ollama' ? '—' : 'sk-...'}
-                  className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                  onChange={(e) => {
+                    setAiApiKey(e.target.value);
+                    setAiKeyDirty(true);
+                  }}
+                  placeholder={
+                    aiProvider === 'ollama'
+                      ? '—'
+                      : settings.aiApiKeyConfigured && !aiKeyDirty
+                        ? '••••••••••••'
+                        : 'sk-...'
+                  }
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
                 />
                 <button
                   type="button"
-                  aria-label={t('ai.apiKey')}
+                  aria-label={showApiKey ? t('ai.hideKey') : t('ai.showKey')}
+                  title={showApiKey ? t('ai.hideKey') : t('ai.showKey')}
                   onClick={() => setShowApiKey((v) => !v)}
-                  className="p-2 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome"
+                  className="p-2 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome shrink-0"
                 >
                   {showApiKey ? (
                     <EyeOff className="w-3.5 h-3.5" />
@@ -181,17 +272,49 @@ export const AiAssistantSection: React.FC = () => {
                   )}
                 </button>
               </div>
+              <span className="block text-[11px] text-chrome-muted pt-0.5">
+                {t('ai.apiKeySecurityNote')}
+              </span>
             </label>
           </div>
 
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {t('common.save')}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="min-w-0">
+              {connectionResult && (
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+                    connectionResult.ok
+                      ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                      : 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate max-w-[240px]">{connectionResult.msg}</span>
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 ml-auto">
+              <button
+                type="button"
+                disabled={testingConnection}
+                onClick={() => void handleTestConnection()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium disabled:opacity-50"
+              >
+                {testingConnection ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-accent" />
+                )}
+                {t('ai.testConnection')}
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {t('common.save')}
+              </button>
+            </div>
           </div>
         </form>
       </SettingCard>
@@ -217,7 +340,7 @@ export const AiAssistantSection: React.FC = () => {
                   <button
                     type="button"
                     aria-label={`${t('common.delete')} ${app.name}`}
-                    onClick={() => handleDeleteSidebarApp(app.id)}
+                    onClick={() => void handleDeleteSidebarApp(app.id)}
                     className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -226,7 +349,7 @@ export const AiAssistantSection: React.FC = () => {
                 <ToggleSwitch
                   ariaLabel={app.name}
                   checked={app.enabled}
-                  onChange={(v) => handleToggleSidebarApp(app.id, v)}
+                  onChange={(v) => void handleToggleSidebarApp(app.id, v)}
                 />
               </div>
             </div>
@@ -234,12 +357,13 @@ export const AiAssistantSection: React.FC = () => {
         </div>
 
         <form onSubmit={handleAddSidebarApp} className="pt-2 border-t border-chrome space-y-2">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
             <input
               required
               value={appName}
               onChange={(e) => setAppName(e.target.value)}
               placeholder={t('newtab.siteNamePlaceholder')}
+              aria-label={t('newtab.siteNamePlaceholder')}
               className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
             <input
@@ -247,6 +371,7 @@ export const AiAssistantSection: React.FC = () => {
               value={appUrl}
               onChange={(e) => setAppUrl(e.target.value)}
               placeholder="https://..."
+              aria-label="URL"
               className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
           </div>
@@ -265,6 +390,7 @@ export const AiAssistantSection: React.FC = () => {
 
 export const BrowserImporterSection: React.FC = () => {
   const { api } = useSettings();
+  const { openInternalPage } = useTabsCore();
   const { showToast } = useToast();
   const { refreshBookmarks } = useBookmarks();
   const { t } = useI18n();
@@ -322,21 +448,23 @@ export const BrowserImporterSection: React.FC = () => {
       setPasswordsCsvName(file.name);
     } catch {
       showToast(t('common.actionFailed'), 'error');
+    } finally {
+      e.target.value = '';
     }
   };
 
-  const buildImportOptions = (): ImportOptions => ({
-    bookmarks: importBookmarks,
-    history: importHistory,
+  const buildImportOptions = (csvOnly = false): ImportOptions => ({
+    bookmarks: csvOnly ? false : importBookmarks,
+    history: csvOnly ? false : importHistory,
     passwords: importPasswordsCsv && Boolean(passwordsCsvText.trim()),
     passwordsCsv:
       importPasswordsCsv && passwordsCsvText.trim() ? passwordsCsvText : undefined,
   });
 
-  const handleRunImport = async (browserId: string) => {
+  const handleRunImport = async (browserId: string, csvOnly = false) => {
     setImportingBrowserId(browserId);
     try {
-      const res = await api.importer.run(browserId, buildImportOptions());
+      const res = await api.importer.run(browserId, buildImportOptions(csvOnly));
       setLastImportResult(res);
       await refreshBookmarks();
       showToast(
@@ -348,7 +476,7 @@ export const BrowserImporterSection: React.FC = () => {
         'success'
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('importer.title'), 'info');
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     } finally {
       setImportingBrowserId(null);
     }
@@ -367,35 +495,23 @@ export const BrowserImporterSection: React.FC = () => {
 
       <SettingCard title={t('importer.title')}>
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-2 flex-1 min-w-[220px]">
+          <div className="space-y-2.5 flex-1 min-w-[220px]">
             <div className="flex flex-wrap items-center gap-4">
-              <label className="flex items-center gap-1.5 text-[12px] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={importBookmarks}
-                  onChange={(e) => setImportBookmarks(e.target.checked)}
-                  className="accent-[var(--aether-accent)]"
-                />
-                <span>{t('importer.bookmarks')}</span>
-              </label>
-              <label className="flex items-center gap-1.5 text-[12px] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={importHistory}
-                  onChange={(e) => setImportHistory(e.target.checked)}
-                  className="accent-[var(--aether-accent)]"
-                />
-                <span>{t('importer.history')}</span>
-              </label>
-              <label className="flex items-center gap-1.5 text-[12px] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={importPasswordsCsv}
-                  onChange={(e) => setImportPasswordsCsv(e.target.checked)}
-                  className="accent-[var(--aether-accent)]"
-                />
-                <span>{t('importer.passwordsCsv')}</span>
-              </label>
+              <Checkbox
+                checked={importBookmarks}
+                onChange={setImportBookmarks}
+                label={t('importer.bookmarks')}
+              />
+              <Checkbox
+                checked={importHistory}
+                onChange={setImportHistory}
+                label={t('importer.history')}
+              />
+              <Checkbox
+                checked={importPasswordsCsv}
+                onChange={setImportPasswordsCsv}
+                label={t('importer.passwordsCsv')}
+              />
             </div>
 
             {importPasswordsCsv && (
@@ -403,9 +519,18 @@ export const BrowserImporterSection: React.FC = () => {
                 <p className="text-[11px] text-chrome-muted">{t('importer.passwordsCsvHint')}</p>
 
                 {vaultLockedForCsv && (
-                  <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t('importer.vaultLockedHint')}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>{t('importer.vaultLockedHint')}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void openInternalPage('vault')}
+                      className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome text-chrome text-[11px] font-semibold hover:bg-chrome-hover shrink-0"
+                    >
+                      {t('vault.unlockBtn')}
+                    </button>
                   </div>
                 )}
 
@@ -430,19 +555,21 @@ export const BrowserImporterSection: React.FC = () => {
                       {passwordsCsvName}
                     </span>
                   )}
-                  {detectedBrowsers.length === 0 && passwordsCsvText.trim() && (
+                  {passwordsCsvText.trim() && (
                     <button
                       type="button"
                       disabled={importingBrowserId !== null || vaultLockedForCsv}
-                      onClick={() => void handleRunImport('csv')}
+                      onClick={() => void handleRunImport('csv', true)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
                     >
-                      <Download
-                        className={`w-3.5 h-3.5 ${importingBrowserId === 'csv' ? 'animate-spin' : ''}`}
-                      />
+                      {importingBrowserId === 'csv' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                      )}
                       {importingBrowserId === 'csv'
                         ? t('importer.importing')
-                        : t('importer.importBtn')}
+                        : `${t('importer.importBtn')} (CSV)`}
                     </button>
                   )}
                 </div>
@@ -453,7 +580,7 @@ export const BrowserImporterSection: React.FC = () => {
           <button
             type="button"
             disabled={detectingBrowsers}
-            onClick={detectBrowsers}
+            onClick={() => void detectBrowsers()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium disabled:opacity-50 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${detectingBrowsers ? 'animate-spin' : ''}`} />
@@ -462,7 +589,7 @@ export const BrowserImporterSection: React.FC = () => {
         </div>
 
         {lastImportResult && (
-          <div className="p-3 rounded-xl bg-[var(--aether-success-bg)] border border-emerald-500/35 text-[var(--aether-success-fg)] text-[12px] space-y-1">
+          <div className="p-3 rounded-xl bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] text-[12px] space-y-1">
             <div>
               {t('importer.summaryResult', {
                 bookmarks: lastImportResult.bookmarksImported,
@@ -508,7 +635,11 @@ export const BrowserImporterSection: React.FC = () => {
                     onClick={() => void handleRunImport(b.id)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
                   >
-                    <Download className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                    {busy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                    )}
                     {busy ? t('importer.importing') : t('importer.importBtn')}
                   </button>
                 </div>

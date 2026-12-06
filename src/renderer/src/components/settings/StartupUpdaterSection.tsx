@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   CheckCircle2,
@@ -6,6 +6,7 @@ import {
   FolderOpen,
   HardDriveDownload,
   Layers,
+  Loader2,
   MousePointerClick,
   RefreshCw,
   Sparkles,
@@ -20,29 +21,60 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatBytes } from '../../utils/format';
+import { formatBytes, formatDate, formatDateTime } from '../../utils/format';
+import { SafeMarkdownPreview } from '../panels/SafeMarkdownPreview';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
 
-export const StartupSection: React.FC = () => {
+function normalizeValidHomepageUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return INTERNAL_NEW_TAB_URL;
+  if (/^aether:\/\/[a-z0-9-]+([/?#].*)?$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname) {
+        return parsed.toString();
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  return null;
+}
+
+export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api, settings } = useSettings();
   const { showToast } = useToast();
   const { tabs } = useTabsCore();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const [downloadDirInput, setDownloadDirInput] = useState(settings.downloadDirectory ?? '');
   const [homepageInput, setHomepageInput] = useState(
-    settings.homepageUrl ?? INTERNAL_NEW_TAB_URL,
+    settings.homepageUrl ?? INTERNAL_NEW_TAB_URL
   );
+  const [homepageError, setHomepageError] = useState('');
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
   const [sessionName, setSessionName] = useState('');
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
+
+  const lastSavedHomepageRef = useRef(settings.homepageUrl ?? INTERNAL_NEW_TAB_URL);
+  const lastSavedDownloadDirRef = useRef(settings.downloadDirectory ?? '');
 
   useEffect(() => {
-    setDownloadDirInput(settings.downloadDirectory ?? '');
+    const dir = settings.downloadDirectory ?? '';
+    setDownloadDirInput(dir);
+    lastSavedDownloadDirRef.current = dir;
   }, [settings.downloadDirectory]);
 
   useEffect(() => {
-    setHomepageInput(settings.homepageUrl ?? INTERNAL_NEW_TAB_URL);
+    const home = settings.homepageUrl ?? INTERNAL_NEW_TAB_URL;
+    setHomepageInput(home);
+    lastSavedHomepageRef.current = home;
+    setHomepageError('');
   }, [settings.homepageUrl]);
 
   const runSettingUpdate = async (action: () => Promise<unknown>) => {
@@ -71,12 +103,23 @@ export const StartupSection: React.FC = () => {
       const result = await api.dialog.pickFolder(downloadDirInput.trim() || undefined);
       if (!result.canceled && result.path) {
         setDownloadDirInput(result.path);
+        lastSavedDownloadDirRef.current = result.path;
         await api.settings.update({ downloadDirectory: result.path });
         showToast(t('settings.savedToast'), 'success');
       }
     } catch {
       showToast(t('settings.downloadDirectory'), 'error');
     }
+  };
+
+  const handleSaveDownloadDir = async () => {
+    const trimmed = downloadDirInput.trim();
+    if (trimmed === lastSavedDownloadDirRef.current) return;
+    lastSavedDownloadDirRef.current = trimmed;
+    await runSettingUpdate(async () => {
+      await api.settings.update({ downloadDirectory: trimmed });
+      showToast(t('settings.savedToast'), 'success');
+    });
   };
 
   const handleSaveSession = async (e: React.FormEvent) => {
@@ -96,12 +139,22 @@ export const StartupSection: React.FC = () => {
     }
   };
 
-  const handleSaveHomepage = async () => {
-    const nextUrl = homepageInput.trim() || INTERNAL_NEW_TAB_URL;
-    setHomepageInput(nextUrl);
-    if (nextUrl === (settings.homepageUrl ?? INTERNAL_NEW_TAB_URL)) return;
+  const handleSaveHomepage = async (showErrorIfInvalid = true) => {
+    const validated = normalizeValidHomepageUrl(homepageInput);
+    if (!validated) {
+      if (showErrorIfInvalid) {
+        const msg = t('settings.invalidHomepageUrl');
+        setHomepageError(msg);
+        showToast(msg, 'error');
+      }
+      return;
+    }
+    setHomepageError('');
+    setHomepageInput(validated);
+    if (validated === lastSavedHomepageRef.current) return;
+    lastSavedHomepageRef.current = validated;
     await runSettingUpdate(async () => {
-      await api.settings.update({ homepageUrl: nextUrl });
+      await api.settings.update({ homepageUrl: validated });
       showToast(t('settings.savedToast'), 'success');
     });
   };
@@ -127,7 +180,7 @@ export const StartupSection: React.FC = () => {
               void runSettingUpdate(() =>
                 api.settings.update({
                   newTabPage: e.target.value as typeof settings.newTabPage,
-                }),
+                })
               )
             }
             className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
@@ -135,14 +188,14 @@ export const StartupSection: React.FC = () => {
             <option value="aether">{t('settings.newTabAether')}</option>
             <option value="blank">{t('settings.newTabBlank')}</option>
             {settings.newTabPage === 'custom' && (
-              <option value="custom">custom</option>
+              <option value="custom">{t('newtab.customBackdrop')}</option>
             )}
           </select>
         </SettingRow>
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void handleSaveHomepage();
+            void handleSaveHomepage(true);
           }}
           className="pt-1 space-y-1.5"
         >
@@ -153,10 +206,13 @@ export const StartupSection: React.FC = () => {
             <input
               aria-label={t('settings.homepageUrl')}
               value={homepageInput}
-              onChange={(e) => setHomepageInput(e.target.value)}
-              onBlur={() => void handleSaveHomepage()}
+              onChange={(e) => {
+                setHomepageInput(e.target.value);
+                if (homepageError) setHomepageError('');
+              }}
+              onBlur={() => void handleSaveHomepage(false)}
               placeholder={t('settings.homepagePlaceholder')}
-              className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
             />
             <button
               type="submit"
@@ -165,6 +221,9 @@ export const StartupSection: React.FC = () => {
               {t('common.save')}
             </button>
           </div>
+          {homepageError && (
+            <p className="text-[11px] text-[var(--aether-danger-fg)]">{homepageError}</p>
+          )}
         </form>
         <SettingRow label={t('settings.askDownload')}>
           <ToggleSwitch
@@ -178,29 +237,20 @@ export const StartupSection: React.FC = () => {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void runSettingUpdate(async () => {
-              await api.settings.update({ downloadDirectory: downloadDirInput.trim() });
-              showToast(t('settings.savedToast'), 'success');
-            });
+            void handleSaveDownloadDir();
           }}
           className="pt-1 space-y-1.5"
         >
           <label className="block text-[12px] text-chrome-muted">
             {t('settings.downloadDirectory')}
           </label>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <input
               value={downloadDirInput}
               onChange={(e) => setDownloadDirInput(e.target.value)}
-              onBlur={() => {
-                if (downloadDirInput.trim() !== (settings.downloadDirectory ?? '')) {
-                  void runSettingUpdate(() =>
-                    api.settings.update({ downloadDirectory: downloadDirInput.trim() }),
-                  );
-                }
-              }}
+              onBlur={() => void handleSaveDownloadDir()}
               placeholder={t('settings.downloadDirectoryPlaceholder')}
-              className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+              className="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
             />
             <button
               type="button"
@@ -252,7 +302,11 @@ export const StartupSection: React.FC = () => {
           {t('gestures.hint')}
         </p>
         {settings.mouseGesturesEnabled && (
-          <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px] text-chrome-muted">
+          <div
+            className={`grid gap-1.5 pt-1 text-[11px] text-chrome-muted ${
+              compact ? 'grid-cols-1' : 'grid-cols-2'
+            }`}
+          >
             <div className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome">
               {t('gestures.back')}
             </div>
@@ -277,7 +331,7 @@ export const StartupSection: React.FC = () => {
             value={sessionName}
             onChange={(e) => setSessionName(e.target.value)}
             placeholder={t('sessions.namePlaceholder')}
-            className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
           />
           <button
             type="submit"
@@ -290,51 +344,74 @@ export const StartupSection: React.FC = () => {
           <div className="text-[12px] text-chrome-muted py-2">{t('sessions.empty')}</div>
         ) : (
           <div className="space-y-1.5 pt-1">
-            {sessions.map((s) => (
-              <div
-                key={s.id}
-                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-[12px] font-semibold truncate">{s.name}</div>
-                  <div className="text-[10px] text-chrome-muted">
-                    {t('workspace.tabsCount', { count: s.tabs.length })} ·{' '}
-                    {new Date(s.createdAt).toLocaleDateString()}
+            {sessions.map((s) => {
+              const isConfirming = confirmDeleteSessionId === s.id;
+              return (
+                <div
+                  key={s.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12px] font-semibold truncate">{s.name}</div>
+                    <div className="text-[11px] text-chrome-muted">
+                      {t('workspace.tabsCount', { count: s.tabs.length })} ·{' '}
+                      {formatDate(s.createdAt, lang)}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await api.sessions.restore(s.id);
+                          showToast(t('sessions.restoredToast'), 'success');
+                        } catch {
+                          showToast(t('common.actionFailed'), 'error');
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-accent-soft text-accent text-[11px] font-medium"
+                    >
+                      {t('sessions.restore')}
+                    </button>
+                    {isConfirming ? (
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await api.sessions.delete(s.id);
+                              setConfirmDeleteSessionId(null);
+                              await loadSessions();
+                            } catch {
+                              showToast(t('common.actionFailed'), 'error');
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                        >
+                          {t('common.confirm')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSessionId(null)}
+                          className="px-2 py-1 rounded-lg bg-chrome-elevated text-chrome-muted text-[11px]"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`${t('common.delete')} ${s.name}`}
+                        onClick={() => setConfirmDeleteSessionId(s.id)}
+                        className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await api.sessions.restore(s.id);
-                        showToast(t('sessions.restoredToast'), 'success');
-                      } catch {
-                        showToast(t('common.actionFailed'), 'error');
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-accent-soft text-accent text-[11px] font-medium"
-                  >
-                    {t('sessions.restore')}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`${t('common.delete')} ${s.name}`}
-                    onClick={async () => {
-                      try {
-                        await api.sessions.delete(s.id);
-                        await loadSessions();
-                      } catch {
-                        showToast(t('common.actionFailed'), 'error');
-                      }
-                    }}
-                    className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </SettingCard>
@@ -346,11 +423,14 @@ export const UpdaterAboutSection: React.FC = () => {
   const { api, settings } = useSettings();
   const { showToast } = useToast();
   const { updateState, checkForUpdates, downloadUpdate, installAndRestart } = useAppUpdate();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const [installStatus, setInstallStatus] = useState<AppInstallStatus | null>(null);
   const [desktopShortcut, setDesktopShortcut] = useState(true);
   const [installingWindows, setInstallingWindows] = useState(false);
+  const [checkingBusy, setCheckingBusy] = useState(false);
+  const [downloadingBusy, setDownloadingBusy] = useState(false);
+  const [restartingBusy, setRestartingBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -367,7 +447,40 @@ export const UpdaterAboutSection: React.FC = () => {
     };
   }, [api]);
 
+  const handleCheckUpdates = async () => {
+    if (checkingBusy || updateState.status === 'checking' || updateState.status === 'downloading') {
+      return;
+    }
+    setCheckingBusy(true);
+    try {
+      await checkForUpdates();
+    } finally {
+      setCheckingBusy(false);
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    if (downloadingBusy || updateState.status === 'downloading') return;
+    setDownloadingBusy(true);
+    try {
+      await downloadUpdate();
+    } finally {
+      setDownloadingBusy(false);
+    }
+  };
+
+  const handleInstallRestart = async () => {
+    if (restartingBusy) return;
+    setRestartingBusy(true);
+    try {
+      await installAndRestart();
+    } finally {
+      setRestartingBusy(false);
+    }
+  };
+
   const handleInstallWindows = async () => {
+    if (installingWindows) return;
     setInstallingWindows(true);
     try {
       const next = await api.app.installToWindows(desktopShortcut);
@@ -396,6 +509,8 @@ export const UpdaterAboutSection: React.FC = () => {
     }
   };
 
+  const clampedPercent = Math.min(100, Math.max(0, Math.round(updateState.percent)));
+
   return (
     <>
       <SectionTitle title={t('settings.about')} desc={t('updater.sectionDesc')} />
@@ -403,7 +518,7 @@ export const UpdaterAboutSection: React.FC = () => {
       <SettingCard title={t('updater.cardTitle')}>
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[15px] font-bold">
                 Aether Browser v{updateState.currentVersion || APP_VERSION}
               </span>
@@ -442,7 +557,7 @@ export const UpdaterAboutSection: React.FC = () => {
             {updateState.checkedAt ? (
               <div className="text-[11px] text-chrome-muted">
                 {t('updater.lastChecked', {
-                  time: new Date(updateState.checkedAt).toLocaleString(),
+                  time: formatDateTime(updateState.checkedAt, lang),
                 })}
               </div>
             ) : null}
@@ -452,14 +567,17 @@ export const UpdaterAboutSection: React.FC = () => {
             <button
               type="button"
               disabled={
-                updateState.status === 'checking' || updateState.status === 'downloading'
+                checkingBusy ||
+                downloadingBusy ||
+                updateState.status === 'checking' ||
+                updateState.status === 'downloading'
               }
-              onClick={() => void checkForUpdates()}
+              onClick={() => void handleCheckUpdates()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium disabled:opacity-50"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${
-                  updateState.status === 'checking' ? 'animate-spin' : ''
+                  checkingBusy || updateState.status === 'checking' ? 'animate-spin' : ''
                 }`}
               />
               {t('updater.checkNow')}
@@ -469,10 +587,15 @@ export const UpdaterAboutSection: React.FC = () => {
               (updateState.status === 'error' && Boolean(updateState.downloadUrl))) && (
               <button
                 type="button"
-                onClick={() => void downloadUpdate()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold"
+                disabled={downloadingBusy}
+                onClick={() => void handleDownloadUpdate()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-50"
               >
-                <ArrowDownToLine className="w-3.5 h-3.5" />
+                {downloadingBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ArrowDownToLine className="w-3.5 h-3.5" />
+                )}
                 {t('updater.downloadBtn')}
               </button>
             )}
@@ -480,10 +603,15 @@ export const UpdaterAboutSection: React.FC = () => {
             {updateState.status === 'ready' && (
               <button
                 type="button"
-                onClick={() => void installAndRestart()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold"
+                disabled={restartingBusy}
+                onClick={() => void handleInstallRestart()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-50"
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                {restartingBusy ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
                 {t('updater.restartBtn')}
               </button>
             )}
@@ -497,12 +625,21 @@ export const UpdaterAboutSection: React.FC = () => {
                 {formatBytes(updateState.downloadedBytes)} /{' '}
                 {updateState.totalBytes > 0 ? formatBytes(updateState.totalBytes) : '—'}
               </span>
-              <span>{updateState.percent}%</span>
+              <span>{clampedPercent}%</span>
             </div>
-            <div className="w-full h-2 rounded-full bg-chrome-bg border border-chrome overflow-hidden">
+            <div
+              role="progressbar"
+              aria-label={t('updater.downloadingTitle', {
+                version: updateState.latestVersion ?? '',
+              })}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={clampedPercent}
+              className="w-full h-2 rounded-full bg-chrome-bg border border-chrome overflow-hidden"
+            >
               <div
                 className="h-full bg-accent transition-[width] duration-200"
-                style={{ width: `${Math.min(100, Math.max(4, updateState.percent))}%` }}
+                style={{ width: `${clampedPercent}%` }}
               />
             </div>
           </div>
@@ -554,9 +691,12 @@ export const UpdaterAboutSection: React.FC = () => {
             updateState.releaseName || `v${updateState.latestVersion ?? APP_VERSION}`
           }
         >
-          <pre className="whitespace-pre-wrap font-sans text-[12px] leading-relaxed text-chrome-muted max-h-60 overflow-y-auto">
-            {updateState.releaseNotes}
-          </pre>
+          <div className="max-h-60 overflow-y-auto pr-1">
+            <SafeMarkdownPreview
+              content={updateState.releaseNotes}
+              onOpenLink={(url) => void api.tabs.create({ url, activate: true })}
+            />
+          </div>
         </SettingCard>
       )}
 
@@ -622,12 +762,14 @@ export const UpdaterAboutSection: React.FC = () => {
           <button
             type="button"
             onClick={() =>
-              api.tabs.create({
-                url:
-                  updateState.releaseUrl ||
-                  'https://github.com/MuharremDidici/aether-browser/releases',
-                activate: true,
-              })
+              void api.tabs
+                .create({
+                  url:
+                    updateState.releaseUrl ||
+                    'https://github.com/MuharremDidici/aether-browser/releases',
+                  activate: true,
+                })
+                .catch(() => showToast(t('common.actionFailed'), 'error'))
             }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
           >

@@ -1,16 +1,30 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Check, Copy, Crop, Download, FileImage, Loader2, Maximize, X } from 'lucide-react';
 import {
+  Camera,
+  Check,
+  Copy,
+  Crop,
+  Download,
+  FileImage,
+  FolderOpen,
+  Loader2,
+  Maximize,
+  X,
+} from 'lucide-react';
+import {
+  useDownloads,
   useOverlay,
   useSettings,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { AnchoredPopover } from '../AnchoredPopover';
+import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 export const ScreenshotPopover: React.FC = () => {
   const { api } = useSettings();
+  const { downloads } = useDownloads();
   const { showToast } = useToast();
   const {
     activePopover,
@@ -21,12 +35,16 @@ export const ScreenshotPopover: React.FC = () => {
   } = useOverlay();
   const { activeTabId } = useTabsCore();
   const { t } = useI18n();
-  const dialogRef = useRef<HTMLDivElement>(null);
 
   const [capturing, setCapturing] = useState<'visible' | 'full' | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const result = lastScreenshot;
+
+  const isOpen = activePopover === 'screenshot';
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    ariaLabelButtonSelector(t('screenshot.title')),
+  ]);
 
   useEffect(() => {
     return () => {
@@ -47,11 +65,7 @@ export const ScreenshotPopover: React.FC = () => {
     }, 1800);
   };
 
-  useFocusTrap(activePopover === 'screenshot', dialogRef, {
-    onEscape: () => setActivePopover('none'),
-  });
-
-  if (activePopover !== 'screenshot') return null;
+  if (!isOpen) return null;
 
   const capture = async (mode: 'visible' | 'full') => {
     if (!activeTabId) return;
@@ -80,30 +94,53 @@ export const ScreenshotPopover: React.FC = () => {
   };
 
   const handleCopy = async () => {
-    if (!result?.dataUrl) return;
+    if (!result?.dataUrl && !result?.savedPath) return;
     try {
-      const resp = await fetch(result.dataUrl);
-      const blob = await resp.blob();
-      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      if (result.dataUrl && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const resp = await fetch(result.dataUrl);
+        const blob = await resp.blob();
         await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]);
-      } else {
+      } else if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(result.savedPath || result.dataUrl);
+      } else {
+        throw new Error('Clipboard unavailable');
       }
       setCopied(true);
-      showToast(t('screenshot.copy'), 'success');
+      showToast(t('common.copied'), 'success');
       scheduleCopiedReset();
     } catch {
       try {
-        if (result.savedPath && navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(result.savedPath);
+        const fallbackText = result.savedPath || result.dataUrl;
+        if (fallbackText && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(fallbackText);
           setCopied(true);
-          showToast(t('screenshot.copy'), 'info');
+          showToast(t('common.copied'), 'info');
           scheduleCopiedReset();
           return;
         }
       } catch {
         // fall through to error toast
       }
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleShowInFolder = async () => {
+    if (!result?.savedPath) return;
+    try {
+      const matched = downloads.find((d) => d.savePath === result.savedPath);
+      const ok = matched
+        ? await api.downloads.showInFolder(matched.id)
+        : await (api.shell?.showFileInFolder
+            ? api.shell.showFileInFolder(result.savedPath)
+            : api.downloads.showInFolder(result.savedPath));
+      if (!ok) {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(result.savedPath);
+        }
+        showToast(result.savedPath, 'info');
+      }
+    } catch {
       showToast(t('common.actionFailed'), 'error');
     }
   };
@@ -117,38 +154,28 @@ export const ScreenshotPopover: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('screenshot.title')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
-        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-20 w-[336px] max-w-[calc(100vw-16px)] rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Camera className="w-4 h-4 text-accent" />
-            <span className="text-[14px] font-semibold">{t('screenshot.title')}</span>
-          </div>
-          <button
-            type="button"
-            aria-label={t('common.close')}
-            onClick={() => setActivePopover('none')}
-            className="btn-ghost w-6 h-6"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+    <AnchoredPopover
+      isOpen={isOpen}
+      onClose={() => setActivePopover('none')}
+      ariaLabel={t('screenshot.title')}
+      anchorRect={anchorRect}
+      align="end"
+      widthClassName="w-[348px] max-w-[calc(100vw-16px)]"
+      closeLabel={t('common.close')}
+      icon={
+        <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center">
+          <Camera className="w-3.5 h-3.5" />
         </div>
-
+      }
+      title={t('screenshot.title')}
+    >
+      <div className="p-3.5 space-y-3">
         <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
             disabled={!activeTabId || capturing !== null}
-            onClick={() => capture('visible')}
-            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-xl bg-chrome-bg border border-chrome hover:border-accent text-[11px] font-medium disabled:opacity-50"
+            onClick={() => void capture('visible')}
+            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-xl bg-chrome-bg border border-chrome hover:border-accent hover:bg-chrome-hover text-[11px] font-semibold text-chrome disabled:opacity-45 transition-colors"
           >
             {capturing === 'visible' ? (
               <Loader2 className="w-5 h-5 text-accent animate-spin" />
@@ -161,8 +188,8 @@ export const ScreenshotPopover: React.FC = () => {
           <button
             type="button"
             disabled={!activeTabId || capturing !== null}
-            onClick={() => capture('full')}
-            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-xl bg-chrome-bg border border-chrome hover:border-accent text-[11px] font-medium disabled:opacity-50"
+            onClick={() => void capture('full')}
+            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-xl bg-chrome-bg border border-chrome hover:border-accent hover:bg-chrome-hover text-[11px] font-semibold text-chrome disabled:opacity-45 transition-colors"
           >
             {capturing === 'full' ? (
               <Loader2 className="w-5 h-5 text-[var(--aether-success-fg)] animate-spin" />
@@ -176,7 +203,7 @@ export const ScreenshotPopover: React.FC = () => {
             type="button"
             disabled={!activeTabId || capturing !== null}
             onClick={handleStartRegionCapture}
-            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-xl bg-chrome-bg border border-chrome hover:border-accent text-[11px] font-medium disabled:opacity-50"
+            className="flex flex-col items-center justify-center gap-1.5 p-2.5 rounded-xl bg-chrome-bg border border-chrome hover:border-accent hover:bg-chrome-hover text-[11px] font-semibold text-chrome disabled:opacity-45 transition-colors"
           >
             <Crop className="w-5 h-5 text-[var(--aether-info-fg)]" />
             <span className="text-center leading-tight">{t('screenshot.region')}</span>
@@ -184,33 +211,47 @@ export const ScreenshotPopover: React.FC = () => {
         </div>
 
         {result && (
-          <div className="space-y-2 pt-2 border-t border-chrome">
-            {result.dataUrl ? (
-              <div className="rounded-xl overflow-hidden border border-chrome bg-chrome-bg max-h-44 flex items-center justify-center">
-                <img
-                  src={result.dataUrl}
-                  alt={t('screenshot.title')}
-                  className="max-h-44 w-full object-contain"
-                />
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 p-2.5 rounded-xl bg-chrome-bg border border-chrome text-[11px] text-chrome-muted">
-                <FileImage className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />
-                <span className="truncate font-mono">{result.savedPath}</span>
-              </div>
-            )}
+          <div className="space-y-2.5 pt-2.5 border-t border-chrome">
+            <div className="relative">
+              {result.dataUrl ? (
+                <div className="rounded-xl overflow-hidden border border-chrome bg-chrome-bg max-h-44 flex items-center justify-center">
+                  <img
+                    src={result.dataUrl}
+                    alt={t('screenshot.title')}
+                    className="max-h-44 w-full object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 p-2.5 pr-8 rounded-xl bg-chrome-bg border border-chrome text-[11px] text-chrome-muted">
+                  <FileImage className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />
+                  <span className="truncate font-mono">{result.savedPath}</span>
+                </div>
+              )}
+              <button
+                type="button"
+                aria-label={t('common.clear')}
+                title={t('common.clear')}
+                onClick={() => setLastScreenshot(null)}
+                className="absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-chrome-surface/90 border border-chrome flex items-center justify-center text-chrome-muted hover:text-chrome transition-colors"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
 
             {result.width > 0 && result.height > 0 && (
-              <div className="flex items-center justify-between text-[11px] text-chrome-muted px-1">
+              <div className="flex items-center justify-between text-[11px] text-chrome-muted px-0.5">
                 <span>{t('screenshot.dimensions')}</span>
-                <span className="font-mono font-medium text-chrome tabular-nums">
+                <span className="font-mono font-semibold text-chrome tabular-nums">
                   {result.width} × {result.height}
                 </span>
               </div>
             )}
 
             {result.savedPath && (
-              <div className="text-[10px] text-chrome-muted font-mono truncate px-1" title={result.savedPath}>
+              <div
+                className="text-[11px] text-chrome-muted font-mono truncate px-0.5"
+                title={result.savedPath}
+              >
                 {result.savedPath}
               </div>
             )}
@@ -218,17 +259,29 @@ export const ScreenshotPopover: React.FC = () => {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={handleCopy}
-                className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+                disabled={!result.dataUrl && !result.savedPath}
+                onClick={() => void handleCopy()}
+                className="aether-btn-primary flex-1 py-1.5 px-2.5 text-[11.5px]"
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {t('screenshot.copy')}
+                <span>{copied ? t('common.copied') : t('screenshot.copy')}</span>
               </button>
+              {result.savedPath && (
+                <button
+                  type="button"
+                  title={t('downloads.showInFolder')}
+                  aria-label={t('downloads.showInFolder')}
+                  onClick={() => void handleShowInFolder()}
+                  className="aether-btn-secondary px-2.5 py-1.5"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                </button>
+              )}
               {result.dataUrl && (
                 <button
                   type="button"
                   onClick={handleDownload}
-                  className="flex items-center justify-center gap-1 px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
+                  className="aether-btn-secondary px-3 py-1.5 text-[11.5px]"
                 >
                   <Download className="w-3.5 h-3.5" />
                   PNG
@@ -238,6 +291,6 @@ export const ScreenshotPopover: React.FC = () => {
           </div>
         )}
       </div>
-    </div>
+    </AnchoredPopover>
   );
 };

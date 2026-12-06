@@ -35,12 +35,15 @@ pub fn build_chromium_hardening_args(
 
     if proxy_port > 0 {
         args.push(format!("--proxy-server=http://127.0.0.1:{proxy_port}"));
-        args.push("--proxy-bypass-list=localhost;*.localhost;aether.localhost;127.0.0.1;[::1]".to_string());
+        args.push(
+            "--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>".to_string(),
+        );
     }
 
     if shield_config.enabled && shield_config.doh_enabled {
         let template = match shield_config.doh_provider.trim().to_ascii_lowercase().as_str() {
             "quad9" => Some("https://dns.quad9.net/dns-query"),
+            "google" => Some("https://dns.google/dns-query"),
             "mullvad" => Some("https://dns.mullvad.net/dns-query"),
             "nextdns" => Some("https://dns.nextdns.io/dns-query"),
             "adguard" => Some("https://dns.adguard-dns.com/dns-query"),
@@ -195,6 +198,9 @@ pub fn apply_background_eco_throttle(
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Settings2, ICoreWebView2_13,
         ICoreWebView2_19, ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_BROWSING_DATA_KINDS,
@@ -207,9 +213,86 @@ mod imp {
         COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
         COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
     };
-    use webview2_com::{ClearBrowsingDataCompletedHandler, TrySuspendCompletedHandler};
-    use windows::core::{Interface, HSTRING};
+    use webview2_com::{
+        AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+        CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler,
+        TrySuspendCompletedHandler,
+    };
+    use windows::core::{w, Interface, HSTRING};
     use wry::WebViewExtWindows;
+
+    #[derive(Default)]
+    struct EcoScriptSlot {
+        generation: u64,
+        script_id: Option<String>,
+    }
+
+    thread_local! {
+        static TAB_ECO_SCRIPTS: RefCell<HashMap<String, EcoScriptSlot>> = RefCell::new(HashMap::new());
+    }
+
+    pub fn cleanup_tab_eco_script(tab_id: &str) {
+        TAB_ECO_SCRIPTS.with(|m| {
+            m.borrow_mut().remove(tab_id);
+        });
+    }
+
+    /// Registers the Eco rAF throttle via `AddScriptToExecuteOnDocumentCreated` so navigations
+    /// in background tabs inherit throttling immediately, AND applies it to the live document.
+    pub fn apply_background_eco_throttle_for_tab(
+        webview: &WebView,
+        tab_id: &str,
+        is_background: bool,
+        suspend_audioless_media: bool,
+        max_fps: u32,
+    ) {
+        let script =
+            build_background_eco_throttle_script(is_background, suspend_audioless_media, max_fps);
+        let _ = webview.evaluate_script(&script);
+
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return;
+            };
+            let (old_id, gen) = TAB_ECO_SCRIPTS.with(|m| {
+                let mut map = m.borrow_mut();
+                let entry = map.entry(tab_id.to_string()).or_default();
+                entry.generation = entry.generation.wrapping_add(1);
+                (entry.script_id.take(), entry.generation)
+            });
+            if let Some(id) = old_id {
+                let id_h = HSTRING::from(id);
+                let _ = core.RemoveScriptToExecuteOnDocumentCreated(&id_h);
+            }
+            if !is_background {
+                return;
+            }
+            let script_h = HSTRING::from(script);
+            let tid = tab_id.to_string();
+            let core_cb = core.clone();
+            let handler =
+                AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, new_id| {
+                    if hr.is_ok() && !new_id.is_empty() {
+                        let stale = TAB_ECO_SCRIPTS.with(|m| {
+                            let mut map = m.borrow_mut();
+                            if let Some(slot) = map.get_mut(&tid) {
+                                if slot.generation == gen {
+                                    slot.script_id = Some(new_id.clone());
+                                    return false;
+                                }
+                            }
+                            true
+                        });
+                        if stale {
+                            let id_h = HSTRING::from(new_id);
+                            let _ = core_cb.RemoveScriptToExecuteOnDocumentCreated(&id_h);
+                        }
+                    }
+                    Ok(())
+                }));
+            let _ = core.AddScriptToExecuteOnDocumentCreated(&script_h, &handler);
+        }
+    }
 
     pub fn suspend_webview(webview: &WebView, tab_id: String, proxy: EventLoopProxy<UserEvent>) {
         unsafe {
@@ -279,11 +362,100 @@ mod imp {
                 "(() => { const list = Array.from(document.querySelectorAll('video,audio')); const playing = list.some(m => !m.paused); list.forEach(m => { try { if (playing) m.pause(); else m.play(); } catch (_) {} }); })()"
             }
             "pip" => {
-                "(async()=>{try{const v=document.querySelector('video');if(!v)return;if(document.pictureInPictureElement){await document.exitPictureInPicture();}else{await v.requestPictureInPicture();}}catch(_){}})()"
+                "(async()=>{try{const vids=Array.from(document.querySelectorAll('video'));const score=v=>{const r=v.getBoundingClientRect();return (r.width||0)*(r.height||0);};const playing=vids.filter(v=>!v.paused&&!v.ended).sort((a,b)=>score(b)-score(a));const v=playing[0]||vids.sort((a,b)=>score(b)-score(a))[0];if(!v)return;if(document.pictureInPictureElement){await document.exitPictureInPicture();}else{await v.requestPictureInPicture();}}catch(_){}})()"
             }
             _ => return,
         };
         let _ = webview.evaluate_script(script);
+    }
+
+    /// Async media control handler that awaits Picture-in-Picture via CDP `Runtime.evaluate`
+    /// and resolves IPC with exact success/error status.
+    pub fn control_tab_media_async(
+        webview: &WebView,
+        action: &str,
+        ipc_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        if action != "pip" {
+            control_tab_media(webview, action);
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: serde_json::json!({ "ok": true }),
+            });
+            return;
+        }
+        let expr = r#"(async () => {
+  try {
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture();
+      return { ok: true, active: false };
+    }
+    const vids = Array.from(document.querySelectorAll('video'));
+    const area = (v) => { const r = v.getBoundingClientRect(); return (r.width || 0) * (r.height || 0); };
+    const playing = vids.filter(v => !v.paused && !v.ended).sort((a, b) => area(b) - area(a));
+    const target = playing[0] || vids.sort((a, b) => area(b) - area(a))[0];
+    if (!target) return { ok: false, error: 'No video element found on page' };
+    await target.requestPictureInPicture();
+    return { ok: true, active: true };
+  } catch (e) {
+    return { ok: false, error: String(e && e.message ? e.message : e) };
+  }
+})()"#;
+        let params = serde_json::json!({
+            "expression": expr,
+            "awaitPromise": true,
+            "returnByValue": true,
+            "userGesture": true,
+        })
+        .to_string();
+        type MediaFinishSlot = Arc<Mutex<Option<(String, EventLoopProxy<UserEvent>)>>>;
+        let finish_slot: MediaFinishSlot = Arc::new(Mutex::new(Some((ipc_id, proxy))));
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                if let Some((id, p)) = finish_slot.lock().ok().and_then(|mut g| g.take()) {
+                    let _ = p.send_event(UserEvent::ResolveIpc {
+                        id,
+                        ok: true,
+                        payload: serde_json::json!({ "ok": false, "error": "CoreWebView2 unavailable" }),
+                    });
+                }
+                return;
+            };
+            let params_h = HSTRING::from(params);
+            let cb_slot = Arc::clone(&finish_slot);
+            let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
+                if let Some((id, p)) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                    let payload = if hr.is_ok() {
+                        let parsed: serde_json::Value =
+                            serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+                        parsed
+                            .get("result")
+                            .and_then(|r| r.get("value"))
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!({ "ok": false, "error": "PiP returned no value" }))
+                    } else {
+                        serde_json::json!({ "ok": false, "error": format!("CDP Runtime.evaluate failed: {hr:?}") })
+                    };
+                    let _ = p.send_event(UserEvent::ResolveIpc {
+                        id,
+                        ok: true,
+                        payload,
+                    });
+                }
+                Ok(())
+            }));
+            if let Err(e) = core.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), &params_h, &handler) {
+                if let Some((id, p)) = finish_slot.lock().ok().and_then(|mut g| g.take()) {
+                    let _ = p.send_event(UserEvent::ResolveIpc {
+                        id,
+                        ok: true,
+                        payload: serde_json::json!({ "ok": false, "error": format!("CDP PiP call failed: {e}") }),
+                    });
+                }
+            }
+        }
     }
 
     /// Sets `ICoreWebView2Profile::SetPreferredColorScheme` so websites (`prefers-color-scheme`)
@@ -434,6 +606,16 @@ mod imp {
 mod imp {
     use super::*;
 
+    pub fn cleanup_tab_eco_script(_tab_id: &str) {}
+    pub fn apply_background_eco_throttle_for_tab(
+        webview: &WebView,
+        _tab_id: &str,
+        is_background: bool,
+        suspend_audioless_media: bool,
+        max_fps: u32,
+    ) {
+        apply_background_eco_throttle(webview, is_background, suspend_audioless_media, max_fps);
+    }
     pub fn set_preferred_color_scheme(_webview: &WebView, _theme: &str) {}
     pub fn update_tracking_prevention(_webview: &WebView, _block_third_party_cookies: bool) {}
     pub fn suspend_webview(_webview: &WebView, tab_id: String, proxy: EventLoopProxy<UserEvent>) {
@@ -447,6 +629,18 @@ mod imp {
         false
     }
     pub fn control_tab_media(_webview: &WebView, _action: &str) {}
+    pub fn control_tab_media_async(
+        _webview: &WebView,
+        _action: &str,
+        ipc_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        let _ = proxy.send_event(UserEvent::ResolveIpc {
+            id: ipc_id,
+            ok: true,
+            payload: serde_json::json!({ "ok": false, "error": "PiP unsupported on non-Windows" }),
+        });
+    }
     pub fn set_webview_muted(_webview: &WebView, _muted: bool) {}
     pub fn set_zoom_factor(_webview: &WebView, _factor: f64) {}
     pub fn apply_user_agent_preset(_webview: &WebView, _preset: &str) {}
@@ -462,9 +656,11 @@ mod imp {
 }
 
 pub use imp::{
-    apply_user_agent_preset, clear_webview2_browsing_data, clear_webview2_browsing_data_granular,
-    control_tab_media, resume_webview, set_memory_usage_target_low, set_preferred_color_scheme,
-    set_webview_muted, set_zoom_factor, suspend_webview, update_tracking_prevention,
+    apply_background_eco_throttle_for_tab, apply_user_agent_preset, cleanup_tab_eco_script,
+    clear_webview2_browsing_data, clear_webview2_browsing_data_granular, control_tab_media,
+    control_tab_media_async, resume_webview, set_memory_usage_target_low,
+    set_preferred_color_scheme, set_webview_muted, set_zoom_factor, suspend_webview,
+    update_tracking_prevention,
 };
 
 #[cfg(test)]
@@ -505,8 +701,9 @@ mod tests {
         let cfg = ShieldConfig::default();
         let with_proxy = build_chromium_hardening_args(&cfg, true, 49152);
         assert!(with_proxy.contains("--proxy-server=http://127.0.0.1:49152"));
-        assert!(with_proxy.contains("--proxy-bypass-list=localhost;*.localhost;aether.localhost;127.0.0.1;[::1]"));
-        assert!(!with_proxy.contains("<-loopback>"));
+        assert!(with_proxy
+            .contains("--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>"));
+        assert!(!with_proxy.contains("127.0.0.1;"));
         assert!(with_proxy.contains("EncryptedClientHello"));
         assert!(!with_proxy.contains("--disable-gpu"));
 
@@ -515,5 +712,13 @@ mod tests {
         assert!(!without_proxy.contains("--proxy-bypass-list="));
         assert!(without_proxy.contains("EncryptedClientHello"));
         assert!(without_proxy.contains("--disable-gpu"));
+
+        let google_cfg = ShieldConfig {
+            doh_provider: "google".into(),
+            ..ShieldConfig::default()
+        };
+        let google_args = build_chromium_hardening_args(&google_cfg, true, 0);
+        assert!(google_args.contains("--dns-over-https-templates=https://dns.google/dns-query"));
+        assert!(google_args.contains("--dns-over-https-mode=secure"));
     }
 }

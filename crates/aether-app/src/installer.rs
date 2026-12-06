@@ -42,6 +42,7 @@ pub struct InstallStatus {
 pub struct StartupLaunchOptions {
     pub startup_urls: Vec<String>,
     pub new_window: bool,
+    pub data_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,10 +50,13 @@ pub enum CliAction {
     RunNormal {
         startup_urls: Vec<String>,
         new_window: bool,
+        data_dir: Option<PathBuf>,
     },
     Install { silent: bool, desktop_shortcut: bool },
     Uninstall { silent: bool },
     RegisterBrowser,
+    ApplyUpdate(crate::updater::ApplyUpdateArgs),
+    CleanupInstallDir { pid: u32, dir: PathBuf },
 }
 
 pub fn parse_cli_args<I, S>(args: I) -> CliAction
@@ -60,17 +64,30 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
+    let raw_vec: Vec<String> = args.into_iter().skip(1).map(|s| s.as_ref().trim().to_string()).collect();
     let mut install = false;
     let mut uninstall = false;
     let mut silent = false;
     let mut desktop_shortcut = true;
     let mut register_browser = false;
     let mut new_window = false;
+    let mut apply_update = false;
+    let mut cleanup_install_dir = false;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut pid: u32 = 0;
+    let mut target_exe: Option<PathBuf> = None;
+    let mut staged_exe: Option<PathBuf> = None;
+    let mut sha256: Option<String> = None;
+    let mut new_version: Option<String> = None;
+    let mut elevated = false;
+    let mut cleanup_dir: Option<PathBuf> = None;
     let mut startup_urls = Vec::new();
 
-    for raw in args.into_iter().skip(1) {
-        let arg = raw.as_ref().trim();
+    let mut i = 0usize;
+    while i < raw_vec.len() {
+        let arg = raw_vec[i].as_str();
         if arg.is_empty() {
+            i += 1;
             continue;
         }
         let lower = arg.to_ascii_lowercase();
@@ -89,6 +106,62 @@ where
             "--register-browser" => register_browser = true,
             "--new-window" => new_window = true,
             "--silent" => silent = true,
+            "--apply-update" => apply_update = true,
+            "--cleanup-install-dir" => cleanup_install_dir = true,
+            "--elevated" => elevated = true,
+            "--pid" => {
+                if let Some(val) = raw_vec.get(i + 1) {
+                    pid = val.parse::<u32>().unwrap_or(0);
+                    i += 1;
+                }
+            }
+            "--target" => {
+                if let Some(val) = raw_vec.get(i + 1) {
+                    target_exe = Some(PathBuf::from(val));
+                    i += 1;
+                }
+            }
+            "--staged" => {
+                if let Some(val) = raw_vec.get(i + 1) {
+                    staged_exe = Some(PathBuf::from(val));
+                    i += 1;
+                }
+            }
+            "--sha256" => {
+                if let Some(val) = raw_vec.get(i + 1) {
+                    sha256 = Some(val.clone());
+                    i += 1;
+                }
+            }
+            "--version" => {
+                if let Some(val) = raw_vec.get(i + 1) {
+                    new_version = Some(val.clone());
+                    i += 1;
+                }
+            }
+            "--dir" => {
+                if let Some(val) = raw_vec.get(i + 1) {
+                    cleanup_dir = Some(PathBuf::from(val));
+                    i += 1;
+                }
+            }
+            "--data-dir" => {
+                if let Some(val) = raw_vec.get(i + 1) {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        data_dir = Some(PathBuf::from(trimmed));
+                    }
+                    i += 1;
+                }
+            }
+            _ if lower.starts_with("--data-dir=") => {
+                if let Some((_, val)) = arg.split_once('=') {
+                    let trimmed = val.trim();
+                    if !trimmed.is_empty() {
+                        data_dir = Some(PathBuf::from(trimmed));
+                    }
+                }
+            }
             _ if arg.starts_with('-') => {}
             _ => {
                 if let Some(url) = resolve_startup_arg_to_url(arg) {
@@ -96,8 +169,26 @@ where
                 }
             }
         }
+        i += 1;
     }
 
+    if apply_update {
+        if let (Some(target), Some(staged), Some(hash)) = (target_exe, staged_exe, sha256) {
+            return CliAction::ApplyUpdate(crate::updater::ApplyUpdateArgs {
+                pid,
+                target_exe: target,
+                staged_exe: staged,
+                sha256: hash,
+                new_version,
+                elevated,
+            });
+        }
+    }
+    if cleanup_install_dir {
+        if let Some(dir) = cleanup_dir {
+            return CliAction::CleanupInstallDir { pid, dir };
+        }
+    }
     if uninstall {
         CliAction::Uninstall { silent }
     } else if install {
@@ -111,33 +202,60 @@ where
         CliAction::RunNormal {
             startup_urls,
             new_window,
+            data_dir,
         }
     }
 }
 
-fn resolve_startup_arg_to_url(arg: &str) -> Option<String> {
-    let lower = arg.to_ascii_lowercase();
+fn is_safe_local_file_ext(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "htm"
+            | "html"
+            | "shtml"
+            | "xhtml"
+            | "pdf"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "txt"
+    )
+}
+
+pub fn resolve_startup_arg_to_url(arg: &str) -> Option<String> {
+    let trimmed = arg.trim();
+    let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("aether://")
     {
-        return Some(arg.to_string());
+        return Some(trimmed.to_string());
     }
-    let path = Path::new(arg);
-    if path.is_file() {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        if matches!(
-            ext.as_str(),
-            "htm" | "html" | "shtml" | "xhtml" | "pdf" | "webp" | "svg" | "txt"
-        ) {
-            let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-            if let Ok(u) = url::Url::from_file_path(&abs) {
-                return Some(u.to_string());
+    if lower.starts_with("file://") {
+        if let Ok(parsed) = url::Url::parse(trimmed) {
+            if let Ok(path) = parsed.to_file_path() {
+                if path.is_file() && is_safe_local_file_ext(&path) {
+                    let abs = std::fs::canonicalize(&path).unwrap_or(path);
+                    if let Ok(u) = url::Url::from_file_path(&abs) {
+                        return Some(u.to_string());
+                    }
+                }
             }
+        }
+        return None;
+    }
+    let path = Path::new(trimmed);
+    if path.is_file() && is_safe_local_file_ext(path) {
+        let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Ok(u) = url::Url::from_file_path(&abs) {
+            return Some(u.to_string());
         }
     }
     None
@@ -538,12 +656,67 @@ mod win {
     pub fn schedule_self_dir_cleanup(dir: &Path) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let dir_str = dir.to_string_lossy().replace('"', "");
-        let cmd_arg = format!("timeout /T 1 /NOBREAK > nul & rmdir /S /Q \"{dir_str}\"");
-        let _ = std::process::Command::new("cmd.exe")
-            .args(["/C", &cmd_arg])
+        let Ok(cur_exe) = std::env::current_exe() else {
+            return;
+        };
+        let temp_helper = std::env::temp_dir().join(format!(
+            "aether-uninstall-cleanup-{}.exe",
+            std::process::id()
+        ));
+        if std::fs::copy(&cur_exe, &temp_helper).is_err() {
+            return;
+        }
+        let pid_str = std::process::id().to_string();
+        let dir_str = dir.to_string_lossy().into_owned();
+        if std::process::Command::new(&temp_helper)
+            .args([
+                "--cleanup-install-dir",
+                "--pid",
+                &pid_str,
+                "--dir",
+                &dir_str,
+            ])
             .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+            .spawn()
+            .is_err()
+        {
+            let _ = std::fs::remove_file(&temp_helper);
+        }
+    }
+
+    pub fn run_native_self_dir_cleanup(pid: u32, dir: &Path) {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+        use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+
+        if !super::paths_equal_ci(dir, &super::default_install_dir()) {
+            return;
+        }
+        if pid != 0 && pid != std::process::id() {
+            unsafe {
+                if let Ok(proc_h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                    let _ = WaitForSingleObject(proc_h, 15_000);
+                    let _ = CloseHandle(proc_h);
+                }
+            }
+        }
+        for _ in 0..10 {
+            if !dir.exists() || std::fs::remove_dir_all(dir).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        if let Ok(cur_exe) = std::env::current_exe() {
+            let wide = to_wide_null(&cur_exe.to_string_lossy());
+            unsafe {
+                let _ = MoveFileExW(
+                    PCWSTR(wide.as_ptr()),
+                    PCWSTR::null(),
+                    MOVEFILE_DELAY_UNTIL_REBOOT,
+                );
+            }
+        }
     }
 }
 
@@ -699,10 +872,20 @@ pub fn handle_cli_action_if_needed() -> Option<StartupLaunchOptions> {
         CliAction::RunNormal {
             startup_urls,
             new_window,
-        } => Some(StartupLaunchOptions {
-            startup_urls,
-            new_window,
-        }),
+            data_dir,
+        } => {
+            let resolved_data_dir = data_dir.or_else(|| {
+                std::env::var_os("AETHER_DATA_DIR")
+                    .map(|v| v.to_string_lossy().trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            });
+            Some(StartupLaunchOptions {
+                startup_urls,
+                new_window,
+                data_dir: resolved_data_dir,
+            })
+        }
         CliAction::Install {
             silent,
             desktop_shortcut,
@@ -770,6 +953,22 @@ pub fn handle_cli_action_if_needed() -> Option<StartupLaunchOptions> {
             }
             None
         }
+        CliAction::ApplyUpdate(args) => {
+            if let Err(err) = crate::updater::run_native_apply_update(&args) {
+                #[cfg(target_os = "windows")]
+                win::show_info_box("Aether Browser Update Error", &err, true);
+                #[cfg(not(target_os = "windows"))]
+                eprintln!("Update error: {err}");
+            }
+            None
+        }
+        CliAction::CleanupInstallDir { pid, dir } => {
+            #[cfg(target_os = "windows")]
+            win::run_native_self_dir_cleanup(pid, &dir);
+            #[cfg(not(target_os = "windows"))]
+            let _ = (pid, dir);
+            None
+        }
     }
 }
 
@@ -822,6 +1021,7 @@ mod tests {
                     "aether://settings".to_string()
                 ],
                 new_window: false,
+                data_dir: None,
             }
         );
         assert_eq!(
@@ -829,6 +1029,31 @@ mod tests {
             CliAction::RunNormal {
                 startup_urls: vec!["https://rust-lang.org".to_string()],
                 new_window: true,
+                data_dir: None,
+            }
+        );
+        assert_eq!(
+            parse_cli_args([
+                "aether-browser.exe",
+                "--data-dir",
+                "C:\\Temp\\aether-smoke",
+                "https://example.com"
+            ]),
+            CliAction::RunNormal {
+                startup_urls: vec!["https://example.com".to_string()],
+                new_window: false,
+                data_dir: Some(PathBuf::from("C:\\Temp\\aether-smoke")),
+            }
+        );
+        assert_eq!(
+            parse_cli_args([
+                "aether-browser.exe",
+                "--data-dir=C:\\Temp\\aether-smoke-eq"
+            ]),
+            CliAction::RunNormal {
+                startup_urls: Vec::new(),
+                new_window: false,
+                data_dir: Some(PathBuf::from("C:\\Temp\\aether-smoke-eq")),
             }
         );
     }
@@ -839,5 +1064,25 @@ mod tests {
         assert!(UNINSTALL_REG_SUBKEY.contains("AetherBrowser"));
         assert!(APP_PATHS_REG_SUBKEY.ends_with("aether-browser.exe"));
         assert_eq!(PROG_ID_NAME, "AetherHTML");
+    }
+
+    #[test]
+    fn resolves_safe_local_file_urls_and_rejects_unsafe_ones() {
+        let tmp = std::env::temp_dir().join(format!("aether-cli-file-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let html = tmp.join("doc.html");
+        let exe = tmp.join("bad.exe");
+        std::fs::write(&html, "<h1>hi</h1>").unwrap();
+        std::fs::write(&exe, b"MZ").unwrap();
+
+        let html_uri = url::Url::from_file_path(&html).unwrap().to_string();
+        assert!(resolve_startup_arg_to_url(&html_uri).is_some());
+        assert!(resolve_startup_arg_to_url(&html.to_string_lossy()).is_some());
+
+        let exe_uri = url::Url::from_file_path(&exe).unwrap().to_string();
+        assert_eq!(resolve_startup_arg_to_url(&exe_uri), None);
+        assert_eq!(resolve_startup_arg_to_url(&exe.to_string_lossy()), None);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

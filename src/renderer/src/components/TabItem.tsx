@@ -1,12 +1,107 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Loader2, Moon, Pin, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
-import type { Tab } from '@shared/types';
-import { getHostname } from '../utils/format';
+import type { Tab, Workspace } from '@shared/types';
+import { getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
 import { useI18n } from '../i18n';
+
+export function getLocalizedWorkspaceName(
+  ws: Workspace | null | undefined,
+  t: (key: string) => string
+): string {
+  if (!ws) return t('containers.personal');
+  if (ws.id === 'ws-default' && ws.name === 'Personal') return t('containers.personal');
+  if (ws.id === 'ws-work' && ws.name === 'Work') return t('containers.work');
+  if (ws.id === 'ws-research' && ws.name === 'Research') return t('containers.research');
+  if (ws.id === 'ws-private' && ws.name === 'Private') return t('containers.private');
+  return ws.name;
+}
+
+// Lightweight multi-tab selection store shared between Titlebar, VerticalTabBar, and TabContextMenu
+let selectedTabIdsState: string[] = [];
+let selectionAnchorId: string | null = null;
+const selectionListeners = new Set<() => void>();
+
+function emitSelection(): void {
+  for (const listener of selectionListeners) listener();
+}
+
+export function subscribeTabSelection(listener: () => void): () => void {
+  selectionListeners.add(listener);
+  return () => {
+    selectionListeners.delete(listener);
+  };
+}
+
+export function getSelectedTabIds(): string[] {
+  return selectedTabIdsState;
+}
+
+export function useSelectedTabIds(): string[] {
+  return useSyncExternalStore(subscribeTabSelection, getSelectedTabIds, getSelectedTabIds);
+}
+
+export function clearTabSelection(): void {
+  if (selectedTabIdsState.length === 0 && selectionAnchorId === null) return;
+  selectedTabIdsState = [];
+  selectionAnchorId = null;
+  emitSelection();
+}
+
+export function toggleTabSelection(tabId: string, anchorTabId?: string | null): void {
+  const next = new Set(selectedTabIdsState);
+  if (next.size === 0 && anchorTabId && anchorTabId !== tabId) {
+    next.add(anchorTabId);
+  }
+  if (next.has(tabId)) {
+    next.delete(tabId);
+  } else {
+    next.add(tabId);
+  }
+  selectionAnchorId = tabId;
+  selectedTabIdsState = Array.from(next);
+  emitSelection();
+}
+
+export function selectTabRange(
+  orderedIds: string[],
+  targetTabId: string,
+  fallbackAnchorId?: string | null
+): void {
+  const anchor =
+    (selectionAnchorId && orderedIds.includes(selectionAnchorId) ? selectionAnchorId : null) ??
+    (fallbackAnchorId && orderedIds.includes(fallbackAnchorId) ? fallbackAnchorId : null) ??
+    targetTabId;
+  const start = orderedIds.indexOf(anchor);
+  const end = orderedIds.indexOf(targetTabId);
+  if (start === -1 || end === -1) {
+    selectedTabIdsState = [targetTabId];
+    selectionAnchorId = targetTabId;
+    emitSelection();
+    return;
+  }
+  const lo = Math.min(start, end);
+  const hi = Math.max(start, end);
+  selectedTabIdsState = orderedIds.slice(lo, hi + 1);
+  if (!selectionAnchorId) selectionAnchorId = anchor;
+  emitSelection();
+}
+
+export function pruneTabSelection(validIds: ReadonlySet<string>): void {
+  if (selectedTabIdsState.length === 0) return;
+  const filtered = selectedTabIdsState.filter((id) => validIds.has(id));
+  if (filtered.length !== selectedTabIdsState.length) {
+    selectedTabIdsState = filtered;
+    if (selectionAnchorId && !validIds.has(selectionAnchorId)) {
+      selectionAnchorId = filtered[0] ?? null;
+    }
+    emitSelection();
+  }
+}
 
 interface TabItemProps {
   tab: Tab;
   isActive: boolean;
+  isSelected?: boolean;
   isInSplit: boolean;
   variant: 'horizontal' | 'vertical';
   tabIndex?: number;
@@ -17,11 +112,14 @@ interface TabItemProps {
   islandColorHex?: string;
   workspaceColorHex?: string;
   onActivate: (tabId: string) => void;
+  onMultiSelect?: (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => void;
   onClose: (tabId: string) => void;
   onToggleMute: (tabId: string) => void;
   onContextMenu: (e: React.MouseEvent, tabId: string) => void;
   onPointerDownTab?: (e: React.PointerEvent<HTMLDivElement>, tab: Tab) => void;
   isDragging?: boolean;
+  isDetaching?: boolean;
+  dragStyle?: React.CSSProperties;
   dropIndicator?: 'before' | 'after' | null;
   onHoverStart?: (tab: Tab, rect: DOMRect) => void;
   onHoverEnd?: (tabId: string) => void;
@@ -45,7 +143,7 @@ function getDeterministicBadge(url: string, title: string): { letter: string; co
   for (let i = 0; i < seed.length; i++) {
     hash = (hash * 31 + seed.charCodeAt(i)) | 0;
   }
-  const color = FALLBACK_PALETTE[Math.abs(hash) % FALLBACK_PALETTE.length];
+  const color = FALLBACK_PALETTE[Math.abs(hash) % FALLBACK_PALETTE.length] ?? '#6366f1';
   const letter = (seed.charAt(0) || 'A').toUpperCase();
   return { letter, color };
 }
@@ -54,6 +152,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
   ({
     tab,
     isActive,
+    isSelected = false,
     isInSplit,
     variant,
     tabIndex = 0,
@@ -64,11 +163,14 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     islandColorHex,
     workspaceColorHex,
     onActivate,
+    onMultiSelect,
     onClose,
     onToggleMute,
     onContextMenu,
     onPointerDownTab,
     isDragging = false,
+    isDetaching = false,
+    dragStyle,
     dropIndicator = null,
     onHoverStart,
     onHoverEnd,
@@ -81,7 +183,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       setFaviconFailed(false);
     }, [tab.favicon]);
 
-    const title = tab.title || (tab.url.startsWith('aether://') ? 'Aether' : tab.url) || t('tabs.newTab');
+    const title = getDisplayTabTitle(tab, t);
     const isSleeping = Boolean(tab.isHibernated || tab.isSuspended);
     const accentLineColor = groupColorHex || islandColorHex || workspaceColorHex;
 
@@ -93,6 +195,14 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('button, .tab-action-btn')) return;
+      if ((e.ctrlKey || e.metaKey || e.shiftKey) && onMultiSelect) {
+        e.preventDefault();
+        onMultiSelect(e, tab);
+        return;
+      }
+      if (selectedTabIdsState.length > 0) {
+        clearTabSelection();
+      }
       if (!isActive) {
         onActivate(tab.id);
       }
@@ -136,7 +246,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       if (tab.url.startsWith('aether://')) {
         return <Sparkles className="w-3.5 h-3.5 text-accent" />;
       }
-      if (tab.favicon && !faviconFailed) {
+      if (isSafeChromeImageSrc(tab.favicon) && !faviconFailed) {
         return (
           <img
             src={tab.favicon}
@@ -158,12 +268,37 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       );
     };
 
+    const renderCornerAudioBadge = (posClass: string) => {
+      if (!tab.isAudible && !tab.isMuted) return null;
+      return (
+        <button
+          type="button"
+          aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+          title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+          onPointerDown={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleMute(tab.id);
+          }}
+          className={`tab-action-btn absolute ${posClass} w-4 h-4 rounded-full bg-chrome-surface border border-chrome flex items-center justify-center shadow-sm hover:border-accent z-10`}
+        >
+          {tab.isMuted ? (
+            <VolumeX className="w-2.5 h-2.5 text-[var(--aether-danger-fg)]" />
+          ) : (
+            <Volume2 className="w-2.5 h-2.5 text-[var(--aether-success-fg)]" />
+          )}
+        </button>
+      );
+    };
+
     if (variant === 'horizontal') {
       return (
         <div
           role="tab"
           tabIndex={tabIndex}
           aria-selected={isActive}
+          data-selected={isSelected ? 'true' : undefined}
           aria-label={title}
           data-tab-id={tab.id}
           data-tab-pinned={tab.isPinned ? 'true' : 'false'}
@@ -173,22 +308,29 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
           onContextMenu={(e) => onContextMenu(e, tab.id)}
-          className={`app-no-drag group relative flex items-center gap-1.5 px-2.5 cursor-pointer transition-colors shrink-0 overflow-hidden ${
-            tab.isPinned ? 'w-9 justify-center px-0' : 'min-w-[76px] max-w-[220px] flex-1'
+          className={`app-no-drag group relative flex items-center gap-2 cursor-pointer transition-colors shrink-0 overflow-hidden ${
+            tab.isPinned ? 'w-9 justify-center px-0' : 'px-3 min-w-[96px] max-w-[232px] flex-1'
           } ${
             isActive
-              ? 'tab-active-connected h-[var(--aether-tab-h,32px)] rounded-t-xl text-chrome'
-              : 'h-[calc(var(--aether-tab-h,32px)-4px)] mb-[4px] rounded-lg text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
-          } ${isSleeping ? 'opacity-65' : ''} ${
-            isDragging ? 'opacity-45 scale-[0.98]' : ''
+              ? 'tab-active-connected h-[var(--aether-tab-h,34px)] rounded-t-[11px] text-chrome'
+              : `h-[calc(var(--aether-tab-h,34px)-5px)] mb-[3px] rounded-lg ${
+                  isSelected
+                    ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
+                    : 'text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
+                }`
+          } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
+            isDragging && !isDetaching
+              ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-chrome-surface text-chrome opacity-100'
+              : ''
           }`}
-          style={
-            (groupColorHex || islandColorHex) && !isActive
+          style={{
+            ...((groupColorHex || islandColorHex) && !isActive
               ? { borderBottom: `2px solid ${groupColorHex || islandColorHex}` }
               : isInSplit && !isActive
                 ? { borderBottom: '2px solid var(--aether-accent)' }
-                : undefined
-          }
+                : undefined),
+            ...dragStyle,
+          }}
         >
           {dropIndicator === 'before' && (
             <span
@@ -221,9 +363,15 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             )}
           </div>
 
+          {tab.isPinned && renderCornerAudioBadge('bottom-0.5 right-0.5')}
+
           {/* Title */}
           {!tab.isPinned && (
-            <span className="truncate text-[12px] font-medium flex-1 leading-none">
+            <span
+              className={`truncate text-[12px] flex-1 leading-[1.35] py-[1px] ${
+                isActive ? 'font-semibold text-chrome' : 'font-medium'
+              }`}
+            >
               {title}
             </span>
           )}
@@ -234,11 +382,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
               type="button"
               aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
               title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 onToggleMute(tab.id);
               }}
-              className="p-0.5 rounded hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0 opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+              className="tab-action-btn w-5 h-5 flex items-center justify-center rounded-full hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
             >
               {tab.isMuted ? (
                 <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
@@ -248,19 +398,21 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             </button>
           )}
 
-          {/* Close button */}
+          {/* Close button: active tab inline, inactive tab overlaid on right edge to prevent hover jitter */}
           {!tab.isPinned && (
             <button
               type="button"
               aria-label={`${t('tabs.closeTab')}: ${title}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 onClose(tab.id);
               }}
-              className={`p-0.5 rounded hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0 ${
+              className={`tab-action-btn w-5 h-5 flex items-center justify-center rounded-full text-chrome-muted hover:text-chrome shrink-0 transition-opacity ${
                 isActive
-                  ? 'opacity-80 hover:opacity-100 focus:opacity-100'
-                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100'
+                  ? 'opacity-80 hover:opacity-100 focus:opacity-100 hover:bg-chrome-bg'
+                  : 'absolute right-1 top-1/2 -translate-y-1/2 bg-chrome-hover hover:bg-chrome-elevated opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus:opacity-100 focus:pointer-events-auto z-10 shadow-sm'
               }`}
             >
               <X className="w-3 h-3" />
@@ -277,6 +429,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           role="tab"
           tabIndex={tabIndex}
           aria-selected={isActive}
+          data-selected={isSelected ? 'true' : undefined}
           aria-label={title}
           data-tab-id={tab.id}
           data-tab-pinned="true"
@@ -289,8 +442,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           className={`relative flex items-center justify-center h-11 rounded-xl cursor-pointer transition-colors border ${
             isActive
               ? 'bg-chrome-elevated border-accent surface-specular'
-              : 'bg-chrome-bg/70 border-chrome hover:bg-chrome-hover'
-          } ${isSleeping ? 'opacity-65' : ''} ${isDragging ? 'opacity-45 scale-[0.98]' : ''}`}
+              : isSelected
+                ? 'bg-accent-soft/40 border-accent/70'
+                : 'bg-chrome-bg/70 border-chrome hover:bg-chrome-hover'
+          } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
+            isDragging && !isDetaching ? 'z-30 shadow-lg ring-1 ring-accent/50 opacity-100' : ''
+          }`}
+          style={dragStyle}
         >
           {dropIndicator === 'before' && (
             <span
@@ -310,6 +468,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
               <span className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
             )}
           </div>
+          {renderCornerAudioBadge('bottom-0.5 right-0.5')}
         </div>
       );
     }
@@ -320,6 +479,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         role="tab"
         tabIndex={tabIndex}
         aria-selected={isActive}
+        data-selected={isSelected ? 'true' : undefined}
         aria-label={title}
         data-tab-id={tab.id}
         data-tab-pinned={tab.isPinned ? 'true' : 'false'}
@@ -329,24 +489,27 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         onContextMenu={(e) => onContextMenu(e, tab.id)}
-        className={`group relative flex items-center gap-2.5 h-9 rounded-xl px-2.5 cursor-pointer transition-colors overflow-hidden ${
-          collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full'
+        className={`group relative flex items-center gap-2.5 h-9 rounded-xl cursor-pointer transition-colors overflow-hidden ${
+          collapsed ? 'justify-center px-0 w-9 mx-auto' : 'w-full px-2.5'
         } ${
           isActive
             ? 'bg-chrome-elevated text-chrome surface-specular ring-1 ring-inset ring-[var(--aether-border-strong)]'
-            : 'text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
-        } ${isSleeping ? 'opacity-65' : ''} ${
-          isDragging ? 'opacity-45 scale-[0.98]' : ''
+            : isSelected
+              ? 'bg-accent-soft/40 text-chrome ring-1 ring-inset ring-accent/70'
+              : 'text-chrome-muted hover:bg-chrome-hover hover:text-chrome'
+        } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
+          isDragging && !isDetaching ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-chrome-surface text-chrome opacity-100' : ''
         }`}
-        style={
-          (groupColorHex || islandColorHex) && !collapsed
+        style={{
+          ...((groupColorHex || islandColorHex) && !collapsed
             ? { borderLeft: `3px solid ${groupColorHex || islandColorHex}` }
             : isInSplit && !collapsed
               ? { borderLeft: '3px solid var(--aether-accent)' }
               : isActive && !collapsed
                 ? { borderLeft: `3px solid ${workspaceColorHex || 'var(--aether-accent)'}` }
-                : undefined
-        }
+                : undefined),
+          ...dragStyle,
+        }}
       >
         {dropIndicator === 'before' && (
           <span
@@ -367,9 +530,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           )}
         </div>
 
+        {collapsed && renderCornerAudioBadge('bottom-0.5 right-0.5')}
+
         {!collapsed && (
           <>
-            <span className="truncate text-[12px] font-medium flex-1">{title}</span>
+            <span className="truncate text-[12px] font-medium flex-1 leading-[1.35] py-[1px]">
+              {title}
+            </span>
 
             {tab.isPinned && <Pin className="w-3 h-3 text-chrome-muted shrink-0" />}
 
@@ -378,11 +545,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
                 type="button"
                 aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                 title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   onToggleMute(tab.id);
                 }}
-                className="p-0.5 rounded hover:bg-chrome-bg shrink-0 opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                className="tab-action-btn w-5 h-5 flex items-center justify-center rounded-full hover:bg-chrome-bg shrink-0"
               >
                 {tab.isMuted ? (
                   <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
@@ -396,11 +565,13 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
               <button
                 type="button"
                 aria-label={`${t('tabs.closeTab')}: ${title}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onMouseDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   onClose(tab.id);
                 }}
-                className="p-0.5 rounded hover:bg-chrome-bg opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 shrink-0"
+                className="tab-action-btn w-5 h-5 flex items-center justify-center rounded-full opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto focus:opacity-100 focus:pointer-events-auto hover:bg-chrome-bg text-chrome-muted hover:text-chrome transition-opacity shrink-0"
               >
                 <X className="w-3 h-3" />
               </button>

@@ -1,19 +1,15 @@
-import React, { useRef, useState } from 'react';
-import { Trash2, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Loader2, Trash2 } from 'lucide-react';
 import { useOverlay, useSettings, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
-import { useFocusTrap } from '../hooks/useFocusTrap';
+import { Checkbox } from './Checkbox';
+import { ModalShell } from './ModalShell';
 
 export const ClearDataModal: React.FC = () => {
   const { api } = useSettings();
   const { clearDataModalOpen, setClearDataModalOpen } = useOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  useFocusTrap(clearDataModalOpen, dialogRef, {
-    onEscape: () => setClearDataModalOpen(false),
-  });
 
   const [range, setRange] = useState<'hour' | 'day' | 'week' | 'all'>('day');
   const [clearHistory, setClearHistory] = useState(true);
@@ -29,7 +25,7 @@ export const ClearDataModal: React.FC = () => {
     clearHistory || clearCache || clearCookies || clearDownloads || clearClosedTabs;
 
   const handleClear = async () => {
-    if (!hasAnySelected) return;
+    if (!hasAnySelected || busy) return;
     setBusy(true);
     try {
       await api.security.clearBrowsingData({
@@ -41,47 +37,31 @@ export const ClearDataModal: React.FC = () => {
         closedTabs: clearClosedTabs,
       });
       setClearDataModalOpen(false);
-      showToast(t('settings.clearDataTitle'), 'success');
+      showToast(t('panic.doneToast'), 'success');
     } catch {
-      showToast(t('settings.clearDataTitle'), 'error');
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center"
-      onClick={() => setClearDataModalOpen(false)}
+    <ModalShell
+      isOpen={clearDataModalOpen}
+      onClose={() => setClearDataModalOpen(false)}
+      ariaLabel={t('settings.clearDataTitle')}
+      maxWidthClassName="max-w-sm"
+      scrim
+      closeLabel={t('common.close')}
+      icon={<Trash2 className="w-4 h-4 text-[var(--aether-danger-fg)]" />}
+      title={t('settings.clearDataTitle')}
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('settings.clearDataTitle')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
-        className="surface-popover w-full max-w-sm mx-4 rounded-2xl bg-chrome-surface border border-chrome p-5 space-y-4"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-[15px] font-bold flex items-center gap-2">
-            <Trash2 className="w-4 h-4 text-[var(--aether-danger-fg)]" />
-            {t('settings.clearDataTitle')}
-          </h2>
-          <button
-            type="button"
-            aria-label={t('common.close')}
-            onClick={() => setClearDataModalOpen(false)}
-            className="p-1 rounded hover:bg-chrome-hover"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="space-y-2.5 text-[12px]">
+      <div className="p-5 space-y-4">
+        <div className="space-y-3 text-[12px]">
           <label className="block space-y-1">
-            <span className="text-[11px] text-chrome-muted">{t('history.timeRange')}</span>
+            <span className="text-[11px] font-medium text-chrome-muted">
+              {t('history.timeRange')}
+            </span>
             <select
               value={range}
               onChange={(e) => setRange(e.target.value as typeof range)}
@@ -94,71 +74,55 @@ export const ClearDataModal: React.FC = () => {
             </select>
           </label>
 
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
+          <div className="space-y-2.5 pt-1">
+            <Checkbox
               checked={clearHistory}
-              onChange={(e) => setClearHistory(e.target.checked)}
-              className="accent-[var(--aether-accent)]"
+              onChange={setClearHistory}
+              label={t('menu.history')}
             />
-            {t('menu.history')}
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={clearCache}
-              onChange={(e) => setClearCache(e.target.checked)}
-              className="accent-[var(--aether-accent)]"
+              onChange={setClearCache}
+              label={t('history.clearCache')}
             />
-            {t('history.clearCache')}
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={clearCookies}
-              onChange={(e) => setClearCookies(e.target.checked)}
-              className="accent-[var(--aether-accent)]"
+              onChange={setClearCookies}
+              label={t('history.clearCookies')}
             />
-            {t('history.clearCookies')}
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={clearDownloads}
-              onChange={(e) => setClearDownloads(e.target.checked)}
-              className="accent-[var(--aether-accent)]"
+              onChange={setClearDownloads}
+              label={t('menu.downloads')}
             />
-            {t('menu.downloads')}
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={clearClosedTabs}
-              onChange={(e) => setClearClosedTabs(e.target.checked)}
-              className="accent-[var(--aether-accent)]"
+              onChange={setClearClosedTabs}
+              label={t('tabs.recentlyClosed')}
             />
-            {t('tabs.recentlyClosed')}
-          </label>
+          </div>
         </div>
 
         <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
+            disabled={busy}
             onClick={() => setClearDataModalOpen(false)}
-            className="px-3.5 py-1.5 rounded-lg bg-chrome-elevated text-[12px]"
+            className="px-3.5 py-1.5 rounded-lg bg-chrome-elevated hover:bg-chrome-hover border border-chrome text-[12px] disabled:opacity-50"
           >
             {t('common.cancel')}
           </button>
           <button
             type="button"
             disabled={!hasAnySelected || busy}
-            onClick={handleClear}
-            className="px-3.5 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)]/40 text-[var(--aether-danger-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
+            onClick={() => void handleClear()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
           >
-            {t('settings.clearDataBtn')}
+            {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{t('settings.clearDataBtn')}</span>
           </button>
         </div>
       </div>
-    </div>
+    </ModalShell>
   );
 };

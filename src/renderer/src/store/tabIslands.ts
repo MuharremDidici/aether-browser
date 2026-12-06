@@ -110,7 +110,7 @@ export function useTabIslands() {
 export function getIslandColor(key: string): string {
   let h = 0;
   for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
-  return ISLAND_PALETTE[Math.abs(h) % ISLAND_PALETTE.length];
+  return ISLAND_PALETTE[Math.abs(h) % ISLAND_PALETTE.length] ?? '#6366f1';
 }
 
 export function getTabIslandKey(
@@ -139,11 +139,14 @@ export function segmentUnpinnedIntoIslands(
 
   while (i < tabs.length) {
     const tab = tabs[i];
+    if (!tab) break;
     const islandKey = getTabIslandKey(tab, autoTabIslands, ungroupedSet);
     if (islandKey) {
       let j = i + 1;
       while (j < tabs.length) {
-        const nextKey = getTabIslandKey(tabs[j], autoTabIslands, ungroupedSet);
+        const nextTab = tabs[j];
+        if (!nextTab) break;
+        const nextKey = getTabIslandKey(nextTab, autoTabIslands, ungroupedSet);
         if (nextKey !== islandKey) break;
         j++;
       }

@@ -1,3 +1,5 @@
+#[cfg(target_os = "windows")]
+use crate::app_runtime::LocaleStrings;
 use serde_json::{json, Value};
 use wry::WebView;
 
@@ -34,7 +36,7 @@ pub fn post_chrome_event(webview: &WebView, channel: &str, payload: &Value) -> b
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::MAX_SELECTION_TEXT_LEN;
+    use super::{LocaleStrings, MAX_SELECTION_TEXT_LEN};
     use crate::events::UserEvent;
     use serde_json::Value;
     use tao::event_loop::EventLoopProxy;
@@ -43,7 +45,7 @@ mod imp {
     use windows::core::{HSTRING, PWSTR};
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
     use windows::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
     };
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use wry::{WebView, WebViewExtWindows};
@@ -91,11 +93,96 @@ mod imp {
         }
     }
 
+    /// Reads UTF-16 text (`CF_UNICODETEXT`) from the Windows clipboard, capped at 1M UTF-16 code units.
+    pub fn read_text_from_clipboard() -> Option<String> {
+        const CF_UNICODETEXT: u32 = 13;
+        const MAX_U16_UNITS: usize = 1024 * 1024;
+        unsafe {
+            if OpenClipboard(None).is_err() {
+                return None;
+            }
+            let mut result = None;
+            if let Ok(handle) = GetClipboardData(CF_UNICODETEXT) {
+                let hmem = windows::Win32::Foundation::HGLOBAL(handle.0);
+                let ptr = GlobalLock(hmem) as *const u16;
+                if !ptr.is_null() {
+                    let mut len = 0usize;
+                    while len < MAX_U16_UNITS && *ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    let slice = std::slice::from_raw_parts(ptr, len);
+                    result = Some(String::from_utf16_lossy(slice));
+                    let _ = GlobalUnlock(hmem);
+                }
+            }
+            let _ = CloseClipboard();
+            result
+        }
+    }
+
+    /// Pastes clipboard text into the active focused element of `webview` via CDP `Input.insertText`,
+    /// falling back to direct activeElement insertion for inputs, textareas, and contentEditable nodes.
+    pub fn paste_text_in_tab(webview: &WebView) {
+        let Some(text) = read_text_from_clipboard() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let cdp_ok = unsafe {
+            if let Ok(core) = webview.controller().CoreWebView2() {
+                let params_json = serde_json::json!({ "text": text }).to_string();
+                let params_h = HSTRING::from(params_json);
+                core.CallDevToolsProtocolMethod(windows::core::w!("Input.insertText"), &params_h, None)
+                    .is_ok()
+            } else {
+                false
+            }
+        };
+        if !cdp_ok {
+            let text_literal = serde_json::to_string(&text).unwrap_or_else(|_| "\"\"".into());
+            let js = format!(
+                r#"(() => {{
+  const text = {text_literal};
+  const el = document.activeElement;
+  if (!el) return;
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {{
+    const s = typeof el.selectionStart === 'number' ? el.selectionStart : el.value.length;
+    const e = typeof el.selectionEnd === 'number' ? el.selectionEnd : s;
+    const next = el.value.slice(0, s) + text + el.value.slice(e);
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, next);
+    else el.value = next;
+    try {{ el.setSelectionRange(s + text.length, s + text.length); }} catch (_) {{}}
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+  }} else if (el.isContentEditable) {{
+    document.execCommand('insertText', false, text);
+  }}
+}})()"#
+            );
+            let _ = webview.evaluate_script(&js);
+        }
+    }
+
     pub fn show_selection_translation(webview: &WebView, translated: &str) {
         let txt_json = serde_json::to_string(translated).unwrap_or_else(|_| "\"\"".into());
         let js = format!(
             "window.__aetherShowSelectionTranslation && window.__aetherShowSelectionTranslation({txt_json});"
         );
+        let _ = webview.evaluate_script(&js);
+    }
+
+    #[allow(dead_code)]
+    pub fn update_selection_toolbar_locale(webview: &WebView, locale: &LocaleStrings) {
+        let labels_json = serde_json::json!({
+            "copy": locale.mini_copy,
+            "search": locale.mini_search,
+            "open": locale.mini_open,
+            "translate": locale.mini_translate,
+        })
+        .to_string();
+        let js = format!("window.__aetherSelectionLabels = {labels_json};");
         let _ = webview.evaluate_script(&js);
     }
 
@@ -107,6 +194,7 @@ mod imp {
     }
 
     /// Safe auto-fill variant used on field focus: only populates empty username/password inputs.
+    #[allow(dead_code)]
     pub fn fill_credentials_in_tab_if_empty(webview: &WebView, username: &str, password: &str) {
         fill_credentials_in_tab_impl(webview, username, password, true);
     }
@@ -535,14 +623,22 @@ mod imp {
     /// Builds the Floating Selection Mini-Toolbar script with a closure-scoped per-tab CSPRNG
     /// authentication token (NEVER exposed on `window`, preventing untrusted page JS from spoofing
     /// `window.chrome.webview.postMessage`!).
-    fn build_selection_mini_toolbar_js(token: &str) -> String {
+    fn build_selection_mini_toolbar_js(token: &str, locale: &LocaleStrings) -> String {
         let token_literal = serde_json::to_string(&format!("\"{token}\""))
             .unwrap_or_else(|_| "\"\\\"\\\"\"".into());
+        let labels_json = serde_json::json!({
+            "copy": locale.mini_copy,
+            "search": locale.mini_search,
+            "open": locale.mini_open,
+            "translate": locale.mini_translate,
+        })
+        .to_string();
         format!(
             r#"(() => {{
   if (window !== window.top) return;
   if (window.__aetherSelectionInit) return;
   Object.defineProperty(window, '__aetherSelectionInit', {{ value: true, enumerable: false }});
+  window.__aetherSelectionLabels = {labels_json};
   const TOKEN_JSON = {token_literal};
   const postMsg = window.chrome && window.chrome.webview && window.chrome.webview.postMessage
     ? window.chrome.webview.postMessage.bind(window.chrome.webview)
@@ -613,26 +709,27 @@ mod imp {
       return b;
     }};
 
-    row.appendChild(mkBtn('Copy', (b) => {{
+    const L = window.__aetherSelectionLabels || {{ copy: 'Copy', search: 'Search', open: 'Open', translate: 'Translate' }};
+    row.appendChild(mkBtn(L.copy || 'Copy', (b) => {{
       try {{ navigator.clipboard.writeText(lastText); }} catch (_) {{}}
       sendAuthenticated('copy', lastText);
       b.textContent = '✓';
       setTimeout(removePill, 450);
     }}));
 
-    row.appendChild(mkBtn('Search', () => {{
+    row.appendChild(mkBtn(L.search || 'Search', () => {{
       sendAuthenticated('search', lastText);
       removePill();
     }}));
 
     if (looksLikeUrl(lastText)) {{
-      row.appendChild(mkBtn('Open', () => {{
+      row.appendChild(mkBtn(L.open || 'Open', () => {{
         sendAuthenticated('open', lastText);
         removePill();
       }}));
     }}
 
-    row.appendChild(mkBtn('Translate', () => {{
+    row.appendChild(mkBtn(L.translate || 'Translate', () => {{
       if (transBox) {{
         transBox.style.display = 'block';
         transBox.textContent = '...';
@@ -721,6 +818,7 @@ mod imp {
     pub(in crate::webview2_hooks) unsafe fn attach_page_webmessage_bridge(
         core: &ICoreWebView2,
         tab_id: &str,
+        locale: &LocaleStrings,
         proxy: EventLoopProxy<UserEvent>,
     ) {
         let auth_token = format!(
@@ -728,7 +826,7 @@ mod imp {
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        let sel_js = build_selection_mini_toolbar_js(&auth_token);
+        let sel_js = build_selection_mini_toolbar_js(&auth_token, locale);
         let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(sel_js), None);
         let pass_js = build_password_manager_js(&auth_token);
         let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(pass_js), None);
@@ -866,7 +964,16 @@ mod imp {
     pub fn write_text_to_clipboard(_text: &str) -> bool {
         false
     }
+    pub fn read_text_from_clipboard() -> Option<String> {
+        None
+    }
+    pub fn paste_text_in_tab(_webview: &WebView) {}
     pub fn show_selection_translation(_webview: &WebView, _translated: &str) {}
+    pub fn update_selection_toolbar_locale(
+        _webview: &WebView,
+        _locale: &crate::app_runtime::LocaleStrings,
+    ) {
+    }
     pub fn fill_credentials_in_tab(_webview: &WebView, _username: &str, _password: &str) {}
     pub fn fill_credentials_in_tab_if_empty(_webview: &WebView, _username: &str, _password: &str) {}
 }
@@ -874,6 +981,7 @@ mod imp {
 #[cfg(target_os = "windows")]
 pub(super) use imp::attach_page_webmessage_bridge;
 pub use imp::{
-    fill_credentials_in_tab, fill_credentials_in_tab_if_empty, post_chrome_json,
-    show_selection_translation, write_text_to_clipboard,
+    fill_credentials_in_tab, fill_credentials_in_tab_if_empty, paste_text_in_tab, post_chrome_json,
+    read_text_from_clipboard, show_selection_translation, update_selection_toolbar_locale,
+    write_text_to_clipboard,
 };

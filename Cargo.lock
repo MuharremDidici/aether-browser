@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "aether-app"
-version = "2.3.1"
+version = "2.4.0"
 dependencies = [
  "aether-core",
  "aether-shield",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "aether-core"
-version = "2.3.1"
+version = "2.4.0"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "aether-shield"
-version = "2.3.1"
+version = "2.4.0"
 dependencies = [
  "adblock",
  "aether-core",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "aether-tunnel"
-version = "2.3.1"
+version = "2.4.0"
 dependencies = [
  "arti-client",
  "futures",
@@ -156,7 +156,7 @@ dependencies = [
 
 [[package]]
 name = "aether-vault"
-version = "2.3.1"
+version = "2.4.0"
 dependencies = [
  "aes-gcm",
  "aether-core",
@@ -6490,6 +6490,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "log",
  "once_cell",
  "rustls",

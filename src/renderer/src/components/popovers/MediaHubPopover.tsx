@@ -1,13 +1,13 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ExternalLink,
+  Globe,
   Headphones,
   Pause,
   PictureInPicture2,
   Play,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import type { MediaSessionInfo } from '@shared/types';
 import {
@@ -17,8 +17,29 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
-import { getHostname } from '../../utils/format';
+import { getHostname, isSafeChromeImageSrc } from '../../utils/format';
+import { AnchoredPopover } from '../AnchoredPopover';
+import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+
+const MediaFavicon: React.FC<{ favicon?: string }> = ({ favicon }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [favicon]);
+
+  if (isSafeChromeImageSrc(favicon) && !failed) {
+    return (
+      <img
+        src={favicon}
+        alt=""
+        onError={() => setFailed(true)}
+        className="w-4 h-4 rounded-sm shrink-0 object-contain"
+      />
+    );
+  }
+  return <Globe className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />;
+};
 
 export const MediaHubPopover: React.FC = () => {
   const { api } = useSettings();
@@ -26,11 +47,9 @@ export const MediaHubPopover: React.FC = () => {
   const { activePopover, setActivePopover } = useOverlay();
   const { tabs, activeWorkspaceId } = useTabsCore();
   const { t } = useI18n();
-  const dialogRef = useRef<HTMLDivElement>(null);
 
-  useFocusTrap(activePopover === 'media', dialogRef, {
-    onEscape: () => setActivePopover('none'),
-  });
+  const isOpen = activePopover === 'media';
+  const anchorRect = usePopoverAnchorRect(isOpen, [ariaLabelButtonSelector(t('media.title'))]);
 
   const [sessions, setSessions] = useState<MediaSessionInfo[]>([]);
 
@@ -60,11 +79,15 @@ export const MediaHubPopover: React.FC = () => {
   }, [api, tabs]);
 
   useEffect(() => {
-    if (activePopover !== 'media') return;
-    loadSessions();
-  }, [activePopover, loadSessions]);
+    if (!isOpen) return;
+    void loadSessions();
+    const timer = window.setInterval(() => {
+      void loadSessions();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, loadSessions]);
 
-  if (activePopover !== 'media') return null;
+  if (!isOpen) return null;
 
   const handleControl = async (
     tabId: string,
@@ -72,13 +95,20 @@ export const MediaHubPopover: React.FC = () => {
     wasPip?: boolean
   ) => {
     try {
-      await api.media.control(tabId, action);
+      const res = (await api.media.control(tabId, action)) as { ok: boolean; error?: string };
+      if (res && res.ok === false) {
+        showToast(res.error || t('common.actionFailed'), 'error');
+        return;
+      }
       if (action === 'pip') {
         showToast(wasPip ? t('media.pipExit') : t('media.pipEnter'), 'info');
       }
       await loadSessions();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      showToast(
+        err instanceof Error && err.message ? err.message : t('common.actionFailed'),
+        'error'
+      );
     }
   };
 
@@ -115,82 +145,84 @@ export const MediaHubPopover: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('media.title')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
-        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-28 w-[340px] max-w-[calc(100vw-16px)] max-h-[75vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Headphones className="w-4 h-4 text-[var(--aether-success-fg)]" />
-            <span className="text-[14px] font-semibold">{t('media.title')}</span>
-            {sessions.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10px] font-bold tabular-nums">
-                {sessions.length}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            {sessions.length > 1 && (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={handlePauseAll}
-                  className="px-2 py-0.5 rounded-md bg-chrome-bg border border-chrome text-[10px] text-chrome-muted hover:text-chrome"
-                >
-                  {t('media.pauseAll')}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleMuteAll}
-                  className="px-2 py-0.5 rounded-md bg-chrome-bg border border-chrome text-[10px] text-chrome-muted hover:text-chrome"
-                >
-                  {t('media.muteAll')}
-                </button>
-              </div>
-            )}
+    <AnchoredPopover
+      isOpen={isOpen}
+      onClose={() => setActivePopover('none')}
+      ariaLabel={t('media.title')}
+      anchorRect={anchorRect}
+      align="end"
+      widthClassName="w-[348px] max-w-[calc(100vw-16px)]"
+      closeLabel={t('common.close')}
+      icon={
+        <div className="w-7 h-7 rounded-lg bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] flex items-center justify-center">
+          <Headphones className="w-3.5 h-3.5" />
+        </div>
+      }
+      title={
+        <span className="flex items-center gap-1.5">
+          <span className="truncate">{t('media.title')}</span>
+          {sessions.length > 0 && (
+            <span className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] shrink-0">
+              {sessions.length}
+            </span>
+          )}
+        </span>
+      }
+    >
+      <div className="p-3.5 space-y-2.5">
+        {sessions.length > 1 && (
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
-              aria-label={t('common.close')}
-              onClick={() => setActivePopover('none')}
-              className="btn-ghost w-7 h-7 shrink-0"
+              onClick={() => void handlePauseAll()}
+              className="aether-btn-secondary py-1.5 px-2.5 text-[11px]"
             >
-              <X className="w-3.5 h-3.5" />
+              <Pause className="w-3.5 h-3.5 text-chrome-muted" />
+              <span className="truncate">{t('media.pauseAll')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleMuteAll()}
+              className="aether-btn-secondary py-1.5 px-2.5 text-[11px]"
+            >
+              <VolumeX className="w-3.5 h-3.5 text-chrome-muted" />
+              <span className="truncate">{t('media.muteAll')}</span>
             </button>
           </div>
-        </div>
+        )}
 
         {sessions.length === 0 ? (
-          <div className="py-6 text-center text-[12px] text-chrome-muted">{t('media.empty')}</div>
+          <div className="py-8 px-4 text-center space-y-2">
+            <div className="inline-flex items-center justify-center w-10 h-10 rounded-2xl bg-chrome-bg border border-chrome text-chrome-muted mx-auto">
+              <Headphones className="w-5 h-5" />
+            </div>
+            <div className="text-[12.5px] font-semibold text-chrome">{t('media.empty')}</div>
+            <div className="text-[11px] text-chrome-muted leading-snug">{t('media.emptyDesc')}</div>
+          </div>
         ) : (
           <div className="space-y-2">
             {sessions.map((s) => (
               <div
                 key={s.tabId}
-                className="p-2.5 rounded-xl bg-chrome-bg border border-chrome space-y-2"
+                className="p-2.5 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong space-y-2.5 transition-colors"
               >
-                <div className="flex items-center gap-2">
-                  {s.favicon ? (
-                    <img src={s.favicon} alt="" className="w-4 h-4 rounded-sm shrink-0" />
-                  ) : (
-                    <Volume2 className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />
-                  )}
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0 relative">
+                    <MediaFavicon favicon={s.favicon} />
+                    {!s.isPaused && !s.isMuted && (
+                      <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-[var(--aether-success-fg)] ring-2 ring-[var(--aether-bg)]" />
+                    )}
+                  </span>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-[12px] font-semibold truncate">{s.title}</span>
+                      <span className="text-[12px] font-semibold truncate text-chrome">{s.title}</span>
                       {s.isPip && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-accent text-[var(--aether-accent-fg)] text-[9px] font-semibold shrink-0">
+                        <span className="aether-badge bg-accent text-[var(--aether-accent-fg)] shrink-0">
                           {t('media.pipActive')}
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-chrome-muted truncate font-mono">
+                    <div className="text-[11px] text-chrome-muted truncate font-mono">
                       {getHostname(s.url)}
                     </div>
                   </div>
@@ -198,8 +230,8 @@ export const MediaHubPopover: React.FC = () => {
                     type="button"
                     aria-label={`${t('omnibox.switchTab')}: ${s.title}`}
                     title={t('omnibox.switchTab')}
-                    onClick={() => handleJump(s)}
-                    className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome shrink-0"
+                    onClick={() => void handleJump(s)}
+                    className="btn-ghost w-7 h-7 shrink-0"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                   </button>
@@ -208,8 +240,8 @@ export const MediaHubPopover: React.FC = () => {
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => handleControl(s.tabId, s.isPaused ? 'play' : 'pause')}
-                    className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:border-accent text-[11px] font-medium"
+                    onClick={() => void handleControl(s.tabId, s.isPaused ? 'play' : 'pause')}
+                    className="aether-btn-secondary flex-1 py-1.5 text-[11px]"
                   >
                     {s.isPaused ? (
                       <>
@@ -225,10 +257,10 @@ export const MediaHubPopover: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleControl(s.tabId, s.isMuted ? 'unmute' : 'mute')}
+                    onClick={() => void handleControl(s.tabId, s.isMuted ? 'unmute' : 'mute')}
                     aria-label={s.isMuted ? t('media.unmute') : t('media.mute')}
-                    className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:border-accent text-[11px]"
                     title={s.isMuted ? t('media.unmute') : t('media.mute')}
+                    className="aether-btn-secondary px-2.5 py-1.5 text-[11px]"
                   >
                     {s.isMuted ? (
                       <VolumeX className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
@@ -238,15 +270,15 @@ export const MediaHubPopover: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleControl(s.tabId, 'pip', Boolean(s.isPip))}
+                    onClick={() => void handleControl(s.tabId, 'pip', Boolean(s.isPip))}
                     aria-label={s.isPip ? t('media.pipExit') : t('media.pipEnter')}
                     aria-pressed={Boolean(s.isPip)}
-                    className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
+                    title={s.isPip ? t('media.pipExit') : t('media.pipEnter')}
+                    className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
                       s.isPip
                         ? 'bg-accent text-[var(--aether-accent-fg)]'
                         : 'bg-accent-soft text-accent hover:opacity-90'
                     }`}
-                    title={s.isPip ? t('media.pipExit') : t('media.pipEnter')}
                   >
                     <PictureInPicture2 className="w-3.5 h-3.5" />
                     PiP
@@ -257,6 +289,6 @@ export const MediaHubPopover: React.FC = () => {
           </div>
         )}
       </div>
-    </div>
+    </AnchoredPopover>
   );
 };

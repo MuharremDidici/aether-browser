@@ -146,6 +146,7 @@ export interface TelemetryContextValue
 export interface TelemetryInternalDispatch {
   setMetrics: React.Dispatch<React.SetStateAction<SystemMetrics | null>>;
   setShieldStats: React.Dispatch<React.SetStateAction<ShieldStats>>;
+  setStatusBarText: React.Dispatch<React.SetStateAction<string>>;
   showToast: (msg: string, tone?: ToastTone) => void;
 }
 
@@ -201,6 +202,9 @@ export interface OverlayContextValue {
   autofillState: VaultAutofillStatePayload | null;
   setAutofillState: (state: VaultAutofillStatePayload | null) => void;
   closeAllOverlays: (activeTabId?: string | null) => void;
+  registerDismissHandler?: (handler: () => void) => () => void;
+  cutoutCacheVersion?: number;
+  invalidateCutouts?: () => void;
 }
 
 export interface OverlayInternalDispatch {
@@ -255,6 +259,8 @@ export interface TabsCoreContextValue {
   activeWorkspace: Workspace | null;
   splitView: SplitViewState;
   uncleanShutdown: boolean;
+  bootstrapError?: string | null;
+  retryBootstrap?: () => void;
   dismissCrashBanner: () => void;
   openInternalPage: (page: string) => Promise<void>;
   toggleReaderMode: () => Promise<void>;

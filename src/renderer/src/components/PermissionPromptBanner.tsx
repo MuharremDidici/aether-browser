@@ -14,9 +14,10 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { PermissionType } from '@shared/security-types';
+import type { PermissionDecision, PermissionType } from '@shared/security-types';
 import { usePermissionPrompt } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { Checkbox } from './Checkbox';
 
 function getPermissionMeta(
   permission: PermissionType | string,
@@ -61,35 +62,34 @@ export const PermissionPromptBanner: React.FC = () => {
   const { currentPrompt, pendingCount, respondPermissionPrompt } = usePermissionPrompt();
   const { t } = useI18n();
   const [remember, setRemember] = useState(true);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setRemember(true);
+    setBusy(false);
   }, [currentPrompt?.requestId]);
-
-  useEffect(() => {
-    if (!currentPrompt) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        void respondPermissionPrompt('deny', false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentPrompt, respondPermissionPrompt]);
 
   if (!currentPrompt) return null;
 
   const { label, icon } = getPermissionMeta(currentPrompt.permission, t);
+
+  const handleRespond = async (decision: PermissionDecision, rememberChoice: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await respondPermissionPrompt(decision, rememberChoice);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div
       role="dialog"
       aria-label={t('permissions.promptTitle')}
       data-aether-cutout="true"
-      data-cutout-interactive="true"
-      className="surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] left-4 z-40 w-[340px] max-w-[calc(100vw-32px)] rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3 text-chrome"
+      data-aether-cutout-persistent="true"
+      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] left-4 z-40 w-[340px] max-w-[calc(100vw-32px)] rounded-2xl bg-chrome-surface border border-chrome-strong p-4 space-y-3 text-chrome"
     >
       <div className="flex items-start gap-2.5">
         <div className="w-8 h-8 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
@@ -115,41 +115,40 @@ export const PermissionPromptBanner: React.FC = () => {
         </div>
         <button
           type="button"
+          disabled={busy}
           aria-label={t('permissions.deny')}
-          onClick={() => void respondPermissionPrompt('deny', false)}
-          className="btn-ghost p-1 shrink-0"
+          onClick={() => void handleRespond('deny', false)}
+          className="btn-ghost p-1 shrink-0 disabled:opacity-45"
         >
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
 
       <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[12px] font-medium">
-        <span className="text-accent shrink-0">{icon}</span>
         <span className="truncate">{label}</span>
       </div>
 
-      <label className="flex items-center gap-2 text-[12px] text-chrome-muted cursor-pointer select-none">
-        <input
-          type="checkbox"
-          checked={remember}
-          onChange={(e) => setRemember(e.target.checked)}
-          className="rounded border-chrome accent-[var(--aether-accent)]"
-        />
-        <span>{t('permissions.rememberChoice')}</span>
-      </label>
+      <Checkbox
+        checked={remember}
+        onChange={setRemember}
+        disabled={busy}
+        label={t('permissions.rememberChoice')}
+      />
 
       <div className="flex items-center justify-end gap-2 pt-0.5">
         <button
           type="button"
-          onClick={() => void respondPermissionPrompt('deny', remember)}
-          className="px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium text-chrome"
+          disabled={busy}
+          onClick={() => void handleRespond('deny', remember)}
+          className="px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-[12px] font-medium text-chrome disabled:opacity-45 disabled:cursor-not-allowed"
         >
           {t('permissions.deny')}
         </button>
         <button
           type="button"
-          onClick={() => void respondPermissionPrompt('allow', remember)}
-          className="px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold"
+          disabled={busy}
+          onClick={() => void handleRespond('allow', remember)}
+          className="px-3.5 py-1.5 rounded-xl bg-accent hover:opacity-90 text-[var(--aether-accent-fg)] text-[12px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed"
         >
           {t('permissions.allow')}
         </button>

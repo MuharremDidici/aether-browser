@@ -1,6 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { Flame, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import type { FilterListsStatus, UserAgentPreset } from '@shared/types';
+import {
+  Activity,
+  CheckCircle2,
+  Flame,
+  Globe,
+  Loader2,
+  Lock,
+  Plus,
+  RefreshCw,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Zap,
+} from 'lucide-react';
+import type { FilterListInfo, FilterListsStatus, UserAgentPreset } from '@shared/types';
+import type { ShieldConfig, TunnelMode } from '@shared/security-types';
 import {
   useOverlay,
   usePermissionPrompt,
@@ -9,6 +24,7 @@ import {
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { formatDate } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
 
@@ -21,36 +37,72 @@ function normalizeDomainInput(raw: string): string {
       : `https://${trimmed}`;
     return new URL(withScheme).hostname.replace(/\.+$/, '').toLowerCase();
   } catch {
-    return trimmed
-      .replace(/^https?:\/\//i, '')
-      .split('/')[0]
-      .split(':')[0]
-      .replace(/\.+$/, '')
-      .toLowerCase();
+    const hostPart = (trimmed.replace(/^https?:\/\//i, '').split('/')[0] ?? '').split(':')[0] ?? '';
+    return hostPart.replace(/\.+$/, '').toLowerCase();
   }
 }
 
-export const PrivacySecuritySection: React.FC = () => {
+function isValidHttpsUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!/^https:\/\//i.test(trimmed)) return false;
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === 'https:' && u.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeTimestampMs(ts?: number): number {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return 0;
+  return ts < 1_000_000_000_000 ? ts * 1000 : ts;
+}
+
+export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api, settings } = useSettings();
   const { showToast } = useToast();
   const { setClearDataModalOpen } = useOverlay();
   const { toggleForgetfulDomain } = usePermissionPrompt();
-  const { tunnelConfig, updateTunnelConfig } = useTunnel();
-  const { t } = useI18n();
+  const {
+    tunnelStatus,
+    tunnelConfig,
+    tunnelTesting,
+    lastTestResult,
+    setTunnelMode,
+    updateTunnelConfig,
+    newTorCircuit,
+    testTunnelConnection,
+  } = useTunnel();
+  const { t, lang } = useI18n();
 
   const userAgentPreset: UserAgentPreset = settings.userAgentPreset ?? 'default';
   const forgetfulDomains: string[] = settings.shield.forgetfulDomains ?? [];
+  const disabledFilterLists: string[] = settings.shield.disabledFilterLists ?? [];
+  const customFilterUrls: string[] = settings.shield.customFilterUrls ?? [];
+  const shieldMasterEnabled = Boolean(settings.shield.enabled);
 
   const [customRule, setCustomRule] = useState('');
   const [forgetfulInput, setForgetfulInput] = useState('');
   const [filterStatus, setFilterStatus] = useState<FilterListsStatus | null>(null);
   const [updatingLists, setUpdatingLists] = useState(false);
+  const [pendingListIds, setPendingListIds] = useState<Record<string, boolean>>({});
+  const [customFilterBusy, setCustomFilterBusy] = useState(false);
   const [dohCustomUrl, setDohCustomUrl] = useState(settings.shield.dohCustomUrl ?? '');
+  const [dohError, setDohError] = useState('');
   const [panicConfirm, setPanicConfirm] = useState(false);
   const [burning, setBurning] = useState(false);
+  const [customFilterUrlInput, setCustomFilterUrlInput] = useState('');
+  const [switchingMode, setSwitchingMode] = useState(false);
+  const [rotatingCircuit, setRotatingCircuit] = useState(false);
+  const [chunkSizeDraft, setChunkSizeDraft] = useState<number>(tunnelConfig.dpiChunkSize ?? 2);
+
+  useEffect(() => {
+    setChunkSizeDraft(tunnelConfig.dpiChunkSize ?? 2);
+  }, [tunnelConfig.dpiChunkSize]);
 
   useEffect(() => {
     setDohCustomUrl(settings.shield.dohCustomUrl ?? '');
+    setDohError('');
   }, [settings.shield.dohCustomUrl]);
 
   useEffect(() => {
@@ -61,6 +113,38 @@ export const PrivacySecuritySection: React.FC = () => {
         showToast(err instanceof Error ? err.message : t('filters.title'), 'error');
       });
   }, [api, showToast, t]);
+
+  const updateShieldSafe = async (patch: Partial<ShieldConfig>) => {
+    try {
+      await api.security.updateShieldConfig(patch);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleSelectTunnelMode = async (mode: TunnelMode) => {
+    if (switchingMode) return;
+    setSwitchingMode(true);
+    try {
+      await setTunnelMode(mode);
+    } finally {
+      setSwitchingMode(false);
+    }
+  };
+
+  const handleTorAction = async () => {
+    if (rotatingCircuit) return;
+    setRotatingCircuit(true);
+    try {
+      if (tunnelStatus.state === 'error') {
+        await setTunnelMode('tor');
+      } else {
+        await newTorCircuit();
+      }
+    } finally {
+      setRotatingCircuit(false);
+    }
+  };
 
   const handleUpdateFilterLists = async () => {
     setUpdatingLists(true);
@@ -74,6 +158,86 @@ export const PrivacySecuritySection: React.FC = () => {
       showToast(err instanceof Error ? err.message : t('filters.title'), 'error');
     } finally {
       setUpdatingLists(false);
+    }
+  };
+
+  const handleToggleFilterList = async (fl: FilterListInfo, enabled: boolean) => {
+    setPendingListIds((prev) => ({ ...prev, [fl.id]: true }));
+    try {
+      const res = await api.security.setFilterListEnabled?.(fl.id, enabled);
+      if (!res || res.ok === false) {
+        showToast(t('common.actionFailed'), 'error');
+        return;
+      }
+      if (res && Array.isArray(res.lists)) {
+        setFilterStatus({ totalRules: res.totalRules ?? 0, lists: res.lists });
+      } else {
+        const fresh = await api.security.getFilterLists();
+        setFilterStatus(fresh);
+      }
+      showToast(`${fl.name}: ${enabled ? t('common.active') : t('common.disabled')}`, 'shield');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+    } finally {
+      setPendingListIds((prev) => {
+        const next = { ...prev };
+        delete next[fl.id];
+        return next;
+      });
+    }
+  };
+
+  const handleAddCustomFilterUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customFilterUrlInput.trim();
+    if (!isValidHttpsUrl(trimmed)) {
+      showToast(t('filters.invalidFilterUrl'), 'error');
+      return;
+    }
+    if (customFilterUrls.includes(trimmed)) {
+      setCustomFilterUrlInput('');
+      return;
+    }
+    setCustomFilterBusy(true);
+    try {
+      const res = await api.security.addCustomFilterUrl?.(trimmed);
+      if (!res || res.ok === false) {
+        showToast(t('filters.invalidFilterUrl'), 'error');
+        return;
+      }
+      setCustomFilterUrlInput('');
+      if (res && Array.isArray(res.lists)) {
+        setFilterStatus({ totalRules: res.totalRules ?? 0, lists: res.lists });
+      } else {
+        const fresh = await api.security.getFilterLists();
+        setFilterStatus(fresh);
+      }
+      showToast(`${t('filters.title')}: ${trimmed}`, 'shield');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+    } finally {
+      setCustomFilterBusy(false);
+    }
+  };
+
+  const handleRemoveCustomFilterUrl = async (url: string) => {
+    setCustomFilterBusy(true);
+    try {
+      const res = await api.security.removeCustomFilterUrl?.(url);
+      if (!res || res.ok === false) {
+        showToast(t('common.actionFailed'), 'error');
+        return;
+      }
+      if (res && Array.isArray(res.lists)) {
+        setFilterStatus({ totalRules: res.totalRules ?? 0, lists: res.lists });
+      } else {
+        const fresh = await api.security.getFilterLists();
+        setFilterStatus(fresh);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+    } finally {
+      setCustomFilterBusy(false);
     }
   };
 
@@ -95,11 +259,15 @@ export const PrivacySecuritySection: React.FC = () => {
     const rule = customRule.trim();
     if (!rule) return;
     if (settings.shield.customBlocklist.includes(rule)) return;
-    await api.security.updateShieldConfig({
-      customBlocklist: [...settings.shield.customBlocklist, rule],
-    });
-    setCustomRule('');
-    showToast(`${t('settings.addRule')}: ${rule}`, 'shield');
+    try {
+      await api.security.updateShieldConfig({
+        customBlocklist: [...settings.shield.customBlocklist, rule],
+      });
+      setCustomRule('');
+      showToast(`${t('settings.addRule')}: ${rule}`, 'shield');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+    }
   };
 
   const handleAddForgetfulDomain = async (e: React.FormEvent) => {
@@ -121,19 +289,286 @@ export const PrivacySecuritySection: React.FC = () => {
     }
   };
 
+  const handleSaveCustomDoh = async () => {
+    const trimmed = dohCustomUrl.trim();
+    if (!isValidHttpsUrl(trimmed)) {
+      const msg = t('privacy.invalidDohUrl');
+      setDohError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    setDohError('');
+    try {
+      await api.security.updateShieldConfig({
+        dohCustomUrl: trimmed,
+      });
+      showToast(t('doh.title'), 'shield');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('common.actionFailed');
+      setDohError(msg);
+      showToast(msg, 'error');
+    }
+  };
+
+  const tunnelStatusBadge = (() => {
+    if (tunnelStatus.state === 'connected') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10.5px] font-semibold">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+          {t('tunnel.statusConnected')}
+        </span>
+      );
+    }
+    if (tunnelStatus.state === 'connecting') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10.5px] font-semibold">
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+          {t('tunnel.statusConnecting')}
+        </span>
+      );
+    }
+    if (tunnelStatus.state === 'error') {
+      return (
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[10.5px] font-semibold">
+          <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+          {t('tunnel.statusError')}
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-chrome-elevated text-chrome-muted text-[10.5px] font-medium">
+        {t('tunnel.statusOff')}
+      </span>
+    );
+  })();
+
+  const tunnelModeOptions: Array<{
+    id: TunnelMode;
+    label: string;
+    desc: string;
+    icon: React.ReactNode;
+    recommended?: boolean;
+  }> = [
+    {
+      id: 'off',
+      label: t('tunnel.modeOff'),
+      desc: t('tunnel.modeOffDesc'),
+      icon: <Globe className="w-3.5 h-3.5 text-chrome-muted" />,
+    },
+    {
+      id: 'doh',
+      label: t('tunnel.modeDoh'),
+      desc: t('tunnel.modeDohDesc'),
+      icon: <Shield className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />,
+    },
+    {
+      id: 'fast-dpi',
+      label: t('tunnel.modeFastDpi'),
+      desc: t('tunnel.modeFastDpiDesc'),
+      icon: <Zap className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />,
+      recommended: true,
+    },
+    {
+      id: 'tor',
+      label: t('tunnel.modeTor'),
+      desc: t('tunnel.modeTorDesc'),
+      icon: <Lock className="w-3.5 h-3.5 text-accent" />,
+    },
+  ];
+
+  const torPercent = Math.max(0, Math.min(100, Math.round(tunnelStatus.torBootstrapPercent ?? 0)));
+
   return (
     <>
       <SectionTitle title={t('settings.privacy')} desc={t('settings.privacyDesc')} />
 
-      {/* Aether Tunnel (Fast DPI & Tor) */}
-      <SettingCard title={t('tunnel.settingsTitle')}>
-        <p className="text-[12px] text-chrome-muted -mt-1">{t('tunnel.settingsDesc')}</p>
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-            <div className="min-w-0">
-              <div>{t('tunnel.autoConnectOnStart')}</div>
-              <div className="text-[11px] text-chrome-muted">{t('tunnel.autoConnectOnStartDesc')}</div>
+      {/* Aether Tunnel (Zero-Restart Local Switchboard: Off / DoH / Fast DPI / Embedded Tor) */}
+      <SettingCard
+        title={t('tunnel.settingsTitle')}
+        description={t('tunnel.settingsDesc')}
+        badge={tunnelStatusBadge}
+        headerAction={
+          <button
+            type="button"
+            disabled={tunnelTesting}
+            onClick={() => void testTunnelConnection()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-[11.5px] font-medium text-chrome disabled:opacity-50"
+          >
+            {tunnelTesting ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+            ) : (
+              <Activity className="w-3.5 h-3.5 text-accent" />
+            )}
+            {tunnelTesting ? t('tunnel.testing') : t('tunnel.testConnection')}
+          </button>
+        }
+      >
+        {/* 4-Mode Switchboard Grid */}
+        <div
+          role="radiogroup"
+          aria-label={t('tunnel.settingsTitle')}
+          className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}
+        >
+          {tunnelModeOptions.map((opt) => {
+            const active = tunnelStatus.mode === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                disabled={switchingMode}
+                onClick={() => void handleSelectTunnelMode(opt.id)}
+                className={`p-3 rounded-xl border text-left transition-all space-y-1 disabled:opacity-60 ${
+                  active
+                    ? 'border-accent bg-accent-soft/60'
+                    : 'border-chrome bg-chrome-bg hover:border-chrome-strong hover:bg-chrome-hover'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-chrome">
+                    {opt.icon}
+                    <span>{opt.label}</span>
+                  </span>
+                  {opt.recommended && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10px] font-semibold shrink-0">
+                      {t('tunnel.recommendedBadge')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-chrome-muted leading-snug">{opt.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Live Tor Bootstrap / Circuit Bar */}
+        {tunnelStatus.mode === 'tor' && (
+          <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11.5px] flex-wrap">
+                <span className="font-semibold text-chrome">{t('tunnel.torProgressLabel')}</span>
+                <span className="px-2 py-0.5 rounded-full bg-chrome-elevated text-chrome-muted text-[10.5px] font-mono">
+                  {t('tunnel.torEngineLabel')}
+                </span>
+                {typeof tunnelStatus.torCircuitGeneration === 'number' &&
+                  tunnelStatus.torCircuitGeneration > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[10.5px] font-mono tabular-nums">
+                      {t('tunnel.circuitGen', { gen: tunnelStatus.torCircuitGeneration })}
+                    </span>
+                  )}
+              </div>
+              <button
+                type="button"
+                disabled={rotatingCircuit}
+                onClick={() => void handleTorAction()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-accent-soft text-accent hover:opacity-90 text-[11px] font-semibold disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${rotatingCircuit ? 'animate-spin' : ''}`} />
+                {tunnelStatus.state === 'error'
+                  ? t('tunnel.torRetry')
+                  : t('tunnel.newTorCircuit')}
+              </button>
             </div>
+            {tunnelStatus.state === 'connecting' && (
+              <div className="space-y-1">
+                <div
+                  role="progressbar"
+                  aria-label={t('tunnel.torProgressLabel')}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={torPercent}
+                  className="h-1.5 rounded-full bg-chrome-surface overflow-hidden"
+                >
+                  <div
+                    className="h-full bg-accent transition-[width] duration-300"
+                    style={{ width: `${torPercent}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
+                  <span className="truncate">{tunnelStatus.torStatusText}</span>
+                  <span className="font-mono font-semibold text-chrome">{torPercent}%</span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Live Telemetry & Diagnostics Strip */}
+        {(tunnelStatus.proxyPort > 0 ||
+          (tunnelStatus.dohQueriesTotal ?? 0) > 0 ||
+          (tunnelStatus.blockedLeaks ?? 0) > 0) && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-chrome-muted tabular-nums">
+            {tunnelStatus.proxyPort > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-chrome-bg border border-chrome font-mono">
+                {t('tunnel.localProxy')}: 127.0.0.1:{tunnelStatus.proxyPort}
+              </span>
+            )}
+            {typeof tunnelStatus.dohQueriesTotal === 'number' && tunnelStatus.mode !== 'off' && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-chrome-bg border border-chrome">
+                {t('tunnel.dohQueries')}:{' '}
+                <strong className="text-chrome">{tunnelStatus.dohQueriesTotal}</strong>
+                {typeof tunnelStatus.dohCacheHits === 'number' && (
+                  <span className="opacity-75">
+                    ({t('tunnel.cacheHits')}: {tunnelStatus.dohCacheHits})
+                  </span>
+                )}
+              </span>
+            )}
+            {typeof tunnelStatus.blockedLeaks === 'number' && tunnelStatus.blockedLeaks > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] font-medium">
+                <ShieldCheck className="w-3 h-3" />
+                {t('tunnel.blockedLeaks')}: {tunnelStatus.blockedLeaks}
+              </span>
+            )}
+            {tunnelStatus.dpiActive && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-accent-soft text-accent font-medium">
+                {t('tunnel.dpiActive')}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Tunnel Test Result Banner */}
+        {lastTestResult && (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border text-[11.5px] ${
+              lastTestResult.ok
+                ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+                : 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {lastTestResult.ok ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="truncate font-medium">{lastTestResult.message}</span>
+            </div>
+            <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums shrink-0">
+              <span>{lastTestResult.dohOk ? t('tunnel.testDohOk') : t('tunnel.testDohFail')}</span>
+              {typeof lastTestResult.latencyMs === 'number' && (
+                <span>{lastTestResult.latencyMs} ms</span>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Tunnel Error Callout */}
+        {tunnelStatus.lastError && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11.5px]">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span className="break-words">{tunnelStatus.lastError}</span>
+          </div>
+        )}
+
+        {/* Tunnel Fine Configuration Toggles */}
+        <div className="space-y-1 pt-1 border-t border-chrome">
+          <SettingRow
+            label={t('tunnel.autoConnectOnStart')}
+            description={t('tunnel.autoConnectOnStartDesc')}
+          >
             <ToggleSwitch
               ariaLabel={t('tunnel.autoConnectOnStart')}
               checked={Boolean(tunnelConfig.autoConnectOnStart)}
@@ -141,12 +576,12 @@ export const PrivacySecuritySection: React.FC = () => {
                 void updateTunnelConfig({ autoConnectOnStart: v });
               }}
             />
-          </div>
-          <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-            <div className="min-w-0">
-              <div>{t('tunnel.dpiSplitSni')}</div>
-              <div className="text-[11px] text-chrome-muted">{t('tunnel.dpiSplitSniDesc')}</div>
-            </div>
+          </SettingRow>
+
+          <SettingRow
+            label={t('tunnel.dpiSplitSni')}
+            description={t('tunnel.dpiSplitSniDesc')}
+          >
             <ToggleSwitch
               ariaLabel={t('tunnel.dpiSplitSni')}
               checked={Boolean(tunnelConfig.dpiSplitSni)}
@@ -154,12 +589,38 @@ export const PrivacySecuritySection: React.FC = () => {
                 void updateTunnelConfig({ dpiSplitSni: v });
               }}
             />
-          </div>
-          <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-            <div className="min-w-0">
-              <div>{t('tunnel.blockLanInTor')}</div>
-              <div className="text-[11px] text-chrome-muted">{t('tunnel.blockLanInTorDesc')}</div>
+          </SettingRow>
+
+          {tunnelConfig.dpiSplitSni && (
+            <div className="flex flex-wrap items-center justify-between gap-3 py-1.5 pl-3 border-l-2 border-accent/40 text-[12px]">
+              <span className="text-chrome-secondary">
+                {t('tunnel.sniChunkSize')}:{' '}
+                <strong className="font-mono text-chrome tabular-nums">{chunkSizeDraft} B</strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[10.5px] text-chrome-muted tabular-nums">1</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={32}
+                  step={1}
+                  aria-label={t('tunnel.sniChunkSize')}
+                  value={chunkSizeDraft}
+                  onChange={(e) => setChunkSizeDraft(Number(e.target.value))}
+                  onMouseUp={() => void updateTunnelConfig({ dpiChunkSize: chunkSizeDraft })}
+                  onTouchEnd={() => void updateTunnelConfig({ dpiChunkSize: chunkSizeDraft })}
+                  onKeyUp={() => void updateTunnelConfig({ dpiChunkSize: chunkSizeDraft })}
+                  className="w-32 accent-[var(--aether-accent)]"
+                />
+                <span className="text-[10.5px] text-chrome-muted tabular-nums">32</span>
+              </div>
             </div>
+          )}
+
+          <SettingRow
+            label={t('tunnel.blockLanInTor')}
+            description={t('tunnel.blockLanInTorDesc')}
+          >
             <ToggleSwitch
               ariaLabel={t('tunnel.blockLanInTor')}
               checked={Boolean(tunnelConfig.blockLanInTor)}
@@ -167,60 +628,68 @@ export const PrivacySecuritySection: React.FC = () => {
                 void updateTunnelConfig({ blockLanInTor: v });
               }}
             />
-          </div>
+          </SettingRow>
         </div>
+
         <p className="text-[11px] text-[var(--aether-info-fg)] bg-[var(--aether-info-bg)] border border-chrome rounded-xl px-3 py-2">
           {t('tunnel.settingsLiveDohNote')}
         </p>
       </SettingCard>
 
       {/* DNS-over-HTTPS (DoH) */}
-      <SettingCard title={t('doh.title')}>
-        <p className="text-[12px] text-chrome-muted -mt-1">{t('doh.desc')}</p>
+      <SettingCard title={t('doh.title')} description={t('doh.desc')}>
         <SettingRow label={t('doh.title')}>
           <ToggleSwitch
             ariaLabel={t('doh.title')}
             checked={Boolean(settings.shield.dohEnabled)}
-            onChange={(v) => api.security.updateShieldConfig({ dohEnabled: v })}
+            onChange={(v) => void updateShieldSafe({ dohEnabled: v })}
           />
         </SettingRow>
         {settings.shield.dohEnabled && (
-          <div className="space-y-2.5 pt-1">
+          <div className="space-y-2.5 pt-1 border-t border-chrome">
             <SettingRow label={t('doh.provider')}>
               <select
                 aria-label={t('doh.provider')}
                 value={settings.shield.dohProvider || 'cloudflare'}
-                onChange={(e) => api.security.updateShieldConfig({ dohProvider: e.target.value })}
-                className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+                onChange={(e) => void updateShieldSafe({ dohProvider: e.target.value })}
+                className="px-2.5 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] text-chrome"
               >
                 <option value="cloudflare">{t('doh.cloudflare')}</option>
                 <option value="quad9">{t('doh.quad9')}</option>
-                <option value="mullvad">Mullvad DNS</option>
+                <option value="google">{t('doh.google')}</option>
+                <option value="mullvad">{t('doh.mullvad')}</option>
                 <option value="nextdns">{t('doh.nextdns')}</option>
                 <option value="adguard">{t('doh.adguard')}</option>
                 <option value="custom">{t('doh.custom')}</option>
               </select>
             </SettingRow>
             {settings.shield.dohProvider === 'custom' && (
-              <div className="flex gap-2">
-                <input
-                  value={dohCustomUrl}
-                  onChange={(e) => setDohCustomUrl(e.target.value)}
-                  placeholder={t('doh.customUrlPlaceholder')}
-                  className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
-                />
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api.security.updateShieldConfig({
-                      dohCustomUrl: dohCustomUrl.trim(),
-                    });
-                    showToast(t('doh.title'), 'shield');
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
-                >
-                  {t('common.save')}
-                </button>
+              <div className="space-y-1.5">
+                <label className="block text-[11px] text-chrome-muted">
+                  {t('tunnel.customDohLabel')}
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    value={dohCustomUrl}
+                    onChange={(e) => {
+                      setDohCustomUrl(e.target.value);
+                      if (dohError) setDohError('');
+                    }}
+                    placeholder={t('doh.customUrlPlaceholder')}
+                    aria-label={t('doh.custom')}
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveCustomDoh()}
+                    className="px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 shrink-0"
+                  >
+                    {t('common.save')}
+                  </button>
+                </div>
+                {dohError && (
+                  <p className="text-[11px] text-[var(--aether-danger-fg)]">{dohError}</p>
+                )}
               </div>
             )}
           </div>
@@ -232,112 +701,138 @@ export const PrivacySecuritySection: React.FC = () => {
         <SettingRow label={t('settings.enableShield')}>
           <ToggleSwitch
             ariaLabel={t('settings.enableShield')}
-            checked={settings.shield.enabled}
-            onChange={(v) => api.security.updateShieldConfig({ enabled: v })}
+            checked={shieldMasterEnabled}
+            onChange={(v) => void updateShieldSafe({ enabled: v })}
           />
         </SettingRow>
-        <SettingRow label={t('settings.blockAds')}>
-          <ToggleSwitch
-            ariaLabel={t('settings.blockAds')}
-            checked={settings.shield.blockAds}
-            onChange={(v) => api.security.updateShieldConfig({ blockAds: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('settings.blockTrackers')}>
-          <ToggleSwitch
-            ariaLabel={t('settings.blockTrackers')}
-            checked={settings.shield.blockTrackers}
-            onChange={(v) => api.security.updateShieldConfig({ blockTrackers: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('shield.blockAnnoyances')}>
-          <ToggleSwitch
-            ariaLabel={t('shield.blockAnnoyances')}
-            checked={Boolean(settings.shield.blockAnnoyances)}
-            onChange={(v) => api.security.updateShieldConfig({ blockAnnoyances: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('shield.blockCookieBanners')}>
-          <ToggleSwitch
-            ariaLabel={t('shield.blockCookieBanners')}
-            checked={Boolean(settings.shield.blockCookieBanners)}
-            onChange={(v) => api.security.updateShieldConfig({ blockCookieBanners: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('shield.safeBrowsing')}>
-          <ToggleSwitch
-            ariaLabel={t('shield.safeBrowsing')}
-            checked={Boolean(settings.shield.safeBrowsing)}
-            onChange={(v) => api.security.updateShieldConfig({ safeBrowsing: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('shield.blockPopups')}>
-          <ToggleSwitch
-            ariaLabel={t('shield.blockPopups')}
-            checked={Boolean(settings.shield.blockPopups)}
-            onChange={(v) => api.security.updateShieldConfig({ blockPopups: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('shield.blockMiners')}>
-          <ToggleSwitch
-            ariaLabel={t('shield.blockMiners')}
-            checked={settings.shield.blockCryptominers}
-            onChange={(v) => api.security.updateShieldConfig({ blockCryptominers: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('shield.httpsOnly')}>
-          <ToggleSwitch
-            ariaLabel={t('shield.httpsOnly')}
-            checked={settings.shield.httpsOnly}
-            onChange={(v) => api.security.updateShieldConfig({ httpsOnly: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('shield.antiFingerprint')}>
-          <ToggleSwitch
-            ariaLabel={t('shield.antiFingerprint')}
-            checked={settings.shield.antiFingerprint}
-            onChange={(v) => api.security.updateShieldConfig({ antiFingerprint: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('shield.block3pCookies')}>
-          <ToggleSwitch
-            ariaLabel={t('shield.block3pCookies')}
-            checked={settings.shield.blockThirdPartyCookies}
-            onChange={(v) => api.security.updateShieldConfig({ blockThirdPartyCookies: v })}
-          />
-        </SettingRow>
-        <SettingRow label={t('settings.stripTracking')}>
-          <ToggleSwitch
-            ariaLabel={t('settings.stripTracking')}
-            checked={settings.shield.stripTrackingParams}
-            onChange={(v) => api.security.updateShieldConfig({ stripTrackingParams: v })}
-          />
-        </SettingRow>
+        <div
+          className={`space-y-3 pt-2 border-t border-chrome transition-opacity ${
+            shieldMasterEnabled ? '' : 'opacity-45 pointer-events-none'
+          }`}
+        >
+          <div className="space-y-1">
+            <SettingRow label={t('settings.blockAds')}>
+              <ToggleSwitch
+                ariaLabel={t('settings.blockAds')}
+                disabled={!shieldMasterEnabled}
+                checked={settings.shield.blockAds}
+                onChange={(v) => void updateShieldSafe({ blockAds: v })}
+              />
+            </SettingRow>
+            <SettingRow label={t('settings.blockTrackers')}>
+              <ToggleSwitch
+                ariaLabel={t('settings.blockTrackers')}
+                disabled={!shieldMasterEnabled}
+                checked={settings.shield.blockTrackers}
+                onChange={(v) => void updateShieldSafe({ blockTrackers: v })}
+              />
+            </SettingRow>
+            <SettingRow label={t('shield.blockAnnoyances')}>
+              <ToggleSwitch
+                ariaLabel={t('shield.blockAnnoyances')}
+                disabled={!shieldMasterEnabled}
+                checked={Boolean(settings.shield.blockAnnoyances)}
+                onChange={(v) => void updateShieldSafe({ blockAnnoyances: v })}
+              />
+            </SettingRow>
+            <SettingRow label={t('shield.blockCookieBanners')}>
+              <ToggleSwitch
+                ariaLabel={t('shield.blockCookieBanners')}
+                disabled={!shieldMasterEnabled}
+                checked={Boolean(settings.shield.blockCookieBanners)}
+                onChange={(v) => void updateShieldSafe({ blockCookieBanners: v })}
+              />
+            </SettingRow>
+            <SettingRow label={t('shield.blockPopups')}>
+              <ToggleSwitch
+                ariaLabel={t('shield.blockPopups')}
+                disabled={!shieldMasterEnabled}
+                checked={Boolean(settings.shield.blockPopups)}
+                onChange={(v) => void updateShieldSafe({ blockPopups: v })}
+              />
+            </SettingRow>
+          </div>
+
+          <div className="space-y-1 pt-2 border-t border-chrome">
+            <SettingRow label={t('shield.safeBrowsing')}>
+              <ToggleSwitch
+                ariaLabel={t('shield.safeBrowsing')}
+                disabled={!shieldMasterEnabled}
+                checked={Boolean(settings.shield.safeBrowsing)}
+                onChange={(v) => void updateShieldSafe({ safeBrowsing: v })}
+              />
+            </SettingRow>
+            <SettingRow label={t('shield.blockMiners')}>
+              <ToggleSwitch
+                ariaLabel={t('shield.blockMiners')}
+                disabled={!shieldMasterEnabled}
+                checked={settings.shield.blockCryptominers}
+                onChange={(v) => void updateShieldSafe({ blockCryptominers: v })}
+              />
+            </SettingRow>
+            <SettingRow label={t('shield.httpsOnly')}>
+              <ToggleSwitch
+                ariaLabel={t('shield.httpsOnly')}
+                disabled={!shieldMasterEnabled}
+                checked={settings.shield.httpsOnly}
+                onChange={(v) => void updateShieldSafe({ httpsOnly: v })}
+              />
+            </SettingRow>
+            <SettingRow label={t('shield.antiFingerprint')}>
+              <ToggleSwitch
+                ariaLabel={t('shield.antiFingerprint')}
+                disabled={!shieldMasterEnabled}
+                checked={settings.shield.antiFingerprint}
+                onChange={(v) => void updateShieldSafe({ antiFingerprint: v })}
+              />
+            </SettingRow>
+            <SettingRow label={t('shield.block3pCookies')}>
+              <ToggleSwitch
+                ariaLabel={t('shield.block3pCookies')}
+                disabled={!shieldMasterEnabled}
+                checked={settings.shield.blockThirdPartyCookies}
+                onChange={(v) => void updateShieldSafe({ blockThirdPartyCookies: v })}
+              />
+            </SettingRow>
+            <SettingRow label={t('settings.stripTracking')}>
+              <ToggleSwitch
+                ariaLabel={t('settings.stripTracking')}
+                disabled={!shieldMasterEnabled}
+                checked={settings.shield.stripTrackingParams}
+                onChange={(v) => void updateShieldSafe({ stripTrackingParams: v })}
+              />
+            </SettingRow>
+          </div>
+        </div>
       </SettingCard>
 
-      {/* User-Agent Preset (with clean reset to "default") */}
+      {/* User-Agent Preset */}
       <SettingCard title={t('settings.userAgent')}>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
           {(
             [
               { id: 'default', label: t('settings.uaDefault') },
-              { id: 'chrome-win', label: 'Chrome Win' },
-              { id: 'chrome-mac', label: 'Chrome macOS' },
-              { id: 'mobile-ios', label: 'Mobile iOS' },
+              { id: 'chrome-win', label: t('settings.uaChromeWin') },
+              { id: 'chrome-mac', label: t('settings.uaChromeMac') },
+              { id: 'mobile-ios', label: t('settings.uaMobileIos') },
             ] as { id: UserAgentPreset; label: string }[]
           ).map((ua) => (
             <button
               key={ua.id}
               type="button"
               onClick={async () => {
-                await api.settings.update({
-                  userAgentPreset: ua.id,
-                });
-                showToast(`${t('settings.userAgent')}: ${ua.label}`, 'shield');
+                try {
+                  await api.settings.update({
+                    userAgentPreset: ua.id,
+                  });
+                  showToast(`${t('settings.userAgent')}: ${ua.label}`, 'shield');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+                }
               }}
-              className={`py-2 px-3 rounded-xl border text-[12px] font-medium ${
+              className={`py-2 px-3 rounded-xl border text-[12px] font-medium transition-colors ${
                 userAgentPreset === ua.id
-                  ? 'border-accent bg-accent-soft text-accent'
+                  ? 'border-accent bg-accent-soft text-accent font-semibold'
                   : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
               }`}
             >
@@ -350,11 +845,11 @@ export const PrivacySecuritySection: React.FC = () => {
       {/* Clear Data & Panic Burn */}
       <SettingCard title={t('settings.clearDataTitle')}>
         <div className="flex items-center justify-between gap-3">
-          <span className="text-[12px] text-chrome-muted">Ctrl+Shift+Delete</span>
+          <kbd className="aether-kbd">Ctrl+Shift+Delete</kbd>
           <button
             type="button"
             onClick={() => setClearDataModalOpen(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[12px] font-medium"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[12px] font-semibold"
           >
             <Trash2 className="w-3.5 h-3.5" />
             {t('settings.clearDataBtn')}
@@ -363,26 +858,26 @@ export const PrivacySecuritySection: React.FC = () => {
 
         <div className="pt-3 border-t border-chrome flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
-            <div className="text-[12px] font-semibold text-[var(--aether-danger-fg)] flex items-center gap-1.5">
+            <div className="text-[12.5px] font-semibold text-[var(--aether-danger-fg)] flex items-center gap-1.5">
               <Flame className="w-3.5 h-3.5" />
               {t('panic.title')}
             </div>
-            <p className="text-[11px] text-chrome-muted mt-0.5">{t('panic.confirmDesc')}</p>
+            <p className="text-[11.5px] text-chrome-muted mt-0.5">{t('panic.confirmDesc')}</p>
           </div>
           {panicConfirm ? (
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setPanicConfirm(false)}
-                className="px-2.5 py-1.5 rounded-lg bg-chrome-elevated text-[12px]"
+                className="px-2.5 py-1.5 rounded-xl bg-chrome-elevated text-[12px]"
               >
                 {t('common.cancel')}
               </button>
               <button
                 type="button"
                 disabled={burning}
-                onClick={handlePanicBurn}
-                className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-[12px] font-semibold disabled:opacity-50"
+                onClick={() => void handlePanicBurn()}
+                className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-[12px] font-semibold disabled:opacity-50"
               >
                 {burning ? t('panic.burning') : t('panic.button')}
               </button>
@@ -391,7 +886,7 @@ export const PrivacySecuritySection: React.FC = () => {
             <button
               type="button"
               onClick={() => setPanicConfirm(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] border border-rose-500/40 text-[var(--aether-danger-fg)] hover:bg-rose-600/30 text-[12px] font-semibold"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:bg-rose-600/30 text-[12px] font-semibold"
             >
               <Flame className="w-3.5 h-3.5" />
               {t('panic.button')}
@@ -402,7 +897,7 @@ export const PrivacySecuritySection: React.FC = () => {
 
       {/* Community Filter Lists */}
       <SettingCard title={t('filters.title')}>
-        <div className="flex items-center justify-between gap-2 pb-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
           <span className="text-[12px] font-medium text-[var(--aether-success-fg)] tabular-nums">
             {filterStatus
               ? t('filters.rulesActive', { count: filterStatus.totalRules.toLocaleString() })
@@ -411,7 +906,7 @@ export const PrivacySecuritySection: React.FC = () => {
           <button
             type="button"
             disabled={updatingLists}
-            onClick={handleUpdateFilterLists}
+            onClick={() => void handleUpdateFilterLists()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${updatingLists ? 'animate-spin' : ''}`} />
@@ -420,35 +915,96 @@ export const PrivacySecuritySection: React.FC = () => {
         </div>
         {filterStatus && filterStatus.lists.length > 0 && (
           <div className="divide-y divide-[var(--aether-border)] rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
-            {filterStatus.lists.map((fl) => (
-              <div
-                key={fl.id}
-                className="flex items-center justify-between px-3 py-2 text-[12px]"
-              >
-                <span className="font-medium truncate">{fl.name}</span>
-                <span className="text-[11px] font-mono text-chrome-muted tabular-nums shrink-0">
-                  {fl.ruleCount > 0 ? fl.ruleCount.toLocaleString() : t('common.active')}
-                  {fl.updatedAt ? ` · ${new Date(fl.updatedAt).toLocaleDateString()}` : ''}
-                </span>
-              </div>
-            ))}
+            {filterStatus.lists.map((fl) => {
+              const isEnabled = fl.enabled ?? !disabledFilterLists.includes(fl.id);
+              const updatedMs = normalizeTimestampMs(fl.updatedAt);
+              return (
+                <div
+                  key={fl.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-[12px]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className={`font-medium truncate ${isEnabled ? '' : 'opacity-50'}`}>
+                      {fl.name}
+                    </div>
+                    <div className="text-[11px] font-mono text-chrome-muted tabular-nums">
+                      {fl.ruleCount > 0 ? fl.ruleCount.toLocaleString() : t('common.active')}
+                      {updatedMs > 0 ? ` · ${formatDate(updatedMs, lang)}` : ''}
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    size="sm"
+                    disabled={Boolean(pendingListIds[fl.id])}
+                    ariaLabel={fl.name}
+                    checked={isEnabled}
+                    onChange={(v) => void handleToggleFilterList(fl, v)}
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
+
+        <form
+          onSubmit={(e) => void handleAddCustomFilterUrl(e)}
+          className="pt-2 space-y-2 border-t border-chrome"
+        >
+          <label className="block text-[11px] font-medium text-chrome-muted">
+            {t('filters.customListUrlLabel')}
+          </label>
+          <div className="flex gap-2">
+            <input
+              value={customFilterUrlInput}
+              onChange={(e) => setCustomFilterUrlInput(e.target.value)}
+              disabled={customFilterBusy}
+              placeholder={t('filters.customListPlaceholder')}
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+            />
+            <button
+              type="submit"
+              disabled={customFilterBusy}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0 disabled:opacity-50"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {t('common.add')}
+            </button>
+          </div>
+          {customFilterUrls.length > 0 && (
+            <div className="space-y-1">
+              {customFilterUrls.map((url) => (
+                <div
+                  key={url}
+                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[11px] font-mono"
+                >
+                  <span className="truncate">{url}</span>
+                  <button
+                    type="button"
+                    disabled={customFilterBusy}
+                    aria-label={`${t('common.delete')} ${url}`}
+                    onClick={() => void handleRemoveCustomFilterUrl(url)}
+                    className="text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0 disabled:opacity-50"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </form>
       </SettingCard>
 
       {/* Forgetful Browsing (Auto-Burn Domains) */}
-      <SettingCard title={t('privacy.forgetfulTitle')}>
-        <p className="text-[12px] text-chrome-muted -mt-1">{t('privacy.forgetfulDesc')}</p>
+      <SettingCard title={t('privacy.forgetfulTitle')} description={t('privacy.forgetfulDesc')}>
         <form onSubmit={handleAddForgetfulDomain} className="flex gap-2">
           <input
             value={forgetfulInput}
             onChange={(e) => setForgetfulInput(e.target.value)}
             placeholder={t('privacy.forgetfulPlaceholder')}
-            className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+            className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono outline-none focus:border-accent"
           />
           <button
             type="submit"
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium shrink-0"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0"
           >
             <Plus className="w-3.5 h-3.5" />
             {t('common.add')}
@@ -461,14 +1017,18 @@ export const PrivacySecuritySection: React.FC = () => {
             {forgetfulDomains.map((domain) => (
               <span
                 key={domain}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] font-mono"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-chrome-bg border border-chrome text-[11px] font-mono"
               >
                 <Flame className="w-3 h-3 text-[var(--aether-warning-fg)] shrink-0" />
                 <span>{domain}</span>
                 <button
                   type="button"
                   aria-label={`${t('common.delete')} ${domain}`}
-                  onClick={() => void toggleForgetfulDomain(domain)}
+                  onClick={() => {
+                    void toggleForgetfulDomain(domain).catch(() => {
+                      showToast(t('common.actionFailed'), 'error');
+                    });
+                  }}
                   className="text-chrome-muted hover:text-[var(--aether-danger-fg)] ml-0.5"
                 >
                   ×
@@ -486,11 +1046,11 @@ export const PrivacySecuritySection: React.FC = () => {
             value={customRule}
             onChange={(e) => setCustomRule(e.target.value)}
             placeholder="ads.example.com"
-            className="flex-1 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+            className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] outline-none focus:border-accent"
           />
           <button
             type="submit"
-            className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
+            className="px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0"
           >
             {t('settings.addRule')}
           </button>
@@ -500,14 +1060,14 @@ export const PrivacySecuritySection: React.FC = () => {
             {settings.shield.customBlocklist.map((r) => (
               <span
                 key={r}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] font-mono"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-chrome-bg border border-chrome text-[11px] font-mono"
               >
                 {r}
                 <button
                   type="button"
                   aria-label={`${t('common.delete')} ${r}`}
                   onClick={() =>
-                    api.security.updateShieldConfig({
+                    void updateShieldSafe({
                       customBlocklist: settings.shield.customBlocklist.filter((x) => x !== r),
                     })
                   }

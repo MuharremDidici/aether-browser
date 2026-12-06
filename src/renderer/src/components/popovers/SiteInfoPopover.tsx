@@ -1,14 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Flame,
+  Loader2,
   Lock,
   Shield,
   ShieldAlert,
   Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
 import type {
   PermissionDecision,
@@ -24,29 +26,47 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
-import { getHostname } from '../../utils/format';
+import { formatDate, formatNumber, getHostname } from '../../utils/format';
+import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
+import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+
+const PRIMARY_PERMISSION_TYPES: ReadonlySet<PermissionType> = new Set([
+  'camera',
+  'microphone',
+  'geolocation',
+  'notifications',
+  'clipboard-read',
+]);
 
 export const SiteInfoPopover: React.FC = () => {
   const { api, settings } = useSettings();
   const { activePopover, setActivePopover } = useOverlay();
-  const { activeTab } = useTabsCore();
+  const { activeTab, activeWorkspace } = useTabsCore();
   const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
   const { toggleForgetfulDomain } = usePermissionPrompt();
   const { showToast } = useToast();
-  const { t } = useI18n();
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  useFocusTrap(activePopover === 'site-info' && Boolean(activeTab), dialogRef, {
-    onEscape: () => setActivePopover('none'),
-  });
+  const { t, lang } = useI18n();
 
   const [sitePerms, setSitePerms] = useState<SitePermissionRecord[]>([]);
+  const [showMorePerms, setShowMorePerms] = useState(false);
   const [togglingForgetful, setTogglingForgetful] = useState(false);
+  const [clearingSiteData, setClearingSiteData] = useState(false);
+  const [clearingPerms, setClearingPerms] = useState(false);
+
+  const isOpen = activePopover === 'site-info' && Boolean(activeTab);
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    ariaLabelButtonSelector(t('omnibox.siteSecurity')),
+    '.aether-omnibox',
+  ]);
 
   const isInternal = !activeTab || activeTab.url.startsWith('aether://');
   const origin = activeSiteSecurity?.origin || activeTab?.url || '';
+  const displayOrigin = isInternal
+    ? activeTab?.url || 'aether://newtab'
+    : origin && origin !== 'null'
+      ? origin
+      : activeTab?.url || '';
   const domain = isInternal
     ? ''
     : getHostname(origin || activeTab?.url || '')
@@ -62,7 +82,11 @@ export const SiteInfoPopover: React.FC = () => {
   const isForgetful = Boolean(domain && matchedForgetfulDomain);
 
   useEffect(() => {
-    if (activePopover !== 'site-info' || isInternal || !origin) return;
+    if (!isOpen) {
+      setShowMorePerms(false);
+      return;
+    }
+    if (isInternal || !origin) return;
     let alive = true;
     api.security
       .getPermissions(origin)
@@ -75,18 +99,25 @@ export const SiteInfoPopover: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [activePopover, isInternal, origin, api, activeSiteSecurity?.permissions]);
+  }, [isOpen, isInternal, origin, api, activeSiteSecurity?.permissions]);
 
-  if (activePopover !== 'site-info' || !activeTab) return null;
+  if (!isOpen || !activeTab) return null;
 
-  const perms: { type: PermissionType; label: string }[] = [
+  const allPerms: { type: PermissionType; label: string }[] = [
     { type: 'camera', label: t('siteInfo.camera') },
     { type: 'microphone', label: t('siteInfo.microphone') },
     { type: 'geolocation', label: t('siteInfo.location') },
     { type: 'notifications', label: t('siteInfo.notifications') },
     { type: 'clipboard-read', label: t('siteInfo.clipboard') },
-    { type: 'openExternal', label: t('siteInfo.externalApps') },
+    { type: 'clipboard-sanitized-write', label: t('permissions.clipboardWrite') },
+    { type: 'midi', label: t('permissions.midi') },
+    { type: 'usb', label: t('permissions.usb') },
+    { type: 'serial', label: t('permissions.serial') },
+    { type: 'hid', label: t('permissions.hid') },
+    { type: 'pointerLock', label: t('permissions.pointerLock') },
+    { type: 'fullscreen', label: t('permissions.fullscreen') },
     { type: 'media', label: t('media.title') },
+    { type: 'openExternal', label: t('siteInfo.externalApps') },
   ];
 
   const info = activeSiteSecurity;
@@ -96,6 +127,12 @@ export const SiteInfoPopover: React.FC = () => {
     const found = mergedPerms.find((p) => p.permission === perm);
     return found?.decision ?? 'ask';
   };
+
+  const primaryPerms = allPerms.filter(
+    (p) => PRIMARY_PERMISSION_TYPES.has(p.type) || getDecision(p.type) !== 'ask'
+  );
+  const secondaryPerms = allPerms.filter((p) => !primaryPerms.some((pp) => pp.type === p.type));
+  const customOverrideCount = mergedPerms.filter((p) => p.decision !== 'ask').length;
 
   const handlePermission = async (perm: PermissionType, decision: PermissionDecision) => {
     if (isInternal) return;
@@ -112,7 +149,46 @@ export const SiteInfoPopover: React.FC = () => {
       }
       await refreshSiteSecurity();
     } catch {
-      showToast(t('siteInfo.permissions'), 'error');
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleResetPermissions = async () => {
+    if (isInternal || clearingPerms) return;
+    setClearingPerms(true);
+    try {
+      await api.security.clearPermissions(origin);
+      setSitePerms([]);
+      await refreshSiteSecurity();
+      showToast(t('common.reset'), 'info');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setClearingPerms(false);
+    }
+  };
+
+  const handleClearSiteCookiesAndData = async () => {
+    if (isInternal || clearingSiteData) return;
+    setClearingSiteData(true);
+    try {
+      if (api.security.clearSiteData) {
+        await api.security.clearSiteData(origin, activeWorkspace?.partition);
+      } else {
+        await api.security.clearBrowsingData({
+          cookies: true,
+          localStorage: true,
+          storage: true,
+          cache: false,
+          partition: activeWorkspace?.partition,
+        });
+      }
+      await refreshSiteSecurity();
+      showToast(t('siteInfo.siteDataCleared'), 'shield');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    } finally {
+      setClearingSiteData(false);
     }
   };
 
@@ -127,7 +203,7 @@ export const SiteInfoPopover: React.FC = () => {
         res.enabled ? 'shield' : 'info'
       );
     } catch {
-      showToast(t('siteInfo.forgetfulLabel'), 'error');
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setTogglingForgetful(false);
     }
@@ -136,53 +212,95 @@ export const SiteInfoPopover: React.FC = () => {
   const cert = info?.certificate;
   const certVerified = cert ? cert.isVerified !== false && !cert.certError : info?.isHttps;
 
+  const renderPermRow = (p: { type: PermissionType; label: string }) => {
+    const current = getDecision(p.type);
+    return (
+      <div key={p.type} className="flex items-center justify-between text-[12px] py-1 gap-2">
+        <span className="truncate text-chrome-secondary">{p.label}</span>
+        <select
+          aria-label={p.label}
+          value={current}
+          onChange={(e) =>
+            void handlePermission(p.type, e.target.value as PermissionDecision)
+          }
+          className={`px-2 py-0.5 rounded-lg bg-chrome-surface border text-[11px] font-medium outline-none shrink-0 focus:border-accent ${
+            current === 'allow'
+              ? 'border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+              : current === 'deny'
+                ? 'border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
+                : 'border-chrome text-chrome'
+          }`}
+        >
+          <option value="ask">{t('siteInfo.ask')}</option>
+          <option value="allow">{t('siteInfo.allow')}</option>
+          <option value="deny">{t('siteInfo.deny')}</option>
+        </select>
+      </div>
+    );
+  };
+
   return (
-    <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('siteInfo.permissions')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
-        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] left-1/2 -translate-x-1/2 sm:left-40 sm:translate-x-0 w-80 max-w-[calc(100vw-16px)] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-start gap-2.5">
+    <AnchoredPopover
+      isOpen={isOpen}
+      onClose={() => setActivePopover('none')}
+      ariaLabel={t('omnibox.siteSecurity')}
+      anchorRect={anchorRect}
+      align="start"
+      widthClassName="w-[348px] max-w-[calc(100vw-16px)]"
+      closeLabel={t('common.close')}
+      icon={
+        <div
+          className={`w-8 h-8 rounded-xl flex items-center justify-center border ${
+            isInternal
+              ? 'bg-accent-soft border-accent text-accent'
+              : info?.isHttps && certVerified
+                ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+                : 'bg-[var(--aether-warning-bg)] border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
+          }`}
+        >
           {isInternal ? (
-            <Sparkles className="w-5 h-5 text-accent shrink-0 mt-0.5" />
+            <Sparkles className="w-4 h-4" />
           ) : info?.isHttps && certVerified ? (
-            <Lock className="w-5 h-5 text-[var(--aether-success-fg)] shrink-0 mt-0.5" />
+            <Lock className="w-4 h-4" />
           ) : (
-            <AlertTriangle className="w-5 h-5 text-[var(--aether-warning-fg)] shrink-0 mt-0.5" />
+            <AlertTriangle className="w-4 h-4" />
           )}
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold truncate">
-              {isInternal
-                ? t('siteInfo.internal')
-                : info?.isHttps && certVerified
-                  ? t('siteInfo.secure')
-                  : t('siteInfo.insecure')}
-            </div>
-            <div className="text-[11px] text-chrome-muted truncate font-mono">{origin}</div>
-          </div>
+        </div>
+      }
+      title={
+        isInternal
+          ? t('siteInfo.internal')
+          : info?.isHttps && certVerified
+            ? t('siteInfo.secure')
+            : t('siteInfo.insecure')
+      }
+      subtitle={<span className="font-mono">{displayOrigin}</span>}
+      footer={
+        !isInternal ? (
           <button
             type="button"
-            aria-label={t('common.close')}
-            onClick={() => setActivePopover('none')}
-            className="btn-ghost w-7 h-7 shrink-0"
+            disabled={clearingSiteData}
+            onClick={() => void handleClearSiteCookiesAndData()}
+            className="aether-btn-danger w-full py-1.5 text-[11.5px]"
           >
-            <X className="w-3.5 h-3.5" />
+            {clearingSiteData ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">{t('history.clearCookies')}</span>
           </button>
-        </div>
-
-        {/* Honest Certificate / TLS Summary (never fabricates a fake CA!) */}
+        ) : undefined
+      }
+    >
+      <div className="p-3.5 space-y-3">
+        {/* Certificate / TLS Summary */}
         {!isInternal && (
-          <div className="rounded-xl bg-chrome-bg border border-chrome p-2.5 text-[11px] space-y-1.5">
+          <div className="rounded-xl bg-chrome-bg border border-chrome p-3 text-[11px] space-y-1.5">
             {cert ? (
               <>
                 <div
-                  className={`flex items-center gap-1.5 font-medium ${
+                  className={`flex items-center gap-1.5 font-semibold ${
                     certVerified ? 'text-[var(--aether-success-fg)]' : 'text-[var(--aether-danger-fg)]'
                   }`}
                 >
@@ -199,22 +317,22 @@ export const SiteInfoPopover: React.FC = () => {
                 </div>
                 {cert.subjectName && (
                   <div className="text-chrome-muted truncate">
-                    <span className="text-chrome font-medium">{t('siteInfo.certSubject')}</span>{' '}
+                    <span className="text-chrome-secondary font-medium">{t('siteInfo.certSubject')}</span>{' '}
                     {cert.subjectName}
                   </div>
                 )}
                 {cert.issuerName && (
                   <div className="text-chrome-muted truncate">
-                    <span className="text-chrome font-medium">{t('siteInfo.certIssuer')}</span>{' '}
+                    <span className="text-chrome-secondary font-medium">{t('siteInfo.certIssuer')}</span>{' '}
                     {cert.issuerName}
                   </div>
                 )}
                 {(cert.validStart > 0 || cert.validExpiry > 0) && (
-                  <div className="text-chrome-muted truncate">
-                    <span className="text-chrome font-medium">{t('siteInfo.certValidity')}</span>{' '}
+                  <div className="text-chrome-muted truncate tabular-nums">
+                    <span className="text-chrome-secondary font-medium">{t('siteInfo.certValidity')}</span>{' '}
                     {cert.validStart > 0 && cert.validExpiry > 0
-                      ? `${new Date(cert.validStart * 1000).toLocaleDateString()} – ${new Date(cert.validExpiry * 1000).toLocaleDateString()}`
-                      : new Date(cert.validExpiry * 1000).toLocaleDateString()}
+                      ? `${formatDate(cert.validStart * 1000, lang)} – ${formatDate(cert.validExpiry * 1000, lang)}`
+                      : formatDate(cert.validExpiry * 1000, lang)}
                   </div>
                 )}
               </>
@@ -230,12 +348,12 @@ export const SiteInfoPopover: React.FC = () => {
         {/* Trackers blocked on this page */}
         {!isInternal && (
           <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[12px]">
-            <span className="flex items-center gap-1.5 text-chrome-muted">
+            <span className="flex items-center gap-2 text-chrome-secondary">
               <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
               {t('siteInfo.blockedOnPage')}
             </span>
-            <span className="font-semibold text-[var(--aether-success-fg)] tabular-nums">
-              {info?.blockedOnPage ?? activeTab.blockedCount ?? 0}
+            <span className="font-bold text-chrome tabular-nums">
+              {formatNumber(info?.blockedOnPage ?? activeTab.blockedCount ?? 0, lang)}
             </span>
           </div>
         )}
@@ -243,11 +361,11 @@ export const SiteInfoPopover: React.FC = () => {
         {/* Per-Domain Forgetful Browsing (Auto-Burn on Leave) */}
         {!isInternal && domain && (
           <div
-            className="rounded-xl bg-chrome-bg border border-chrome p-2.5 space-y-1"
+            className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1"
             title={t('siteInfo.forgetfulDesc')}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-1.5 text-[12px] font-medium text-chrome min-w-0">
+              <span className="flex items-center gap-1.5 text-[12px] font-semibold text-chrome min-w-0">
                 <Flame
                   className={`w-3.5 h-3.5 shrink-0 ${
                     isForgetful ? 'text-[var(--aether-warning-fg)]' : 'text-chrome-muted'
@@ -269,53 +387,57 @@ export const SiteInfoPopover: React.FC = () => {
           </div>
         )}
 
-        {/* Real Persistent Per-Site Permissions */}
+        {/* Persistent Per-Site Permissions */}
         {!isInternal && (
-          <div className="space-y-1.5 pt-1 border-t border-chrome">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
-                {t('siteInfo.permissions')}
-              </span>
+          <div className="rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-chrome">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="aether-section-label">{t('siteInfo.permissions')}</span>
+                {customOverrideCount > 0 && (
+                  <span className="aether-badge bg-accent-soft text-accent">
+                    {t('siteInfo.customCount', { count: customOverrideCount })}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
-                onClick={async () => {
-                  await api.security.clearPermissions(origin);
-                  setSitePerms([]);
-                  await refreshSiteSecurity();
-                  showToast(t('common.reset'), 'info');
-                }}
-                className="flex items-center gap-1 text-[11px] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                disabled={clearingPerms}
+                onClick={() => void handleResetPermissions()}
+                className="flex items-center gap-1 text-[11px] font-medium text-chrome-muted hover:text-[var(--aether-danger-fg)] disabled:opacity-50 transition-colors"
               >
                 <Trash2 className="w-3 h-3" /> {t('common.reset')}
               </button>
             </div>
-            {perms.map((p) => {
-              const current = getDecision(p.type);
-              return (
-                <div key={p.type} className="flex items-center justify-between text-[12px] py-0.5 gap-2">
-                  <span className="truncate">{p.label}</span>
-                  <select
-                    aria-label={p.label}
-                    value={current}
-                    onChange={(e) => handlePermission(p.type, e.target.value as PermissionDecision)}
-                    className={`px-2 py-0.5 rounded bg-chrome-bg border text-[11px] outline-none shrink-0 ${
-                      current === 'allow'
-                        ? 'border-[var(--aether-success-fg)] text-[var(--aether-success-fg)]'
-                        : current === 'deny'
-                          ? 'border-[var(--aether-danger-fg)] text-[var(--aether-danger-fg)]'
-                          : 'border-chrome text-chrome'
-                    }`}
-                  >
-                    <option value="ask">{t('siteInfo.ask')}</option>
-                    <option value="allow">{t('siteInfo.allow')}</option>
-                    <option value="deny">{t('siteInfo.deny')}</option>
-                  </select>
-                </div>
-              );
-            })}
+            <div className="px-3 py-1.5 divide-y divide-[var(--aether-border)]">
+              {primaryPerms.map(renderPermRow)}
+            </div>
+            {secondaryPerms.length > 0 && (
+              <div className="border-t border-chrome">
+                <button
+                  type="button"
+                  aria-expanded={showMorePerms}
+                  onClick={() => setShowMorePerms((v) => !v)}
+                  className="w-full flex items-center justify-between px-3 py-2 text-[11px] font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+                >
+                  <span>
+                    {t('siteInfo.morePermissions')} ({secondaryPerms.length})
+                  </span>
+                  {showMorePerms ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                {showMorePerms && (
+                  <div className="px-3 pb-2 pt-1 border-t border-chrome divide-y divide-[var(--aether-border)] bg-chrome-surface/40">
+                    {secondaryPerms.map(renderPermRow)}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
-    </div>
+    </AnchoredPopover>
   );
 };

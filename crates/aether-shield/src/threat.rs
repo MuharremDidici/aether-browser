@@ -89,7 +89,6 @@ const TRACKING_QUERY_PARAMS: &[&str] = &[
     "ysclid",
     "igshid",
     "igsh",
-    "si",
     "_hsenc",
     "_hsmi",
     "hsctatracking",
@@ -349,6 +348,7 @@ impl ShieldEngine {
                 }
                 match scheme.as_str() {
                     "https" | "http" | "aether" => true,
+                    "view-source" => is_valid_view_source_url(trimmed),
                     "blob" => {
                         let inner = trimmed.strip_prefix("blob:").unwrap_or("");
                         inner.starts_with("https://")
@@ -383,6 +383,17 @@ impl ShieldEngine {
             if lower.starts_with(&format!("{proto}:")) {
                 return ("about:blank".to_string(), 0);
             }
+        }
+        if lower.starts_with("view-source:") {
+            if !is_valid_view_source_url(&cleaned) {
+                return ("about:blank".to_string(), 0);
+            }
+            let inner = cleaned[12..].trim();
+            let (sanitized_inner, stripped) = self.sanitize_url_with_count(inner);
+            if sanitized_inner == "about:blank" {
+                return ("about:blank".to_string(), 0);
+            }
+            return (format!("view-source:{sanitized_inner}"), stripped);
         }
         if lower.starts_with("data:") {
             return if self.is_url_allowed(&cleaned) {
@@ -440,7 +451,7 @@ impl ShieldEngine {
 
             for (k, v) in original_pairs {
                 let kl = k.to_ascii_lowercase();
-                if is_tracking_query_param(&kl) {
+                if is_tracking_query_param_for_host(&kl, &host) {
                     stripped_count += 1;
                 } else {
                     kept.push((k, v));
@@ -470,10 +481,103 @@ impl ShieldEngine {
     }
 }
 
+/// Recursively validates a `view-source:` URL, requiring a single `view-source:` prefix
+/// wrapping a valid `http://` or `https://` URL (rejecting `javascript:`, `file:`,
+/// `data:`, `aether:`, and nested `view-source:view-source:` chains).
+pub fn is_valid_view_source_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    let Some(prefix) = trimmed.get(..12) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case("view-source:") {
+        return false;
+    }
+    let inner = trimmed[12..].trim();
+    if inner.is_empty() || inner.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    // Reject nested view-source: or non-http(s) inner schemes
+    if inner
+        .get(..12)
+        .map(|p| p.eq_ignore_ascii_case("view-source:"))
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(inner) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().map(|h| !h.is_empty()).unwrap_or(false)
+}
+
+/// Validates a user-initiated local `file://` URL for safe viewable document/image extensions
+/// (`.html`, `.htm`, `.pdf`, `.svg`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.txt`),
+/// rejecting remote UNC/SMB hosts, path traversal (`..`), and executable file types.
+/// Note: Web-initiated `file://` navigations remain unconditionally blocked by `is_url_allowed`.
+pub fn is_safe_local_file_url(raw_url: &str) -> bool {
+    const SAFE_EXTS: &[&str] = &[
+        "html", "htm", "pdf", "svg", "png", "jpg", "jpeg", "webp", "txt",
+    ];
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if trimmed
+        .split(['/', '\\'])
+        .any(|seg| seg == ".." || seg.eq_ignore_ascii_case("%2e%2e") || seg.eq_ignore_ascii_case("%2e.") || seg.eq_ignore_ascii_case(".%2e"))
+    {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if parsed.scheme() != "file" {
+        return false;
+    }
+    if !matches!(parsed.host_str(), None | Some("") | Some("localhost")) {
+        return false;
+    }
+    let Ok(path) = parsed.to_file_path() else {
+        return false;
+    };
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if file_name.contains(':') {
+        return false;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    SAFE_EXTS.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed))
+}
+
 pub(crate) fn is_tracking_query_param(lower_key: &str) -> bool {
     lower_key.starts_with("utm_")
         || lower_key.starts_with("hsa_")
         || TRACKING_QUERY_PARAMS.contains(&lower_key)
+}
+
+pub(crate) fn is_tracking_query_param_for_host(lower_key: &str, host: &str) -> bool {
+    if lower_key == "si" {
+        const SI_SHARE_HOSTS: &[&str] = &[
+            "youtube.com",
+            "youtu.be",
+            "spotify.com",
+            "tiktok.com",
+            "soundcloud.com",
+            "twitch.tv",
+        ];
+        return !host.is_empty() && SI_SHARE_HOSTS.iter().any(|d| host_matches_domain(host, d));
+    }
+    is_tracking_query_param(lower_key)
 }
 
 pub(crate) fn is_gpc_sensitive_auth_host(host: &str) -> bool {
@@ -677,7 +781,7 @@ fn confusable_skeleton(label: &str) -> String {
             'а' | 'А' => 'a',
             'с' | 'С' => 'c',
             'е' | 'Е' => 'e',
-            'і' | 'І' | 'ӏ' => 'i',
+            'і' | 'І' | 'Ӏ' | 'ӏ' => 'i',
             'ј' | 'Ј' => 'j',
             'о' | 'О' => 'o',
             'р' | 'Р' => 'p',

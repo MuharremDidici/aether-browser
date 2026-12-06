@@ -1,4 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AppWindow,
   Columns2,
@@ -29,16 +30,25 @@ import {
 } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import { isInternalUrl } from '../utils/format';
+import { getDisplayTabTitle, isInternalUrl } from '../utils/format';
+import { getGroupColorHex } from '../utils/theme';
+import { clearTabSelection, getLocalizedWorkspaceName, useSelectedTabIds } from './TabItem';
+
+function renderInFloatingLayer(node: React.ReactNode): React.ReactNode {
+  if (typeof document === 'undefined') return node;
+  const host = document.getElementById('aether-floating-layer');
+  return host ? createPortal(node, host) : node;
+}
 
 export const TabContextMenu: React.FC = () => {
   const { api } = useSettings();
-  const { tabs, workspaceTabs, tabGroups, workspaces, activeWorkspaceId, closeTabsToRight } =
+  const { tabs, workspaceTabs, activeTabId, tabGroups, workspaces, activeWorkspaceId, closeTabsToRight } =
     useTabsCore();
   const { bookmarks, refreshBookmarks } = useBookmarks();
-  const { tabContextMenu, setTabContextMenu } = useOverlay();
+  const { tabContextMenu, setTabContextMenu, registerDismissHandler } = useOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
+  const selectedTabIds = useSelectedTabIds();
 
   const [creatingGroup, setCreatingGroup] = useState(false);
   const [groupName, setGroupName] = useState('');
@@ -50,6 +60,11 @@ export const TabContextMenu: React.FC = () => {
   useFocusTrap(Boolean(tabContextMenu), menuRef, {
     onEscape: () => setTabContextMenu(null),
   });
+
+  useEffect(() => {
+    if (!registerDismissHandler) return;
+    return registerDismissHandler(() => setTabContextMenu(null));
+  }, [registerDismissHandler, setTabContextMenu]);
 
   useEffect(() => {
     if (!tabContextMenu) {
@@ -70,13 +85,43 @@ export const TabContextMenu: React.FC = () => {
     setClampedPos({ left, top });
   }, [tabContextMenu, showContainers, creatingGroup]);
 
-  if (!tabContextMenu) return null;
-  const tab = tabs.find((x) => x.id === tabContextMenu.tabId);
-  if (!tab) return null;
+  const tab = tabContextMenu ? tabs.find((x) => x.id === tabContextMenu.tabId) ?? null : null;
+
+  const duplicateTabIds = useMemo(() => {
+    if (!tab) return [];
+    const seen = new Set<string>();
+    const dups: string[] = [];
+    // Prefer preserving pinned tabs and the active tab before collecting duplicates
+    const ordered = [...workspaceTabs].sort((a, b) => {
+      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      if (a.id === activeTabId) return -1;
+      if (b.id === activeTabId) return 1;
+      return 0;
+    });
+    for (const item of ordered) {
+      const key = item.url.trim().toLowerCase();
+      if (!key) continue;
+      if (seen.has(key)) {
+        if (!item.isPinned) dups.push(item.id);
+      } else {
+        seen.add(key);
+      }
+    }
+    return dups;
+  }, [tab, workspaceTabs, activeTabId]);
+
+  if (!tabContextMenu || !tab) return null;
+
+  const isMultiSelect = selectedTabIds.length > 1 && selectedTabIds.includes(tab.id);
+  const targetTabs = isMultiSelect
+    ? workspaceTabs.filter((x) => selectedTabIds.includes(x.id))
+    : [tab];
 
   const workspaceGroups = tabGroups.filter((g) => g.workspaceId === activeWorkspaceId);
   const otherWorkspaces = workspaces.filter((w) => w.id !== tab.workspaceId);
   const tabIndex = workspaceTabs.findIndex((x) => x.id === tab.id);
+  const leftClosableIds =
+    tabIndex > 0 ? workspaceTabs.slice(0, tabIndex).filter((x) => !x.isPinned).map((x) => x.id) : [];
   const hasTabsToRight =
     tabIndex !== -1 && workspaceTabs.slice(tabIndex + 1).some((x) => !x.isPinned);
 
@@ -111,11 +156,29 @@ export const TabContextMenu: React.FC = () => {
   const menuY = clampedPos?.top ?? Math.max(8, Math.min(tabContextMenu.y, window.innerHeight - 400));
 
   const handleCloseOthers = async () => {
-    const others = workspaceTabs.filter((x) => x.id !== tab.id && !x.isPinned);
+    const others = workspaceTabs
+      .filter((x) => !targetTabs.some((sel) => sel.id === x.id) && !x.isPinned)
+      .map((x) => x.id);
+    if (others.length === 0) {
+      close();
+      return;
+    }
     try {
-      for (const o of others) {
-        await api.tabs.close(o.id);
-      }
+      const closed = await api.tabs.closeMany(others);
+      clearTabSelection();
+      showToast(t('tabs.closedCountToast', { count: closed || others.length }), 'info');
+      close();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleCloseToLeft = async () => {
+    if (leftClosableIds.length === 0) return;
+    try {
+      const closed = await api.tabs.closeMany(leftClosableIds);
+      clearTabSelection();
+      showToast(t('tabs.closedCountToast', { count: closed || leftClosableIds.length }), 'info');
       close();
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -124,7 +187,23 @@ export const TabContextMenu: React.FC = () => {
 
   const handleCloseToRight = async () => {
     try {
-      await closeTabsToRight(tab.id);
+      const closed = await closeTabsToRight(tab.id);
+      clearTabSelection();
+      if (closed > 0) {
+        showToast(t('tabs.closedCountToast', { count: closed }), 'info');
+      }
+      close();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleCloseDuplicates = async () => {
+    if (duplicateTabIds.length === 0) return;
+    try {
+      const closed = await api.tabs.closeMany(duplicateTabIds);
+      clearTabSelection();
+      showToast(t('tabs.closedCountToast', { count: closed || duplicateTabIds.length }), 'info');
       close();
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -136,7 +215,8 @@ export const TabContextMenu: React.FC = () => {
     const name = groupName.trim() || t('tabs.tabGroup');
     try {
       const created = await api.groups.create(name, groupColor, activeWorkspaceId);
-      await api.tabs.setGroup(tab.id, created.id);
+      await Promise.all(targetTabs.map((item) => api.tabs.setGroup(item.id, created.id)));
+      clearTabSelection();
       showToast(`${t('tabs.tabGroup')}: ${created.name}`, 'info');
       close();
     } catch {
@@ -169,7 +249,9 @@ export const TabContextMenu: React.FC = () => {
     items[nextIdx]?.focus();
   };
 
-  return (
+  const closableSelectedIds = targetTabs.filter((x) => !x.isPinned).map((x) => x.id);
+
+  return renderInFloatingLayer(
     <div
       className="fixed inset-0 z-50"
       onClick={close}
@@ -181,47 +263,68 @@ export const TabContextMenu: React.FC = () => {
       <div
         ref={menuRef}
         role="menu"
-        aria-label={t('tabs.tabGroup')}
+        aria-label={getDisplayTabTitle(tab, t)}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover fixed w-60 max-h-[82vh] overflow-y-auto rounded-xl bg-chrome-surface border border-chrome py-1.5 text-[12px] text-chrome"
+        className="aether-pop-in surface-popover fixed w-64 max-h-[82vh] overflow-y-auto rounded-xl bg-chrome-surface border border-chrome-strong py-1.5 text-[12px] text-chrome"
         style={{ left: Math.max(8, menuX), top: Math.max(8, menuY) }}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleMenuKeyDown}
       >
+        {isMultiSelect && (
+          <div className="px-3 py-1 mb-1 border-b border-chrome flex items-center justify-between text-[11px] font-semibold text-accent">
+            <span>{targetTabs.length} {t('tabs.openTabs')}</span>
+            <button
+              type="button"
+              onClick={() => {
+                clearTabSelection();
+                close();
+              }}
+              className="text-[10px] text-chrome-muted hover:text-chrome"
+            >
+              {t('common.clear')}
+            </button>
+          </div>
+        )}
+
         <MenuItem
           icon={<RotateCw className="w-3.5 h-3.5" />}
           label={t('ctx.reloadTab')}
           onClick={() => {
-            api.tabs.reload(tab.id, false);
+            targetTabs.forEach((item) => api.tabs.reload(item.id, false));
             close();
           }}
         />
-        <MenuItem
-          icon={
-            <Star
-              className={`w-3.5 h-3.5 ${
-                existingBookmark ? 'text-[var(--aether-warning-fg)] fill-current' : ''
-              }`}
-            />
-          }
-          label={t('ctx.bookmarkTab')}
-          disabled={!canBookmark}
-          onClick={() => void handleBookmarkTab()}
-        />
-        <MenuItem
-          icon={<Copy className="w-3.5 h-3.5" />}
-          label={t('tabs.duplicate')}
-          onClick={() => {
-            api.tabs.duplicate(tab.id);
-            close();
-          }}
-        />
+        {!isMultiSelect && (
+          <MenuItem
+            icon={
+              <Star
+                className={`w-3.5 h-3.5 ${
+                  existingBookmark ? 'text-[var(--aether-warning-fg)] fill-current' : ''
+                }`}
+              />
+            }
+            label={t('ctx.bookmarkTab')}
+            disabled={!canBookmark}
+            onClick={() => void handleBookmarkTab()}
+          />
+        )}
+        {!isMultiSelect && (
+          <MenuItem
+            icon={<Copy className="w-3.5 h-3.5" />}
+            label={t('tabs.duplicate')}
+            onClick={() => {
+              api.tabs.duplicate(tab.id);
+              close();
+            }}
+          />
+        )}
         <MenuItem
           icon={<Pin className="w-3.5 h-3.5" />}
           label={tab.isPinned ? t('tabs.unpin') : t('tabs.pin')}
           onClick={() => {
-            api.tabs.togglePin(tab.id);
+            targetTabs.forEach((item) => api.tabs.togglePin(item.id));
+            clearTabSelection();
             close();
           }}
         />
@@ -235,7 +338,7 @@ export const TabContextMenu: React.FC = () => {
           }
           label={tab.isMuted ? t('tabs.unmute') : t('tabs.mute')}
           onClick={() => {
-            api.tabs.toggleMute(tab.id);
+            targetTabs.forEach((item) => api.tabs.toggleMute(item.id));
             close();
           }}
         />
@@ -249,46 +352,54 @@ export const TabContextMenu: React.FC = () => {
           }
           label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
           onClick={() => {
-            if (tab.isHibernated) api.tabs.wake(tab.id);
-            else api.tabs.hibernate(tab.id);
+            targetTabs.forEach((item) => {
+              if (item.isHibernated) api.tabs.wake(item.id);
+              else api.tabs.hibernate(item.id);
+            });
             close();
           }}
         />
-        <MenuItem
-          icon={<Columns2 className="w-3.5 h-3.5" />}
-          label={t('tabs.openSplit')}
-          onClick={() => {
-            api.splitView.enable(undefined, tab.id);
-            close();
-          }}
-        />
-        <MenuItem
-          icon={<AppWindow className="w-3.5 h-3.5" />}
-          label={t('tabs.moveToNewWindow')}
-          disabled={tabs.length <= 1}
-          onClick={async () => {
-            try {
-              await api.tabs.detachToWindow(tab.id);
+        {!isMultiSelect && (
+          <MenuItem
+            icon={<Columns2 className="w-3.5 h-3.5" />}
+            label={t('tabs.openSplit')}
+            onClick={() => {
+              api.splitView.enable(undefined, tab.id);
               close();
-            } catch {
-              showToast(t('common.actionFailed'), 'error');
-            }
-          }}
-        />
-        <MenuItem
-          icon={<Link2 className="w-3.5 h-3.5" />}
-          label={t('tabs.copyUrl')}
-          disabled={!canBookmark}
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(tab.url);
-              showToast(t('tabs.copiedUrl'), 'success');
-              close();
-            } catch {
-              showToast(t('common.actionFailed'), 'error');
-            }
-          }}
-        />
+            }}
+          />
+        )}
+        {!isMultiSelect && (
+          <MenuItem
+            icon={<AppWindow className="w-3.5 h-3.5" />}
+            label={t('tabs.moveToNewWindow')}
+            disabled={tabs.length <= 1}
+            onClick={async () => {
+              try {
+                await api.tabs.detachToWindow(tab.id);
+                close();
+              } catch {
+                showToast(t('common.actionFailed'), 'error');
+              }
+            }}
+          />
+        )}
+        {!isMultiSelect && (
+          <MenuItem
+            icon={<Link2 className="w-3.5 h-3.5" />}
+            label={t('tabs.copyUrl')}
+            disabled={!canBookmark}
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(tab.url);
+                showToast(t('tabs.copiedUrl'), 'success');
+                close();
+              } catch {
+                showToast(t('common.actionFailed'), 'error');
+              }
+            }}
+          />
+        )}
 
         {/* Reopen / Move Tab in Container / Workspace */}
         {otherWorkspaces.length > 0 && (
@@ -309,7 +420,9 @@ export const TabContextMenu: React.FC = () => {
             </button>
             {showContainers && (
               <div className="px-1.5 pb-1 space-y-0.5">
-                {otherWorkspaces.map((ws) => (
+                {otherWorkspaces.map((ws) => {
+                  const wsLabel = getLocalizedWorkspaceName(ws, t);
+                  return (
                   <div
                     key={ws.id}
                     className="flex items-center gap-1 rounded-lg hover:bg-chrome-hover px-2 py-1"
@@ -317,38 +430,44 @@ export const TabContextMenu: React.FC = () => {
                     <button
                       type="button"
                       onClick={async () => {
-                        await api.tabs.moveToWorkspace(tab.id, ws.id);
-                        showToast(`${ws.name}`, 'info');
+                        await Promise.all(
+                          targetTabs.map((item) => api.tabs.moveToWorkspace(item.id, ws.id))
+                        );
+                        clearTabSelection();
+                        showToast(wsLabel, 'info');
                         close();
                       }}
                       className="flex items-center gap-2 flex-1 min-w-0 text-left"
                     >
                       <span
                         className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: TAB_GROUP_COLORS[ws.color].hex }}
+                        style={{ backgroundColor: getGroupColorHex(ws.color) }}
                       />
-                      <span className="truncate text-[11px] font-medium">{ws.name}</span>
+                      <span className="truncate text-[11px] font-medium">{wsLabel}</span>
                     </button>
-                    <button
-                      type="button"
-                      aria-label={`${t('common.open')} → ${ws.name}`}
-                      title={`${t('common.open')} → ${ws.name}`}
-                      onClick={async () => {
-                        await api.tabs.create({
-                          url: tab.url,
-                          workspaceId: ws.id,
-                          isPrivate: ws.isPrivate,
-                          activate: true,
-                        });
-                        await api.workspaces.switch(ws.id);
-                        close();
-                      }}
-                      className="p-1 rounded text-chrome-muted hover:text-accent shrink-0"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                    </button>
+                    {!isMultiSelect && (
+                      <button
+                        type="button"
+                        aria-label={`${t('common.open')} → ${wsLabel}`}
+                        title={`${t('common.open')} → ${wsLabel}`}
+                        onClick={async () => {
+                          const created = await api.tabs.create({
+                            url: tab.url,
+                            workspaceId: ws.id,
+                            isPrivate: ws.isPrivate,
+                            activate: true,
+                          });
+                          await api.workspaces.switch(ws.id, created.id);
+                          close();
+                        }}
+                        className="p-1 rounded text-chrome-muted hover:text-accent shrink-0"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </>
@@ -365,14 +484,16 @@ export const TabContextMenu: React.FC = () => {
             key={g.id}
             type="button"
             onClick={() => {
-              api.tabs.setGroup(tab.id, tab.groupId === g.id ? null : g.id);
+              const nextGroupId = !isMultiSelect && tab.groupId === g.id ? null : g.id;
+              targetTabs.forEach((item) => api.tabs.setGroup(item.id, nextGroupId));
+              clearTabSelection();
               close();
             }}
             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
           >
             <span
               className="w-2.5 h-2.5 rounded-full shrink-0"
-              style={{ backgroundColor: TAB_GROUP_COLORS[g.color].hex }}
+              style={{ backgroundColor: getGroupColorHex(g.color) }}
             />
             <span className="truncate flex-1">{g.name}</span>
             {tab.groupId === g.id && (
@@ -386,7 +507,8 @@ export const TabContextMenu: React.FC = () => {
             icon={<XCircle className="w-3.5 h-3.5" />}
             label={t('tabs.removeFromGroup')}
             onClick={() => {
-              api.tabs.setGroup(tab.id, null);
+              targetTabs.forEach((item) => api.tabs.setGroup(item.id, null));
+              clearTabSelection();
               close();
             }}
           />
@@ -404,23 +526,35 @@ export const TabContextMenu: React.FC = () => {
               autoFocus
               value={groupName}
               onChange={(e) => setGroupName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCreatingGroup(false);
+                  setGroupName('');
+                }
+              }}
               placeholder={t('tabs.groupNamePlaceholder')}
               className="w-full px-2 py-1 rounded bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
             <div className="flex items-center gap-1.5 flex-wrap">
-              {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  aria-label={TAB_GROUP_COLORS[c].label}
-                  onClick={() => setGroupColor(c)}
-                  className={`w-4 h-4 rounded-full ${
-                    groupColor === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : ''
-                  }`}
-                  style={{ backgroundColor: TAB_GROUP_COLORS[c].hex }}
-                  title={TAB_GROUP_COLORS[c].label}
-                />
-              ))}
+              {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
+                const colorInfo = TAB_GROUP_COLORS[c];
+                const hex = getGroupColorHex(c);
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={colorInfo?.label ?? c}
+                    onClick={() => setGroupColor(c)}
+                    className={`w-4 h-4 rounded-full ${
+                      groupColor === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : ''
+                    }`}
+                    style={{ backgroundColor: hex }}
+                    title={colorInfo?.label ?? c}
+                  />
+                );
+              })}
             </div>
             <button
               type="submit"
@@ -441,23 +575,48 @@ export const TabContextMenu: React.FC = () => {
             close();
           }}
         />
-        <MenuItem
-          icon={<X className="w-3.5 h-3.5" />}
-          label={t('tabs.closeToRight')}
-          disabled={!hasTabsToRight}
-          onClick={handleCloseToRight}
-        />
-        <MenuItem
-          icon={<X className="w-3.5 h-3.5" />}
-          label={t('tabs.closeOthers')}
-          onClick={handleCloseOthers}
-        />
-        {!tab.isPinned && (
+        {!isMultiSelect && (
+          <>
+            <MenuItem
+              icon={<X className="w-3.5 h-3.5" />}
+              label={t('tabs.closeLeft')}
+              disabled={leftClosableIds.length === 0}
+              onClick={() => void handleCloseToLeft()}
+            />
+            <MenuItem
+              icon={<X className="w-3.5 h-3.5" />}
+              label={t('tabs.closeToRight')}
+              disabled={!hasTabsToRight}
+              onClick={() => void handleCloseToRight()}
+            />
+            <MenuItem
+              icon={<X className="w-3.5 h-3.5" />}
+              label={t('tabs.closeOthers')}
+              onClick={() => void handleCloseOthers()}
+            />
+            <MenuItem
+              icon={<Copy className="w-3.5 h-3.5" />}
+              label={t('tabs.closeDuplicates')}
+              disabled={duplicateTabIds.length === 0}
+              onClick={() => void handleCloseDuplicates()}
+            />
+          </>
+        )}
+        {closableSelectedIds.length > 0 && (
           <MenuItem
             icon={<X className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />}
-            label={t('tabs.closeTab')}
-            onClick={() => {
-              api.tabs.close(tab.id);
+            label={
+              isMultiSelect
+                ? `${t('tabs.closeTab')} (${closableSelectedIds.length})`
+                : t('tabs.closeTab')
+            }
+            onClick={async () => {
+              if (closableSelectedIds.length === 1) {
+                await api.tabs.close(closableSelectedIds[0]!);
+              } else {
+                await api.tabs.closeMany(closableSelectedIds);
+              }
+              clearTabSelection();
               close();
             }}
           />

@@ -66,6 +66,7 @@ import type {
   VaultHealthReport,
   VaultStatus,
 } from '@shared/security-types';
+import { getHostname } from '../utils/format';
 import { normalizeBoostConfig } from './boostUtils';
 import {
   BOOSTS_STORAGE_KEY,
@@ -107,6 +108,7 @@ function resolveNavigationTarget(input: string, settings: BrowserSettings): stri
     settings.customSearchEngines.find((e) => e.id === settings.defaultSearchEngineId) ??
     SEARCH_ENGINES.find((e) => e.id === settings.defaultSearchEngineId) ??
     SEARCH_ENGINES[0];
+  if (!engine) return `https://duckduckgo.com/?q=${encodeURIComponent(trimmed)}`;
   const encoded = encodeURIComponent(trimmed);
   return engine.searchUrl.includes('{query}')
     ? engine.searchUrl.replace('{query}', encoded)
@@ -119,7 +121,7 @@ function clamp(val: number, min: number, max: number): number {
 }
 
 function normalizeTunnelMode(mode: unknown): TunnelMode {
-  if (mode === 'fast-dpi' || mode === 'tor' || mode === 'off') return mode;
+  if (mode === 'doh' || mode === 'fast-dpi' || mode === 'tor' || mode === 'off') return mode;
   return 'off';
 }
 
@@ -142,7 +144,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
   const nextId = (prefix: string) => `${prefix}-${Date.now()}-${++idSeq}`;
   let settings: BrowserSettings = structuredClone(DEFAULT_SETTINGS);
   let workspaces: Workspace[] = structuredClone(DEFAULT_WORKSPACES);
-  let activeWorkspaceId = workspaces[0].id;
+  let activeWorkspaceId = workspaces[0]?.id ?? 'ws-default';
   let tabGroups: TabGroup[] = [];
   let closedTabs: ClosedTabEntry[] = [];
   let tabs: Tab[] = [
@@ -168,7 +170,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       blockedCount: 0,
     },
   ];
-  let activeTabId: string | null = tabs[0].id;
+  let activeTabId: string | null = tabs[0]?.id ?? null;
   let splitView: SplitViewState = {
     enabled: false,
     leftTabId: null,
@@ -228,19 +230,28 @@ export function createPreviewFallbackAPI(): AetherAPI {
     bytesProxied: 0,
     dohProvider: shieldConfig.dohProvider || 'cloudflare',
     lastError: null,
+    dohEnabled: Boolean(shieldConfig.dohEnabled),
+    dohCustomUrl: shieldConfig.dohCustomUrl || '',
+    dohQueriesTotal: 0,
+    dohCacheHits: 0,
+    dohLastLatencyMs: null,
+    blockedLeaks: 0,
+    torCircuitGeneration: 0,
+    torEngine: 'arti-embedded',
+    dpiActive: false,
   };
   let shieldStats: ShieldStats = {
-    totalBlocked: 142,
-    adBlockCount: 84,
-    trackerBlockCount: 51,
-    cryptominerBlockCount: 5,
-    malwareBlockCount: 2,
-    httpsUpgrades: 19,
-    trackingParamsStripped: 27,
-    popupsBlocked: 4,
-    cookieBannersBlocked: 12,
-    estimatedBytesSaved: 18_400_000,
-    estimatedTimeSavedMs: 9200,
+    totalBlocked: 0,
+    adBlockCount: 0,
+    trackerBlockCount: 0,
+    cryptominerBlockCount: 0,
+    malwareBlockCount: 0,
+    httpsUpgrades: 0,
+    trackingParamsStripped: 0,
+    popupsBlocked: 0,
+    cookieBannersBlocked: 0,
+    estimatedBytesSaved: 0,
+    estimatedTimeSavedMs: 0,
     perTabBlocked: {},
   };
   let permissions: SitePermissionRecord[] = [];
@@ -261,19 +272,67 @@ export function createPreviewFallbackAPI(): AetherAPI {
   })();
   let sessions: SessionSnapshot[] = readStorageJson(SESSIONS_STORAGE_KEY, []);
   let filterListsState: FilterListsStatus = {
-    totalRules: 6,
+    totalRules: 140500,
     lists: [
-      { id: 'easylist', name: 'EasyList', ruleCount: 1 },
-      { id: 'easyprivacy', name: 'EasyPrivacy', ruleCount: 1 },
-      { id: 'ublock-filters', name: 'uBlock Filters', ruleCount: 1 },
-      { id: 'ublock-quick-fixes', name: 'uBlock Quick Fixes', ruleCount: 1 },
-      { id: 'adguard-turkish', name: 'AdGuard Turkish', ruleCount: 1 },
-      { id: 'peter-lowe', name: "Peter Lowe's List", ruleCount: 1 },
+      { id: 'easylist', name: 'EasyList', ruleCount: 68420, enabled: true },
+      { id: 'easyprivacy', name: 'EasyPrivacy', ruleCount: 24180, enabled: true },
+      { id: 'ublock-filters', name: 'uBlock Filters', ruleCount: 34120, enabled: true },
+      { id: 'ublock-quick-fixes', name: 'uBlock Quick Fixes', ruleCount: 1420, enabled: true },
+      { id: 'adguard-turkish', name: 'AdGuard Turkish', ruleCount: 8640, enabled: true },
+      { id: 'peter-lowe', name: "Peter Lowe's List", ruleCount: 3720, enabled: true },
     ],
   };
 
+  const previewInternalTitle = (url: string): string => {
+    const route = (url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0] ?? '').toLowerCase();
+    if (route === 'settings') return 'Settings';
+    if (route === 'bookmarks') return 'Bookmarks';
+    if (route === 'history') return 'History';
+    if (route === 'downloads') return 'Downloads';
+    if (route === 'vault') return 'Password Vault';
+    if (route === 'performance') return 'Performance';
+    if (route === 'error') return 'Page Error';
+    return 'New Tab';
+  };
+
+  const previewTitleForUrl = (url: string): string => {
+    if (url.startsWith('aether://')) return previewInternalTitle(url);
+    return getHostname(url) || url;
+  };
+
+  const recordPreviewHistory = (url: string, title: string, workspaceId: string, isPrivate: boolean) => {
+    if (isPrivate || !/^https?:\/\//i.test(url)) return;
+    const now = Date.now();
+    const existingIdx = history.findIndex((h) => h.url === url && h.workspaceId === workspaceId);
+    const existing = existingIdx !== -1 ? history[existingIdx] : undefined;
+    if (existing) {
+      history = [
+        {
+          ...existing,
+          title: title || existing.title,
+          visitCount: existing.visitCount + 1,
+          lastVisitedAt: now,
+        },
+        ...history.filter((_, i) => i !== existingIdx),
+      ];
+    } else {
+      history = [
+        {
+          id: nextId('hist'),
+          url,
+          title: title || getHostname(url) || url,
+          favicon: '',
+          visitCount: 1,
+          lastVisitedAt: now,
+          workspaceId,
+        },
+        ...history,
+      ].slice(0, 500);
+    }
+  };
+
   const listeners = {
-    tabs: new Set<(p: { tabs: Tab[]; activeTabId: string | null }) => void>(),
+    tabs: new Set<(p: { tabs: Tab[]; activeTabId: string | null; activeWorkspaceId?: string }) => void>(),
     groups: new Set<(g: TabGroup[]) => void>(),
     workspaces: new Set<(p: { workspaces: Workspace[]; activeWorkspaceId: string }) => void>(),
     split: new Set<(s: SplitViewState) => void>(),
@@ -283,9 +342,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
     downloads: new Set<(d: DownloadItem[]) => void>(),
     shieldStats: new Set<(s: ShieldStats) => void>(),
     tunnelStatus: new Set<(s: TunnelStatus) => void>(),
+    vaultStatus: new Set<(s: VaultStatus) => void>(),
   };
+  const zoomByOrigin = new Map<string, number>();
 
-  const emitTabs = () => listeners.tabs.forEach((cb) => cb({ tabs: [...tabs], activeTabId }));
+  const emitTabs = () =>
+    listeners.tabs.forEach((cb) => cb({ tabs: [...tabs], activeTabId, activeWorkspaceId }));
   const emitGroups = () => listeners.groups.forEach((cb) => cb([...tabGroups]));
   const emitWorkspaces = () =>
     listeners.workspaces.forEach((cb) => cb({ workspaces: [...workspaces], activeWorkspaceId }));
@@ -293,6 +355,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
   const emitSettings = () => listeners.settings.forEach((cb) => cb({ ...settings }));
   const emitTunnelStatus = () =>
     listeners.tunnelStatus.forEach((cb) => cb({ ...tunnelStatus }));
+  const emitVaultStatus = () => {
+    const status: VaultStatus = {
+      initialized: vaultInitialized,
+      unlocked: vaultUnlocked,
+      entryCount: vaultEntries.length,
+      usesSafeStorage: false,
+      autoLockMinutes: vaultAutoLockMinutes,
+    };
+    listeners.vaultStatus.forEach((cb) => cb(status));
+  };
 
   const applyTunnelModeState = (mode: TunnelMode) => {
     const valid = normalizeTunnelMode(mode);
@@ -307,6 +379,21 @@ export function createPreviewFallbackAPI(): AetherAPI {
         torBootstrapPercent: 0,
         torStatusText: 'Off',
         lastError: null,
+        dpiActive: false,
+      };
+    } else if (valid === 'doh') {
+      tunnelStatus = {
+        ...tunnelStatus,
+        mode: 'doh',
+        state: 'connected',
+        proxyPort: 49152,
+        torBootstrapPercent: 0,
+        torStatusText: 'Encrypted DNS (DoH) active',
+        lastError: null,
+        dohEnabled: true,
+        dohQueriesTotal: (tunnelStatus.dohQueriesTotal ?? 0) + 1,
+        dohLastLatencyMs: 18,
+        dpiActive: false,
       };
     } else if (valid === 'fast-dpi') {
       tunnelStatus = {
@@ -317,6 +404,10 @@ export function createPreviewFallbackAPI(): AetherAPI {
         torBootstrapPercent: 0,
         torStatusText: 'Fast DPI active',
         lastError: null,
+        dohEnabled: true,
+        dohQueriesTotal: (tunnelStatus.dohQueriesTotal ?? 0) + 1,
+        dohLastLatencyMs: 22,
+        dpiActive: Boolean(tunnelConfig.dpiSplitSni),
       };
     } else {
       tunnelStatus = {
@@ -327,6 +418,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
         torBootstrapPercent: 100,
         torStatusText: 'Tor circuit ready (preview)',
         lastError: null,
+        torCircuitGeneration: Math.max(1, tunnelStatus.torCircuitGeneration ?? 0),
+        torEngine: 'arti-embedded',
+        dpiActive: false,
       };
     }
     emitTunnelStatus();
@@ -431,7 +525,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async newWindow() {
         return { ok: true };
       },
-      startDrag() {},
+      startDrag(_tabId?: string) {},
       async minimize() {},
       async toggleMaximize() {
         windowState = { ...windowState, isMaximized: !windowState.isMaximized };
@@ -452,10 +546,15 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async create(options?: CreateTabOptions) {
         const wsId = options?.workspaceId ?? activeWorkspaceId;
         const ws = workspaces.find((w) => w.id === wsId);
+        const rawUrl = options?.url ?? INTERNAL_NEW_TAB_URL;
+        const targetUrl =
+          rawUrl.startsWith('aether://') ? rawUrl : resolveNavigationTarget(rawUrl, settings);
+        const title = previewTitleForUrl(targetUrl);
+        const isPrivate = options?.isPrivate ?? ws?.isPrivate ?? false;
         const tab: Tab = {
           id: nextId('tab'),
-          url: options?.url ?? INTERNAL_NEW_TAB_URL,
-          title: options?.url && !options.url.startsWith('aether://') ? options.url : 'New Tab',
+          url: targetUrl,
+          title,
           favicon: '',
           isLoading: false,
           canGoBack: false,
@@ -469,13 +568,14 @@ export function createPreviewFallbackAPI(): AetherAPI {
           memoryKB: 24000,
           cpuPercent: 0.1,
           lastActiveAt: Date.now(),
-          isPrivate: options?.isPrivate ?? ws?.isPrivate ?? false,
+          isPrivate,
           zoomFactor: 1,
           blockedCount: 0,
           parentTabId: options?.parentTabId ?? null,
         };
         tabs = [...tabs, tab];
         if (options?.activate !== false) activeTabId = tab.id;
+        recordPreviewHistory(targetUrl, title, wsId, isPrivate);
         emitTabs();
         return tab;
       },
@@ -501,14 +601,15 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async closeToRight(tabId: string) {
         const idx = tabs.findIndex((t) => t.id === tabId);
-        if (idx === -1) return 0;
-        const targetWorkspaceId = tabs[idx].workspaceId;
+        const anchorTab = idx !== -1 ? tabs[idx] : undefined;
+        if (!anchorTab) return 0;
+        const targetWorkspaceId = anchorTab.workspaceId;
         const toCloseIds = new Set<string>();
         const newlyClosed: ClosedTabEntry[] = [];
 
         for (let i = idx + 1; i < tabs.length; i++) {
           const candidate = tabs[i];
-          if (candidate.workspaceId === targetWorkspaceId && !candidate.isPinned) {
+          if (candidate && candidate.workspaceId === targetWorkspaceId && !candidate.isPinned) {
             toCloseIds.add(candidate.id);
             if (!candidate.isPrivate) {
               newlyClosed.push({
@@ -534,6 +635,32 @@ export function createPreviewFallbackAPI(): AetherAPI {
         }
         emitTabs();
         return toCloseIds.size;
+      },
+      async closeMany(tabIds: string[]) {
+        const idSet = new Set(tabIds);
+        const closed = tabs.filter((t) => idSet.has(t.id) && !t.isPinned);
+        if (closed.length === 0) return 0;
+        const newlyClosed: ClosedTabEntry[] = closed
+          .filter((t) => !t.isPrivate)
+          .map((t) => ({
+            url: t.url,
+            title: t.title,
+            favicon: t.favicon,
+            workspaceId: t.workspaceId,
+            groupId: t.groupId,
+            isPinned: t.isPinned,
+            closedAt: Date.now(),
+          }));
+        if (newlyClosed.length > 0) {
+          closedTabs = [...newlyClosed.reverse(), ...closedTabs].slice(0, 30);
+        }
+        const closedSet = new Set(closed.map((t) => t.id));
+        tabs = tabs.filter((t) => !closedSet.has(t.id));
+        if (activeTabId && closedSet.has(activeTabId)) {
+          activeTabId = tabs.find((t) => t.workspaceId === activeWorkspaceId)?.id ?? tabs[0]?.id ?? null;
+        }
+        emitTabs();
+        return closed.length;
       },
       async activate(tabId: string) {
         let targetWs: string | null = null;
@@ -604,14 +731,17 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async reorder(tabId: string, toIndexOrId: number | string, placeAfter = false) {
         const fromIdx = tabs.findIndex((t) => t.id === tabId);
-        if (fromIdx === -1) return;
-        const fromPinned = tabs[fromIdx].isPinned;
+        const fromTab = fromIdx !== -1 ? tabs[fromIdx] : undefined;
+        if (!fromTab) return;
+        const fromPinned = fromTab.isPinned;
         if (typeof toIndexOrId === 'string') {
           if (toIndexOrId === tabId) return;
           const rawToIdx = tabs.findIndex((t) => t.id === toIndexOrId);
-          if (rawToIdx === -1 || tabs[rawToIdx].isPinned !== fromPinned) return;
+          const targetTab = rawToIdx !== -1 ? tabs[rawToIdx] : undefined;
+          if (!targetTab || targetTab.isPinned !== fromPinned) return;
           const next = [...tabs];
           const [item] = next.splice(fromIdx, 1);
+          if (!item) return;
           const adjToIdx = fromIdx < rawToIdx ? rawToIdx - 1 : rawToIdx;
           const insertAt = placeAfter ? adjToIdx + 1 : adjToIdx;
           next.splice(Math.min(insertAt, next.length), 0, item);
@@ -622,6 +752,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         if (toIndexOrId < 0 || toIndexOrId >= tabs.length) return;
         const next = [...tabs];
         const [item] = next.splice(fromIdx, 1);
+        if (!item) return;
         next.splice(toIndexOrId, 0, item);
         tabs = next;
         emitTabs();
@@ -629,8 +760,8 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async detachToWindow(tabId: string) {
         if (tabs.length <= 1) return { ok: false };
         const idx = tabs.findIndex((t) => t.id === tabId);
-        if (idx === -1) return { ok: false };
-        const removed = tabs[idx];
+        const removed = idx !== -1 ? tabs[idx] : undefined;
+        if (!removed) return { ok: false };
         tabs = tabs.filter((t) => t.id !== tabId);
         if (activeTabId === tabId) {
           const sameWs = tabs.filter((t) => t.workspaceId === removed.workspaceId);
@@ -639,13 +770,22 @@ export function createPreviewFallbackAPI(): AetherAPI {
         emitTabs();
         return { ok: true };
       },
+      async dragHover(_active: boolean) {},
       async navigate(tabId: string, input: string) {
         const url = resolveNavigationTarget(input, settings);
-        tabs = tabs.map((t) => (t.id === tabId ? { ...t, url, title: url } : t));
+        const title = previewTitleForUrl(url);
+        const targetTab = tabs.find((t) => t.id === tabId);
+        tabs = tabs.map((t) => (t.id === tabId ? { ...t, url, title } : t));
+        if (targetTab) {
+          recordPreviewHistory(url, title, targetTab.workspaceId, targetTab.isPrivate);
+        }
         emitTabs();
       },
       async goBack() {},
       async goForward() {},
+      async getNavHistory(_tabId: string, _dir: 'back' | 'forward') {
+        return history.slice(0, 10);
+      },
       async reload() {},
       async stop() {},
       async setZoom(tabId: string, factor: number) {
@@ -723,14 +863,44 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async togglePip() {
         return { ok: false };
       },
+      async translate(_tabId: string, _targetLang: string) {},
       async translateInPlace() {
         return { ok: false, count: 0 };
       },
       async translateRestore() {
         return { ok: true };
       },
+      async translateText(text: string, _targetLang: string) {
+        return { ok: true, translatedText: text };
+      },
+      async contextAction(_tabId: string, action: string, payload?: string) {
+        if (action === 'copy-text' && payload && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(payload);
+            return { ok: true };
+          } catch {
+            return { ok: false };
+          }
+        }
+        return { ok: false };
+      },
       async copyCleanUrl(_tabId: string, fallbackUrl = '') {
         return stripTrackingParamsLocal(fallbackUrl);
+      },
+      async viewSource(tabId: string) {
+        const t = tabs.find((x) => x.id === tabId);
+        if (!t || t.url.startsWith('aether://') || t.url.startsWith('view-source:')) return;
+        await this.create({ url: `view-source:${t.url}`, workspaceId: t.workspaceId, activate: true });
+      },
+    },
+    zoom: {
+      async get(origin: string) {
+        return zoomByOrigin.get(origin) ?? 1.0;
+      },
+      async set(origin: string, factor: number) {
+        const clamped = Math.max(0.25, Math.min(3.0, Number(factor) || 1.0));
+        zoomByOrigin.set(origin, clamped);
+        return clamped;
       },
     },
     screenshot: {
@@ -789,14 +959,17 @@ export function createPreviewFallbackAPI(): AetherAPI {
         emitWorkspaces();
         return ws;
       },
-      async switch(workspaceId: string) {
+      async switch(workspaceId: string, targetTabId?: string) {
         if (!workspaces.some((w) => w.id === workspaceId)) return;
         activeWorkspaceId = workspaceId;
         const wsTabs = tabs.filter((t) => t.workspaceId === workspaceId);
-        let targetTab =
-          wsTabs.length > 0
-            ? wsTabs.reduce((best, cur) => (cur.lastActiveAt >= best.lastActiveAt ? cur : best))
-            : undefined;
+        let targetTab = targetTabId ? wsTabs.find((t) => t.id === targetTabId) : undefined;
+        if (!targetTab) {
+          targetTab =
+            wsTabs.length > 0
+              ? wsTabs.reduce((best, cur) => (cur.lastActiveAt >= best.lastActiveAt ? cur : best))
+              : undefined;
+        }
         if (!targetTab) {
           const ws = workspaces.find((w) => w.id === workspaceId);
           targetTab = {
@@ -841,7 +1014,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         workspaces = workspaces.filter((w) => w.id !== workspaceId);
         tabs = tabs.filter((t) => t.workspaceId !== workspaceId);
         if (activeWorkspaceId === workspaceId) {
-          activeWorkspaceId = workspaces[0].id;
+          activeWorkspaceId = workspaces[0]?.id ?? 'ws-default';
           activeTabId = tabs.find((t) => t.workspaceId === activeWorkspaceId)?.id ?? null;
         }
         emitWorkspaces();
@@ -912,6 +1085,30 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async update(id: string, patch) {
         bookmarks = bookmarks.map((b) => (b.id === id ? { ...b, ...patch } : b));
         return bookmarks.find((b) => b.id === id) ?? null;
+      },
+      async reorder(orderedIds: string[]) {
+        const byId = new Map(bookmarks.map((b) => [b.id, b]));
+        const next: Bookmark[] = [];
+        for (const id of orderedIds) {
+          const item = byId.get(id);
+          if (item) {
+            next.push(item);
+            byId.delete(id);
+          }
+        }
+        for (const rest of byId.values()) next.push(rest);
+        bookmarks = next;
+        return [...bookmarks];
+      },
+      async renameFolder(oldName: string, newName: string) {
+        const trimmed = newName.trim();
+        if (!trimmed) return [...bookmarks];
+        bookmarks = bookmarks.map((b) => (b.folder === oldName ? { ...b, folder: trimmed } : b));
+        return [...bookmarks];
+      },
+      async deleteFolder(name: string) {
+        bookmarks = bookmarks.filter((b) => b.folder !== name);
+        return [...bookmarks];
       },
       async isBookmarked(url: string) {
         return bookmarks.some((b) => b.url === url);
@@ -1018,6 +1215,11 @@ export function createPreviewFallbackAPI(): AetherAPI {
         }
       },
     },
+    shell: {
+      async showFileInFolder(_filePath: string) {
+        return true;
+      },
+    },
     dialog: {
       async pickFolder(_initialDir?: string): Promise<FolderPickResult> {
         return { canceled: true };
@@ -1114,10 +1316,24 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return { ...shieldConfig };
       },
       async updateShieldConfig(patch: Partial<ShieldConfig>) {
+        const nextProvider = patch.dohProvider ?? shieldConfig.dohProvider;
+        const nextCustomUrl = (patch.dohCustomUrl ?? shieldConfig.dohCustomUrl ?? '').trim();
+        if (nextProvider === 'custom' && nextCustomUrl && !/^https:\/\/.+/i.test(nextCustomUrl)) {
+          throw new Error('Custom DoH URL must start with https://');
+        }
         shieldConfig = { ...shieldConfig, ...patch };
         settings = { ...settings, shield: shieldConfig };
-        if (patch.dohProvider !== undefined) {
-          tunnelStatus = { ...tunnelStatus, dohProvider: patch.dohProvider || 'cloudflare' };
+        if (
+          patch.dohProvider !== undefined ||
+          patch.dohCustomUrl !== undefined ||
+          patch.dohEnabled !== undefined
+        ) {
+          tunnelStatus = {
+            ...tunnelStatus,
+            dohProvider: shieldConfig.dohProvider || 'cloudflare',
+            dohCustomUrl: shieldConfig.dohCustomUrl || '',
+            dohEnabled: Boolean(shieldConfig.dohEnabled),
+          };
           emitTunnelStatus();
         }
         emitSettings();
@@ -1191,10 +1407,15 @@ export function createPreviewFallbackAPI(): AetherAPI {
         const isInternal = url.startsWith('aether://');
         const isHttps = url.startsWith('https://');
         let origin = url;
-        try {
-          origin = new URL(url).origin;
-        } catch {
-          // keep raw
+        if (!isInternal) {
+          try {
+            const parsedOrigin = new URL(url).origin;
+            if (parsedOrigin && parsedOrigin !== 'null') {
+              origin = parsedOrigin;
+            }
+          } catch {
+            // keep raw
+          }
         }
         return {
           url,
@@ -1239,6 +1460,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async clearPermissions(origin?: string) {
         permissions = origin ? permissions.filter((p) => p.origin !== origin) : [];
       },
+      async allowCertBypass(_originUrl: string) {
+        return { ok: true };
+      },
       async clearBrowsingData(options: ClearBrowsingDataOptions) {
         const ms = options.rangeMs !== undefined ? options.rangeMs : rangeToMs(options.range);
         const cutoff = ms !== null ? Date.now() - ms : null;
@@ -1250,6 +1474,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
             cutoff === null ? [] : downloads.filter((d) => d.startedAt < cutoff);
         }
         if (options.closedTabs) closedTabs = [];
+      },
+      async clearSiteData(_origin: string) {
+        // Preview fallback no-op
       },
       async panicBurn() {
         history = [];
@@ -1287,8 +1514,73 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async updateFilterLists() {
         const now = Date.now();
         filterListsState = {
-          totalRules: filterListsState.lists.reduce((sum, l) => sum + l.ruleCount, 0),
+          totalRules: filterListsState.lists
+            .filter((l) => l.enabled !== false)
+            .reduce((sum, l) => sum + l.ruleCount, 0),
           lists: filterListsState.lists.map((l) => ({ ...l, updatedAt: now })),
+        };
+        return {
+          ok: true,
+          totalRules: filterListsState.totalRules,
+          lists: filterListsState.lists.map((l) => ({ ...l })),
+        };
+      },
+      async setFilterListEnabled(id: string, enabled: boolean) {
+        const nextLists = filterListsState.lists.map((l) =>
+          l.id === id ? { ...l, enabled } : l
+        );
+        const totalRules = nextLists
+          .filter((l) => l.enabled !== false)
+          .reduce((sum, l) => sum + l.ruleCount, 0);
+        filterListsState = { totalRules, lists: nextLists };
+        return { ok: true, totalRules, lists: nextLists.map((l) => ({ ...l })) };
+      },
+      async addCustomFilterUrl(url: string) {
+        const clean = url.trim();
+        let host = 'custom';
+        try {
+          host = new URL(clean).hostname || 'custom';
+        } catch {
+          return { ok: false };
+        }
+        const id = `custom-${host}`;
+        if (!filterListsState.lists.some((l) => l.id === id)) {
+          filterListsState.lists.push({
+            id,
+            name: `Custom: ${host}`,
+            ruleCount: 0,
+            updatedAt: Date.now(),
+            enabled: true,
+          });
+        }
+        shieldConfig = {
+          ...shieldConfig,
+          customFilterUrls: Array.from(new Set([...(shieldConfig.customFilterUrls ?? []), clean])),
+        };
+        return {
+          ok: true,
+          id,
+          totalRules: filterListsState.totalRules,
+          lists: filterListsState.lists.map((l) => ({ ...l })),
+        };
+      },
+      async removeCustomFilterUrl(url: string) {
+        const clean = url.trim();
+        let host = 'custom';
+        try {
+          host = new URL(clean).hostname || 'custom';
+        } catch {
+          // ignore
+        }
+        const id = `custom-${host}`;
+        const nextLists = filterListsState.lists.filter((l) => l.id !== id);
+        const totalRules = nextLists
+          .filter((l) => l.enabled !== false)
+          .reduce((sum, l) => sum + l.ruleCount, 0);
+        filterListsState = { totalRules, lists: nextLists };
+        shieldConfig = {
+          ...shieldConfig,
+          customFilterUrls: (shieldConfig.customFilterUrls ?? []).filter((u) => u !== clean),
         };
         return {
           ok: true,
@@ -1311,6 +1603,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         vaultInitialized = true;
         vaultUnlocked = true;
         vaultMasterPassword = masterPassword;
+        emitVaultStatus();
         return true;
       },
       async unlock(masterPassword: string) {
@@ -1318,16 +1611,19 @@ export function createPreviewFallbackAPI(): AetherAPI {
           return false;
         }
         vaultUnlocked = true;
+        emitVaultStatus();
         return true;
       },
       async lock() {
         vaultUnlocked = false;
+        emitVaultStatus();
       },
       async setAutoLock(minutes: number): Promise<VaultStatus> {
         const clamped = Number.isFinite(minutes) ? Math.max(0, Math.min(1440, Math.round(minutes))) : 15;
         vaultAutoLockMinutes = clamped;
         settings = { ...settings, vaultAutoLockMinutes: clamped };
         emitSettings();
+        emitVaultStatus();
         return {
           initialized: vaultInitialized,
           unlocked: vaultUnlocked,
@@ -1394,7 +1690,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         const arr = new Uint32Array(length);
         crypto.getRandomValues(arr);
         for (let i = 0; i < length; i++) {
-          out += pool[arr[i] % pool.length];
+          out += pool[(arr[i] ?? 0) % pool.length] ?? 'a';
         }
         return out;
       },
@@ -1833,20 +2129,43 @@ export function createPreviewFallbackAPI(): AetherAPI {
         if (patch.mode !== undefined) {
           applyTunnelModeState(next.mode);
         } else {
+          tunnelStatus = {
+            ...tunnelStatus,
+            dpiActive: tunnelStatus.mode === 'fast-dpi' && Boolean(tunnelConfig.dpiSplitSni),
+          };
           emitTunnelStatus();
         }
         emitSettings();
         return { ...tunnelStatus };
       },
       async newTorCircuit(): Promise<{ ok: boolean }> {
-        return { ok: tunnelStatus.mode === 'tor' };
+        if (tunnelStatus.mode !== 'tor') {
+          return { ok: false };
+        }
+        tunnelStatus = {
+          ...tunnelStatus,
+          torCircuitGeneration: (tunnelStatus.torCircuitGeneration ?? 1) + 1,
+        };
+        return { ok: true };
       },
       async testConnection(): Promise<TunnelTestResult> {
+        const latencyMs =
+          tunnelStatus.mode === 'tor'
+            ? 240
+            : tunnelStatus.mode === 'fast-dpi'
+              ? 28
+              : tunnelStatus.mode === 'doh'
+                ? 21
+                : 16;
+        const dohLatencyMs = tunnelStatus.dohEnabled ? 18 : null;
         return {
           ok: true,
           mode: tunnelStatus.mode,
-          latencyMs: tunnelStatus.mode === 'tor' ? 240 : 28,
+          latencyMs,
           dohOk: true,
+          dohLatencyMs,
+          dohProvider: tunnelStatus.dohProvider,
+          proxyReachable: true,
           message:
             tunnelStatus.mode === 'off'
               ? 'Direct connection OK (preview)'
@@ -1856,6 +2175,11 @@ export function createPreviewFallbackAPI(): AetherAPI {
       onStatusChanged(cb: (status: TunnelStatus) => void) {
         listeners.tunnelStatus.add(cb);
         return () => listeners.tunnelStatus.delete(cb);
+      },
+    },
+    shortcuts: {
+      async setRecording(_recording: boolean) {
+        // Preview fallback no-op
       },
     },
     on: {
@@ -1899,10 +2223,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
       findInPageResult: noopUnsub,
       shortcutTriggered: noopUnsub,
       statusBarText: noopUnsub,
-      overlayBackdrop: noopUnsub,
       dismissOverlays: noopUnsub,
       translateState: noopUnsub,
-      pageContextMenu: noopUnsub,
+      vaultStatus(cb) {
+        listeners.vaultStatus.add(cb);
+        return () => listeners.vaultStatus.delete(cb);
+      },
       vaultPasswordPrompt: noopUnsub,
       vaultAutofillState: noopUnsub,
       permissionPrompt: noopUnsub,
@@ -1911,6 +2237,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         listeners.tunnelStatus.add(cb);
         return () => listeners.tunnelStatus.delete(cb);
       },
+      tabDropPreview: noopUnsub,
     },
   };
 }

@@ -52,15 +52,11 @@ export function shouldExecuteOmniboxSuggestion(
   hasInlineAutofill: boolean
 ): chosen is OmniboxSuggestion {
   if (!chosen) return false;
+  if (hasManualSelection || hasInlineAutofill) return true;
   return (
-    hasManualSelection ||
-    hasInlineAutofill ||
     chosen.type === 'url' ||
-    chosen.type === 'history' ||
-    chosen.type === 'bookmark' ||
     chosen.type === 'calculator' ||
     chosen.type === 'bang' ||
-    chosen.type === 'tab' ||
     chosen.type === 'search'
   );
 }
@@ -227,7 +223,7 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
   const defaultEngine =
     customSearchEngines.find((e) => e.id === defaultSearchEngineId) ??
     SEARCH_ENGINES.find((e) => e.id === defaultSearchEngineId) ??
-    SEARCH_ENGINES[0];
+    SEARCH_ENGINES[0]!;
 
   if (q.startsWith('?')) {
     const forcedQuery = q.slice(1).trim();
@@ -260,7 +256,7 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
   }
 
   if (q.startsWith('@') || q.startsWith('!')) {
-    const [rawPrefix, ...rest] = q.split(/\s+/);
+    const [rawPrefix = '', ...rest] = q.split(/\s+/);
     const prefix = rawPrefix.slice(1).toLowerCase();
     const queryText = rest.join(' ');
     const matchedCustom = customSearchEngines.filter((ce) =>
@@ -279,7 +275,7 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
   }
 
   if (q.startsWith('!')) {
-    const [prefix, ...rest] = q.split(/\s+/);
+    const [prefix = '', ...rest] = q.split(/\s+/);
     const queryText = rest.join(' ');
     const matchedBangs = BANG_DEFINITIONS.filter((b) =>
       b.bang.toLowerCase().startsWith(prefix.toLowerCase())

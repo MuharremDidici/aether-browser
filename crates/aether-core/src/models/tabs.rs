@@ -18,6 +18,7 @@ pub struct Tab {
     pub is_hibernated: bool,
     pub group_id: Option<String>,
     pub workspace_id: String,
+    #[serde(rename = "memoryKB", alias = "memoryKb")]
     pub memory_kb: u64,
     pub cpu_percent: f32,
     pub last_active_at: u64,
@@ -35,6 +36,8 @@ pub struct Tab {
     pub is_suspended: bool,
     #[serde(default)]
     pub media_paused: bool,
+    #[serde(default)]
+    pub is_pip: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +241,8 @@ pub struct SavedTab {
     pub zoom_factor: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scroll_y: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub island_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -340,5 +345,35 @@ mod tests {
         }"#;
         let info: TabMediaInfo = serde_json::from_str(json).unwrap();
         assert!(!info.is_pip);
+    }
+
+    #[test]
+    fn tab_serializes_memory_kb_uppercase_and_accepts_legacy_alias() {
+        let json = r#"{
+            "id": "t1",
+            "url": "https://example.com",
+            "title": "Ex",
+            "favicon": "",
+            "isLoading": false,
+            "canGoBack": false,
+            "canGoForward": false,
+            "isPinned": false,
+            "isMuted": false,
+            "isAudible": false,
+            "isHibernated": false,
+            "groupId": null,
+            "workspaceId": "ws-default",
+            "memoryKb": 4096,
+            "cpuPercent": 1.5,
+            "lastActiveAt": 1000,
+            "isPrivate": false,
+            "zoomFactor": 1.0
+        }"#;
+        let tab: Tab = serde_json::from_str(json).unwrap();
+        assert_eq!(tab.memory_kb, 4096);
+        assert!(!tab.is_pip);
+        let serialized = serde_json::to_string(&tab).unwrap();
+        assert!(serialized.contains("\"memoryKB\":4096"));
+        assert!(!serialized.contains("\"memoryKb\""));
     }
 }

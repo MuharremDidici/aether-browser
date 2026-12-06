@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ClipboardPaste,
@@ -7,6 +7,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { SEARCH_ENGINES } from '@shared/constants';
 import type { OmniboxSuggestion } from '@shared/types';
 import {
   useBookmarks,
@@ -27,8 +28,10 @@ import {
 import { OmniboxSuggestions } from './omnibox/OmniboxSuggestions';
 import {
   buildOmniboxSuggestions,
+  buildSearchUrlForEngine,
   expandCtrlEnterHost,
   extractCleanHost,
+  looksLikeUrlInput,
   shouldExecuteOmniboxSuggestion,
   shouldFetchRemoteOmniboxSuggestions,
   splitUrlForDisplay,
@@ -96,6 +99,8 @@ export const Omnibox: React.FC = () => {
 
   const isDirtyRef = useRef(false);
   const lastSyncedUrlRef = useRef<string>('');
+  const activeTabUrlRef = useRef<string>(activeTab?.url ?? '');
+  activeTabUrlRef.current = activeTab?.url ?? '';
   const selectAllOnMouseUpRef = useRef(false);
   const mouseDownXRef = useRef<number | null>(null);
   const suppressNextDropdownRef = useRef(false);
@@ -106,6 +111,13 @@ export const Omnibox: React.FC = () => {
   const focusRafRef = useRef<number | null>(null);
   const focusTimerRef = useRef<number | null>(null);
   const blurTimerRef = useRef<number | null>(null);
+
+  const cancelPendingBlur = useCallback(() => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     return api.on.dismissOverlays(() => {
@@ -131,17 +143,15 @@ export const Omnibox: React.FC = () => {
   useEffect(
     () => () => {
       cancelPendingFocus();
-      if (blurTimerRef.current !== null) {
-        window.clearTimeout(blurTimerRef.current);
-        blurTimerRef.current = null;
-      }
+      cancelPendingBlur();
     },
-    [cancelPendingFocus]
+    [cancelPendingFocus, cancelPendingBlur]
   );
 
   const focusInputReliably = useCallback(
     (selectAll = true) => {
       cancelPendingFocus();
+      cancelPendingBlur();
       const focusOnce = (allowSelect: boolean) => {
         const el = inputRef.current;
         if (!el) return;
@@ -163,7 +173,7 @@ export const Omnibox: React.FC = () => {
         focusOnce(false);
       }, 35);
     },
-    [cancelPendingFocus]
+    [cancelPendingFocus, cancelPendingBlur]
   );
 
   const prevTabIdRef = useRef<string | null>(null);
@@ -174,6 +184,7 @@ export const Omnibox: React.FC = () => {
     prevTabIdRef.current = activeTab?.id ?? null;
 
     if (!activeTab) {
+      cancelPendingBlur();
       isDirtyRef.current = false;
       lastSyncedUrlRef.current = '';
       setInputValue('');
@@ -183,13 +194,19 @@ export const Omnibox: React.FC = () => {
     }
 
     if (tabChanged) {
+      cancelPendingBlur();
       isDirtyRef.current = false;
+      suppressInlineRef.current = false;
+      hasManualSelectionRef.current = false;
       lastSyncedUrlRef.current = url;
       setInputValue(isNewTab ? '' : url);
       if (isNewTab) {
         suppressNextDropdownRef.current = true;
         setOmniboxDropdownOpen(false);
         focusInputReliably(false);
+      } else {
+        setOmniboxDropdownOpen(false);
+        setIsEditing(false);
       }
       return;
     }
@@ -199,7 +216,7 @@ export const Omnibox: React.FC = () => {
       lastSyncedUrlRef.current = url;
       setInputValue(isNewTab ? '' : url);
     }
-  }, [activeTab, activeTab?.id, activeTab?.url, focusInputReliably, setOmniboxDropdownOpen]);
+  }, [activeTab, activeTab?.id, activeTab?.url, cancelPendingBlur, focusInputReliably, setOmniboxDropdownOpen]);
 
   useEffect(() => {
     if (omniboxFocusTrigger > 0) {
@@ -280,10 +297,12 @@ export const Omnibox: React.FC = () => {
   );
 
   const inlineAutofill = useMemo(() => {
-    const q = inputValue.trim();
+    const q = inputValue;
     if (
       !isEditing ||
+      !isDirtyRef.current ||
       suppressInlineRef.current ||
+      q.trim() !== q ||
       q.length < 2 ||
       /\s/.test(q) ||
       q.startsWith('!') ||
@@ -306,6 +325,26 @@ export const Omnibox: React.FC = () => {
       url: top.url,
     };
   }, [inputValue, isEditing, suggestions]);
+
+  const inlineDisplayValue = useMemo(() => {
+    if (!inlineAutofill) return inputValue;
+    return `${inputValue}${inlineAutofill.host.slice(inputValue.length)}`;
+  }, [inputValue, inlineAutofill]);
+
+  useLayoutEffect(() => {
+    if (!inlineAutofill || !isEditing) return;
+    const el = inputRef.current;
+    if (!el || document.activeElement !== el) return;
+    const typedLen = inputValue.length;
+    const totalLen = inlineDisplayValue.length;
+    if (totalLen > typedLen) {
+      try {
+        el.setSelectionRange(typedLen, totalLen);
+      } catch {
+        // ignore if input is not selectable
+      }
+    }
+  }, [inlineAutofill, isEditing, inputValue, inlineDisplayValue]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -412,14 +451,36 @@ export const Omnibox: React.FC = () => {
         return;
       }
       if (raw.startsWith('?')) {
+        const forcedQuery = raw.slice(1).trim();
         finishNavigationUi();
+        if (!forcedQuery) return;
+        const defaultEngine =
+          settings.customSearchEngines.find((e) => e.id === settings.defaultSearchEngineId) ??
+          SEARCH_ENGINES.find((e) => e.id === settings.defaultSearchEngineId) ??
+          SEARCH_ENGINES[0]!;
+        const searchUrl = buildSearchUrlForEngine(defaultEngine, forcedQuery);
+        if (!openInNewTab && activeTabId) {
+          await api.tabs.navigate(activeTabId, searchUrl);
+        } else {
+          await api.tabs.create({ url: searchUrl, activate: true });
+        }
         return;
       }
+
+      const defaultEngine =
+        settings.customSearchEngines.find((e) => e.id === settings.defaultSearchEngineId) ??
+        SEARCH_ENGINES.find((e) => e.id === settings.defaultSearchEngineId) ??
+        SEARCH_ENGINES[0]!;
+      const destination =
+        !looksLikeUrlInput(raw) && !raw.startsWith('!') && !raw.startsWith('@')
+          ? buildSearchUrlForEngine(defaultEngine, raw)
+          : raw;
+
       finishNavigationUi();
       if (!openInNewTab && activeTabId) {
-        await api.tabs.navigate(activeTabId, raw);
+        await api.tabs.navigate(activeTabId, destination);
       } else {
-        await api.tabs.create({ url: raw, activate: true });
+        await api.tabs.create({ url: destination, activate: true });
       }
     },
     [
@@ -485,28 +546,46 @@ export const Omnibox: React.FC = () => {
       inlineAutofill &&
       inputRef.current &&
       inputRef.current.selectionStart === inputValue.length &&
-      inputRef.current.selectionEnd === inputValue.length
+      inputRef.current.selectionEnd === inlineDisplayValue.length
     ) {
       e.preventDefault();
+      suppressInlineRef.current = true;
       isDirtyRef.current = true;
       setInputValue(inlineAutofill.host);
+      window.requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (el) {
+          const len = inlineAutofill.host.length;
+          el.setSelectionRange(len, len);
+        }
+      });
     } else if (e.key === 'Tab' && inlineAutofill) {
       e.preventDefault();
+      suppressInlineRef.current = true;
       isDirtyRef.current = true;
       setInputValue(inlineAutofill.host);
+      window.requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (el) {
+          const len = inlineAutofill.host.length;
+          el.setSelectionRange(len, len);
+        }
+      });
     } else if (e.key === 'Tab' && omniboxDropdownOpen && suggestions[safeSelectedIndex]) {
       e.preventDefault();
       const s = suggestions[safeSelectedIndex];
+      suppressInlineRef.current = true;
       isDirtyRef.current = true;
       setInputValue(s.type === 'calculator' ? s.url : s.url || s.title);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       cancelPendingFocus();
+      cancelPendingBlur();
       isDirtyRef.current = false;
       suppressInlineRef.current = false;
       hasManualSelectionRef.current = false;
-      const url = activeTab?.url ?? '';
+      const url = activeTabUrlRef.current;
       lastSyncedUrlRef.current = url;
       setInputValue(url === 'aether://newtab' ? '' : url);
       setOmniboxDropdownOpen(false);
@@ -534,7 +613,7 @@ export const Omnibox: React.FC = () => {
     }
   };
 
-  const handleOpenBookmarkPopover = async () => {
+  const handleOpenBookmarkPopover = useCallback(async () => {
     if (!activeTab || !isWebPage) return;
     if (existingBookmark) {
       setBmTitle(existingBookmark.title);
@@ -554,7 +633,36 @@ export const Omnibox: React.FC = () => {
     setBmFolder('Bookmarks Bar');
     setBookmarkPopoverOpen(true);
     showToast(t('toolbar.bookmarkPage'), 'success');
-  };
+  }, [activeTab, isWebPage, existingBookmark, api, refreshBookmarks, showToast, t]);
+
+  useEffect(() => {
+    const onOpenBookmark = (e: Event) => {
+      if (!activeTab || !isWebPage) return;
+      e.preventDefault();
+      void handleOpenBookmarkPopover();
+    };
+    const onFocusSearch = () => {
+      cancelPendingBlur();
+      isDirtyRef.current = true;
+      suppressInlineRef.current = true;
+      setInputValue((prev) => (prev.startsWith('?') ? prev : '? '));
+      setIsEditing(true);
+      setOmniboxDropdownOpen(true);
+      window.requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.focus();
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      });
+    };
+    window.addEventListener('aether:open-bookmark-popover', onOpenBookmark);
+    window.addEventListener('aether:focus-omnibox-search', onFocusSearch);
+    return () => {
+      window.removeEventListener('aether:open-bookmark-popover', onOpenBookmark);
+      window.removeEventListener('aether:focus-omnibox-search', onFocusSearch);
+    };
+  }, [activeTab, isWebPage, handleOpenBookmarkPopover, cancelPendingBlur, setOmniboxDropdownOpen]);
 
   const handleSaveBookmarkPopover = async (folderOverride?: string) => {
     if (!existingBookmark) {
@@ -579,13 +687,16 @@ export const Omnibox: React.FC = () => {
     showToast(t('toolbar.removeBookmark'), 'info');
   };
 
-  const secState =
-    activeSiteSecurity?.state ??
-    (activeTab?.url.startsWith('https://')
-      ? 'secure'
-      : activeTab?.url.startsWith('aether://')
-        ? 'internal'
-        : 'insecure');
+  const isInternalTab =
+    !activeTab ||
+    !activeTab.url ||
+    activeTab.url.startsWith('aether://') ||
+    activeTab.url === 'about:blank';
+
+  const secState = isInternalTab
+    ? 'internal'
+    : activeSiteSecurity?.state ??
+      (activeTab.url.startsWith('https://') ? 'secure' : 'insecure');
 
   const renderSecurityIcon = () => {
     if (secState === 'internal') return <Sparkles className="w-3.5 h-3.5 text-accent" />;
@@ -596,17 +707,17 @@ export const Omnibox: React.FC = () => {
     return <Globe className="w-3.5 h-3.5 text-chrome-muted" />;
   };
 
-  const displayedInputValue = !activeTab && !isEditing ? '' : inputValue;
+  const displayedInputValue = !activeTab && !isEditing ? '' : isEditing ? inlineDisplayValue : inputValue;
   const displayParts = !isEditing ? splitUrlForDisplay(displayedInputValue) : null;
 
   return (
     <div className="relative flex-1 min-w-0 max-w-3xl mx-auto">
       <form
         onSubmit={handleSubmit}
-        className={`aether-omnibox flex items-center h-[34px] rounded-full bg-chrome-bg border px-2.5 gap-1.5 transition-colors ${
+        className={`aether-omnibox flex items-center h-[34px] rounded-full border px-2.5 gap-1.5 transition-all duration-150 ${
           omniboxDropdownOpen || isEditing
-            ? 'border-accent ring-2 ring-[var(--aether-accent-soft)] bg-chrome-surface'
-            : 'border-chrome hover:border-[var(--aether-border-strong)]'
+            ? 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring)] bg-chrome-surface'
+            : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
         }`}
       >
         <button
@@ -614,7 +725,13 @@ export const Omnibox: React.FC = () => {
           aria-label={t('omnibox.siteSecurity')}
           title={t('siteInfo.permissions')}
           onClick={() => setActivePopover(activePopover === 'site-info' ? 'none' : 'site-info')}
-          className="flex items-center justify-center w-6 h-6 rounded-lg hover:bg-chrome-hover shrink-0"
+          className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
+            activePopover === 'site-info'
+              ? 'bg-accent-soft'
+              : secState === 'insecure' || secState === 'warning'
+                ? 'bg-[var(--aether-warning-bg)] hover:opacity-90'
+                : 'hover:bg-chrome-hover'
+          }`}
         >
           {renderSecurityIcon()}
         </button>
@@ -637,8 +754,8 @@ export const Omnibox: React.FC = () => {
               aria-hidden="true"
               className="pointer-events-none absolute inset-0 flex items-center text-[13px] truncate select-none"
             >
-              <span className="text-chrome-muted/70">{displayParts.protocol}</span>
-              <span className="text-chrome font-medium">{displayParts.host}</span>
+              <span className="text-chrome-muted/65">{displayParts.protocol}</span>
+              <span className="font-medium text-chrome">{displayParts.host}</span>
               <span className="text-chrome-muted truncate">{displayParts.rest}</span>
             </div>
           )}
@@ -663,21 +780,22 @@ export const Omnibox: React.FC = () => {
             }}
             onPaste={() => {
               isDirtyRef.current = true;
+              suppressInlineRef.current = true;
               setIsEditing(true);
               setOmniboxDropdownOpen(true);
             }}
             onMouseDown={(e) => {
               mouseDownXRef.current = e.clientX;
+              if (inlineAutofill) {
+                suppressInlineRef.current = true;
+              }
               if (!omniboxDropdownOpen) {
                 suppressNextDropdownRef.current = false;
                 setOmniboxDropdownOpen(true);
               }
             }}
             onFocus={(e) => {
-              if (blurTimerRef.current !== null) {
-                window.clearTimeout(blurTimerRef.current);
-                blurTimerRef.current = null;
-              }
+              cancelPendingBlur();
               setIsEditing(true);
               if (suppressNextDropdownRef.current) {
                 suppressNextDropdownRef.current = false;
@@ -704,21 +822,24 @@ export const Omnibox: React.FC = () => {
             }}
             onBlur={() => {
               selectAllOnMouseUpRef.current = false;
-              if (blurTimerRef.current !== null) {
-                window.clearTimeout(blurTimerRef.current);
-              }
+              cancelPendingBlur();
               blurTimerRef.current = window.setTimeout(() => {
                 blurTimerRef.current = null;
                 if (document.activeElement === inputRef.current) return;
                 setOmniboxDropdownOpen(false);
-                if (!isDirtyRef.current) {
+                const liveValue = inputRef.current?.value ?? '';
+                if (!isDirtyRef.current || liveValue.trim() === '') {
+                  isDirtyRef.current = false;
+                  suppressInlineRef.current = false;
+                  const url = activeTabUrlRef.current;
+                  setInputValue(!url || url === 'aether://newtab' ? '' : url);
                   setIsEditing(false);
                 }
               }, 140);
             }}
             onKeyDown={handleKeyDown}
             placeholder={t('omnibox.placeholder')}
-            className={`w-full bg-transparent text-[13px] outline-none placeholder:text-chrome-muted ${
+            className={`w-full bg-transparent text-[13px] font-normal outline-none placeholder:text-chrome-muted ${
               displayParts ? 'text-transparent caret-transparent' : 'text-chrome'
             }`}
             spellCheck={false}
@@ -732,11 +853,14 @@ export const Omnibox: React.FC = () => {
               title={t('common.clear')}
               onMouseDown={(e) => {
                 e.preventDefault();
+                e.stopPropagation();
                 isDirtyRef.current = true;
+                suppressInlineRef.current = true;
                 setInputValue('');
                 inputRef.current?.focus();
               }}
-              className="p-0.5 rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
+              onClick={(e) => e.stopPropagation()}
+              className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -749,27 +873,15 @@ export const Omnibox: React.FC = () => {
               title={t('omnibox.pasteAndGo')}
               onMouseDown={(e) => {
                 e.preventDefault();
+                e.stopPropagation();
               }}
-              onClick={() => void handlePasteAndGo()}
-              className="p-1 rounded-full text-chrome-muted hover:text-accent hover:bg-chrome-hover shrink-0"
+              onClick={(e) => {
+                e.stopPropagation();
+                void handlePasteAndGo();
+              }}
+              className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-accent hover:bg-chrome-hover shrink-0"
             >
               <ClipboardPaste className="w-3.5 h-3.5" />
-            </button>
-          )}
-          {inlineAutofill && (
-            <button
-              type="button"
-              tabIndex={-1}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                isDirtyRef.current = true;
-                setInputValue(inlineAutofill.host);
-                inputRef.current?.focus();
-              }}
-              className="hidden sm:inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-medium shrink-0 hover:opacity-90"
-            >
-              <span className="truncate max-w-[160px]">→ {inlineAutofill.host}</span>
-              <span className="text-[9px] opacity-75 font-mono">↵</span>
             </button>
           )}
         </div>

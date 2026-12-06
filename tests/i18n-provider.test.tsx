@@ -9,6 +9,7 @@ import {
   resetLocaleCache,
   useI18n,
 } from '../src/renderer/src/i18n';
+import { translateCached } from '../src/renderer/src/i18n/localeCache';
 import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 
 describe('I18nProvider & useI18n (lazy locale loading)', () => {
@@ -34,7 +35,7 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
     );
   });
 
-  it('uses static English fallback synchronously before non-English locale loads and handles unknown keys', () => {
+  it('renders default tr synchronously without English flash and falls back to English for unloaded lazy locales', () => {
     function Probe() {
       const { lang, t, languages } = useI18n();
       const repeated = t('crash.restoredToast', { count: 4 });
@@ -47,22 +48,26 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
       });
     }
 
-    const html = renderToStaticMarkup(
+    const trHtml = renderToStaticMarkup(
       React.createElement(
         BrowserProvider,
         null,
         React.createElement(I18nProvider, null, React.createElement(Probe))
       )
     );
-    expect(html).toContain('data-lang="tr"');
-    expect(html).toContain('data-locales="5"');
-    expect(html).toContain('data-repeated="Restored 4 tabs"');
-    expect(html).toContain('data-unknown="missing.key.7"');
+    expect(trHtml).toContain('data-lang="tr"');
+    expect(trHtml).toContain('data-locales="5"');
+    expect(trHtml).toContain('data-repeated="4 sekme geri yüklendi"');
+    expect(trHtml).toContain('data-unknown="missing.key.7"');
+
+    // Unloaded lazy locale ('de') falls back synchronously to English before loadLocale('de') completes
+    expect(getCachedLocale('de')).toBeUndefined();
+    expect(translateCached('de', 'crash.restoredToast', { count: 4 })).toBe('Restored 4 tabs');
   });
 
-  it('lazily imports non-English locales on demand and caches them in memory', async () => {
+  it('preloads en and tr synchronously while lazily importing de, fr, es on demand', async () => {
     expect(getCachedLocale('en')).toBeDefined();
-    expect(getCachedLocale('tr')).toBeUndefined();
+    expect(getCachedLocale('tr')).toBeDefined();
     expect(getCachedLocale('de')).toBeUndefined();
     expect(getCachedLocale('fr')).toBeUndefined();
     expect(getCachedLocale('es')).toBeUndefined();

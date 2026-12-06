@@ -101,6 +101,32 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
 
   const readerContentRef = useRef<ReaderModeContent | null>(readerContent);
   readerContentRef.current = readerContent;
+  const dismissHandlersRef = useRef<Set<() => void>>(new Set());
+  const [cutoutCacheVersion, setCutoutCacheVersion] = useState(0);
+
+  const registerDismissHandler = useCallback((handler: () => void) => {
+    dismissHandlersRef.current.add(handler);
+    return () => {
+      dismissHandlersRef.current.delete(handler);
+    };
+  }, []);
+
+  const invalidateCutouts = useCallback(() => {
+    setCutoutCacheVersion((v) => v + 1);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    }
+  }, []);
+
+  const runRegisteredDismissHandlers = useCallback(() => {
+    for (const handler of Array.from(dismissHandlersRef.current)) {
+      try {
+        handler();
+      } catch (err) {
+        console.error('[OverlayProvider] Dismiss handler failed:', err);
+      }
+    }
+  }, []);
 
   const toggleSidebarPanel = useCallback((panel: Exclude<ExtendedSidebarPanel, 'none'>) => {
     setSidebarPanel((prev) => (prev === panel ? 'none' : panel));
@@ -127,8 +153,9 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
         }
         return false;
       });
+      runRegisteredDismissHandlers();
     },
-    [api, omniboxDispatch]
+    [api, omniboxDispatch, runRegisteredDismissHandlers]
   );
 
   const dismissFloatingOverlays = useCallback(() => {
@@ -139,7 +166,8 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
     setClearDataModalOpen(false);
     setVisualSwitcherOpen(false);
     setQrModalOpen(false);
-  }, [omniboxDispatch]);
+    runRegisteredDismissHandlers();
+  }, [omniboxDispatch, runRegisteredDismissHandlers]);
 
   useEffect(() => {
     const unsubs = [
@@ -160,7 +188,7 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
       }),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [api, closeAllOverlays]);
+  }, [api, dismissFloatingOverlays]);
 
   // Full-viewport overlays (Reader Mode, Region Capture) hide child WebView2; floating popovers/dropdowns/menus
   // render live at 60 FPS over playing video via Win32 SetWindowRgn cutouts (`setOverlayCutouts`).
@@ -217,6 +245,9 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
       autofillState,
       setAutofillState,
       closeAllOverlays,
+      registerDismissHandler,
+      cutoutCacheVersion,
+      invalidateCutouts,
     }),
     [
       sidebarPanel,
@@ -238,6 +269,9 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
       passwordPrompt,
       autofillState,
       closeAllOverlays,
+      registerDismissHandler,
+      cutoutCacheVersion,
+      invalidateCutouts,
     ]
   );
 
@@ -367,24 +401,30 @@ export const AppUpdateProvider: React.FC<{ api: AetherAPI; children: React.React
   const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
   const [updateState, setUpdateState] = useState<AppUpdateState>(DEFAULT_APP_UPDATE_STATE);
   const [bannerDismissed, setBannerDismissed] = useState(false);
+  const updateEpochRef = useRef(0);
 
   useEffect(() => {
     let active = true;
-    api.updater
-      .getState()
-      .then((state) => {
-        if (active && state) setUpdateState(state);
-      })
-      .catch((err) => {
-        console.warn('[useBrowserStore] Failed to load updater state:', err);
-      });
-
+    const startEpoch = updateEpochRef.current;
     const unsub = api.on.appUpdateState((next) => {
+      updateEpochRef.current += 1;
       setUpdateState(next);
       if (next.status === 'available' || next.status === 'ready') {
         setBannerDismissed(false);
       }
     });
+
+    api.updater
+      .getState()
+      .then((state) => {
+        if (active && state && updateEpochRef.current === startEpoch) {
+          setUpdateState(state);
+        }
+      })
+      .catch((err) => {
+        console.warn('[useBrowserStore] Failed to load updater state:', err);
+      });
+
     return () => {
       active = false;
       unsub();
@@ -397,6 +437,7 @@ export const AppUpdateProvider: React.FC<{ api: AetherAPI; children: React.React
     setBannerDismissed(false);
     try {
       const next = await api.updater.check();
+      updateEpochRef.current += 1;
       setUpdateState(next);
       return next;
     } catch (err) {
@@ -413,6 +454,7 @@ export const AppUpdateProvider: React.FC<{ api: AetherAPI; children: React.React
     setBannerDismissed(false);
     try {
       const next = await api.updater.download();
+      updateEpochRef.current += 1;
       setUpdateState(next);
       return next;
     } catch (err) {
@@ -477,6 +519,7 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
   const [lastTestResult, setLastTestResult] = useState<TunnelTestResult | null>(null);
   const lastNonOffModeRef = useRef<Exclude<TunnelMode, 'off'>>('fast-dpi');
   const prevStateRef = useRef<TunnelStatus['state']>('off');
+  const statusEpochRef = useRef(0);
 
   const tunnelConfig = useMemo<TunnelConfig>(() => {
     const cfg = settingsCtx?.settings.tunnel;
@@ -502,20 +545,10 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
 
   useEffect(() => {
     let active = true;
-    api.tunnel
-      .getStatus()
-      .then((status) => {
-        if (!active || !status) return;
-        setTunnelStatus(status);
-        prevStateRef.current = status.state;
-        if (status.mode !== 'off') {
-          lastNonOffModeRef.current = status.mode;
-        }
-      })
-      .catch(() => {});
-
+    const startEpoch = statusEpochRef.current;
     const unsub = api.tunnel.onStatusChanged((next) => {
       if (!next) return;
+      statusEpochRef.current += 1;
       const prevState = prevStateRef.current;
       prevStateRef.current = next.state;
       setTunnelStatus(next);
@@ -530,6 +563,18 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
       }
     });
 
+    api.tunnel
+      .getStatus()
+      .then((status) => {
+        if (!active || !status || statusEpochRef.current !== startEpoch) return;
+        setTunnelStatus(status);
+        prevStateRef.current = status.state;
+        if (status.mode !== 'off') {
+          lastNonOffModeRef.current = status.mode;
+        }
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
       unsub();
@@ -540,6 +585,7 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
     async (mode: TunnelMode): Promise<TunnelStatus | null> => {
       try {
         const next = await api.tunnel.setMode(mode);
+        statusEpochRef.current += 1;
         setTunnelStatus(next);
         prevStateRef.current = next.state;
         if (next.mode !== 'off') {
@@ -559,6 +605,14 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
           telemetryDispatch?.showToast(
             translateCached(langRef.current, 'tunnel.toastOff'),
             'info'
+          );
+        } else if (next.mode === 'doh') {
+          const dohMsg = translateCached(langRef.current, 'tunnel.toastDoh');
+          telemetryDispatch?.showToast(
+            dohMsg === 'tunnel.toastDoh'
+              ? translateCached(langRef.current, 'tunnel.toastConfigSaved')
+              : dohMsg,
+            'shield'
           );
         } else if (next.mode === 'fast-dpi') {
           telemetryDispatch?.showToast(
@@ -596,6 +650,7 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
     async (patch: Partial<TunnelConfig>): Promise<TunnelStatus | null> => {
       try {
         const next = await api.tunnel.updateConfig(patch);
+        statusEpochRef.current += 1;
         setTunnelStatus(next);
         prevStateRef.current = next.state;
         if (settingsDispatch) {

@@ -16,7 +16,7 @@ import {
 } from '../src/renderer/src/services/aetherClient';
 import { BrowserProvider } from '../src/renderer/src/store/useBrowserStore';
 import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
-import en from '../src/renderer/src/i18n/locales/en';
+import tr from '../src/renderer/src/i18n/locales/tr';
 import {
   ErrorPage,
   parseErrorPageUrl,
@@ -84,6 +84,12 @@ describe('Shared Keyboard Shortcuts (src/shared/shortcuts.ts)', () => {
     const defaults = resolveEffectiveShortcuts();
     expect(Object.keys(defaults)).toHaveLength(Object.keys(DEFAULT_SHORTCUT_BINDINGS).length);
     expect(defaults['tab.new']).toBe('Ctrl+T');
+    expect(defaults['view.verticalTabs']).toBe('Alt+Shift+V');
+    expect(defaults['tools.bookmarks']).toBe('Ctrl+Shift+O');
+    expect(defaults['tab.mute']).toBe('Ctrl+M');
+    expect(defaults['nav.focusSearch']).toBe('Ctrl+E');
+    expect(defaults['tools.findNext']).toBe('Ctrl+G');
+    expect(defaults['tools.findPrev']).toBe('Ctrl+Shift+G');
 
     const resolved = resolveEffectiveShortcuts({
       'tab.new': 'shift+ctrl+n',
@@ -179,13 +185,13 @@ describe('ErrorPage SSR rendering across error kinds', () => {
 
       const decodedHtml = html.replace(/&#x27;/g, "'");
       expect(decodedHtml).toContain(`data-error-kind="${tc.kind}"`);
-      expect(decodedHtml).toContain(en[tc.titleKey]);
-      expect(decodedHtml).toContain(en[tc.descKey]);
+      expect(decodedHtml).toContain(tr[tc.titleKey]);
+      expect(decodedHtml).toContain(tr[tc.descKey]);
       expect(decodedHtml).toContain('https://broken.example/path');
-      expect(decodedHtml).toContain(en['error.retry']);
-      expect(decodedHtml).toContain(en['error.goBack']);
-      expect(decodedHtml).toContain(en['error.goHome']);
-      expect(decodedHtml).toContain(en['error.technicalDetails']);
+      expect(decodedHtml).toContain(tr['error.retry']);
+      expect(decodedHtml).toContain(tr['error.goBack']);
+      expect(decodedHtml).toContain(tr['error.goHome']);
+      expect(decodedHtml).toContain(tr['error.technicalDetails']);
     }
   });
 });

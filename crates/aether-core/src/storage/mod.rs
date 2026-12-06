@@ -13,7 +13,8 @@ use crate::models::{
 };
 use serde::{de::DeserializeOwned, Serialize};
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
@@ -148,6 +149,7 @@ pub struct StorageManager {
     pub(crate) writer: BackgroundWriter,
     pub(crate) unclean_shutdown_detected: bool,
     pub(crate) settings: BrowserSettings,
+    pub(crate) settings_encrypted_ai_key_raw: Option<String>,
     pub(crate) bookmarks: Vec<Bookmark>,
     pub(crate) history: Vec<HistoryEntry>,
     pub(crate) workspaces: Vec<Workspace>,
@@ -175,12 +177,19 @@ impl StorageManager {
 
         let settings_path = data_dir.join("settings.json");
         let mut settings: BrowserSettings = read_json(&settings_path).unwrap_or_default();
+        let mut settings_encrypted_ai_key_raw: Option<String> = None;
         let mut migrate_plaintext_secret = false;
         if !settings.ai_api_key.is_empty() {
             if crate::secrets::is_encrypted_secret(&settings.ai_api_key) {
-                match crate::secrets::decrypt_secret(&settings.ai_api_key) {
+                let raw_cipher = settings.ai_api_key.clone();
+                match crate::secrets::decrypt_secret(&raw_cipher) {
                     Ok(plain) => settings.ai_api_key = plain,
-                    Err(_) => settings.ai_api_key.clear(),
+                    Err(_) => {
+                        // Preserve unreadable DPAPI ciphertext blob so subsequent settings writes
+                        // do not permanently wipe the key.
+                        settings_encrypted_ai_key_raw = Some(raw_cipher);
+                        settings.ai_api_key.clear();
+                    }
                 }
             } else {
                 // Legacy plaintext key on disk: keep decrypted in memory and auto-migrate on disk.
@@ -188,7 +197,7 @@ impl StorageManager {
             }
         }
         if migrate_plaintext_secret {
-            let disk_settings = settings_workspaces::encrypt_settings_for_disk(&settings);
+            let disk_settings = settings_workspaces::encrypt_settings_for_disk(&settings, None);
             if disk_settings.ai_api_key != settings.ai_api_key {
                 let _ = write_json_atomic(&settings_path, &disk_settings);
             }
@@ -217,6 +226,7 @@ impl StorageManager {
             writer: BackgroundWriter::spawn(),
             unclean_shutdown_detected,
             settings,
+            settings_encrypted_ai_key_raw,
             bookmarks,
             history,
             workspaces,
@@ -283,17 +293,91 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     }
 }
 
-fn write_string_atomic(path: &Path, serialized: &str) -> std::io::Result<()> {
+#[cfg(windows)]
+fn move_file_replace_atomic_win32(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+    }
+
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+
+    fn encode_wide(os: &OsStr) -> Vec<u16> {
+        os.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    let tmp_w = encode_wide(tmp.as_os_str());
+    let dest_w = encode_wide(dest.as_os_str());
+    for attempt in 0..4 {
+        // SAFETY: Both buffers are NUL-terminated UTF-16 paths valid for this call.
+        let ok = unsafe {
+            MoveFileExW(
+                tmp_w.as_ptr(),
+                dest_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        let code = err.raw_os_error().unwrap_or_default();
+        if attempt < 3 && (code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION) {
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+        return Err(err);
+    }
+    Err(std::io::Error::other("MoveFileExW retries exhausted"))
+}
+
+/// Atomically writes `bytes` to `path` via a synced temp file + OS atomic replace (`MoveFileExW` on Windows).
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension(format!("json.{}.tmp", Uuid::new_v4()));
-    fs::write(&tmp, serialized)?;
-    if fs::rename(&tmp, path).is_err() {
-        fs::copy(&tmp, path)?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!("{e}.{}.tmp", Uuid::new_v4()))
+        .unwrap_or_else(|| format!("{}.tmp", Uuid::new_v4()));
+    let tmp = path.with_extension(ext);
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+
+    #[cfg(windows)]
+    let replace_res = move_file_replace_atomic_win32(&tmp, path);
+    #[cfg(not(windows))]
+    let replace_res = fs::rename(&tmp, path);
+
+    if let Err(err) = replace_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
     }
     Ok(())
+}
+
+fn write_string_atomic(path: &Path, serialized: &str) -> std::io::Result<()> {
+    write_bytes_atomic(path, serialized.as_bytes())
 }
 
 pub fn write_json_atomic<T: Serialize>(path: &Path, data: &T) -> std::io::Result<()> {

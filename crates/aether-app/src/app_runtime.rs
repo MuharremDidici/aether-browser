@@ -1,0 +1,427 @@
+use crate::browser::{self, compile_boost_css, remove_dir_with_retry, TelemetryJob, SHIELD_SNAPSHOT_FILE};
+use crate::events::UserEvent;
+use crate::limiter::{self, CpuLimiter};
+pub use crate::locale_strings::{current_global_locale, LocaleStrings};
+use crate::locale_strings::GLOBAL_LOCALE;
+use crate::translator;
+use crate::updater;
+use crate::webview2_hooks::{self, DownloadSettings, PermissionsStore, ShortcutMap};
+use aether_core::hibernation::HibernationEngine;
+use aether_core::models::{BrowserSettings, APP_VERSION};
+use aether_core::storage::{write_json_atomic, StorageManager};
+use aether_shield::ShieldEngine;
+use aether_tunnel::{
+    TunnelConnectionState, TunnelManager, TunnelMode, TunnelRuntimeConfig,
+    DEFAULT_PREFERRED_PROXY_PORT,
+};
+use aether_vault::PasswordVault;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tao::event_loop::EventLoopProxy;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+struct SharedPrivateProfile {
+    dir: PathBuf,
+    ref_count: usize,
+}
+
+/// Shared process-wide application state referenced across all in-process `BrowserWindow`s.
+pub struct AppRuntime {
+    pub data_dir: PathBuf,
+    pub storage: Arc<Mutex<StorageManager>>,
+    pub vault: Arc<Mutex<PasswordVault>>,
+    pub shield: Arc<Mutex<ShieldEngine>>,
+    pub hibernation: Arc<Mutex<HibernationEngine>>,
+    pub cpu_limiter: Arc<Mutex<CpuLimiter>>,
+    pub tunnel: Option<Arc<TunnelManager>>,
+    pub permissions_map: PermissionsStore,
+    pub boost_css_map: Arc<Mutex<HashMap<String, String>>>,
+    pub download_settings: Arc<Mutex<DownloadSettings>>,
+    pub block_heavy_media: Arc<AtomicBool>,
+    pub shortcut_map: Arc<Mutex<ShortcutMap>>,
+    pub locale_strings: Arc<Mutex<LocaleStrings>>,
+    pub origin_zooms: Arc<Mutex<HashMap<String, f64>>>,
+    pub telemetry_tx: Sender<TelemetryJob>,
+    pub shared_coalesced_dirty: Arc<AtomicBool>,
+    pub shared_telemetry_active: Arc<AtomicBool>,
+    pub effective_proxy_port: Arc<AtomicU16>,
+    pub update_op_in_flight: Arc<AtomicBool>,
+    pub external_webview2_args: bool,
+    pub chrome_args: String,
+    pub tab_args: String,
+    pub unclean_shutdown_at_start: bool,
+    pub crash_session_tabs_at_start: Vec<aether_core::models::SavedTab>,
+    private_profile: Mutex<Option<SharedPrivateProfile>>,
+}
+
+impl AppRuntime {
+    pub fn initialize(
+        data_dir: PathBuf,
+        proxy: EventLoopProxy<UserEvent>,
+        external_webview2_args: bool,
+    ) -> Arc<Self> {
+        let mut storage_mgr = StorageManager::new(data_dir.clone());
+        let unclean_shutdown = storage_mgr.was_unclean_shutdown();
+        let crash_tabs = storage_mgr.session().map(|s| s.tabs).unwrap_or_default();
+        storage_mgr.mark_session_active();
+
+        // Mark any stale "progressing"/"paused" downloads from prior runs as "interrupted"
+        let mut loaded_downloads = storage_mgr.list_downloads();
+        let mut cleaned_stale = false;
+        for dl in &mut loaded_downloads {
+            if dl.state == "progressing" || dl.state == "paused" {
+                dl.state = "interrupted".into();
+                dl.speed_bytes_per_sec = 0;
+                cleaned_stale = true;
+            }
+        }
+        if cleaned_stale {
+            for dl in loaded_downloads {
+                storage_mgr.upsert_download(dl);
+            }
+        }
+
+        let settings: BrowserSettings = storage_mgr.settings();
+        let hibernation = Arc::new(Mutex::new(HibernationEngine::new(settings.eco.clone())));
+
+        let clean_tunnel_cfg = settings.tunnel.clone().sanitized();
+        let initial_tunnel_mode = if clean_tunnel_cfg.auto_connect_on_start {
+            TunnelMode::parse_str(&clean_tunnel_cfg.mode).unwrap_or(TunnelMode::Off)
+        } else {
+            TunnelMode::Off
+        };
+        let runtime_tunnel_cfg = TunnelRuntimeConfig {
+            mode: initial_tunnel_mode.as_str().to_string(),
+            auto_connect_on_start: clean_tunnel_cfg.auto_connect_on_start,
+            dpi_split_sni: clean_tunnel_cfg.dpi_split_sni,
+            dpi_chunk_size: clean_tunnel_cfg.dpi_chunk_size,
+            block_lan_in_tor: clean_tunnel_cfg.block_lan_in_tor,
+        };
+        let tunnel_proxy = proxy.clone();
+        let tunnel = TunnelManager::start_with_preferred_port(
+            &data_dir,
+            initial_tunnel_mode,
+            runtime_tunnel_cfg,
+            settings.shield.doh_provider.clone(),
+            settings.shield.doh_custom_url.clone(),
+            Arc::new(move |status| {
+                let _ = tunnel_proxy.send_event(UserEvent::TunnelStatusChanged(status));
+            }),
+            Some(DEFAULT_PREFERRED_PROXY_PORT),
+        )
+        .ok()
+        .map(Arc::new);
+        if let Some(ref t) = tunnel {
+            t.set_doh_enabled(settings.shield.doh_enabled);
+        }
+        let proxy_port = tunnel.as_ref().map(|t| t.proxy_port()).unwrap_or(0);
+        if proxy_port > 0 {
+            browser::write_active_proxy_record(&data_dir, std::process::id(), proxy_port);
+        }
+
+        let chrome_args = webview2_hooks::build_chromium_hardening_args(
+            &settings.shield,
+            settings.eco.hardware_acceleration,
+            0,
+        );
+        let tab_args = webview2_hooks::build_chromium_hardening_args(
+            &settings.shield,
+            settings.eco.hardware_acceleration,
+            proxy_port,
+        );
+
+        let filters_dir = data_dir.join("filters");
+        let snapshot_path = filters_dir.join(SHIELD_SNAPSHOT_FILE);
+        let mut shield_engine = ShieldEngine::new(settings.shield.clone());
+        let snapshot_fresh =
+            crate::instance_bootstrap::is_shield_snapshot_fresh(&snapshot_path, &filters_dir);
+        let cached_rules =
+            if snapshot_fresh && shield_engine.load_snapshot_from_disk(&snapshot_path).is_ok() {
+                shield_engine.filter_lists_status().0
+            } else {
+                let count = shield_engine.load_cached_lists(&filters_dir);
+                if count > 0 {
+                    let bytes = shield_engine.serialize_engine_snapshot();
+                    let snap_target = snapshot_path.clone();
+                    std::thread::spawn(move || {
+                        if let Some(parent) = snap_target.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = aether_core::storage::write_bytes_atomic(&snap_target, &bytes);
+                    });
+                }
+                count
+            };
+        #[allow(clippy::arc_with_non_send_sync)]
+        let shield = Arc::new(Mutex::new(shield_engine));
+
+        let mut vault_inst = PasswordVault::new(data_dir.join("vault.enc.json"));
+        vault_inst.set_auto_lock_minutes(settings.vault_auto_lock_minutes);
+        let vault = Arc::new(Mutex::new(vault_inst));
+
+        let mut initial_boost_css = HashMap::new();
+        for (origin, cfg) in storage_mgr.list_boost_configs() {
+            let compiled = compile_boost_css(&cfg, None);
+            if !compiled.trim().is_empty() {
+                initial_boost_css.insert(origin, compiled);
+            }
+        }
+        let boost_css_map = Arc::new(Mutex::new(initial_boost_css));
+
+        let mut perms = HashMap::new();
+        for p in storage_mgr.list_permissions(None) {
+            perms.insert((p.origin, p.permission), p.setting);
+        }
+        let permissions_map: PermissionsStore = Arc::new(Mutex::new(perms));
+
+        let mut cpu_lim = CpuLimiter::new();
+        let lim = settings.resource_limiter.clone().clamped();
+        cpu_lim.set_limit(lim.cpu_limit_enabled, lim.cpu_limit_percent);
+        #[allow(clippy::arc_with_non_send_sync)]
+        let cpu_limiter = Arc::new(Mutex::new(cpu_lim));
+
+        let initial_download_dir = if !settings.download_directory.trim().is_empty() {
+            PathBuf::from(&settings.download_directory)
+        } else {
+            dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
+        };
+        let download_settings = Arc::new(Mutex::new(DownloadSettings {
+            download_dir: initial_download_dir,
+            ask_where_to_save: settings.ask_where_to_save,
+        }));
+        let block_heavy_media = Arc::new(AtomicBool::new(settings.eco.block_heavy_media));
+        let shortcut_map = Arc::new(Mutex::new(ShortcutMap::from_overrides(
+            &settings.shortcut_overrides,
+        )));
+        let init_locale = LocaleStrings::for_language(&settings.language);
+        if let Ok(mut g) = GLOBAL_LOCALE.lock() {
+            *g = init_locale.clone();
+        }
+        let locale_strings = Arc::new(Mutex::new(init_locale));
+
+        let zoom_path = data_dir.join("zoom-levels.json");
+        let origin_zooms: HashMap<String, f64> = std::fs::read_to_string(&zoom_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+
+        let telemetry_tx = browser::spawn_telemetry_worker(proxy.clone());
+
+        #[allow(clippy::arc_with_non_send_sync)]
+        let runtime = Arc::new(Self {
+            data_dir: data_dir.clone(),
+            storage: Arc::new(Mutex::new(storage_mgr)),
+            vault,
+            shield,
+            hibernation,
+            cpu_limiter,
+            tunnel,
+            permissions_map,
+            boost_css_map,
+            download_settings,
+            block_heavy_media,
+            shortcut_map,
+            locale_strings,
+            origin_zooms: Arc::new(Mutex::new(origin_zooms)),
+            telemetry_tx,
+            shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
+            shared_telemetry_active: Arc::new(AtomicBool::new(false)),
+            effective_proxy_port: Arc::new(AtomicU16::new(proxy_port)),
+            update_op_in_flight: Arc::new(AtomicBool::new(false)),
+            external_webview2_args,
+            chrome_args,
+            tab_args,
+            unclean_shutdown_at_start: unclean_shutdown,
+            crash_session_tabs_at_start: crash_tabs,
+            private_profile: Mutex::new(None),
+        });
+        runtime.sync_translator_proxy();
+
+        // Background community filter list refresh (respecting Tor readiness & active proxy)
+        let needs_refresh = cached_rules < 5000
+            || crate::instance_bootstrap::are_cached_filters_stale(&filters_dir);
+        if needs_refresh {
+            let bg_data_dir = runtime.data_dir.clone();
+            let bg_tunnel = runtime.tunnel.clone();
+            let bg_port = Arc::clone(&runtime.effective_proxy_port);
+            let bg_proxy = proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                if !should_auto_check_remote_for(&bg_tunnel) {
+                    return;
+                }
+                let proxy_str = active_http_proxy_url_for(&bg_tunnel, &bg_port);
+                let res = aether_shield::update_filter_lists_with_proxy_sync(
+                    &bg_data_dir.join("filters"),
+                    proxy_str.as_deref(),
+                );
+                if res.any_changed && !res.extra_rules.is_empty() {
+                    let _ = bg_proxy.send_event(UserEvent::FilterListsUpdated {
+                        rules: res.extra_rules,
+                        statuses: res.statuses,
+                        any_changed: res.any_changed,
+                        ipc_id: None,
+                    });
+                }
+            });
+        }
+
+        // Background auto-update check (respecting Tor readiness & active proxy)
+        if settings.auto_check_updates {
+            let upd_tunnel = runtime.tunnel.clone();
+            let upd_proxy = proxy;
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(8));
+                if !should_auto_check_remote_for(&upd_tunnel) {
+                    return;
+                }
+                let res = updater::check_for_updates(APP_VERSION);
+                if res.status == "available" {
+                    let _ = upd_proxy.send_event(UserEvent::AppUpdateStateChanged(res));
+                }
+            });
+        }
+
+        runtime
+    }
+
+    pub fn active_http_proxy_url(&self) -> Option<String> {
+        active_http_proxy_url_for(&self.tunnel, &self.effective_proxy_port)
+    }
+
+    pub fn sync_translator_proxy(&self) {
+        translator::set_active_proxy_url(self.active_http_proxy_url());
+    }
+
+    #[allow(dead_code)]
+    pub fn should_auto_check_remote(&self) -> bool {
+        should_auto_check_remote_for(&self.tunnel)
+    }
+
+    pub fn sync_shortcuts_and_locale(
+        &self,
+        overrides: &HashMap<String, String>,
+        language: &str,
+    ) {
+        if let Ok(mut map) = self.shortcut_map.lock() {
+            map.sync_overrides(overrides);
+        }
+        let next_loc = LocaleStrings::for_language(language);
+        if let Ok(mut loc) = self.locale_strings.lock() {
+            *loc = next_loc.clone();
+        }
+        if let Ok(mut g) = GLOBAL_LOCALE.lock() {
+            *g = next_loc;
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn locale_snapshot(&self) -> LocaleStrings {
+        self.locale_strings
+            .lock()
+            .map(|l| l.clone())
+            .unwrap_or_else(|_| LocaleStrings::for_language("en"))
+    }
+
+    pub fn get_origin_zoom(&self, origin: &str) -> Option<f64> {
+        let key = origin.trim();
+        if key.is_empty() {
+            return None;
+        }
+        self.origin_zooms
+            .lock()
+            .ok()
+            .and_then(|m| m.get(key).copied())
+    }
+
+    pub fn set_origin_zoom(&self, origin: &str, factor: f64) -> f64 {
+        let clamped = if factor.is_finite() {
+            factor.clamp(0.25, 3.0)
+        } else {
+            1.0
+        };
+        let key = origin.trim();
+        if key.is_empty() {
+            return clamped;
+        }
+        if let Ok(mut m) = self.origin_zooms.lock() {
+            if (clamped - 1.0).abs() <= 0.01 {
+                m.remove(key);
+            } else {
+                m.insert(key.to_string(), clamped);
+            }
+            let _ = write_json_atomic(&self.data_dir.join("zoom-levels.json"), &*m);
+        }
+        clamped
+    }
+
+    pub fn acquire_private_profile_dir(&self) -> PathBuf {
+        let mut guard = self.private_profile.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut existing) = *guard {
+            existing.ref_count += 1;
+            return existing.dir.clone();
+        }
+        let name = limiter::format_private_profile_dir_name(std::process::id(), Uuid::new_v4());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::create_dir_all(&dir);
+        *guard = Some(SharedPrivateProfile {
+            dir: dir.clone(),
+            ref_count: 1,
+        });
+        dir
+    }
+
+    pub fn release_private_profile_dir(&self, dir: &Path) {
+        let mut to_delete: Option<PathBuf> = None;
+        {
+            let mut guard = self.private_profile.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref mut existing) = *guard {
+                if existing.dir == dir {
+                    existing.ref_count = existing.ref_count.saturating_sub(1);
+                    if existing.ref_count == 0 {
+                        to_delete = guard.take().map(|s| s.dir);
+                    }
+                }
+            }
+        }
+        if let Some(stale) = to_delete {
+            remove_dir_with_retry(stale);
+        }
+    }
+}
+
+fn active_http_proxy_url_for(
+    tunnel: &Option<Arc<TunnelManager>>,
+    effective_proxy_port: &AtomicU16,
+) -> Option<String> {
+    let port = effective_proxy_port.load(Ordering::Relaxed);
+    if port == 0 {
+        return None;
+    }
+    if let Some(ref mgr) = tunnel {
+        let status = mgr.status();
+        if status.mode == TunnelMode::Off {
+            return None;
+        }
+        let live_port = if status.proxy_port > 0 {
+            status.proxy_port
+        } else {
+            port
+        };
+        return Some(format!("http://127.0.0.1:{live_port}"));
+    }
+    None
+}
+
+fn should_auto_check_remote_for(tunnel: &Option<Arc<TunnelManager>>) -> bool {
+    let Some(ref mgr) = tunnel else {
+        return true;
+    };
+    let status = mgr.status();
+    !(status.mode == TunnelMode::Tor && status.state != TunnelConnectionState::Connected)
+}

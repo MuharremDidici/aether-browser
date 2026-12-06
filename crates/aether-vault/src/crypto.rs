@@ -2,7 +2,6 @@
 //! for `aether-vault`.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -218,34 +217,10 @@ pub(crate) fn persist_vault_atomic(
     path: &Path,
     persisted: &PersistedVaultFile,
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create vault directory: {e}"))?;
-    }
-
     let payload = serde_json::to_string_pretty(persisted)
         .map_err(|e| format!("Failed to serialize vault file: {e}"))?;
-
-    let mut suffix = [0u8; 8];
-    OsRng.fill_bytes(&mut suffix);
-    let tmp_name = format!(
-        "vault.enc.{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}.tmp",
-        suffix[0], suffix[1], suffix[2], suffix[3], suffix[4], suffix[5], suffix[6], suffix[7]
-    );
-    let tmp_path = path.parent().unwrap_or_else(|| Path::new(".")).join(tmp_name);
-
-    fs::write(&tmp_path, payload).map_err(|e| format!("Failed to write temp vault: {e}"))?;
-    if let Err(rename_err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(path);
-        if let Err(err) = fs::rename(&tmp_path, path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!(
-                "Failed to atomically persist vault ({rename_err}): {err}"
-            ));
-        }
-    }
-
-    Ok(())
+    aether_core::storage::write_bytes_atomic(path, payload.as_bytes())
+        .map_err(|e| format!("Failed to atomically persist vault: {e}"))
 }
 
 pub(crate) fn validate_kdf_meta(kdf: &KdfMeta) -> Result<(), String> {
@@ -529,6 +504,7 @@ pub(crate) fn sha1_upper_hex(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use crate::tests::{sample_entry, temp_dir};
     use crate::PasswordVault;
 

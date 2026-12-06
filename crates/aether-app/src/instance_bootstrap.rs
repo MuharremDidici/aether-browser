@@ -1,0 +1,482 @@
+use crate::events::UserEvent;
+#[cfg(test)]
+use aether_core::storage::StorageManager;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use tao::event_loop::EventLoopProxy;
+use tao::window::Icon;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SingleInstanceCommand {
+    #[serde(default)]
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub new_window: bool,
+    #[serde(default)]
+    pub focus: bool,
+}
+
+#[cfg(test)]
+pub fn single_instance_pipe_name() -> String {
+    single_instance_pipe_name_for_data_dir(None)
+}
+
+pub fn single_instance_pipe_name_for_data_dir(custom_data_dir: Option<&Path>) -> String {
+    let raw_user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "default".to_string());
+    let sanitized: String = raw_user
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let suffix = if sanitized.is_empty() {
+        "default"
+    } else {
+        sanitized.as_str()
+    };
+    if let Some(dir) = custom_data_dir {
+        let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let normalized = canon.to_string_lossy().to_ascii_lowercase();
+        let digest = Sha256::digest(normalized.as_bytes());
+        let tag = format!(
+            "{:02x}{:02x}{:02x}{:02x}",
+            digest[0], digest[1], digest[2], digest[3]
+        );
+        format!(r"\\.\pipe\AetherBrowserSingleInstance-{suffix}-{tag}")
+    } else {
+        format!(r"\\.\pipe\AetherBrowserSingleInstance-{suffix}")
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn try_forward_to_running_instance(
+    urls: &[String],
+    new_window: bool,
+    custom_data_dir: Option<&Path>,
+) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_BUSY, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FlushFileBuffers, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
+        FILE_SHARE_NONE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Pipes::WaitNamedPipeW;
+
+    let pipe_name = single_instance_pipe_name_for_data_dir(custom_data_dir);
+    let pipe_h = HSTRING::from(&pipe_name);
+    let cmd = SingleInstanceCommand {
+        urls: urls.to_vec(),
+        new_window,
+        focus: true,
+    };
+    let Ok(mut payload) = serde_json::to_vec(&cmd) else {
+        return false;
+    };
+    payload.push(b'\n');
+
+    for attempt in 0..3 {
+        let handle = unsafe {
+            CreateFileW(
+                &pipe_h,
+                FILE_GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        };
+        match handle {
+            Ok(h) if !h.is_invalid() && h != INVALID_HANDLE_VALUE => {
+                let mut written = 0u32;
+                let ok = unsafe { WriteFile(h, Some(&payload), Some(&mut written), None) }.is_ok()
+                    && written == payload.len() as u32;
+                unsafe {
+                    let _ = FlushFileBuffers(h);
+                    let _ = CloseHandle(h);
+                }
+                return ok;
+            }
+            _ => {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_PIPE_BUSY && attempt < 2 {
+                    unsafe {
+                        let _ = WaitNamedPipeW(&pipe_h, 150);
+                    }
+                    continue;
+                }
+                return false;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn try_forward_to_running_instance(
+    _urls: &[String],
+    _new_window: bool,
+    _custom_data_dir: Option<&Path>,
+) -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub fn start_single_instance_pipe_server(
+    proxy: EventLoopProxy<UserEvent>,
+    custom_data_dir: Option<&Path>,
+) {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{ReadFile, PIPE_ACCESS_INBOUND};
+    use windows::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+
+    let pipe_name = single_instance_pipe_name_for_data_dir(custom_data_dir);
+    let _ = std::thread::Builder::new()
+        .name("aether-single-instance-pipe".into())
+        .spawn(move || {
+            let pipe_h = HSTRING::from(&pipe_name);
+            loop {
+                let h = unsafe {
+                    CreateNamedPipeW(
+                        &pipe_h,
+                        PIPE_ACCESS_INBOUND,
+                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                        PIPE_UNLIMITED_INSTANCES,
+                        4096,
+                        8192,
+                        0,
+                        None,
+                    )
+                };
+                if h.is_invalid() || h == INVALID_HANDLE_VALUE {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    continue;
+                }
+
+                let connected = unsafe { ConnectNamedPipe(h, None) }.is_ok()
+                    || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+                if connected {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    while buf.len() < 32 * 1024 {
+                        let mut read_n = 0u32;
+                        if unsafe { ReadFile(h, Some(&mut chunk), Some(&mut read_n), None) }.is_err()
+                            || read_n == 0
+                        {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..read_n as usize]);
+                    }
+                    if let Ok(cmd) = serde_json::from_slice::<SingleInstanceCommand>(&buf) {
+                        if proxy
+                            .send_event(UserEvent::ExternalLaunch {
+                                urls: cmd.urls,
+                                new_window: cmd.new_window,
+                                focus: cmd.focus,
+                            })
+                            .is_err()
+                        {
+                            unsafe {
+                                let _ = DisconnectNamedPipe(h);
+                                let _ = CloseHandle(h);
+                            }
+                            break;
+                        }
+                    }
+                }
+                unsafe {
+                    let _ = DisconnectNamedPipe(h);
+                    let _ = CloseHandle(h);
+                }
+            }
+        });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn start_single_instance_pipe_server(
+    _proxy: EventLoopProxy<UserEvent>,
+    _custom_data_dir: Option<&Path>,
+) {}
+
+pub fn chrome_args_fingerprint(chrome_args: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"aether-chrome-v2:");
+    hasher.update(chrome_args.as_bytes());
+    let digest = hasher.finalize();
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub fn is_webview2_user_data_dir_locked(dir: &Path) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        FILE_SHARE_NONE, OPEN_EXISTING,
+    };
+
+    for candidate in [
+        dir.join("EBWebView").join("lockfile"),
+        dir.join("EBWebView").join("Default").join("LOCK"),
+    ] {
+        if !candidate.exists() {
+            continue;
+        }
+        let path_h = HSTRING::from(candidate.to_string_lossy().as_ref());
+        let handle = unsafe {
+            CreateFileW(
+                &path_h,
+                (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        };
+        match handle {
+            Ok(h) if !h.is_invalid() && h != INVALID_HANDLE_VALUE => unsafe {
+                let _ = CloseHandle(h);
+            },
+            _ => {
+                if unsafe { GetLastError() } == ERROR_SHARING_VIOLATION {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_webview2_user_data_dir_locked(_dir: &Path) -> bool {
+    false
+}
+
+pub fn resolve_chrome_webview_data_dir_in(base_data_dir: &Path, chrome_args: &str) -> PathBuf {
+    let suffix = chrome_args_fingerprint(chrome_args);
+    let primary = base_data_dir.join(format!("webview-chrome-{suffix}"));
+    if is_webview2_user_data_dir_locked(&primary) {
+        let pid_scoped =
+            base_data_dir.join(format!("webview-chrome-{suffix}-pid-{}", std::process::id()));
+        if std::fs::create_dir_all(&pid_scoped).is_ok() {
+            return pid_scoped;
+        }
+        let temp_pid = std::env::temp_dir().join(format!(
+            "aether-browser-webview-chrome-{suffix}-pid-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&temp_pid);
+        return temp_pid;
+    }
+    if std::fs::create_dir_all(&primary).is_ok() {
+        return primary;
+    }
+    let fallback = std::env::temp_dir().join(format!("aether-browser-webview-chrome-{suffix}"));
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+#[cfg(test)]
+pub fn resolve_chrome_webview_data_dir(chrome_args: &str) -> PathBuf {
+    resolve_chrome_webview_data_dir_in(&StorageManager::default_data_dir(), chrome_args)
+}
+
+/// Removes stale `webview-chrome-*` directories that no longer match `active_dir` on single-instance launch.
+pub fn prune_stale_chrome_webview_dirs_in(parent_dir: &Path, active_dir: &Path, prefix: &str) -> usize {
+    let Ok(entries) = std::fs::read_dir(parent_dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || path == active_dir || is_webview2_user_data_dir_locked(&path) {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with(prefix) && std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub fn prune_stale_chrome_webview_dirs_for(base_data_dir: &Path, active_dir: &Path) -> usize {
+    let mut removed = 0usize;
+    removed += prune_stale_chrome_webview_dirs_in(base_data_dir, active_dir, "webview-chrome-");
+    removed += prune_stale_chrome_webview_dirs_in(
+        &std::env::temp_dir(),
+        active_dir,
+        "aether-browser-webview-chrome-",
+    );
+    removed
+}
+
+pub fn load_window_icon() -> Option<Icon> {
+    const ICON_RGBA: &[u8] = include_bytes!("../../../assets/aether-icon-64.rgba");
+    Icon::from_rgba(ICON_RGBA.to_vec(), 64, 64).ok()
+}
+
+pub fn show_fatal_error(title: &str, message: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let title_h = HSTRING::from(title);
+        let msg_h = HSTRING::from(message);
+        unsafe {
+            let _ = MessageBoxW(None, &msg_h, &title_h, MB_OK | MB_ICONERROR);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        eprintln!("{title}: {message}");
+    }
+}
+
+pub(crate) fn is_shield_snapshot_fresh(snapshot_path: &Path, filters_dir: &Path) -> bool {
+    let Ok(snap_mod) = std::fs::metadata(snapshot_path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(filters_dir) else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        let is_filter_artifact = path.extension().and_then(|e| e.to_str()) == Some("txt")
+            || file_name == "metadata.json"
+            || file_name == "custom_lists.json";
+        if is_filter_artifact {
+            if let Ok(mod_t) = entry.metadata().and_then(|m| m.modified()) {
+                if mod_t > snap_mod {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn are_cached_filters_stale(filters_dir: &Path) -> bool {
+    let mut newest: Option<std::time::SystemTime> = None;
+    if let Ok(entries) = std::fs::read_dir(filters_dir) {
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|e| e.to_str()) == Some("txt") {
+                if let Ok(m) = entry.metadata().and_then(|meta| meta.modified()) {
+                    newest = Some(match newest {
+                        Some(prev) if prev > m => prev,
+                        _ => m,
+                    });
+                }
+            }
+        }
+    }
+    newest
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age > std::time::Duration::from_secs(24 * 60 * 60))
+        .unwrap_or(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_instance_pipe_and_chrome_dir_prune_work_cleanly() {
+        let pipe = single_instance_pipe_name();
+        assert!(pipe.starts_with(r"\\.\pipe\AetherBrowserSingleInstance-"));
+        let custom_dir = std::env::temp_dir().join(format!("aether-pipe-{}", uuid::Uuid::new_v4()));
+        let scoped_pipe = single_instance_pipe_name_for_data_dir(Some(&custom_dir));
+        assert!(scoped_pipe.starts_with(&format!("{pipe}-")));
+        assert_ne!(scoped_pipe, pipe);
+
+        let cmd = SingleInstanceCommand {
+            urls: vec!["https://example.com".into()],
+            new_window: false,
+            focus: true,
+        };
+        let raw = serde_json::to_string(&cmd).unwrap();
+        let parsed: SingleInstanceCommand = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed, cmd);
+
+        // Versioned fingerprint differs from unversioned hash of the same args.
+        let sample_args = "--enable-features=EncryptedClientHello";
+        let legacy_hash = Sha256::digest(sample_args.as_bytes());
+        let legacy_suffix = format!(
+            "{:02x}{:02x}{:02x}{:02x}",
+            legacy_hash[0], legacy_hash[1], legacy_hash[2], legacy_hash[3]
+        );
+        assert_ne!(chrome_args_fingerprint(sample_args), legacy_suffix);
+
+        let dir = resolve_chrome_webview_data_dir(sample_args);
+        assert!(dir.is_dir());
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        assert!(
+            name.starts_with("webview-chrome-")
+                || name.starts_with("aether-browser-webview-chrome-")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let sandbox = std::env::temp_dir().join(format!("aether-prune-test-{}", uuid::Uuid::new_v4()));
+        let active = sandbox.join("webview-chrome-active");
+        let stale = sandbox.join("webview-chrome-stale");
+        std::fs::create_dir_all(&active).unwrap();
+        std::fs::create_dir_all(&stale).unwrap();
+        assert_eq!(
+            prune_stale_chrome_webview_dirs_in(&sandbox, &active, "webview-chrome-"),
+            1
+        );
+        assert!(active.is_dir());
+        assert!(!stale.exists());
+
+        #[cfg(target_os = "windows")]
+        {
+            let fp = chrome_args_fingerprint(sample_args);
+            let locked_dir = sandbox.join(format!("webview-chrome-{fp}"));
+            let lock_parent = locked_dir.join("EBWebView");
+            std::fs::create_dir_all(&lock_parent).unwrap();
+            let lock_file = lock_parent.join("lockfile");
+            let held = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(&lock_file)
+                .unwrap();
+            assert!(is_webview2_user_data_dir_locked(&locked_dir));
+            let resolved = resolve_chrome_webview_data_dir_in(&sandbox, sample_args);
+            assert_ne!(resolved, locked_dir);
+            assert!(resolved
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .contains(&format!("-pid-{}", std::process::id())));
+            drop(held);
+        }
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+}

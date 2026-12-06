@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { IPC_INVOKE } from '../src/shared/ipc';
+import { IPC_EVENTS, IPC_INVOKE } from '../src/shared/ipc';
 
 const BROWSER_RUST_DIR = path.resolve(__dirname, '../crates/aether-app/src/browser');
 
@@ -67,6 +67,44 @@ function collectAllHandledRustChannels(): Map<string, string[]> {
   return channelFiles;
 }
 
+const APP_RUST_DIR = path.resolve(__dirname, '../crates/aether-app/src');
+const NATIVE_TRANSPORT_PATH = path.resolve(
+  __dirname,
+  '../src/renderer/src/services/nativeTransport.ts'
+);
+
+const ALLOWED_RUST_INVOKE_ALIASES = new Set([
+  'chrome:ready',
+  'window:maximize',
+  'window:toggle-fullscreen',
+  'vault:fill',
+  'vault:update',
+  'tab:reader-mode',
+  'tab:screenshot',
+  'tab:reopen-in-workspace',
+]);
+
+const ALLOWED_RUST_ONLY_INFO_EVENTS = new Set([
+  'event:chrome-theme-changed',
+  'event:fullscreen-changed',
+  'event:tab-unresponsive',
+]);
+
+function extractEmittedRustEvents(source: string): Set<string> {
+  const testModMatch = source.match(/#\[cfg\(test\)\]\s*mod\s+[a-zA-Z0-9_]+\s*\{/);
+  const prodSource =
+    testModMatch && testModMatch.index !== undefined
+      ? source.slice(0, testModMatch.index)
+      : source;
+  const withoutLineComments = prodSource.replace(/\/\/.*$/gm, '');
+  const events = new Set<string>();
+  const evPattern = /"(event:[a-z0-9-]+)"/g;
+  for (const match of withoutLineComments.matchAll(evPattern)) {
+    events.add(match[1]);
+  }
+  return events;
+}
+
 describe('IPC_INVOKE <-> Rust Handler Parity', () => {
   it('ensures every IPC_INVOKE channel in src/shared/ipc.ts has a Rust handler in crates/aether-app/src/browser/**/*.rs', () => {
     const handled = collectAllHandledRustChannels();
@@ -84,11 +122,85 @@ describe('IPC_INVOKE <-> Rust Handler Parity', () => {
     expect(missing).toEqual([]);
   });
 
+  it('ensures every Rust IPC handler in browser/ipc_*.rs & layout_chrome.rs maps back to IPC_INVOKE or an allowed alias', () => {
+    const invokeSet = new Set<string>(Object.values(IPC_INVOKE));
+    const rustFiles = listRustFiles(BROWSER_RUST_DIR).filter((f) => {
+      const base = path.basename(f);
+      return base.startsWith('ipc_') || base === 'layout_chrome.rs';
+    });
+
+    const unmapped: Array<{ file: string; channel: string }> = [];
+    for (const filePath of rustFiles) {
+      const source = fs.readFileSync(filePath, 'utf8');
+      const channels = extractHandledRustChannels(source);
+      for (const ch of channels) {
+        if (ch.startsWith('persist:') || ch.startsWith('private:')) continue;
+        if (!invokeSet.has(ch) && !ALLOWED_RUST_INVOKE_ALIASES.has(ch)) {
+          unmapped.push({ file: path.basename(filePath), channel: ch });
+        }
+      }
+    }
+
+    expect(unmapped).toEqual([]);
+  });
+
   it('has unique non-empty IPC_INVOKE channel strings across all domains', () => {
     const values = Object.values(IPC_INVOKE);
     for (const ch of values) {
       expect(ch).toMatch(/^[a-z][a-z0-9-]*:[a-z0-9-]+$/);
     }
     expect(new Set(values).size).toBe(values.length);
+  });
+
+  it('covers Wave 1 invoke channels and bidirectional IPC_EVENTS parity across Rust and nativeTransport', () => {
+    const handled = collectAllHandledRustChannels();
+    const wave1Channels = [
+      'tabs:close-many',
+      'bookmarks:reorder',
+      'bookmarks:rename-folder',
+      'bookmarks:delete-folder',
+      'zoom:set',
+      'zoom:get',
+      'tab:view-source',
+    ];
+    for (const ch of wave1Channels) {
+      expect(Object.values(IPC_INVOKE)).toContain(ch);
+      expect(handled.has(ch), `Expected Rust handler for ${ch}`).toBe(true);
+    }
+
+    const eventKeys = Object.keys(IPC_EVENTS) as Array<keyof typeof IPC_EVENTS>;
+    const eventValues = Object.values(IPC_EVENTS) as string[];
+    expect(eventValues).toContain('event:vault-status');
+    expect(eventValues).not.toContain('event:overlay-backdrop');
+    expect(eventValues).not.toContain('event:page-context-menu');
+
+    // Every IPC_EVENTS constant must be subscribed in nativeTransport.ts
+    const nativeTransportSrc = fs.readFileSync(NATIVE_TRANSPORT_PATH, 'utf8');
+    const missingTransportSubs = eventKeys.filter(
+      (k) => !nativeTransportSrc.includes(`IPC_EVENTS.${k}`)
+    );
+    expect(missingTransportSubs).toEqual([]);
+
+    // Bidirectional Rust <-> TS IPC_EVENTS parity
+    const rustEvents = new Set<string>();
+    for (const filePath of listRustFiles(APP_RUST_DIR)) {
+      const source = fs.readFileSync(filePath, 'utf8');
+      for (const ev of extractEmittedRustEvents(source)) {
+        rustEvents.add(ev);
+      }
+    }
+
+    const missingInRust = eventValues.filter((ev) => !rustEvents.has(ev));
+    expect(missingInRust).toEqual([]);
+
+    const eventSet = new Set(eventValues);
+    const unexpectedInRust = [...rustEvents].filter(
+      (ev) => !eventSet.has(ev) && !ALLOWED_RUST_ONLY_INFO_EVENTS.has(ev)
+    );
+    expect(unexpectedInRust).toEqual([]);
+
+    expect(rustEvents.has('event:update-state-changed')).toBe(false);
+    expect(rustEvents.has('event:overlay-backdrop')).toBe(false);
+    expect(rustEvents.has('event:page-context-menu')).toBe(false);
   });
 });

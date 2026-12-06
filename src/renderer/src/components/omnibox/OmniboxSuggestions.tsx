@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bookmark as BookmarkIcon,
   Calculator,
@@ -8,10 +8,10 @@ import {
   Search,
   Zap,
 } from 'lucide-react';
-import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { OmniboxSuggestion, Workspace } from '@shared/types';
 import { useI18n } from '../../i18n';
-import { normalizeHexColor } from '../../utils/theme';
+import { getGroupColorHex, normalizeHexColor } from '../../utils/theme';
+import { isSafeChromeImageSrc } from '../../utils/format';
 import { formatDisplaySubtitle, getHighlightSegments } from './omniboxUtils';
 
 interface OmniboxSuggestionsProps {
@@ -27,7 +27,7 @@ interface OmniboxSuggestionsProps {
 
 function renderHighlightedText(text: string, rawQuery: string): React.ReactNode {
   const segments = getHighlightSegments(text, rawQuery);
-  if (segments.length === 1 && !segments[0].highlighted) {
+  if (segments.length === 1 && !segments[0]?.highlighted) {
     return text;
   }
   return segments.map((seg, i) =>
@@ -60,6 +60,31 @@ function renderSuggestionIcon(type: OmniboxSuggestion['type']): React.ReactNode 
   }
 }
 
+const SuggestionIcon: React.FC<{ item: OmniboxSuggestion }> = ({ item }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [item.favicon]);
+
+  const supportsFavicon =
+    item.type === 'history' ||
+    item.type === 'bookmark' ||
+    item.type === 'url' ||
+    item.type === 'tab';
+
+  if (isSafeChromeImageSrc(item.favicon) && supportsFavicon && !failed) {
+    return (
+      <img
+        src={item.favicon}
+        alt=""
+        className="w-4 h-4 rounded-sm object-contain"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return <>{renderSuggestionIcon(item.type)}</>;
+};
+
 export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
   suggestions,
   selectedIndex,
@@ -68,7 +93,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
   workspaceMap,
   onSelect,
   onHover,
-  topClassName = 'top-10',
+  topClassName = 'top-[calc(100%+6px)]',
 }) => {
   const { t } = useI18n();
 
@@ -78,7 +103,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
       role="listbox"
       data-aether-cutout="true"
       data-cutout-interactive="true"
-      className={`surface-popover absolute left-0 right-0 ${topClassName} z-50 rounded-2xl bg-chrome-surface border border-chrome overflow-hidden py-1.5`}
+      className={`surface-popover aether-pop-in absolute left-0 right-0 ${topClassName} z-50 max-h-[55vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome-strong py-1.5 px-1.5`}
     >
       {suggestions.map((item, idx) => {
         const ws =
@@ -90,7 +115,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
             ? workspaceMap.get(item.workspaceId)
             : undefined;
         const wsColor = ws
-          ? normalizeHexColor(ws.accentOverride) ?? TAB_GROUP_COLORS[ws.color]?.hex ?? '#6366f1'
+          ? normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color)
           : undefined;
 
         return (
@@ -101,37 +126,29 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
             role="option"
             aria-selected={idx === selectedIndex}
             onMouseDown={(e) => {
+              if (e.button !== 0) return;
               e.preventDefault();
               onSelect(item);
             }}
             onMouseEnter={() => onHover(idx)}
-            className={`w-full flex items-center gap-2.5 px-3.5 py-2 text-left transition-colors ${
+            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors ${
               idx === selectedIndex
                 ? 'bg-accent-soft text-chrome'
                 : 'hover:bg-chrome-hover text-chrome'
             }`}
           >
-            <span className="shrink-0 w-4 h-4 flex items-center justify-center">
-              {item.favicon &&
-              (item.type === 'history' ||
-                item.type === 'bookmark' ||
-                item.type === 'url' ||
-                item.type === 'tab') ? (
-                <img
-                  src={item.favicon}
-                  alt=""
-                  className="w-4 h-4 rounded-sm object-contain"
-                  onError={(e) => {
-                    e.currentTarget.style.display = 'none';
-                  }}
-                />
-              ) : (
-                renderSuggestionIcon(item.type)
-              )}
+            <span
+              className={`shrink-0 w-7 h-7 rounded-lg flex items-center justify-center border ${
+                idx === selectedIndex
+                  ? 'bg-chrome-surface border-accent/40'
+                  : 'bg-chrome-bg border-chrome'
+              }`}
+            >
+              <SuggestionIcon item={item} />
             </span>
 
             <div className="flex-1 min-w-0">
-              <div className="text-[13px] text-chrome/90 truncate">
+              <div className="text-[13px] text-chrome truncate leading-snug">
                 {renderHighlightedText(item.title, inputValue)}
               </div>
               {item.subtitle && (

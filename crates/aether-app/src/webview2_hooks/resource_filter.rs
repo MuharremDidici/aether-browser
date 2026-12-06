@@ -1,0 +1,472 @@
+use crate::events::UserEvent;
+use aether_shield::ShieldEngine;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tao::event_loop::EventLoopProxy;
+use wry::WebView;
+
+/// Returns `true` when a subresource request is heavy media/video eligible for Eco `block_heavy_media`.
+pub(crate) fn is_heavy_media_request(res_type: &str, uri: &str) -> bool {
+    if res_type == "media" {
+        return true;
+    }
+    if !matches!(res_type, "fetch" | "xhr" | "other") {
+        return false;
+    }
+    let path_end = uri.find(['?', '#']).unwrap_or(uri.len());
+    let lower = uri[..path_end].to_ascii_lowercase();
+    matches!(
+        lower.rsplit('.').next(),
+        Some("mp4" | "webm" | "m3u8" | "mpd" | "m4s" | "m4v" | "mov" | "mkv" | "avi" | "flv")
+    )
+}
+
+/// Breaks `http://` -> `https://` -> `http://` 307 downgrade loops within a short window.
+#[derive(Debug, Default)]
+pub(crate) struct HttpsUpgradeLoopGuard {
+    recent: HashMap<String, (u32, Instant)>,
+}
+
+impl HttpsUpgradeLoopGuard {
+    pub(crate) fn allow_upgrade_at(&mut self, uri: &str, now: Instant) -> bool {
+        let key = uri
+            .split('#')
+            .next()
+            .unwrap_or(uri)
+            .trim()
+            .to_ascii_lowercase();
+        self.recent
+            .retain(|_, (_, ts)| now.saturating_duration_since(*ts) <= Duration::from_secs(10));
+        let entry = self.recent.entry(key).or_insert((0, now));
+        if now.saturating_duration_since(entry.1) > Duration::from_secs(10) {
+            *entry = (1, now);
+            return true;
+        }
+        if entry.0 >= 2 {
+            return false;
+        }
+        entry.0 += 1;
+        true
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod imp {
+    use super::*;
+    use std::cell::RefCell;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2, ICoreWebView2Environment, ICoreWebView2_2,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+    };
+    use webview2_com::{
+        take_pwstr, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+        WebResourceRequestedEventHandler,
+    };
+    use windows::core::{w, Interface, HSTRING, PWSTR};
+    use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+    use windows::Win32::System::Com::IStream;
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use wry::WebViewExtWindows;
+
+    #[derive(Default)]
+    struct ScriptSlot {
+        generation: u64,
+        script_id: Option<String>,
+    }
+
+    thread_local! {
+        static TAB_GENERIC_SCRIPTS: RefCell<HashMap<String, ScriptSlot>> = RefCell::new(HashMap::new());
+    }
+
+    pub(crate) fn cleanup_tab_generic_script(tab_id: &str) {
+        TAB_GENERIC_SCRIPTS.with(|m| {
+            m.borrow_mut().remove(tab_id);
+        });
+    }
+
+    /// Creates a COM `IStream` owning a copy of `bytes` for serving `$redirect` surrogate responses.
+    fn bytes_to_istream(bytes: &[u8]) -> Option<IStream> {
+        unsafe {
+            if bytes.is_empty() {
+                return CreateStreamOnHGlobal(HGLOBAL::default(), true).ok();
+            }
+            let hglobal = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).ok()?;
+            let ptr = GlobalLock(hglobal) as *mut u8;
+            if ptr.is_null() {
+                let _ = GlobalFree(Some(hglobal));
+                return None;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+            let _ = GlobalUnlock(hglobal);
+            match CreateStreamOnHGlobal(hglobal, true) {
+                Ok(stream) => {
+                    let _ = stream.SetSize(bytes.len() as u64);
+                    Some(stream)
+                }
+                Err(_) => {
+                    let _ = GlobalFree(Some(hglobal));
+                    None
+                }
+            }
+        }
+    }
+
+    fn resource_context_to_str(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+        if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT {
+            "document"
+        } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+            "script"
+        } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE {
+            "image"
+        } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET {
+            "stylesheet"
+        } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST {
+            "xhr"
+        } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH {
+            "fetch"
+        } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA {
+            "media"
+        } else if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT {
+            "font"
+        } else {
+            "other"
+        }
+    }
+
+    /// Registers or clears the per-tab generic Shield cosmetic/anti-fingerprint script with a
+    /// generation counter to avoid async COM script-ID races, and removes `<style id="aether-cosmetic-shield">`
+    /// immediately on the live document when disabled/whitelisted.
+    pub fn refresh_tab_shield_script_with_js(
+        webview: &WebView,
+        tab_id: &str,
+        cosmetic_js: &str,
+    ) {
+        unsafe {
+            let Ok(core) = webview.controller().CoreWebView2() else {
+                return;
+            };
+            let (my_gen, prev_id) = TAB_GENERIC_SCRIPTS.with(|m| {
+                let mut map = m.borrow_mut();
+                let slot = map.entry(tab_id.to_string()).or_default();
+                slot.generation = slot.generation.wrapping_add(1);
+                (slot.generation, slot.script_id.take())
+            });
+            if let Some(old_id) = prev_id {
+                let _ = core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old_id));
+            }
+            if cosmetic_js.trim().is_empty() {
+                let _ = webview.evaluate_script(
+                    "(() => { const el = document.getElementById('aether-cosmetic-shield'); if (el) el.remove(); })()",
+                );
+                return;
+            }
+            let tid = tab_id.to_string();
+            let core_cb = core.clone();
+            let done =
+                AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                    move |_hr, id_str| {
+                        if !id_str.is_empty() {
+                            let stale = TAB_GENERIC_SCRIPTS.with(|m| {
+                                let mut map = m.borrow_mut();
+                                if let Some(slot) = map.get_mut(&tid) {
+                                    if slot.generation == my_gen {
+                                        slot.script_id = Some(id_str.clone());
+                                        return false;
+                                    }
+                                }
+                                true
+                            });
+                            if stale {
+                                let _ = core_cb.RemoveScriptToExecuteOnDocumentCreated(
+                                    &HSTRING::from(id_str),
+                                );
+                            }
+                        }
+                        Ok(())
+                    },
+                ));
+            let _ =
+                core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(cosmetic_js), &done);
+        }
+    }
+
+    pub(crate) unsafe fn attach_resource_filter(
+        core: &ICoreWebView2,
+        tab_id: &str,
+        shield: Arc<Mutex<ShieldEngine>>,
+        current_top_url: Arc<Mutex<String>>,
+        block_heavy_media: Arc<AtomicBool>,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        let _ = core.AddWebResourceRequestedFilter(
+            w!("*"),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        );
+        let env = core
+            .cast::<ICoreWebView2_2>()
+            .ok()
+            .and_then(|c2| c2.Environment().ok());
+
+        let tab_id_req = tab_id.to_string();
+        let shield_req = shield;
+        let proxy_req = proxy;
+        let top_url_req = current_top_url;
+        let block_heavy_media_req = block_heavy_media;
+        let https_loop_guard = Arc::new(Mutex::new(HttpsUpgradeLoopGuard::default()));
+
+        let req_handler =
+            WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+                enum ReqAction {
+                    Allow,
+                    HttpsUpgrade,
+                    Block(aether_shield::BlockDecision),
+                    HeavyMediaBlock,
+                }
+
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let Ok(request) = args.Request() else {
+                    return Ok(());
+                };
+                let mut uri_raw = PWSTR::null();
+                if request.Uri(&mut uri_raw).is_err() {
+                    return Ok(());
+                }
+                let uri = take_pwstr(uri_raw);
+
+                let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                let _ = args.ResourceContext(&mut ctx);
+                let res_type = resource_context_to_str(ctx);
+
+                let req_headers = request.Headers().ok();
+                let referer_url = req_headers
+                    .as_ref()
+                    .and_then(|hdrs| {
+                        let mut ref_raw = PWSTR::null();
+                        hdrs.GetHeader(w!("Referer"), &mut ref_raw)
+                            .ok()
+                            .map(|_| take_pwstr(ref_raw))
+                    })
+                    .filter(|s| !s.is_empty());
+
+                let sender_source = sender
+                    .and_then(|s| {
+                        let mut src_raw = PWSTR::null();
+                        s.Source(&mut src_raw).ok().map(|_| take_pwstr(src_raw))
+                    })
+                    .unwrap_or_default();
+
+                let nav_top = top_url_req
+                    .lock()
+                    .map(|s| s.clone())
+                    .unwrap_or_default();
+
+                let uri_no_frag = uri.split('#').next().unwrap_or(&uri);
+                let nav_top_no_frag = nav_top.split('#').next().unwrap_or(&nav_top);
+                let src_no_frag = sender_source.split('#').next().unwrap_or(&sender_source);
+
+                let is_main_frame = res_type == "document"
+                    && ((!nav_top_no_frag.is_empty() && uri_no_frag == nav_top_no_frag)
+                        || (referer_url.is_none()
+                            && (src_no_frag.is_empty()
+                                || src_no_frag == "about:blank"
+                                || src_no_frag == uri_no_frag)));
+
+                let source_url = if is_main_frame {
+                    uri.clone()
+                } else if !nav_top.is_empty() {
+                    nav_top
+                } else if !sender_source.is_empty() && sender_source != "about:blank" {
+                    sender_source
+                } else {
+                    referer_url.unwrap_or_default()
+                };
+
+                let is_http = uri.starts_with("http://");
+                let is_http_or_https = is_http || uri.starts_with("https://");
+                let heavy_media_enabled = block_heavy_media_req.load(Ordering::Relaxed);
+                let is_heavy_media = heavy_media_enabled
+                    && !is_main_frame
+                    && is_heavy_media_request(res_type, &uri);
+
+                let (send_gpc, action) = shield_req
+                    .lock()
+                    .ok()
+                    .map(|mut s| {
+                        let gpc = res_type == "document"
+                            && is_http_or_https
+                            && s.should_send_gpc_for(&uri);
+                        if is_main_frame && is_http && s.is_https_only_for(&uri) {
+                            let allow_upgrade = https_loop_guard
+                                .lock()
+                                .map(|mut lg| lg.allow_upgrade_at(&uri, Instant::now()))
+                                .unwrap_or(false);
+                            if allow_upgrade {
+                                s.record_https_upgrade();
+                                return (gpc, ReqAction::HttpsUpgrade);
+                            }
+                        }
+                        let dec = s.check_request_with_frame(
+                            &uri,
+                            res_type,
+                            &source_url,
+                            Some(&tab_id_req),
+                            is_main_frame,
+                        );
+                        if dec.blocked {
+                            return (gpc, ReqAction::Block(dec));
+                        }
+                        if is_heavy_media
+                            && !s.is_whitelisted(&source_url)
+                            && !s.is_whitelisted(&uri)
+                        {
+                            return (gpc, ReqAction::HeavyMediaBlock);
+                        }
+                        (gpc, ReqAction::Allow)
+                    })
+                    .unwrap_or((false, ReqAction::Allow));
+
+                if send_gpc {
+                    if let Some(ref hdrs) = req_headers {
+                        let _ = hdrs.SetHeader(w!("Sec-GPC"), w!("1"));
+                    }
+                }
+
+                let send_204_blocked = |env_ref: &ICoreWebView2Environment| {
+                    let req_origin = req_headers
+                        .as_ref()
+                        .and_then(|hdrs| {
+                            let mut orig_raw = PWSTR::null();
+                            hdrs.GetHeader(w!("Origin"), &mut orig_raw)
+                                .ok()
+                                .map(|_| take_pwstr(orig_raw))
+                        })
+                        .filter(|s| !s.is_empty() && !s.contains('\r') && !s.contains('\n'));
+                    let headers_str = if let Some(origin) = req_origin {
+                        format!(
+                            "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nCache-Control: no-store"
+                        )
+                    } else {
+                        "Access-Control-Allow-Origin: *\r\nCache-Control: no-store".to_string()
+                    };
+                    let headers_h = HSTRING::from(headers_str);
+                    if let Ok(resp) = env_ref.CreateWebResourceResponse(
+                        None,
+                        204,
+                        w!("No Content"),
+                        &headers_h,
+                    ) {
+                        let _ = args.SetResponse(&resp);
+                    }
+                };
+
+                match action {
+                    ReqAction::Allow => {}
+                    ReqAction::HttpsUpgrade => {
+                        if let Some(ref env) = env {
+                            let upgraded = format!("https://{}", &uri[7..]);
+                            let headers_h = HSTRING::from(format!(
+                                "Location: {upgraded}\r\nCache-Control: no-store"
+                            ));
+                            if let Ok(resp) = env.CreateWebResourceResponse(
+                                None,
+                                307,
+                                w!("Temporary Redirect"),
+                                &headers_h,
+                            ) {
+                                let _ = args.SetResponse(&resp);
+                                let _ = proxy_req.send_event(UserEvent::ShieldStatsChanged);
+                            }
+                        }
+                    }
+                    ReqAction::HeavyMediaBlock => {
+                        if let Some(ref env) = env {
+                            send_204_blocked(env);
+                        }
+                    }
+                    ReqAction::Block(dec) => {
+                        if let Some(ref env) = env {
+                            let mut served_surrogate = false;
+                            if let (Some(mime), Some(bytes)) =
+                                (dec.redirect_mime.as_deref(), dec.redirect_bytes())
+                            {
+                                if let Some(stream) = bytes_to_istream(&bytes) {
+                                    let headers_h = HSTRING::from(format!(
+                                        "Content-Type: {mime}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store"
+                                    ));
+                                    if let Ok(resp) = env.CreateWebResourceResponse(
+                                        &stream,
+                                        200,
+                                        w!("OK"),
+                                        &headers_h,
+                                    ) {
+                                        let _ = args.SetResponse(&resp);
+                                        served_surrogate = true;
+                                    }
+                                }
+                            }
+                            if !served_surrogate {
+                                send_204_blocked(env);
+                            }
+                        }
+                        let _ = proxy_req.send_event(UserEvent::ShieldBlockedRequest {
+                            tab_id: tab_id_req.clone(),
+                            url: uri,
+                            resource_type: if !is_main_frame && res_type == "document" {
+                                "subdocument".to_string()
+                            } else {
+                                res_type.to_string()
+                            },
+                            category: dec.category.unwrap_or_else(|| "ad".to_string()),
+                            rule_matched: dec.rule.unwrap_or_else(|| "filter".to_string()),
+                            timestamp: aether_core::models::now_millis(),
+                        });
+                        let _ = proxy_req.send_event(UserEvent::ShieldStatsChanged);
+                    }
+                }
+                Ok(())
+            }));
+        let mut token = 0i64;
+        let _ = core.add_WebResourceRequested(&req_handler, &mut token);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod imp {
+    use super::*;
+    pub fn refresh_tab_shield_script_with_js(
+        _webview: &WebView,
+        _tab_id: &str,
+        _cosmetic_js: &str,
+    ) {
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) use imp::{attach_resource_filter, cleanup_tab_generic_script};
+pub use imp::refresh_tab_shield_script_with_js;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn https_upgrade_loop_guard_breaks_307_downgrade_loops() {
+        let mut guard = HttpsUpgradeLoopGuard::default();
+        let t0 = Instant::now();
+        assert!(guard.allow_upgrade_at("http://downgrade.example/login", t0));
+        assert!(guard.allow_upgrade_at("http://downgrade.example/login", t0 + Duration::from_secs(1)));
+        assert!(!guard.allow_upgrade_at("http://downgrade.example/login", t0 + Duration::from_secs(2)));
+        // After 10s cooldown it allows again
+        assert!(guard.allow_upgrade_at("http://downgrade.example/login", t0 + Duration::from_secs(12)));
+    }
+}

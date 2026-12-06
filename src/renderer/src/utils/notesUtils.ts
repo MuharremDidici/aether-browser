@@ -1,0 +1,186 @@
+export interface QuickNoteItem {
+  id: string;
+  title: string;
+  content: string;
+  updatedAt: number;
+}
+
+export interface NotesStateV2 {
+  notes: QuickNoteItem[];
+  activeId: string;
+}
+
+interface NotesEnvelope {
+  __aetherNotesV2: true;
+  activeId?: string;
+  notes: QuickNoteItem[];
+}
+
+export function createEmptyNote(id?: string): QuickNoteItem {
+  return {
+    id: id ?? `note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title: '',
+    content: '',
+    updatedAt: Date.now(),
+  };
+}
+
+export function parseNotesPayload(raw: string): NotesStateV2 {
+  const safeRaw = typeof raw === 'string' ? raw : '';
+  const trimmed = safeRaw.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Partial<NotesEnvelope>;
+      if (parsed && parsed.__aetherNotesV2 === true && Array.isArray(parsed.notes)) {
+        const valid = parsed.notes
+          .filter(
+            (n): n is QuickNoteItem =>
+              Boolean(n) && typeof n.id === 'string' && typeof n.content === 'string'
+          )
+          .map((n) => ({
+            id: n.id,
+            title: typeof n.title === 'string' ? n.title : '',
+            content: n.content,
+            updatedAt: typeof n.updatedAt === 'number' ? n.updatedAt : Date.now(),
+          }));
+        if (valid.length > 0) {
+          const activeId =
+            typeof parsed.activeId === 'string' && valid.some((n) => n.id === parsed.activeId)
+              ? parsed.activeId
+              : valid[0]!.id;
+          return { notes: valid, activeId };
+        }
+      }
+    } catch {
+      // fall through to legacy plain-text migration
+    }
+  }
+
+  const migrated: QuickNoteItem = {
+    id: 'note-1',
+    title: '',
+    content: safeRaw,
+    updatedAt: Date.now(),
+  };
+  return { notes: [migrated], activeId: migrated.id };
+}
+
+export function serializeNotesPayload(notes: QuickNoteItem[], activeId: string): string {
+  const safeNotes = notes.length > 0 ? notes : [createEmptyNote('note-1')];
+  const resolvedActive = safeNotes.some((n) => n.id === activeId) ? activeId : safeNotes[0]!.id;
+  const envelope: NotesEnvelope = {
+    __aetherNotesV2: true,
+    activeId: resolvedActive,
+    notes: safeNotes,
+  };
+  return JSON.stringify(envelope);
+}
+
+/**
+ * Safely updates the active note's content (and optional title) inside a V2 notes payload
+ * without ever stripping sibling notes or overwriting V2 JSON with raw text.
+ */
+export function updateActiveNoteContent(
+  rawOrState: string | NotesStateV2,
+  patch: { content?: string; title?: string } | string
+): NotesStateV2 & { serialized: string } {
+  const state = typeof rawOrState === 'string' ? parseNotesPayload(rawOrState) : rawOrState;
+  const normalizedPatch = typeof patch === 'string' ? { content: patch } : patch;
+  const targetId = state.activeId || state.notes[0]?.id || 'note-1';
+  const baseNotes = state.notes.length > 0 ? state.notes : [createEmptyNote(targetId)];
+  const now = Date.now();
+
+  let found = false;
+  const nextNotes = baseNotes.map((n) => {
+    if (n.id !== targetId) return n;
+    found = true;
+    return {
+      ...n,
+      ...(normalizedPatch.title !== undefined ? { title: normalizedPatch.title } : {}),
+      ...(normalizedPatch.content !== undefined ? { content: normalizedPatch.content } : {}),
+      updatedAt: now,
+    };
+  });
+
+  if (!found) {
+    nextNotes.unshift({
+      id: targetId,
+      title: normalizedPatch.title ?? '',
+      content: normalizedPatch.content ?? '',
+      updatedAt: now,
+    });
+  }
+
+  return {
+    notes: nextNotes,
+    activeId: targetId,
+    serialized: serializeNotesPayload(nextNotes, targetId),
+  };
+}
+
+export function getDisplayNoteTitle(note: QuickNoteItem, untitledLabel: string): string {
+  const explicit = note.title.trim();
+  if (explicit) return explicit;
+  const firstLine = note.content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return untitledLabel;
+  return firstLine.replace(/^#{1,6}\s+/, '').slice(0, 48) || untitledLabel;
+}
+
+export interface NotesFlushController {
+  schedule: (serialized: string, delayMs?: number) => void;
+  flush: () => Promise<void>;
+  cancel: () => void;
+}
+
+/**
+ * Creates a debounced notes saver with an explicit flush() method so unmount / blur
+ * immediately persists unsaved edits instead of dropping the pending timer.
+ */
+export function createNotesSaveController(
+  saveFn: (serialized: string) => Promise<void>,
+  onSaved?: () => void,
+  onError?: (err: unknown) => void
+): NotesFlushController {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pendingPayload: string | null = null;
+
+  const flush = async (): Promise<void> => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (pendingPayload === null) return;
+    const payload = pendingPayload;
+    pendingPayload = null;
+    try {
+      await saveFn(payload);
+      onSaved?.();
+    } catch (err) {
+      onError?.(err);
+    }
+  };
+
+  const schedule = (serialized: string, delayMs = 300): void => {
+    pendingPayload = serialized;
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => {
+      timer = null;
+      void flush();
+    }, delayMs);
+  };
+
+  const cancel = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    pendingPayload = null;
+  };
+
+  return { schedule, flush, cancel };
+}

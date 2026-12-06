@@ -16,7 +16,7 @@ use crate::{
     EASYPRIVACY_TRACKERS, MALWARE_PHISHING, TURKISH_REGIONAL_ADS,
 };
 
-pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"AETHSH02";
+pub(crate) const SNAPSHOT_MAGIC: &[u8; 8] = b"AETHSH03";
 
 pub(crate) struct CompiledEngines {
     pub(crate) ad_engine: Engine,
@@ -223,6 +223,16 @@ impl ShieldEngine {
     }
 }
 
+fn collect_exception_rules(list_text: &str, out: &mut String) {
+    for line in list_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("@@") {
+            out.push_str(trimmed);
+            out.push('\n');
+        }
+    }
+}
+
 pub(crate) fn compile_categorized_engines(
     config: &ShieldConfig,
     extra_lists: &[CategorizedRuleList],
@@ -232,27 +242,36 @@ pub(crate) fn compile_categorized_engines(
     let mut tracker_set = FilterSet::new(true);
     let mut malware_set = FilterSet::new(true);
     let mut annoyance_set = FilterSet::new(true);
+    let mut ad_exceptions = String::new();
+    let mut tracker_exceptions = String::new();
+    let mut malware_exceptions = String::new();
+    let mut annoyance_exceptions = String::new();
     let mut total_rules = 0usize;
 
     // Embedded Ads + Regional + Cosmetic
     total_rules += count_active_rules(EASYLIST_ADS);
     ad_set.add_filter_list(EASYLIST_ADS.to_string(), opts);
+    collect_exception_rules(EASYLIST_ADS, &mut ad_exceptions);
     total_rules += count_active_rules(TURKISH_REGIONAL_ADS);
     ad_set.add_filter_list(TURKISH_REGIONAL_ADS.to_string(), opts);
+    collect_exception_rules(TURKISH_REGIONAL_ADS, &mut ad_exceptions);
     total_rules += count_active_rules(COSMETIC_RULES);
     ad_set.add_filter_list(COSMETIC_RULES.to_string(), opts);
 
     // Embedded Trackers
     total_rules += count_active_rules(EASYPRIVACY_TRACKERS);
     tracker_set.add_filter_list(EASYPRIVACY_TRACKERS.to_string(), opts);
+    collect_exception_rules(EASYPRIVACY_TRACKERS, &mut tracker_exceptions);
 
     // Embedded Malware, Phishing & Cryptominers
     total_rules += count_active_rules(MALWARE_PHISHING);
     malware_set.add_filter_list(MALWARE_PHISHING.to_string(), opts);
+    collect_exception_rules(MALWARE_PHISHING, &mut malware_exceptions);
 
     // Embedded Annoyances & Cookie Banners
     total_rules += count_active_rules(ANNOYANCES_COOKIES);
     annoyance_set.add_filter_list(ANNOYANCES_COOKIES.to_string(), opts);
+    collect_exception_rules(ANNOYANCES_COOKIES, &mut annoyance_exceptions);
 
     // Downloaded / Cached Community Lists routed by category
     for list in extra_lists {
@@ -262,15 +281,19 @@ pub(crate) fn compile_categorized_engines(
         total_rules += count_active_rules(&list.content);
         match list.category {
             FilterCategory::Ad => {
+                collect_exception_rules(&list.content, &mut ad_exceptions);
                 ad_set.add_filter_list(list.content.clone(), opts);
             }
             FilterCategory::Tracker => {
+                collect_exception_rules(&list.content, &mut tracker_exceptions);
                 tracker_set.add_filter_list(list.content.clone(), opts);
             }
             FilterCategory::Malware => {
+                collect_exception_rules(&list.content, &mut malware_exceptions);
                 malware_set.add_filter_list(list.content.clone(), opts);
             }
             FilterCategory::Annoyance => {
+                collect_exception_rules(&list.content, &mut annoyance_exceptions);
                 annoyance_set.add_filter_list(list.content.clone(), opts);
             }
         }
@@ -300,7 +323,31 @@ pub(crate) fn compile_categorized_engines(
             }
         }
         if !custom_rules.is_empty() {
+            collect_exception_rules(&custom_rules, &mut ad_exceptions);
             ad_set.add_filter_list(custom_rules, opts);
+        }
+    }
+
+    // Propagate cross-category `@@` exception rules so exceptions in any list/custom_blocklist
+    // exempt matching blocking rules in the other categorized engines natively.
+    for exc in [&tracker_exceptions, &malware_exceptions, &annoyance_exceptions] {
+        if !exc.is_empty() {
+            ad_set.add_filter_list(exc.to_string(), opts);
+        }
+    }
+    for exc in [&ad_exceptions, &malware_exceptions, &annoyance_exceptions] {
+        if !exc.is_empty() {
+            tracker_set.add_filter_list(exc.to_string(), opts);
+        }
+    }
+    for exc in [&ad_exceptions, &tracker_exceptions, &annoyance_exceptions] {
+        if !exc.is_empty() {
+            malware_set.add_filter_list(exc.to_string(), opts);
+        }
+    }
+    for exc in [&ad_exceptions, &tracker_exceptions, &malware_exceptions] {
+        if !exc.is_empty() {
+            annoyance_set.add_filter_list(exc.to_string(), opts);
         }
     }
 

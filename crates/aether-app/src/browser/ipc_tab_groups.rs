@@ -52,7 +52,7 @@ impl BrowserEngine {
                         .unwrap_or_else(|| self.active_workspace_id.clone()),
                 };
                 self.tab_groups.push(grp.clone());
-                self.storage.save_tab_groups(self.tab_groups.clone());
+                self.storage_lock().save_tab_groups(self.tab_groups.clone());
                 self.emit("event:groups-updated", json!(self.tab_groups));
                 Ok(json!(grp))
             }
@@ -71,7 +71,7 @@ impl BrowserEngine {
                     }
                     g.clone()
                 });
-                self.storage.save_tab_groups(self.tab_groups.clone());
+                self.storage_lock().save_tab_groups(self.tab_groups.clone());
                 self.emit("event:groups-updated", json!(self.tab_groups));
                 Ok(json!(updated))
             }
@@ -83,7 +83,7 @@ impl BrowserEngine {
                         t.group_id = None;
                     }
                 }
-                self.storage.save_tab_groups(self.tab_groups.clone());
+                self.storage_lock().save_tab_groups(self.tab_groups.clone());
                 self.emit("event:groups-updated", json!(self.tab_groups));
                 self.emit_tabs_now();
                 Ok(Value::Null)

@@ -1,33 +1,53 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
   Briefcase,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Gamepad2,
   Globe,
+  Home,
   Layers,
+  Music,
   Palette,
   Pencil,
   Plus,
   RotateCcw,
   Save,
   Shield,
+  Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
-import type { TabGroupColor, ThemeMode, Workspace } from '@shared/types';
+import type { SessionSnapshot, TabGroupColor, ThemeMode, Workspace } from '@shared/types';
 import { useOverlay, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
-import { aetherExtras, type SessionSnapshot } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { formatDate, formatTime } from '../../utils/format';
 import {
   ACCENT_PRESETS,
   THEME_DEFINITIONS,
   getContrastTextColor,
+  getGroupColorHex,
   normalizeHexColor,
 } from '../../utils/theme';
+import { AnchoredPopover } from '../AnchoredPopover';
+import { Checkbox } from '../Checkbox';
+import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
-const WORKSPACE_ICONS = ['globe', 'briefcase', 'book-open', 'layers', 'shield'] as const;
+const WORKSPACE_ICONS = [
+  'globe',
+  'briefcase',
+  'book-open',
+  'layers',
+  'shield',
+  'code',
+  'home',
+  'sparkles',
+  'music',
+  'gamepad',
+] as const;
 
 interface WorkspaceThemeOverrideFieldsProps {
   themeOverride: ThemeMode | '';
@@ -43,6 +63,9 @@ const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFieldsProps> 
   onAccentOverrideChange,
 }) => {
   const { t } = useI18n();
+  const [expanded, setExpanded] = useState(
+    () => Boolean(themeOverride) || Boolean(accentOverride)
+  );
   const [customHexInput, setCustomHexInput] = useState(
     () => normalizeHexColor(accentOverride) ?? ''
   );
@@ -56,136 +79,163 @@ const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFieldsProps> 
   const normalizedHex = normalizeHexColor(trimmedHex);
   const isInvalidHex = trimmedHex.length > 0 && !normalizedHex;
   const pickerValue = normalizedHex ?? '#6366f1';
+  const hasOverride = Boolean(themeOverride) || Boolean(accentOverride);
 
   return (
-    <div className="space-y-2 pt-1.5 border-t border-chrome">
-      <label className="block space-y-1">
-        <span className="text-[10px] font-medium text-chrome-muted">
-          {t('workspace.themeOverride')}
+    <div className="rounded-lg border border-chrome bg-chrome-surface/60 overflow-hidden">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors"
+      >
+        <span className="inline-flex items-center gap-1.5 min-w-0">
+          <Palette className="w-3.5 h-3.5 text-accent shrink-0" />
+          <span className="truncate">{t('workspace.appearanceSection')}</span>
+          {hasOverride && (
+            <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" />
+          )}
         </span>
-        <select
-          aria-label={t('workspace.themeOverride')}
-          value={themeOverride}
-          onChange={(e) => onThemeOverrideChange(e.target.value as ThemeMode | '')}
-          className="w-full px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[11px]"
-        >
-          <option value="">{t('workspace.useGlobalTheme')}</option>
-          {THEME_DEFINITIONS.map((th) => (
-            <option key={th.id} value={th.id}>
-              {t(th.labelKey)}
-            </option>
-          ))}
-        </select>
-      </label>
+        {expanded ? (
+          <ChevronDown className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+        )}
+      </button>
 
-      <div className="space-y-1.5">
-        <span className="block text-[10px] font-medium text-chrome-muted">
-          {t('workspace.accentOverride')}
-        </span>
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button
-            type="button"
-            aria-pressed={accentOverride === ''}
-            onClick={() => {
-              setCustomHexInput('');
-              onAccentOverrideChange('');
-            }}
-            className={`px-2 py-0.5 rounded-md border text-[10px] font-medium ${
-              accentOverride === ''
-                ? 'border-accent bg-accent-soft text-accent'
-                : 'border-chrome bg-chrome-surface text-chrome-muted hover:text-chrome'
-            }`}
-          >
-            {t('workspace.useGlobalAccent')}
-          </button>
-          {ACCENT_PRESETS.map((p) => {
-            const selected = accentOverride === p.id;
-            return (
+      {expanded && (
+        <div className="px-2.5 pb-2.5 pt-2 border-t border-chrome space-y-2.5">
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-chrome-muted">
+              {t('workspace.themeOverride')}
+            </span>
+            <select
+              aria-label={t('workspace.themeOverride')}
+              value={themeOverride}
+              onChange={(e) => onThemeOverrideChange(e.target.value as ThemeMode | '')}
+              className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+            >
+              <option value="">{t('workspace.useGlobalTheme')}</option>
+              {THEME_DEFINITIONS.map((th) => (
+                <option key={th.id} value={th.id}>
+                  {t(th.labelKey)}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-medium text-chrome-muted">
+              {t('workspace.accentOverride')}
+            </span>
+            <div className="flex items-center gap-1.5 flex-wrap">
               <button
-                key={p.id}
                 type="button"
-                aria-label={p.label}
-                aria-pressed={selected}
-                title={p.label}
+                aria-pressed={accentOverride === ''}
                 onClick={() => {
                   setCustomHexInput('');
-                  onAccentOverrideChange(p.id);
-                }}
-                className={`w-4 h-4 rounded-full flex items-center justify-center ${
-                  selected ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'opacity-85 hover:opacity-100'
-                }`}
-                style={{ backgroundColor: p.hex, color: getContrastTextColor(p.hex) }}
-              >
-                {selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="pt-1 space-y-1">
-          <div className="flex items-center gap-1.5">
-            <label
-              className="relative flex items-center justify-center w-6 h-6 rounded-md border border-chrome overflow-hidden cursor-pointer shrink-0"
-              title={t('workspace.customAccent')}
-            >
-              <input
-                type="color"
-                aria-label={t('workspace.customAccent')}
-                value={pickerValue}
-                onChange={(e) => {
-                  const norm = normalizeHexColor(e.target.value);
-                  if (norm) {
-                    setCustomHexInput(norm);
-                    onAccentOverrideChange(norm);
-                  }
-                }}
-                className="absolute inset-0 w-10 h-10 -translate-x-2 -translate-y-2 cursor-pointer border-0 p-0"
-              />
-            </label>
-            <input
-              type="text"
-              aria-label={t('workspace.customAccent')}
-              value={customHexInput}
-              onChange={(e) => {
-                const raw = e.target.value;
-                setCustomHexInput(raw);
-                const norm = normalizeHexColor(raw);
-                if (norm && /^#?[0-9a-f]{6}$/i.test(raw.trim())) {
-                  onAccentOverrideChange(norm);
-                } else if (!raw.trim()) {
                   onAccentOverrideChange('');
-                }
-              }}
-              onBlur={() => {
-                const norm = normalizeHexColor(customHexInput);
-                if (norm) {
-                  setCustomHexInput(norm);
-                  onAccentOverrideChange(norm);
-                }
-              }}
-              placeholder={t('workspace.customAccentPlaceholder')}
-              maxLength={7}
-              className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[11px] font-mono text-chrome outline-none focus:border-accent"
-            />
-            {normalizedHex && (
-              <span
-                className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold shrink-0"
-                style={{
-                  backgroundColor: normalizedHex,
-                  color: getContrastTextColor(normalizedHex),
                 }}
+                className={`px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors ${
+                  accentOverride === ''
+                    ? 'border-accent bg-accent-soft text-accent'
+                    : 'border-chrome bg-chrome-surface text-chrome-muted hover:text-chrome'
+                }`}
               >
-                {normalizedHex}
-              </span>
-            )}
+                {t('workspace.useGlobalAccent')}
+              </button>
+              {ACCENT_PRESETS.map((p) => {
+                const selected = accentOverride === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    aria-label={p.label}
+                    aria-pressed={selected}
+                    title={p.label}
+                    onClick={() => {
+                      setCustomHexInput('');
+                      onAccentOverrideChange(p.id);
+                    }}
+                    className={`w-4 h-4 rounded-full flex items-center justify-center transition-transform ${
+                      selected
+                        ? 'ring-2 ring-[var(--aether-text)] scale-110'
+                        : 'opacity-85 hover:opacity-100'
+                    }`}
+                    style={{ backgroundColor: p.hex, color: getContrastTextColor(p.hex) }}
+                  >
+                    {selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-1 space-y-1">
+              <div className="flex items-center gap-1.5">
+                <label
+                  className="relative flex items-center justify-center w-7 h-7 rounded-lg border border-chrome overflow-hidden cursor-pointer shrink-0"
+                  title={t('workspace.customAccent')}
+                >
+                  <input
+                    type="color"
+                    aria-label={t('workspace.customAccent')}
+                    value={pickerValue}
+                    onChange={(e) => {
+                      const norm = normalizeHexColor(e.target.value);
+                      if (norm) {
+                        setCustomHexInput(norm);
+                        onAccentOverrideChange(norm);
+                      }
+                    }}
+                    className="absolute inset-0 w-10 h-10 -translate-x-2 -translate-y-2 cursor-pointer border-0 p-0"
+                  />
+                </label>
+                <input
+                  type="text"
+                  aria-label={t('workspace.customAccent')}
+                  value={customHexInput}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setCustomHexInput(raw);
+                    const norm = normalizeHexColor(raw);
+                    if (norm && /^#?[0-9a-f]{6}$/i.test(raw.trim())) {
+                      onAccentOverrideChange(norm);
+                    } else if (!raw.trim()) {
+                      onAccentOverrideChange('');
+                    }
+                  }}
+                  onBlur={() => {
+                    const norm = normalizeHexColor(customHexInput);
+                    if (norm) {
+                      setCustomHexInput(norm);
+                      onAccentOverrideChange(norm);
+                    }
+                  }}
+                  placeholder={t('workspace.customAccentPlaceholder')}
+                  maxLength={7}
+                  className="aether-input flex-1 min-w-0 px-2.5 py-1 text-[11px] font-mono"
+                />
+                {normalizedHex && (
+                  <span
+                    className="px-1.5 py-0.5 rounded-md text-[10.5px] font-mono font-semibold shrink-0"
+                    style={{
+                      backgroundColor: normalizedHex,
+                      color: getContrastTextColor(normalizedHex),
+                    }}
+                  >
+                    {normalizedHex}
+                  </span>
+                )}
+              </div>
+              {isInvalidHex && (
+                <p className="text-[11px] text-[var(--aether-danger-fg)]">
+                  {t('workspace.invalidHex')}
+                </p>
+              )}
+            </div>
           </div>
-          {isInvalidHex && (
-            <p className="text-[10px] text-[var(--aether-danger-fg)]">
-              {t('workspace.invalidHex')}
-            </p>
-          )}
         </div>
-      </div>
+      )}
     </div>
   );
 };
@@ -195,7 +245,9 @@ export const WorkspacePopover: React.FC = () => {
   const { workspaces, activeWorkspaceId, workspaceTabs, tabs } = useTabsCore();
   const { activePopover, setActivePopover } = useOverlay();
   const { showToast } = useToast();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+
+  const [tabMode, setTabMode] = useState<'workspaces' | 'sessions'>('workspaces');
 
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
@@ -218,29 +270,51 @@ export const WorkspacePopover: React.FC = () => {
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
   const [sessionName, setSessionName] = useState('');
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
 
-  useFocusTrap(activePopover === 'workspace', dialogRef, {
-    onEscape: () => setActivePopover('none'),
-  });
+  const isOpen = activePopover === 'workspace';
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    ariaLabelButtonSelector(t('workspace.title')),
+    '[data-popover-trigger="workspace"]',
+  ]);
 
   useEffect(() => {
-    if (activePopover !== 'workspace') {
+    if (!isOpen) {
       setConfirmDeleteWsId(null);
+      setConfirmDeleteSessionId(null);
+      setCreating(false);
+      setEditingId(null);
       return;
     }
-    aetherExtras
-      .listSessions()
-      .then(setSessions)
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
-  }, [activePopover, showToast, t]);
+    let active = true;
+    api.sessions
+      .list()
+      .then((list) => {
+        if (active) setSessions(list);
+      })
+      .catch(() => {
+        if (active) showToast(t('common.actionFailed'), 'error');
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, api, showToast, t]);
 
-  if (activePopover !== 'workspace') return null;
+  if (!isOpen) return null;
+
+  const getLocalizedWorkspaceName = (ws: Workspace): string => {
+    if (ws.id === 'ws-default' && ws.name === 'Personal') return t('containers.personal');
+    if (ws.id === 'ws-work' && ws.name === 'Work') return t('containers.work');
+    if (ws.id === 'ws-research' && ws.name === 'Research') return t('containers.research');
+    if (ws.id === 'ws-private' && ws.name === 'Private') return t('containers.private');
+    return ws.name;
+  };
 
   const startEdit = (ws: Workspace) => {
     setCreating(false);
+    setConfirmDeleteWsId(null);
     setEditingId(ws.id);
-    setEditName(ws.name);
+    setEditName(getLocalizedWorkspaceName(ws));
     setEditColor(ws.color);
     setEditIcon(ws.icon);
     setEditIsPrivate(ws.isPrivate);
@@ -254,474 +328,584 @@ export const WorkspacePopover: React.FC = () => {
     if (!editingId) return;
     const trimmed = editName.trim();
     if (!trimmed) return;
-    await api.workspaces.update(editingId, {
-      name: trimmed,
-      color: editColor,
-      icon: editIcon,
-      ...(editIsPrivate ? {} : { strictIsolation: editStrictIsolation }),
-      themeOverride: editThemeOverride,
-      accentOverride: editAccentOverride,
-    });
-    setEditingId(null);
-    showToast(`${t('common.save')}: ${trimmed}`, 'success');
+    try {
+      await api.workspaces.update(editingId, {
+        name: trimmed,
+        color: editColor,
+        icon: editIcon,
+        ...(editIsPrivate ? {} : { strictIsolation: editStrictIsolation }),
+        themeOverride: editThemeOverride,
+        accentOverride: editAccentOverride,
+      });
+      setEditingId(null);
+      showToast(`${t('common.save')}: ${trimmed}`, 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const label = name.trim() || (isPrivate ? t('containers.private') : 'Workspace');
-    const created = await api.workspaces.create(
-      label,
-      isPrivate ? 'shield' : icon,
-      color,
-      isPrivate,
-      isPrivate ? false : strictIsolation,
-      themeOverride || undefined,
-      accentOverride || undefined
-    );
-    await api.workspaces.switch(created.id);
-    setName('');
-    setCreating(false);
-    setIsPrivate(false);
-    setStrictIsolation(false);
-    setThemeOverride('');
-    setAccentOverride('');
-    setActivePopover('none');
+    const label = name.trim() || (isPrivate ? t('containers.private') : t('workspace.new'));
+    try {
+      const created = await api.workspaces.create(
+        label,
+        isPrivate ? 'shield' : icon,
+        color,
+        isPrivate,
+        isPrivate ? false : strictIsolation,
+        themeOverride || undefined,
+        accentOverride || undefined
+      );
+      await api.workspaces.switch(created.id);
+      setName('');
+      setCreating(false);
+      setIsPrivate(false);
+      setStrictIsolation(false);
+      setThemeOverride('');
+      setAccentOverride('');
+      setActivePopover('none');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
+
+  const handleSwitchWorkspace = async (workspaceId: string) => {
+    try {
+      await api.workspaces.switch(workspaceId);
+      setActivePopover('none');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleDeleteWorkspace = async (workspaceId: string) => {
+    try {
+      await api.workspaces.delete(workspaceId);
+      setConfirmDeleteWsId(null);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId);
 
   const handleSaveSession = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (activeWorkspace?.isPrivate) {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
     const label =
-      sessionName.trim() ||
-      `Session ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-    const fallbackTabs = workspaceTabs.map((tab) => ({ url: tab.url, title: tab.title }));
-    await aetherExtras.saveSession(label, fallbackTabs);
-    const updated = await aetherExtras.listSessions();
-    setSessions(updated);
-    setSessionName('');
-    showToast(`${t('sessions.savedToast')}: ${label}`, 'success');
+      sessionName.trim() || `${t('sessions.title')} ${formatTime(Date.now(), lang)}`;
+    const fallbackTabs = workspaceTabs
+      .filter((tab) => !tab.isPrivate)
+      .map((tab) => ({ url: tab.url, title: tab.title }));
+    try {
+      await api.sessions.save(label, fallbackTabs);
+      const updated = await api.sessions.list();
+      setSessions(updated);
+      setSessionName('');
+      showToast(`${t('sessions.savedToast')}: ${label}`, 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleRestoreSession = async (session: SessionSnapshot) => {
+    try {
+      await api.sessions.restore(session.id);
+      showToast(`${t('sessions.restoredToast')}: ${session.name}`, 'success');
+      setActivePopover('none');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    try {
+      await api.sessions.delete(sessionId);
+      setSessions((prev) => prev.filter((x) => x.id !== sessionId));
+      setConfirmDeleteSessionId(null);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const renderIcon = (ic: string, size = 'w-4 h-4') => {
-    if (ic === 'briefcase') return <Briefcase className={size} />;
-    if (ic === 'shield') return <Shield className={size} />;
-    if (ic === 'book-open') return <BookOpen className={size} />;
-    if (ic === 'layers') return <Layers className={size} />;
-    return <Globe className={size} />;
+    switch (ic) {
+      case 'briefcase':
+        return <Briefcase className={size} />;
+      case 'shield':
+        return <Shield className={size} />;
+      case 'book-open':
+        return <BookOpen className={size} />;
+      case 'layers':
+        return <Layers className={size} />;
+      case 'code':
+        return <Code2 className={size} />;
+      case 'home':
+        return <Home className={size} />;
+      case 'sparkles':
+        return <Sparkles className={size} />;
+      case 'music':
+        return <Music className={size} />;
+      case 'gamepad':
+        return <Gamepad2 className={size} />;
+      default:
+        return <Globe className={size} />;
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('workspace.title')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
-        className="surface-popover fixed top-[calc(var(--aether-tab-h)+8px)] left-2 w-[336px] max-w-[calc(100vw-16px)] max-h-[82vh] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-3.5 space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between px-1">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
-            {t('containers.title')}
-          </span>
-          <button
-            type="button"
-            aria-label={t('common.close')}
-            onClick={() => setActivePopover('none')}
-            className="btn-ghost w-7 h-7"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+    <AnchoredPopover
+      isOpen={isOpen}
+      onClose={() => setActivePopover('none')}
+      ariaLabel={t('workspace.title')}
+      anchorRect={anchorRect}
+      align="start"
+      widthClassName="w-[388px] max-w-[calc(100vw-16px)]"
+      closeLabel={t('common.close')}
+      icon={
+        <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center">
+          <Layers className="w-3.5 h-3.5" />
         </div>
-
-        <div className="space-y-1.5">
-          {workspaces.map((ws) => {
-            const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
-            const active = ws.id === activeWorkspaceId;
-            const isEditing = editingId === ws.id;
-
-            if (isEditing) {
-              return (
-                <form
-                  key={ws.id}
-                  onSubmit={handleSaveEdit}
-                  className="p-2.5 rounded-xl bg-chrome-bg border border-accent space-y-2"
-                >
-                  <div className="text-[10px] font-semibold uppercase text-accent">
-                    {t('containers.edit')}
-                  </div>
-                  <input
-                    autoFocus
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    placeholder={t('workspace.namePlaceholder')}
-                    className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-surface border border-chrome text-[12px] outline-none focus:border-accent"
-                  />
-                  <div className="flex items-center gap-1.5">
-                    {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        aria-label={TAB_GROUP_COLORS[c].label}
-                        aria-pressed={editColor === c}
-                        title={TAB_GROUP_COLORS[c].label}
-                        onClick={() => setEditColor(c)}
-                        className={`w-4 h-4 rounded-full ${editColor === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : ''}`}
-                        style={{ backgroundColor: TAB_GROUP_COLORS[c].hex }}
-                      />
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {WORKSPACE_ICONS.map((ic) => (
-                      <button
-                        key={ic}
-                        type="button"
-                        aria-label={ic}
-                        aria-pressed={editIcon === ic}
-                        onClick={() => setEditIcon(ic)}
-                        className={`p-1.5 rounded-lg border ${
-                          editIcon === ic
-                            ? 'bg-accent text-[var(--aether-accent-fg)] border-accent'
-                            : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome'
-                        }`}
-                      >
-                        {renderIcon(ic, 'w-3.5 h-3.5')}
-                      </button>
-                    ))}
-                  </div>
-                  {!editIsPrivate && (
-                    <label className="flex items-start gap-2 pt-1 text-[11px] text-chrome-muted cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editStrictIsolation}
-                        onChange={(e) => setEditStrictIsolation(e.target.checked)}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        <span className="block text-chrome font-medium">
-                          {t('containers.strictIsolationLabel')}
-                        </span>
-                        <span className="block text-[10px] text-chrome-muted">
-                          {t('containers.strictIsolationHint')}
-                        </span>
-                      </span>
-                    </label>
-                  )}
-                  <WorkspaceThemeOverrideFields
-                    themeOverride={editThemeOverride}
-                    onThemeOverrideChange={setEditThemeOverride}
-                    accentOverride={editAccentOverride}
-                    onAccentOverrideChange={setEditAccentOverride}
-                  />
-                  <div className="flex gap-1.5">
-                    <button
-                      type="submit"
-                      className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      {t('common.save')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingId(null)}
-                      className="px-3 py-1.5 rounded-lg bg-chrome-elevated text-[11px]"
-                    >
-                      {t('common.cancel')}
-                    </button>
-                  </div>
-                </form>
-              );
-            }
-
-            return (
-              <div
-                key={ws.id}
-                role="button"
-                tabIndex={0}
-                className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl cursor-pointer transition-colors ${
-                  active ? 'bg-accent-soft text-chrome' : 'hover:bg-chrome-hover text-chrome'
-                }`}
-                onClick={async () => {
-                  await api.workspaces.switch(ws.id);
-                  setActivePopover('none');
-                }}
-                onKeyDown={async (e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    await api.workspaces.switch(ws.id);
-                    setActivePopover('none');
-                  }
-                }}
-              >
-                <span
-                  className="flex items-center justify-center w-7 h-7 rounded-lg shrink-0"
-                  style={{
-                    backgroundColor: TAB_GROUP_COLORS[ws.color].hex,
-                    color: getContrastTextColor(TAB_GROUP_COLORS[ws.color].hex),
-                  }}
-                >
-                  {renderIcon(ws.icon)}
-                </span>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[13px] font-medium truncate flex items-center gap-1.5">
-                    <span className="truncate">{ws.name}</span>
-                    {ws.isPrivate ? (
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0">
-                        {t('containers.ephemeralBadge')}
-                      </span>
-                    ) : ws.strictIsolation ? (
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] border border-amber-500/30 shrink-0">
-                        {t('containers.strictBadge')}
-                      </span>
-                    ) : (
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-chrome-bg border border-chrome text-chrome-muted shrink-0">
-                        {t('containers.isolatedBadge')}
-                      </span>
-                    )}
-                    {(Boolean(ws.themeOverride) || Boolean(ws.accentOverride)) && (
-                      <span
-                        className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.5 rounded bg-accent-soft text-accent shrink-0"
-                        title={t('workspace.customThemeBadge')}
-                      >
-                        <Palette className="w-2.5 h-2.5" />
-                        {t('workspace.customThemeBadge')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[10px] text-chrome-muted">
-                    {t('workspace.tabsCount', { count })}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  title={t('containers.rename')}
-                  aria-label={`${t('containers.rename')} ${ws.name}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    startEdit(ws);
-                  }}
-                  className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-                {workspaces.length > 1 && !active && (
-                  confirmDeleteWsId === ws.id ? (
-                    <div
-                      className="flex items-center gap-1 shrink-0"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          api.workspaces.delete(ws.id);
-                          setConfirmDeleteWsId(null);
-                        }}
-                        className="px-2 py-0.5 rounded bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)] text-[var(--aether-danger-fg)] text-[10px] font-semibold hover:opacity-90"
-                      >
-                        {t('common.delete')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteWsId(null)}
-                        className="px-1.5 py-0.5 rounded bg-chrome-elevated text-[10px]"
-                      >
-                        {t('common.cancel')}
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      aria-label={`${t('common.delete')} ${ws.name}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setConfirmDeleteWsId(ws.id);
-                      }}
-                      className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )
-                )}
-              </div>
-            );
-          })}
-        </div>
-
-        {!creating ? (
+      }
+      title={t('workspace.title')}
+      footer={
+        tabMode === 'workspaces' && !creating && !editingId ? (
           <button
             type="button"
             onClick={() => {
               setEditingId(null);
               setCreating(true);
             }}
-            className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-xl bg-chrome-bg hover:bg-chrome-hover border border-chrome text-[12px] font-medium"
+            className="aether-btn-secondary w-full py-1.5 text-[12px]"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5 text-accent" />
             {t('workspace.new')}
           </button>
-        ) : (
-          <form onSubmit={handleCreate} className="p-2.5 rounded-xl bg-chrome-bg border border-chrome space-y-2">
-            <input
-              autoFocus
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={t('workspace.namePlaceholder')}
-              className="w-full px-2.5 py-1.5 rounded-lg bg-chrome-surface border border-chrome text-[12px] outline-none focus:border-accent"
-            />
-            <div className="flex items-center gap-1.5">
-              {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  aria-label={TAB_GROUP_COLORS[c].label}
-                  aria-pressed={color === c}
-                  title={TAB_GROUP_COLORS[c].label}
-                  onClick={() => setColor(c)}
-                  className={`w-4 h-4 rounded-full ${color === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : ''}`}
-                  style={{ backgroundColor: TAB_GROUP_COLORS[c].hex }}
-                />
-              ))}
-            </div>
-            <div className="flex items-center gap-1">
-              {WORKSPACE_ICONS.map((ic) => (
-                <button
-                  key={ic}
-                  type="button"
-                  aria-label={ic}
-                  aria-pressed={icon === ic}
-                  onClick={() => setIcon(ic)}
-                  className={`p-1.5 rounded-lg border ${
-                    icon === ic
-                      ? 'bg-accent text-[var(--aether-accent-fg)] border-accent'
-                      : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome'
-                  }`}
-                >
-                  {renderIcon(ic, 'w-3.5 h-3.5')}
-                </button>
-              ))}
-            </div>
-            <label className="flex items-center gap-2 text-[11px] text-chrome-muted cursor-pointer">
-              <input
-                type="checkbox"
-                checked={isPrivate}
-                onChange={(e) => setIsPrivate(e.target.checked)}
-              />
-              {t('workspace.privateSession')}
-            </label>
-            {!isPrivate && (
-              <label className="flex items-start gap-2 text-[11px] text-chrome-muted cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={strictIsolation}
-                  onChange={(e) => setStrictIsolation(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span>
-                  <span className="block text-chrome font-medium">
-                    {t('containers.strictIsolationLabel')}
-                  </span>
-                  <span className="block text-[10px] text-chrome-muted">
-                    {t('containers.strictIsolationHint')}
-                  </span>
-                </span>
-              </label>
-            )}
-            <WorkspaceThemeOverrideFields
-              themeOverride={themeOverride}
-              onThemeOverrideChange={setThemeOverride}
-              accentOverride={accentOverride}
-              onAccentOverrideChange={setAccentOverride}
-            />
-            <div className="flex gap-1.5">
-              <button
-                type="submit"
-                className="flex-1 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
-              >
-                {t('workspace.create')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setCreating(false)}
-                className="px-3 py-1.5 rounded-lg bg-chrome-elevated text-[12px]"
-              >
-                {t('common.cancel')}
-              </button>
-            </div>
-          </form>
-        )}
+        ) : undefined
+      }
+    >
+      <div className="p-3.5 space-y-3">
+        {/* Segmented Tab Switcher: Workspaces vs Sessions */}
+        <div
+          role="tablist"
+          aria-label={t('workspace.title')}
+          className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-chrome-bg border border-chrome"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tabMode === 'workspaces'}
+            onClick={() => setTabMode('workspaces')}
+            className={`py-1.5 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+              tabMode === 'workspaces'
+                ? 'bg-chrome-surface text-chrome shadow-sm border border-chrome'
+                : 'text-chrome-muted hover:text-chrome'
+            }`}
+          >
+            {t('containers.title')} ({workspaces.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tabMode === 'sessions'}
+            onClick={() => setTabMode('sessions')}
+            className={`py-1.5 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
+              tabMode === 'sessions'
+                ? 'bg-chrome-surface text-chrome shadow-sm border border-chrome'
+                : 'text-chrome-muted hover:text-chrome'
+            }`}
+          >
+            {t('sessions.title')} ({sessions.length})
+          </button>
+        </div>
 
-        {/* Saved Session Snapshots */}
-        <div className="pt-2.5 border-t border-chrome space-y-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted px-1">
-            {t('sessions.title')}
-          </div>
+        {tabMode === 'workspaces' ? (
+          <div className="space-y-2">
+            <div className="space-y-1.5">
+              {workspaces.map((ws) => {
+                const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
+                const active = ws.id === activeWorkspaceId;
+                const isEditing = editingId === ws.id;
+                const displayName = getLocalizedWorkspaceName(ws);
+                const wsHex = getGroupColorHex(ws.color);
 
-          <form onSubmit={handleSaveSession} className="flex gap-1.5">
-            <input
-              value={sessionName}
-              onChange={(e) => setSessionName(e.target.value)}
-              placeholder={t('sessions.namePlaceholder')}
-              className="flex-1 px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-            />
-            <button
-              type="submit"
-              aria-label={t('sessions.saveCurrent')}
-              title={t('sessions.saveCurrent')}
-              className="px-2.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium hover:opacity-90 shrink-0"
-            >
-              <Save className="w-3.5 h-3.5" />
-            </button>
-          </form>
+                if (isEditing) {
+                  return (
+                    <form
+                      key={ws.id}
+                      onSubmit={(e) => void handleSaveEdit(e)}
+                      className="p-3 rounded-xl bg-chrome-bg border border-accent space-y-2.5"
+                    >
+                      <div className="aether-section-label text-accent">
+                        {t('containers.edit')}
+                      </div>
+                      <input
+                        autoFocus
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        placeholder={t('workspace.namePlaceholder')}
+                        className="aether-input w-full px-2.5 py-1.5 text-[12px]"
+                      />
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
+                          const hex = getGroupColorHex(c);
+                          const selected = editColor === c;
+                          return (
+                            <button
+                              key={c}
+                              type="button"
+                              aria-label={TAB_GROUP_COLORS[c].label}
+                              aria-pressed={selected}
+                              title={TAB_GROUP_COLORS[c].label}
+                              onClick={() => setEditColor(c)}
+                              className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform ${
+                                selected ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'opacity-85 hover:opacity-100'
+                              }`}
+                              style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
+                            >
+                              {selected && <Check className="w-3 h-3 stroke-[3]" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {WORKSPACE_ICONS.map((ic) => (
+                          <button
+                            key={ic}
+                            type="button"
+                            aria-label={ic}
+                            aria-pressed={editIcon === ic}
+                            onClick={() => setEditIcon(ic)}
+                            className={`h-8 rounded-lg border flex items-center justify-center transition-colors ${
+                              editIcon === ic
+                                ? 'bg-accent text-[var(--aether-accent-fg)] border-accent'
+                                : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong'
+                            }`}
+                          >
+                            {renderIcon(ic, 'w-3.5 h-3.5')}
+                          </button>
+                        ))}
+                      </div>
+                      {!editIsPrivate && (
+                        <Checkbox
+                          checked={editStrictIsolation}
+                          onChange={setEditStrictIsolation}
+                          label={t('containers.strictIsolationLabel')}
+                          description={t('containers.strictIsolationHint')}
+                        />
+                      )}
+                      <WorkspaceThemeOverrideFields
+                        themeOverride={editThemeOverride}
+                        onThemeOverrideChange={setEditThemeOverride}
+                        accentOverride={editAccentOverride}
+                        onAccentOverrideChange={setEditAccentOverride}
+                      />
+                      <div className="flex gap-1.5 pt-0.5">
+                        <button type="submit" className="aether-btn-primary flex-1 py-1.5 text-[11.5px]">
+                          <Check className="w-3.5 h-3.5" />
+                          {t('common.save')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="aether-btn-secondary px-3 py-1.5 text-[11.5px]"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                      </div>
+                    </form>
+                  );
+                }
 
-          {sessions.length === 0 ? (
-            <div className="text-[11px] text-chrome-muted px-1 py-1">
-              {t('sessions.empty')}
-            </div>
-          ) : (
-            <div className="space-y-1 max-h-36 overflow-y-auto">
-              {sessions.map((s) => (
-                <div
-                  key={s.id}
-                  className="group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px]"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="font-medium truncate">{s.name}</div>
-                    <div className="text-[10px] text-chrome-muted">
-                      {t('workspace.tabsCount', { count: s.tabs.length })}
+                return (
+                  <div
+                    key={ws.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-xl border cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-accent-soft border-accent text-chrome'
+                        : 'bg-chrome-bg border-chrome hover:border-chrome-strong hover:bg-chrome-hover text-chrome'
+                    }`}
+                    onClick={() => void handleSwitchWorkspace(ws.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        void handleSwitchWorkspace(ws.id);
+                      }
+                    }}
+                  >
+                    <span
+                      className="flex items-center justify-center w-8 h-8 rounded-xl shrink-0 shadow-sm"
+                      style={{
+                        backgroundColor: wsHex,
+                        color: getContrastTextColor(wsHex),
+                      }}
+                    >
+                      {renderIcon(ws.icon)}
+                    </span>
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[12.5px] font-semibold truncate">{displayName}</span>
+                        {(Boolean(ws.themeOverride) || Boolean(ws.accentOverride)) && (
+                          <span
+                            className="inline-flex items-center text-accent shrink-0"
+                            title={t('workspace.customThemeBadge')}
+                          >
+                            <Palette className="w-3 h-3" />
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                        {ws.isPrivate ? (
+                          <span className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]">
+                            {t('containers.ephemeralBadge')}
+                          </span>
+                        ) : ws.strictIsolation ? (
+                          <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]">
+                            {t('containers.strictBadge')}
+                          </span>
+                        ) : (
+                          <span className="text-[10.5px] text-chrome-muted">
+                            {t('containers.isolatedBadge')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <span className="aether-badge bg-chrome-surface border border-chrome text-chrome-secondary shrink-0">
+                      {t('workspace.tabsCount', { count })}
+                    </span>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        title={t('containers.rename')}
+                        aria-label={`${t('containers.rename')} ${displayName}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          startEdit(ws);
+                        }}
+                        className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      {workspaces.length > 1 && !active && (
+                        confirmDeleteWsId === ws.id ? (
+                          <div
+                            className="flex items-center gap-1 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteWorkspace(ws.id)}
+                              className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90"
+                            >
+                              {t('common.delete')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteWsId(null)}
+                              className="px-1.5 py-1 rounded-lg bg-chrome-elevated text-[11px]"
+                            >
+                              {t('common.cancel')}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`${t('common.delete')} ${displayName}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteWsId(ws.id);
+                            }}
+                            className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )
+                      )}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    aria-label={`${t('sessions.restore')}: ${s.name}`}
-                    title={t('sessions.restore')}
-                    onClick={async () => {
-                      await aetherExtras.restoreSession(s.id);
-                      showToast(`${t('sessions.restoredToast')}: ${s.name}`, 'success');
-                      setActivePopover('none');
-                    }}
-                    className="p-1.5 rounded-lg hover:bg-chrome-hover text-accent"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
+                );
+              })}
+            </div>
+
+            {creating && (
+              <form
+                onSubmit={(e) => void handleCreate(e)}
+                className="p-3 rounded-xl bg-chrome-bg border border-accent space-y-2.5"
+              >
+                <div className="aether-section-label text-accent">{t('workspace.new')}</div>
+                <input
+                  autoFocus
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={t('workspace.namePlaceholder')}
+                  className="aether-input w-full px-2.5 py-1.5 text-[12px]"
+                />
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
+                    const hex = getGroupColorHex(c);
+                    const selected = color === c;
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        aria-label={TAB_GROUP_COLORS[c].label}
+                        aria-pressed={selected}
+                        title={TAB_GROUP_COLORS[c].label}
+                        onClick={() => setColor(c)}
+                        className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform ${
+                          selected ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'opacity-85 hover:opacity-100'
+                        }`}
+                        style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
+                      >
+                        {selected && <Check className="w-3 h-3 stroke-[3]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {WORKSPACE_ICONS.map((ic) => (
+                    <button
+                      key={ic}
+                      type="button"
+                      aria-label={ic}
+                      aria-pressed={icon === ic}
+                      onClick={() => setIcon(ic)}
+                      className={`h-8 rounded-lg border flex items-center justify-center transition-colors ${
+                        icon === ic
+                          ? 'bg-accent text-[var(--aether-accent-fg)] border-accent'
+                          : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong'
+                      }`}
+                    >
+                      {renderIcon(ic, 'w-3.5 h-3.5')}
+                    </button>
+                  ))}
+                </div>
+                <Checkbox
+                  checked={isPrivate}
+                  onChange={setIsPrivate}
+                  label={t('workspace.privateSession')}
+                />
+                {!isPrivate && (
+                  <Checkbox
+                    checked={strictIsolation}
+                    onChange={setStrictIsolation}
+                    label={t('containers.strictIsolationLabel')}
+                    description={t('containers.strictIsolationHint')}
+                  />
+                )}
+                <WorkspaceThemeOverrideFields
+                  themeOverride={themeOverride}
+                  onThemeOverrideChange={setThemeOverride}
+                  accentOverride={accentOverride}
+                  onAccentOverrideChange={setAccentOverride}
+                />
+                <div className="flex gap-1.5 pt-0.5">
+                  <button type="submit" className="aether-btn-primary flex-1 py-1.5 text-[12px]">
+                    {t('workspace.create')}
                   </button>
                   <button
                     type="button"
-                    aria-label={`${t('common.delete')}: ${s.name}`}
-                    title={t('common.delete')}
-                    onClick={async () => {
-                      await aetherExtras.deleteSession(s.id);
-                      setSessions((prev) => prev.filter((x) => x.id !== s.id));
-                    }}
-                    className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                    onClick={() => setCreating(false)}
+                    className="aether-btn-secondary px-3 py-1.5 text-[12px]"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {t('common.cancel')}
                   </button>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
+              </form>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <form onSubmit={(e) => void handleSaveSession(e)} className="flex gap-1.5">
+              <input
+                value={sessionName}
+                onChange={(e) => setSessionName(e.target.value)}
+                disabled={Boolean(activeWorkspace?.isPrivate)}
+                placeholder={t('sessions.namePlaceholder')}
+                className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-[12px] disabled:opacity-50"
+              />
+              <button
+                type="submit"
+                disabled={Boolean(activeWorkspace?.isPrivate)}
+                aria-label={t('sessions.saveCurrent')}
+                title={t('sessions.saveCurrent')}
+                className="aether-btn-primary px-3 py-1.5 shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+              </button>
+            </form>
+
+            {sessions.length === 0 ? (
+              <div className="text-[12px] text-chrome-muted px-2 py-8 text-center">
+                {t('sessions.empty')}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {sessions.map((s) => (
+                  <div
+                    key={s.id}
+                    className="group flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong text-[12px] transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold truncate text-chrome">{s.name}</div>
+                      <div className="text-[11px] text-chrome-muted truncate tabular-nums">
+                        {t('workspace.tabsCount', { count: s.tabs.length })} ·{' '}
+                        {formatDate(s.createdAt, lang)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`${t('sessions.restore')}: ${s.name}`}
+                      title={t('sessions.restore')}
+                      onClick={() => void handleRestoreSession(s)}
+                      className="btn-ghost w-7 h-7 text-accent shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                    {confirmDeleteSessionId === s.id ? (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSession(s.id)}
+                          className="px-2 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold"
+                        >
+                          {t('common.delete')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSessionId(null)}
+                          className="px-1.5 py-1 rounded-lg bg-chrome-elevated text-[11px]"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`${t('common.delete')}: ${s.name}`}
+                        title={t('common.delete')}
+                        onClick={() => setConfirmDeleteSessionId(s.id)}
+                        className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)] shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
-    </div>
+    </AnchoredPopover>
   );
 };

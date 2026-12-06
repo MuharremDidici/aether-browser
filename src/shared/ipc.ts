@@ -21,7 +21,6 @@ import type {
   MediaSessionInfo,
   OmniboxSuggestion,
   OverlayCutoutRect,
-  PageContextMenuPayload,
   ReaderModeContent,
   ReadingListItem,
   ResourceLimiterConfig,
@@ -92,6 +91,7 @@ export const IPC_INVOKE = {
   TAB_CREATE: 'tab:create',
   TAB_CLOSE: 'tab:close',
   TABS_CLOSE_TO_RIGHT: 'tabs:close-to-right',
+  TABS_CLOSE_MANY: 'tabs:close-many',
   TAB_ACTIVATE: 'tab:activate',
   TAB_REOPEN_CLOSED: 'tab:reopen-closed',
   TABS_GET_CLOSED: 'tabs:get-closed',
@@ -101,12 +101,16 @@ export const IPC_INVOKE = {
   TAB_REORDER: 'tab:reorder',
   TABS_REORDER: 'tabs:reorder',
   TAB_DETACH_TO_WINDOW: 'tab:detach-to-window',
+  TAB_DRAG_HOVER: 'tab:drag-hover',
   TAB_NAVIGATE: 'tab:navigate',
   TAB_GO_BACK: 'tab:go-back',
   TAB_GO_FORWARD: 'tab:go-forward',
+  TAB_GET_NAV_HISTORY: 'tab:get-nav-history',
   TAB_RELOAD: 'tab:reload',
   TAB_STOP: 'tab:stop',
   TAB_SET_ZOOM: 'tab:set-zoom',
+  ZOOM_SET: 'zoom:set',
+  ZOOM_GET: 'zoom:get',
   TAB_SET_SCROLL_Y: 'tabs:set-scroll-y',
   TAB_HIBERNATE: 'tab:hibernate',
   TAB_WAKE: 'tab:wake',
@@ -158,6 +162,9 @@ export const IPC_INVOKE = {
   BOOKMARKS_ADD: 'bookmarks:add',
   BOOKMARKS_REMOVE: 'bookmarks:remove',
   BOOKMARKS_UPDATE: 'bookmarks:update',
+  BOOKMARKS_REORDER: 'bookmarks:reorder',
+  BOOKMARKS_RENAME_FOLDER: 'bookmarks:rename-folder',
+  BOOKMARKS_DELETE_FOLDER: 'bookmarks:delete-folder',
   BOOKMARKS_IS_BOOKMARKED: 'bookmarks:is-bookmarked',
   BOOKMARKS_EXPORT_HTML: 'bookmarks:export-html',
   BOOKMARKS_IMPORT_HTML: 'bookmarks:import-html',
@@ -177,6 +184,7 @@ export const IPC_INVOKE = {
   DOWNLOADS_DELETE: 'downloads:delete',
   DOWNLOADS_OPEN: 'downloads:open',
   DOWNLOADS_SHOW_IN_FOLDER: 'downloads:show-in-folder',
+  SHELL_SHOW_FILE_IN_FOLDER: 'shell:show-file-in-folder',
   DOWNLOADS_CLEAR_COMPLETED: 'downloads:clear-completed',
   DIALOG_PICK_FOLDER: 'dialog:pick-folder',
 
@@ -204,12 +212,18 @@ export const IPC_INVOKE = {
   SECURITY_SET_PERMISSION: 'security:set-permission',
   SECURITY_RESPOND_PERMISSION_PROMPT: 'security:respond-permission-prompt',
   SECURITY_CLEAR_PERMISSIONS: 'security:clear-permissions',
+  SECURITY_ALLOW_CERT_BYPASS: 'security:allow-cert-bypass',
   SECURITY_CLEAR_BROWSING_DATA: 'security:clear-browsing-data',
+  SECURITY_CLEAR_SITE_DATA: 'security:clear-site-data',
   PRIVACY_CLEAR_BROWSING_DATA: 'privacy:clear-browsing-data',
   SECURITY_PANIC_BURN: 'security:panic-burn',
   SECURITY_GET_AUDIT: 'security:get-audit',
   SHIELD_GET_FILTER_LISTS: 'shield:get-filter-lists',
   SHIELD_UPDATE_FILTER_LISTS: 'shield:update-filter-lists',
+  SHIELD_SET_FILTER_LIST_ENABLED: 'shield:set-filter-list-enabled',
+  SHIELD_ADD_CUSTOM_FILTER_URL: 'shield:add-custom-filter-url',
+  SHIELD_REMOVE_CUSTOM_FILTER_URL: 'shield:remove-custom-filter-url',
+  SHORTCUTS_SET_RECORDING: 'shortcuts:set-recording',
 
   // Password Vault Pro
   VAULT_GET_STATUS: 'vault:get-status',
@@ -292,15 +306,15 @@ export const IPC_EVENTS = {
   FIND_IN_PAGE_RESULT: 'event:find-in-page-result',
   SHORTCUT_TRIGGERED: 'event:shortcut-triggered',
   STATUS_BAR_TEXT: 'event:status-bar-text',
-  OVERLAY_BACKDROP: 'event:overlay-backdrop',
   DISMISS_OVERLAYS: 'event:dismiss-overlays',
   TRANSLATE_STATE: 'event:translate-state',
-  PAGE_CONTEXT_MENU: 'event:page-context-menu',
+  VAULT_STATUS: 'event:vault-status',
   VAULT_PASSWORD_PROMPT: 'event:vault-password-prompt',
   VAULT_AUTOFILL_STATE: 'event:vault-autofill-state',
   PERMISSION_PROMPT: 'event:permission-prompt',
   APP_UPDATE_STATE: 'event:app-update-state',
   TUNNEL_STATUS_CHANGED: 'event:tunnel-status-changed',
+  TAB_DROP_PREVIEW: 'event:tab-drop-preview',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -325,7 +339,7 @@ export interface AetherAPI {
   };
   window: {
     newWindow(options?: { url?: string; isPrivate?: boolean; workspaceId?: string }): Promise<{ ok: boolean }>;
-    startDrag(): void;
+    startDrag(tabId?: string): void;
     minimize(): Promise<void>;
     toggleMaximize(): Promise<WindowState>;
     close(): Promise<void>;
@@ -338,6 +352,7 @@ export interface AetherAPI {
     create(options?: CreateTabOptions): Promise<Tab>;
     close(tabId: string): Promise<void>;
     closeToRight(tabId: string): Promise<number>;
+    closeMany(tabIds: string[]): Promise<number>;
     activate(tabId: string): Promise<void>;
     reopenClosed(): Promise<Tab | null>;
     getClosed(): Promise<ClosedTabEntry[]>;
@@ -349,9 +364,11 @@ export interface AetherAPI {
       tabId: string,
       position?: { screenX?: number; screenY?: number }
     ): Promise<{ ok: boolean }>;
+    dragHover(active: boolean): Promise<void>;
     navigate(tabId: string, input: string): Promise<void>;
     goBack(tabId: string): Promise<void>;
     goForward(tabId: string): Promise<void>;
+    getNavHistory?(tabId: string, dir: 'back' | 'forward'): Promise<HistoryEntry[]>;
     reload(tabId: string, ignoreCache?: boolean): Promise<void>;
     stop(tabId: string): Promise<void>;
     setZoom(tabId: string, factor: number): Promise<number>;
@@ -376,10 +393,25 @@ export interface AetherAPI {
     getReaderContent(tabId: string): Promise<ReaderModeContent | null>;
     setGroup(tabId: string, groupId: string | null): Promise<void>;
     moveToWorkspace(tabId: string, workspaceId: string): Promise<void>;
-    togglePip(tabId: string): Promise<{ ok: boolean }>;
+    togglePip(tabId: string): Promise<{ ok: boolean; error?: string }>;
+    translate(tabId: string, targetLang: string): Promise<void>;
     translateInPlace(tabId: string, targetLang: string): Promise<{ ok: boolean; count?: number }>;
     translateRestore(tabId: string): Promise<{ ok: boolean }>;
+    translateText(
+      text: string,
+      targetLang: string
+    ): Promise<{ ok?: boolean; translatedText?: string }>;
+    contextAction(
+      tabId: string,
+      action: string,
+      payload?: string
+    ): Promise<{ ok: boolean; path?: string }>;
     copyCleanUrl(tabId: string, fallbackUrl?: string): Promise<string>;
+    viewSource(tabId: string): Promise<void>;
+  };
+  zoom: {
+    get(origin: string): Promise<number>;
+    set(origin: string, factor: number): Promise<number>;
   };
   screenshot: {
     capture(mode: ScreenshotMode, clip?: ScreenshotClip): Promise<ScreenshotResult | null>;
@@ -402,7 +434,7 @@ export interface AetherAPI {
       themeOverride?: ThemeMode | '',
       accentOverride?: string
     ): Promise<Workspace>;
-    switch(workspaceId: string): Promise<void>;
+    switch(workspaceId: string, targetTabId?: string): Promise<void>;
     update(
       workspaceId: string,
       patch: Partial<
@@ -432,6 +464,9 @@ export interface AetherAPI {
       id: string,
       patch: Partial<Pick<Bookmark, 'title' | 'url' | 'folder'>>
     ): Promise<Bookmark | null>;
+    reorder(orderedIds: string[]): Promise<Bookmark[]>;
+    renameFolder(oldName: string, newName: string): Promise<Bookmark[]>;
+    deleteFolder(name: string): Promise<Bookmark[]>;
     isBookmarked(url: string): Promise<boolean>;
     exportHtml(): Promise<string>;
     importHtml(html: string): Promise<number>;
@@ -449,9 +484,12 @@ export interface AetherAPI {
     resume(id: string): Promise<boolean>;
     cancel(id: string): Promise<boolean>;
     delete(id: string): Promise<boolean>;
-    open(id: string): Promise<boolean>;
+    open(id: string, confirmDangerous?: boolean): Promise<boolean>;
     showInFolder(id: string): Promise<boolean>;
     clearCompleted(): Promise<void>;
+  };
+  shell?: {
+    showFileInFolder(filePath: string): Promise<boolean>;
   };
   dialog: {
     pickFolder(initialDir?: string): Promise<FolderPickResult>;
@@ -489,11 +527,23 @@ export interface AetherAPI {
     ): Promise<void>;
     respondPermissionPrompt(payload: PermissionPromptResponsePayload): Promise<{ ok: boolean }>;
     clearPermissions(origin?: string): Promise<void>;
+    allowCertBypass?(originUrl: string): Promise<{ ok: boolean }>;
     clearBrowsingData(options: ClearBrowsingDataOptions): Promise<void>;
+    clearSiteData?(origin: string, partition?: string): Promise<void>;
     panicBurn(): Promise<{ ok: boolean }>;
     getAudit(): Promise<SecurityAuditSummary>;
     getFilterLists(): Promise<FilterListsStatus>;
     updateFilterLists(): Promise<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>;
+    setFilterListEnabled?(
+      id: string,
+      enabled: boolean
+    ): Promise<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>;
+    addCustomFilterUrl?(
+      url: string
+    ): Promise<{ ok?: boolean; id?: string; totalRules?: number; lists?: FilterListInfo[] }>;
+    removeCustomFilterUrl?(
+      url: string
+    ): Promise<{ ok?: boolean; totalRules?: number; lists?: FilterListInfo[] }>;
   };
   vault: {
     getStatus(): Promise<VaultStatus>;
@@ -574,8 +624,13 @@ export interface AetherAPI {
     testConnection(): Promise<TunnelTestResult>;
     onStatusChanged(cb: (status: TunnelStatus) => void): () => void;
   };
+  shortcuts?: {
+    setRecording(recording: boolean): Promise<void>;
+  };
   on: {
-    tabsUpdated(cb: (payload: { tabs: Tab[]; activeTabId: string | null }) => void): () => void;
+    tabsUpdated(
+      cb: (payload: { tabs: Tab[]; activeTabId: string | null; activeWorkspaceId?: string }) => void
+    ): () => void;
     groupsUpdated(cb: (groups: TabGroup[]) => void): () => void;
     workspacesUpdated(
       cb: (payload: { workspaces: Workspace[]; activeWorkspaceId: string }) => void
@@ -589,15 +644,15 @@ export interface AetherAPI {
     shieldBlockedRequest(cb: (event: BlockedRequestEvent) => void): () => void;
     findInPageResult(cb: (result: FindInPageResult) => void): () => void;
     shortcutTriggered(cb: (shortcutId: string) => void): () => void;
-    statusBarText(cb: (payload: { text: string }) => void): () => void;
-    overlayBackdrop(cb: (payload: { dataUrl: string | null }) => void): () => void;
+    statusBarText(cb: (payload: { text: string; tabId?: string }) => void): () => void;
     dismissOverlays(cb: () => void): () => void;
     translateState(cb: (payload: TranslateStatePayload) => void): () => void;
-    pageContextMenu(cb: (payload: PageContextMenuPayload) => void): () => void;
+    vaultStatus(cb: (status: VaultStatus) => void): () => void;
     vaultPasswordPrompt(cb: (payload: VaultPasswordPromptPayload | null) => void): () => void;
     vaultAutofillState(cb: (payload: VaultAutofillStatePayload) => void): () => void;
     permissionPrompt(cb: (payload: PermissionPromptPayload) => void): () => void;
     appUpdateState(cb: (state: AppUpdateState) => void): () => void;
     tunnelStatusChanged(cb: (status: TunnelStatus) => void): () => void;
+    tabDropPreview(cb: (payload: { active: boolean; ratio?: number }) => void): () => void;
   };
 }

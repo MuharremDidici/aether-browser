@@ -13,7 +13,15 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   return nodes.filter((el) => {
     if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') return false;
-    return el.offsetParent !== null || el === document.activeElement;
+    if (el === document.activeElement) return true;
+    if (el.offsetParent !== null) return true;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      if (style.position === 'fixed') return true;
+      if (typeof el.getClientRects === 'function' && el.getClientRects().length > 0) return true;
+    }
+    return false;
   });
 }
 
@@ -59,7 +67,7 @@ export function useFocusTrap(
         if (container.contains(document.activeElement)) return;
         const focusables = getFocusableElements(container);
         if (focusables.length > 0) {
-          focusables[0].focus();
+          focusables[0]?.focus();
         } else {
           if (!container.hasAttribute('tabindex')) {
             container.setAttribute('tabindex', '-1');
@@ -90,6 +98,10 @@ export function useFocusTrap(
 
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        e.preventDefault();
+        return;
+      }
       const active = document.activeElement as HTMLElement | null;
 
       if (e.shiftKey) {
@@ -111,9 +123,19 @@ export function useFocusTrap(
       window.removeEventListener('keydown', onKeyDown, true);
       const prev = previousFocusRef.current;
       previousFocusRef.current = null;
+      const trappedContainer = containerRef.current;
       if (prev && prev.isConnected) {
         window.requestAnimationFrame(() => {
-          if (prev.isConnected) prev.focus();
+          if (!prev.isConnected) return;
+          const active = document.activeElement;
+          // Do not yank focus back if focus intentionally moved into a newly opened overlay/input
+          const focusInsideOldContainer =
+            Boolean(trappedContainer && active && trappedContainer.contains(active));
+          const focusLostToBody =
+            !active || active === document.body || active === document.documentElement;
+          if (focusInsideOldContainer || focusLostToBody) {
+            prev.focus();
+          }
         });
       }
     };

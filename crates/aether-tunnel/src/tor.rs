@@ -1,17 +1,23 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use arti_client::config::{BoolOrAuto, TorClientConfigBuilder};
 use arti_client::{BootstrapBehavior, DataStream, IsolationToken, StreamPrefs, TorClient};
 use futures::StreamExt;
+use tokio::sync::watch;
+use tokio::task::AbortHandle;
 use tor_rtcompat::PreferredRuntime;
 
 use crate::security::{prepare_tor_dirs, validate_tor_target, SecurityError};
 
 const TOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_ISOLATION_ENTRIES: usize = 2048;
+
+pub const TOR_ENGINE_ID: &str = "arti-embedded";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TorConnectError {
@@ -39,14 +45,20 @@ pub struct TorStateSnapshot {
     pub bootstrap_percent: u8,
     pub status_text: String,
     pub last_error: Option<String>,
+    pub circuit_generation: u64,
 }
 
-/// Manages the embedded Arti Tor client with lazy bootstrap, strict fail-closed behavior,
-/// SSRF/LAN blocking, remote Tor DNS resolution, and `IsolationToken` circuit rotation.
+/// Manages the pure-Rust embedded Arti Tor client with lazy bootstrap, strict fail-closed behavior,
+/// SSRF/LAN blocking, 100% remote exit-node DNS resolution, per-origin `IsolationToken` circuit
+/// isolation, and epoch-broadcast circuit rotation that drops stale pooled Tor tunnels.
 pub struct TorEngine {
     data_dir: PathBuf,
     client: RwLock<Option<Arc<TorClient<PreferredRuntime>>>>,
-    isolation_token: RwLock<IsolationToken>,
+    isolation_tokens: RwLock<HashMap<String, IsolationToken>>,
+    bootstrap_abort: Mutex<Option<AbortHandle>>,
+    cancel_tx: watch::Sender<u64>,
+    circuit_epoch_tx: watch::Sender<u64>,
+    circuit_generation: AtomicU64,
     bootstrap_percent: AtomicU8,
     ready: AtomicBool,
     bootstrapping: AtomicBool,
@@ -58,10 +70,16 @@ pub struct TorEngine {
 
 impl TorEngine {
     pub fn new(data_dir: PathBuf) -> Self {
+        let (cancel_tx, _) = watch::channel(0u64);
+        let (circuit_epoch_tx, _) = watch::channel(1u64);
         Self {
             data_dir,
             client: RwLock::new(None),
-            isolation_token: RwLock::new(IsolationToken::new()),
+            isolation_tokens: RwLock::new(HashMap::new()),
+            bootstrap_abort: Mutex::new(None),
+            cancel_tx,
+            circuit_epoch_tx,
+            circuit_generation: AtomicU64::new(1),
             bootstrap_percent: AtomicU8::new(0),
             ready: AtomicBool::new(false),
             bootstrapping: AtomicBool::new(false),
@@ -76,6 +94,14 @@ impl TorEngine {
         self.ready.load(Ordering::Acquire)
     }
 
+    pub fn circuit_generation(&self) -> u64 {
+        self.circuit_generation.load(Ordering::Acquire)
+    }
+
+    pub fn subscribe_circuit_epoch(&self) -> watch::Receiver<u64> {
+        self.circuit_epoch_tx.subscribe()
+    }
+
     pub fn snapshot(&self) -> TorStateSnapshot {
         TorStateSnapshot {
             ready: self.ready.load(Ordering::Acquire),
@@ -87,18 +113,47 @@ impl TorEngine {
                 .map(|s| s.clone())
                 .unwrap_or_else(|_| "Tor".into()),
             last_error: self.last_error.read().ok().and_then(|e| e.clone()),
+            circuit_generation: self.circuit_generation.load(Ordering::Acquire),
         }
     }
 
-    /// Rotates the `IsolationToken` so all subsequent streams use a fresh Tor circuit.
-    pub fn rotate_circuit(&self) {
-        if let Ok(mut guard) = self.isolation_token.write() {
-            *guard = IsolationToken::new();
+    /// Rotates all per-origin `IsolationToken`s and broadcasts a new circuit epoch so active
+    /// pooled Tor tunnels close immediately and subsequent requests build fresh Tor circuits.
+    pub fn rotate_circuit(&self) -> u64 {
+        if let Ok(mut guard) = self.isolation_tokens.write() {
+            guard.clear();
         }
+        let next = self.circuit_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.circuit_epoch_tx.send(next);
+        next
+    }
+
+    /// Returns the deterministic per-origin `IsolationToken` for `host`, allocating one if absent.
+    pub fn isolation_token_for(&self, host: &str) -> IsolationToken {
+        let key = normalize_isolation_host(host);
+        if let Ok(guard) = self.isolation_tokens.read() {
+            if let Some(&token) = guard.get(&key) {
+                return token;
+            }
+        }
+        if let Ok(mut guard) = self.isolation_tokens.write() {
+            if let Some(&token) = guard.get(&key) {
+                return token;
+            }
+            if guard.len() >= MAX_ISOLATION_ENTRIES {
+                guard.clear();
+            }
+            let token = IsolationToken::new();
+            guard.insert(key, token);
+            return token;
+        }
+        IsolationToken::new()
     }
 
     /// Lazily initializes and bootstraps Arti on the provided Tokio runtime handle.
-    /// Safe to call multiple times; avoids starting duplicate bootstrap tasks.
+    /// - If already bootstrapped (e.g. waking from standby), restores `"Tor connected"` immediately.
+    /// - If recovering from an earlier bootstrap error, drops any broken unready client first.
+    /// - Safe to call multiple times; avoids starting duplicate bootstrap tasks.
     pub fn ensure_bootstrap(
         self: &Arc<Self>,
         handle: &tokio::runtime::Handle,
@@ -107,8 +162,29 @@ impl TorEngine {
         if self.shutdown_flag.load(Ordering::Acquire) {
             return;
         }
-        if self.ready.load(Ordering::Acquire) || self.bootstrapping.swap(true, Ordering::AcqRel) {
+        if self.ready.load(Ordering::Acquire) {
+            self.bootstrap_percent.store(100, Ordering::Release);
+            if let Ok(mut err) = self.last_error.write() {
+                *err = None;
+            }
+            if let Ok(mut txt) = self.status_text.write() {
+                *txt = "Tor connected".into();
+            }
+            on_change();
             return;
+        }
+        if self.bootstrapping.swap(true, Ordering::AcqRel) {
+            return;
+        }
+
+        // If a previous attempt ended in error while unready, discard the failed client instance
+        // so Arti starts with a clean handle.
+        let had_error = self.last_error.read().ok().and_then(|e| e.clone()).is_some();
+        if had_error {
+            if let Ok(mut guard) = self.client.write() {
+                *guard = None;
+            }
+            self.bootstrap_percent.store(0, Ordering::Release);
         }
 
         let gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -116,7 +192,7 @@ impl TorEngine {
             *err = None;
         }
         if let Ok(mut txt) = self.status_text.write() {
-            *txt = "Starting Tor client...".into();
+            *txt = "Starting embedded Tor client...".into();
         }
         on_change();
 
@@ -128,7 +204,6 @@ impl TorEngine {
 
     async fn run_bootstrap(&self, gen: u64, on_change: Arc<dyn Fn() + Send + Sync>) {
         if self.is_stale_or_shutdown(gen) {
-            self.bootstrapping.store(false, Ordering::Release);
             return;
         }
 
@@ -150,8 +225,13 @@ impl TorEngine {
         };
 
         let mut events = client.bootstrap_events();
+        let mut events_done = false;
         let client_for_boot = Arc::clone(&client);
         let bootstrap_fut = tokio::spawn(async move { client_for_boot.bootstrap().await });
+        if let Ok(mut guard) = self.bootstrap_abort.lock() {
+            *guard = Some(bootstrap_fut.abort_handle());
+        }
+        let mut cancel_rx = self.cancel_tx.subscribe();
 
         // Drain bootstrap status updates while bootstrap runs
         tokio::pin!(bootstrap_fut);
@@ -159,12 +239,17 @@ impl TorEngine {
 
         loop {
             if self.is_stale_or_shutdown(gen) {
-                self.bootstrapping.store(false, Ordering::Release);
+                bootstrap_fut.abort();
+                self.clear_bootstrap_abort();
+                if self.shutdown_flag.load(Ordering::Acquire) {
+                    self.bootstrapping.store(false, Ordering::Release);
+                }
                 return;
             }
 
             tokio::select! {
                 res = &mut bootstrap_fut => {
+                    self.clear_bootstrap_abort();
                     boot_result = Some(match res {
                         Ok(Ok(())) => Ok(()),
                         Ok(Err(e)) => Err(format!("Tor bootstrap failed: {e}")),
@@ -172,32 +257,50 @@ impl TorEngine {
                     });
                     break;
                 }
-                maybe_status = events.next() => {
-                    if let Some(bs) = maybe_status {
-                        let raw_pct = (bs.as_frac().clamp(0.0, 1.0) * 100.0).round() as u8;
-                        let pct = if bs.ready_for_traffic() { 100 } else { raw_pct.min(99) };
-                        self.bootstrap_percent.store(pct, Ordering::Release);
+                _ = wait_for_generation_cancel(&mut cancel_rx, gen) => {
+                    bootstrap_fut.abort();
+                    self.clear_bootstrap_abort();
+                    if self.shutdown_flag.load(Ordering::Acquire) {
+                        self.bootstrapping.store(false, Ordering::Release);
+                    }
+                    return;
+                }
+                maybe_status = events.next(), if !events_done => {
+                    match maybe_status {
+                        Some(bs) => {
+                            let raw_pct = (bs.as_frac().clamp(0.0, 1.0) * 100.0).round() as u8;
+                            let pct = if bs.ready_for_traffic() { 100 } else { raw_pct.min(99) };
+                            self.bootstrap_percent.store(pct, Ordering::Release);
 
-                        if bs.ready_for_traffic() {
-                            self.ready.store(true, Ordering::Release);
-                            if let Ok(mut txt) = self.status_text.write() {
-                                *txt = "Tor connected".into();
+                            if bs.ready_for_traffic() {
+                                self.ready.store(true, Ordering::Release);
+                                if let Ok(mut txt) = self.status_text.write() {
+                                    *txt = "Tor connected".into();
+                                }
+                            } else if let Some(blockage) = bs.blocked() {
+                                if let Ok(mut txt) = self.status_text.write() {
+                                    *txt = format!("Connecting to Tor ({}%): {}", pct, blockage.kind());
+                                }
+                            } else if let Ok(mut txt) = self.status_text.write() {
+                                let detail = bs.to_string();
+                                let clean_detail = detail.trim();
+                                if clean_detail.is_empty() {
+                                    *txt = format!("Bootstrapping Tor ({pct}%)");
+                                } else {
+                                    *txt = format!("Bootstrapping Tor ({pct}%): {clean_detail}");
+                                }
                             }
-                        } else if let Some(blockage) = bs.blocked() {
-                            if let Ok(mut txt) = self.status_text.write() {
-                                *txt = format!("Connecting to Tor ({}%): {}", pct, blockage.kind());
-                            }
-                        } else if let Ok(mut txt) = self.status_text.write() {
-                            *txt = format!("Bootstrapping Tor ({pct}%)");
+                            on_change();
                         }
-                        on_change();
+                        None => {
+                            events_done = true;
+                        }
                     }
                 }
             }
         }
 
         if self.is_stale_or_shutdown(gen) {
-            self.bootstrapping.store(false, Ordering::Release);
             return;
         }
 
@@ -247,7 +350,6 @@ impl TorEngine {
 
     fn record_error(&self, gen: u64, err_msg: String, on_change: &Arc<dyn Fn() + Send + Sync>) {
         if self.is_stale_or_shutdown(gen) {
-            self.bootstrapping.store(false, Ordering::Release);
             return;
         }
         self.ready.store(false, Ordering::Release);
@@ -266,7 +368,7 @@ impl TorEngine {
             || self.generation.load(Ordering::Acquire) != gen
     }
 
-    /// Connects strictly over Tor (`(host, port)` passed directly to Arti for remote DNS).
+    /// Connects strictly over Tor (`(host, port)` passed directly to Arti for 100% remote DNS).
     /// Fails closed if Tor is not bootstrapped or if the target violates SSRF/LAN policy.
     pub async fn connect(
         &self,
@@ -296,11 +398,7 @@ impl TorEngine {
             .and_then(|g| g.clone())
             .ok_or_else(|| TorConnectError::NotReady("Tor client unavailable".into()))?;
 
-        let token = self
-            .isolation_token
-            .read()
-            .map(|g| *g)
-            .unwrap_or_else(|_| IsolationToken::new());
+        let token = self.isolation_token_for(host);
 
         let mut prefs = StreamPrefs::new();
         prefs.set_isolation(token);
@@ -316,9 +414,26 @@ impl TorEngine {
             .map_err(|e| TorConnectError::ConnectFailed(format!("Tor connect failed: {e}")))
     }
 
+    fn clear_bootstrap_abort(&self) {
+        if let Ok(mut guard) = self.bootstrap_abort.lock() {
+            *guard = None;
+        }
+    }
+
+    fn abort_active_bootstrap(&self) {
+        if let Ok(mut guard) = self.bootstrap_abort.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+    }
+
     /// Transitions Tor engine to dormant/paused state when leaving Tor mode (without erasing cache).
+    /// Immediately aborts any in-flight bootstrap task.
     pub fn pause(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        let next_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.cancel_tx.send(next_gen);
+        self.abort_active_bootstrap();
         self.bootstrapping.store(false, Ordering::Release);
         if let Ok(mut txt) = self.status_text.write() {
             if self.ready.load(Ordering::Acquire) {
@@ -329,15 +444,113 @@ impl TorEngine {
         }
     }
 
-    /// Permanently shuts down Tor engine and drops any Arti client handle.
+    /// Permanently shuts down Tor engine, aborts any active bootstrap task, and drops any Arti client handle.
     pub fn shutdown(&self) {
         self.shutdown_flag.store(true, Ordering::Release);
-        self.generation.fetch_add(1, Ordering::AcqRel);
+        let next_gen = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.cancel_tx.send(next_gen);
+        let next_circuit = self.circuit_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.circuit_epoch_tx.send(next_circuit);
+        self.abort_active_bootstrap();
         self.ready.store(false, Ordering::Release);
         self.bootstrapping.store(false, Ordering::Release);
         self.bootstrap_percent.store(0, Ordering::Release);
         if let Ok(mut guard) = self.client.write() {
             *guard = None;
         }
+    }
+}
+
+fn normalize_isolation_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+async fn wait_for_generation_cancel(rx: &mut watch::Receiver<u64>, current_gen: u64) {
+    while *rx.borrow() <= current_gen {
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_origin_isolation_tokens_isolate_sites_and_rotate_with_epoch_broadcast() {
+        let dir = std::env::temp_dir().join(format!("aether-tor-iso-{}", std::process::id()));
+        let engine = TorEngine::new(dir);
+        let rx = engine.subscribe_circuit_epoch();
+        assert_eq!(*rx.borrow(), 1);
+        assert_eq!(engine.circuit_generation(), 1);
+
+        let tok_a1 = engine.isolation_token_for("alpha.example");
+        let tok_a2 = engine.isolation_token_for("ALPHA.EXAMPLE.");
+        let tok_b = engine.isolation_token_for("beta.example");
+
+        assert_eq!(tok_a1, tok_a2);
+        assert_ne!(tok_a1, tok_b);
+
+        let next_gen = engine.rotate_circuit();
+        assert_eq!(next_gen, 2);
+        assert_eq!(engine.circuit_generation(), 2);
+        assert_eq!(*rx.borrow(), 2);
+        let tok_a_after = engine.isolation_token_for("alpha.example");
+        assert_ne!(tok_a1, tok_a_after);
+    }
+
+    #[tokio::test]
+    async fn pause_and_shutdown_abort_active_bootstrap_handle() {
+        let dir = std::env::temp_dir().join(format!("aether-tor-abort-{}", std::process::id()));
+        let engine = TorEngine::new(dir);
+
+        let handle = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        {
+            let mut guard = engine.bootstrap_abort.lock().unwrap();
+            *guard = Some(handle.abort_handle());
+        }
+        engine.pause();
+        let res = handle.await;
+        assert!(res.is_err() && res.unwrap_err().is_cancelled());
+
+        let handle2 = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        });
+        {
+            let mut guard = engine.bootstrap_abort.lock().unwrap();
+            *guard = Some(handle2.abort_handle());
+        }
+        engine.shutdown();
+        let res2 = handle2.await;
+        assert!(res2.is_err() && res2.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn standby_tor_restores_connected_status_when_resumed() {
+        let dir = std::env::temp_dir().join(format!("aether-tor-standby-{}", std::process::id()));
+        let engine = Arc::new(TorEngine::new(dir));
+        engine.ready.store(true, Ordering::Release);
+        engine.bootstrap_percent.store(100, Ordering::Release);
+        engine.pause();
+        assert_eq!(engine.snapshot().status_text, "Tor standby");
+
+        let notified = Arc::new(AtomicBool::new(false));
+        let notified_cb = Arc::clone(&notified);
+        engine.ensure_bootstrap(
+            &tokio::runtime::Handle::current(),
+            Arc::new(move || {
+                notified_cb.store(true, Ordering::Release);
+            }),
+        );
+        assert!(notified.load(Ordering::Acquire));
+        assert_eq!(engine.snapshot().status_text, "Tor connected");
+        assert_eq!(engine.snapshot().bootstrap_percent, 100);
     }
 }

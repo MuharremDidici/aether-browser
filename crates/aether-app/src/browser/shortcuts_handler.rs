@@ -1,0 +1,168 @@
+//! Global accelerator & keyboard shortcut dispatch for `BrowserEngine`.
+
+use super::{ipc_vault, BrowserEngine};
+use crate::webview2_hooks;
+use aether_core::models::INTERNAL_PROTOCOL;
+use serde_json::json;
+use tao::window::Window;
+
+impl BrowserEngine {
+    pub fn handle_shortcut(&mut self, shortcut_id: &str, window: &Window) {
+        match shortcut_id {
+            "window.fullscreen" => {
+                if self.f11_fullscreen || self.html_fullscreen {
+                    self.f11_fullscreen = false;
+                    if self.html_fullscreen {
+                        self.exit_html_fullscreen_if_active(window);
+                    }
+                    self.exit_borderless_fullscreen(window);
+                } else {
+                    self.f11_fullscreen = true;
+                    self.enter_borderless_fullscreen(window);
+                }
+                self.layout_webviews(window);
+                let st = self.window_state(window);
+                self.emit("event:window-state-updated", json!(st));
+                if !self.overlay_visible && !self.overlay_interactive {
+                    self.focus_active_tab();
+                }
+            }
+            "tools.devTools" => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    if let Some(wv) = self.tab_webviews.get(&id) {
+                        webview2_hooks::open_devtools(wv);
+                    }
+                }
+            }
+            "nav.reload" | "nav.hardReload" => {
+                let hard = shortcut_id == "nav.hardReload";
+                if let Some(id) = self.active_tab_id.clone() {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        if tab.is_suspended {
+                            tab.is_suspended = false;
+                            if let Some(wv) = self.tab_webviews.get(&id) {
+                                webview2_hooks::resume_webview(wv);
+                            }
+                        }
+                    }
+                    if let Some(wv) = self.tab_webviews.get(&id) {
+                        webview2_hooks::reload(wv, hard);
+                    } else {
+                        self.wake_tab(&id, window);
+                    }
+                }
+            }
+            "nav.back" => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    if let Some(wv) = self.tab_webviews.get(&id) {
+                        if let Some(stack) = self.tab_nav_history.get_mut(&id) {
+                            stack.step_back();
+                        }
+                        webview2_hooks::go_back(wv);
+                    }
+                }
+            }
+            "nav.forward" => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    if let Some(wv) = self.tab_webviews.get(&id) {
+                        if let Some(stack) = self.tab_nav_history.get_mut(&id) {
+                            stack.step_forward();
+                        }
+                        webview2_hooks::go_forward(wv);
+                    }
+                }
+            }
+            "nav.home" => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    let home = self.storage_lock().settings().homepage_url;
+                    self.navigate(&id, &home, window);
+                }
+            }
+            "tools.print" => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    if let Some(wv) = self.tab_webviews.get(&id) {
+                        let _ = wv.evaluate_script("window.print()");
+                    }
+                }
+            }
+            "tools.viewSource" => {
+                if let Some(tab) = self
+                    .active_tab_id
+                    .as_deref()
+                    .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+                    .cloned()
+                {
+                    if !tab.url.starts_with(INTERNAL_PROTOCOL)
+                        && !tab.url.starts_with("view-source:")
+                    {
+                        let vs = format!("view-source:{}", tab.url);
+                        self.create_tab(
+                            Some(vs),
+                            Some(tab.workspace_id),
+                            tab.group_id,
+                            true,
+                            false,
+                            Some(tab.is_private),
+                            Some(tab.id),
+                            window,
+                        );
+                    }
+                }
+            }
+            "view.zoomIn" | "view.zoomOut" | "view.zoomReset" => {
+                if let Some(id) = self.active_tab_id.clone() {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        let next = match shortcut_id {
+                            "view.zoomIn" => (tab.zoom_factor + 0.1).min(3.0),
+                            "view.zoomOut" => (tab.zoom_factor - 0.1).max(0.25),
+                            _ => 1.0,
+                        };
+                        let rounded = (next * 100.0).round() / 100.0;
+                        tab.zoom_factor = rounded;
+                        let url = tab.url.clone();
+                        if let Some(wv) = self.tab_webviews.get(&id) {
+                            webview2_hooks::set_zoom_factor(wv, rounded);
+                        }
+                        if let Some(origin) = ipc_vault::extract_origin_strict(&url) {
+                            let _ = self.runtime.set_origin_zoom(&origin, rounded);
+                        }
+                        self.emit_tabs_now();
+                    }
+                }
+            }
+            _ => {
+                if matches!(
+                    shortcut_id,
+                    "tab.new"
+                        | "nav.focusOmnibox"
+                        | "nav.focus-omnibox"
+                        | "nav.focusSearch"
+                        | "view.commandPalette"
+                        | "ui.command-palette"
+                        | "tools.findInPage"
+                        | "tab.find"
+                        | "tab.search"
+                        | "tab.visual-switcher"
+                        | "privacy.clear-data"
+                        | "app.settings"
+                        | "app.bookmarks"
+                        | "app.history"
+                        | "app.downloads"
+                        | "tools.bookmarks"
+                        | "tools.bookmark"
+                        | "tools.history"
+                        | "tools.downloads"
+                        | "tools.screenshot"
+                        | "security.shieldPopover"
+                        | "view.readerMode"
+                        | "view.sidebar"
+                ) {
+                    // Synchronously focus the Chrome WebView2 BEFORE emitting the shortcut
+                    // so Ctrl+L / Ctrl+T / Ctrl+K / Ctrl+F and Chrome panels accept keystrokes immediately.
+                    self.focus_chrome_ui();
+                }
+                self.emit("event:shortcut-triggered", json!(shortcut_id));
+            }
+        }
+    }
+}

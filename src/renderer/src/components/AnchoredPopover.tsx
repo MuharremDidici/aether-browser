@@ -1,0 +1,270 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+
+export interface AnchorRectLike {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface AnchoredPopoverProps {
+  isOpen: boolean;
+  onClose: () => void;
+  ariaLabel: string;
+  anchorRef?: React.RefObject<HTMLElement | null>;
+  anchorRect?: AnchorRectLike | null;
+  align?: 'start' | 'end' | 'center';
+  side?: 'bottom' | 'top';
+  offset?: number;
+  fallbackTop?: number;
+  fallbackRight?: number;
+  widthClassName?: string;
+  className?: string;
+  title?: React.ReactNode;
+  subtitle?: React.ReactNode;
+  icon?: React.ReactNode;
+  headerExtra?: React.ReactNode;
+  footer?: React.ReactNode;
+  closeLabel?: string;
+  initialFocusRef?: React.RefObject<HTMLElement | null>;
+  autoFocus?: boolean;
+  children: React.ReactNode;
+}
+
+const VIEWPORT_MARGIN = 8;
+
+export function computeAnchoredPosition(params: {
+  anchor: AnchorRectLike;
+  panelWidth: number;
+  panelHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  align: 'start' | 'end' | 'center';
+  side: 'bottom' | 'top';
+  offset: number;
+}): { top: number; left: number; maxHeight: number } {
+  const { anchor, panelWidth, panelHeight, viewportWidth, viewportHeight, align, side, offset } =
+    params;
+
+  let left = anchor.left;
+  if (align === 'end') {
+    left = anchor.right - panelWidth;
+  } else if (align === 'center') {
+    left = anchor.left + anchor.width / 2 - panelWidth / 2;
+  }
+
+  const maxLeft = Math.max(VIEWPORT_MARGIN, viewportWidth - panelWidth - VIEWPORT_MARGIN);
+  left = Math.max(VIEWPORT_MARGIN, Math.min(maxLeft, left));
+
+  const spaceBelow = viewportHeight - anchor.bottom - offset - VIEWPORT_MARGIN;
+  const spaceAbove = anchor.top - offset - VIEWPORT_MARGIN;
+
+  let resolvedSide = side;
+  if (side === 'bottom' && panelHeight > spaceBelow && spaceAbove > spaceBelow) {
+    resolvedSide = 'top';
+  } else if (side === 'top' && panelHeight > spaceAbove && spaceBelow > spaceAbove) {
+    resolvedSide = 'bottom';
+  }
+
+  const availableSpace = Math.max(120, resolvedSide === 'bottom' ? spaceBelow : spaceAbove);
+  const clampedHeight = Math.min(panelHeight, availableSpace);
+
+  let top =
+    resolvedSide === 'bottom'
+      ? anchor.bottom + offset
+      : anchor.top - offset - clampedHeight;
+
+  const maxTop = Math.max(VIEWPORT_MARGIN, viewportHeight - clampedHeight - VIEWPORT_MARGIN);
+  top = Math.max(VIEWPORT_MARGIN, Math.min(maxTop, top));
+
+  const computedMaxHeight =
+    resolvedSide === 'bottom'
+      ? Math.min(viewportHeight - VIEWPORT_MARGIN * 2, viewportHeight - top - VIEWPORT_MARGIN)
+      : Math.min(availableSpace, viewportHeight - top - VIEWPORT_MARGIN);
+
+  return {
+    top: Math.round(top),
+    left: Math.round(left),
+    maxHeight: Math.round(Math.max(160, computedMaxHeight)),
+  };
+}
+
+export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
+  isOpen,
+  onClose,
+  ariaLabel,
+  anchorRef,
+  anchorRect,
+  align = 'end',
+  side = 'bottom',
+  offset = 6,
+  fallbackTop = 84,
+  fallbackRight = 12,
+  widthClassName = 'w-80 max-w-[calc(100vw-16px)]',
+  className = '',
+  title,
+  subtitle,
+  icon,
+  headerExtra,
+  footer,
+  closeLabel = 'Close',
+  initialFocusRef,
+  autoFocus = true,
+  children,
+}) => {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number } | null>(
+    null
+  );
+
+  useFocusTrap(isOpen, panelRef, {
+    onEscape: onClose,
+    initialFocusRef: initialFocusRef ?? panelRef,
+    autoFocus,
+  });
+
+  useLayoutEffect(() => {
+    if (!isOpen || typeof window === 'undefined') {
+      setCoords(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const panel = panelRef.current;
+      const rect = anchorRect ?? anchorRef?.current?.getBoundingClientRect() ?? null;
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+
+      if (!rect || !panel) {
+        const panelW = panel?.offsetWidth || 320;
+        const clampedFallbackTop = Math.max(VIEWPORT_MARGIN, fallbackTop);
+        setCoords({
+          top: clampedFallbackTop,
+          left: Math.max(VIEWPORT_MARGIN, vw - panelW - fallbackRight),
+          maxHeight: Math.max(160, vh - clampedFallbackTop - VIEWPORT_MARGIN),
+        });
+        return;
+      }
+
+      const panelRect = panel.getBoundingClientRect();
+      const next = computeAnchoredPosition({
+        anchor: rect,
+        panelWidth: panelRect.width || 320,
+        panelHeight: panelRect.height || 240,
+        viewportWidth: vw,
+        viewportHeight: vh,
+        align,
+        side,
+        offset,
+      });
+      setCoords(next);
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    };
+
+    updatePosition();
+    const panel = panelRef.current;
+    const ro =
+      panel && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => updatePosition())
+        : null;
+    if (ro && panel) ro.observe(panel);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [isOpen, anchorRect, anchorRef, align, side, offset, fallbackTop, fallbackRight]);
+
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    return () => {
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    };
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const hasHeader = title !== undefined || icon !== undefined || headerExtra !== undefined;
+
+  const content = (
+    <div className="fixed inset-0 z-50" onClick={onClose}>
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={ariaLabel}
+        data-aether-cutout="true"
+        data-cutout-interactive="true"
+        onClick={(e) => e.stopPropagation()}
+        style={
+          coords
+            ? {
+                position: 'fixed',
+                top: `${coords.top}px`,
+                left: `${coords.left}px`,
+                maxHeight: `${coords.maxHeight}px`,
+              }
+            : {
+                position: 'fixed',
+                top: `${fallbackTop}px`,
+                right: `${fallbackRight}px`,
+                maxHeight: 'calc(100vh - 16px)',
+              }
+        }
+        className={`aether-pop-in surface-popover flex flex-col overflow-hidden rounded-2xl bg-chrome-surface border border-chrome-strong outline-none ${widthClassName} ${className}`}
+      >
+        {hasHeader && (
+          <div className="flex items-center justify-between gap-2.5 px-4 pt-3.5 pb-3 border-b border-chrome shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {icon && (
+                <span className="shrink-0 flex items-center justify-center">{icon}</span>
+              )}
+              <div className="min-w-0">
+                {title !== undefined && (
+                  <div className="text-[13.5px] font-semibold leading-tight tracking-[-0.01em] text-chrome truncate">
+                    {title}
+                  </div>
+                )}
+                {subtitle !== undefined && (
+                  <div className="text-[11px] text-chrome-muted truncate mt-0.5">{subtitle}</div>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {headerExtra}
+              <button
+                type="button"
+                aria-label={closeLabel}
+                onClick={onClose}
+                className="btn-ghost w-7 h-7"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="overflow-y-auto flex-1 min-h-0">{children}</div>
+        {footer && (
+          <div className="px-4 py-2.5 border-t border-chrome bg-chrome-bg/50 shrink-0">
+            {footer}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  if (typeof document !== 'undefined') {
+    const floatingLayer = document.getElementById('aether-floating-layer');
+    if (floatingLayer) {
+      return createPortal(content, floatingLayer);
+    }
+  }
+  return content;
+};

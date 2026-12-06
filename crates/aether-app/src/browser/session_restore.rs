@@ -1,0 +1,239 @@
+//! Startup session restoration, initial URLs, and detached-window initialization.
+
+use super::tab_ops::internal_page_default_title;
+use super::{forgetful, BrowserEngine, DetachedWindowPayload};
+use crate::webview2_hooks;
+use aether_core::models::{now_millis, ClosedTabEntry, Tab, INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL};
+use serde_json::json;
+use tao::window::Window;
+use uuid::Uuid;
+
+impl BrowserEngine {
+    pub fn restore_or_create_initial_tab(&mut self, window: &Window) {
+        let (restore_session, saved_opt, forgetful_domains, homepage) = {
+            let storage = self.storage_lock();
+            let settings = storage.settings_ref();
+            (
+                settings.restore_session_on_startup,
+                storage.session(),
+                settings.shield.forgetful_domains.clone(),
+                settings.homepage_url.clone(),
+            )
+        };
+
+        if restore_session {
+            if let Some(saved) = saved_opt {
+                if !saved.tabs.is_empty() {
+                    if !saved.workspaces.is_empty() {
+                        self.workspaces = saved.workspaces;
+                    }
+                    self.tab_groups = saved.tab_groups;
+                    if self
+                        .workspaces
+                        .iter()
+                        .any(|w| w.id == saved.active_workspace_id)
+                    {
+                        self.active_workspace_id = saved.active_workspace_id;
+                    }
+                    self.sync_scheduled_themes_if_changed();
+                    for closed in saved.closed_tabs {
+                        if !closed.is_private
+                            && !closed.url.starts_with(INTERNAL_PROTOCOL)
+                            && !forgetful::is_url_forgetful(&closed.url, &forgetful_domains)
+                        {
+                            self.closed_tabs.push(ClosedTabEntry {
+                                url: closed.url,
+                                title: closed.title,
+                                favicon: closed.favicon,
+                                workspace_id: closed.workspace_id,
+                                group_id: closed.group_id,
+                                is_pinned: closed.is_pinned,
+                                closed_at: closed.last_active_at,
+                            });
+                        }
+                    }
+                    self.closed_tabs.truncate(25);
+
+                    let valid_ws: std::collections::HashSet<&str> =
+                        self.workspaces.iter().map(|w| w.id.as_str()).collect();
+                    let active_id_target = saved.active_tab_id;
+
+                    let prepared_tabs: Vec<(String, aether_core::models::SavedTab)> = saved
+                        .tabs
+                        .into_iter()
+                        .filter(|st| !forgetful::is_url_forgetful(&st.url, &forgetful_domains))
+                        .map(|st| {
+                            let id = if st.id.trim().is_empty() {
+                                Uuid::new_v4().to_string()
+                            } else {
+                                st.id.clone()
+                            };
+                            (id, st)
+                        })
+                        .collect();
+
+                    let chosen_active: Option<String> = active_id_target
+                        .as_deref()
+                        .and_then(|target| {
+                            prepared_tabs
+                                .iter()
+                                .find(|(id, _)| id == target)
+                                .map(|(id, _)| id.clone())
+                        })
+                        .or_else(|| prepared_tabs.first().map(|(id, _)| id.clone()));
+
+                    for (id, st) in prepared_tabs {
+                        let ws_id = if valid_ws.contains(st.workspace_id.as_str()) {
+                            st.workspace_id
+                        } else {
+                            self.active_workspace_id.clone()
+                        };
+                        let is_active = chosen_active.as_deref() == Some(id.as_str());
+                        let title = if st.title.trim().is_empty() {
+                            if st.url.starts_with(INTERNAL_PROTOCOL) {
+                                internal_page_default_title(&st.url).into()
+                            } else {
+                                st.url.clone()
+                            }
+                        } else {
+                            st.title
+                        };
+                        let is_internal = st.url.starts_with(INTERNAL_PROTOCOL);
+                        let is_hibernated = !is_active && !is_internal;
+                        self.tabs.push(Tab {
+                            id,
+                            title,
+                            url: st.url,
+                            favicon: st.favicon,
+                            workspace_id: ws_id,
+                            group_id: st.group_id,
+                            is_pinned: st.is_pinned,
+                            is_hibernated,
+                            is_suspended: false,
+                            is_audible: false,
+                            is_muted: st.is_muted,
+                            is_loading: false,
+                            is_private: false,
+                            is_pip: false,
+                            can_go_back: false,
+                            can_go_forward: false,
+                            zoom_factor: st.zoom_factor.clamp(0.25, 3.0),
+                            scroll_y: st.scroll_y,
+                            last_active_at: now_millis(),
+                            memory_kb: 0,
+                            cpu_percent: 0.0,
+                            media_paused: false,
+                            parent_tab_id: None,
+                            blocked_count: None,
+                            island_id: st.island_id,
+                        });
+                    }
+
+                    if !self.tabs.is_empty() {
+                        if let Some(act_id) = chosen_active {
+                            if let Some(t) = self.tabs.iter().find(|t| t.id == act_id).cloned() {
+                                self.active_tab_id = Some(t.id.clone());
+                                self.active_workspace_id = t.workspace_id.clone();
+                                if !t.url.starts_with(INTERNAL_PROTOCOL) {
+                                    self.ensure_tab_webview(&t.id, &t.url, window);
+                                }
+                            }
+                        }
+                        self.layout_webviews(window);
+                        self.sync_window_title(window);
+                        self.emit("event:groups-updated", json!(self.tab_groups));
+                        self.emit(
+                            "event:workspaces-updated",
+                            json!({
+                                "workspaces": self.workspaces,
+                                "activeWorkspaceId": self.active_workspace_id,
+                            }),
+                        );
+                        self.emit_tabs_now();
+                        return;
+                    }
+                }
+            }
+        }
+
+        let start_url = if homepage.trim().is_empty() || homepage == INTERNAL_NEW_TAB_URL {
+            INTERNAL_NEW_TAB_URL.to_string()
+        } else {
+            homepage
+        };
+        self.create_tab(Some(start_url), None, None, true, false, None, None, window);
+    }
+
+    pub fn open_startup_urls(&mut self, window: &Window, urls: &[String]) {
+        for raw in urls {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            self.create_tab(
+                Some(trimmed.to_string()),
+                None,
+                None,
+                true,
+                false,
+                None,
+                None,
+                window,
+            );
+        }
+    }
+
+    pub fn init_detached_window_tab(
+        &mut self,
+        payload: &DetachedWindowPayload,
+        window: &Window,
+    ) {
+        if let Some(ref ws_id) = payload.workspace_id {
+            if self.workspaces.iter().any(|w| &w.id == ws_id) {
+                self.active_workspace_id = ws_id.clone();
+                self.sync_scheduled_themes_if_changed();
+            }
+        }
+        let target_url = payload
+            .url
+            .clone()
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| INTERNAL_NEW_TAB_URL.to_string());
+        let tab = self.create_tab(
+            Some(target_url),
+            Some(self.active_workspace_id.clone()),
+            None,
+            true,
+            false,
+            payload.is_private,
+            None,
+            window,
+        );
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab.id) {
+            if let Some(ref title) = payload.title {
+                if !title.trim().is_empty() {
+                    t.title = title.clone();
+                }
+            }
+            if let Some(muted) = payload.is_muted {
+                t.is_muted = muted;
+            }
+            if let Some(zoom) = payload.zoom_factor {
+                t.zoom_factor = zoom.clamp(0.25, 3.0);
+            }
+            if let Some(scroll_y) = payload.scroll_y {
+                t.scroll_y = Some(scroll_y);
+            }
+        }
+        if let Some(wv) = self.tab_webviews.get(&tab.id) {
+            if payload.is_muted == Some(true) {
+                webview2_hooks::set_webview_muted(wv, true);
+            }
+            if let Some(zoom) = payload.zoom_factor {
+                webview2_hooks::set_zoom_factor(wv, zoom.clamp(0.25, 3.0));
+            }
+        }
+        self.sync_window_title(window);
+        self.emit_tabs_now();
+    }
+}

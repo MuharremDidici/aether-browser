@@ -1,11 +1,37 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Globe, Moon, RotateCcw, Search, Sun, Volume2, VolumeX, X } from 'lucide-react';
+import { Globe, Moon, RotateCcw, Search, Sparkles, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import type { ClosedTabEntry } from '@shared/types';
 import { useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
-import { useFocusTrap } from '../hooks/useFocusTrap';
-import { formatRelativeTime, fuzzyMatch } from '../utils/format';
+import { formatRelativeTime, fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
+import { AnchoredPopover, type AnchorRectLike } from './AnchoredPopover';
+
+const TabSearchFavicon: React.FC<{
+  src?: string;
+  url: string;
+  fallback: React.ReactNode;
+}> = ({ src, url, fallback }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (isInternalUrl(url)) {
+    return <Sparkles className="w-3.5 h-3.5 text-accent shrink-0" />;
+  }
+  if (isSafeChromeImageSrc(src) && !failed) {
+    return (
+      <img
+        src={src}
+        alt=""
+        className="w-3.5 h-3.5 rounded-sm object-contain shrink-0"
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return <>{fallback}</>;
+};
 
 export const TabSearchPopover: React.FC = () => {
   const { api } = useSettings();
@@ -15,28 +41,39 @@ export const TabSearchPopover: React.FC = () => {
   const [query, setQuery] = useState('');
   const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const [anchorRect, setAnchorRect] = useState<AnchorRectLike | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const itemRefs = useRef<(HTMLElement | null)[]>([]);
 
-  useFocusTrap(activePopover === 'tab-search', dialogRef, {
-    initialFocusRef: inputRef,
-    onEscape: () => setActivePopover('none'),
-  });
+  const isOpen = activePopover === 'tab-search';
 
   useEffect(() => {
-    if (activePopover !== 'tab-search') {
+    if (!isOpen) {
       setQuery('');
       setSelectedIdx(0);
+      setAnchorRect(null);
       return;
     }
+    const trigger = document.querySelector<HTMLElement>('[data-tab-search-trigger="true"]');
+    if (trigger) {
+      const r = trigger.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setAnchorRect({
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        });
+      }
+    }
     setSelectedIdx(0);
-    inputRef.current?.focus();
     aetherExtras
       .getClosedTabs()
       .then(setClosedTabs)
       .catch(() => setClosedTabs([]));
-  }, [activePopover]);
+  }, [isOpen]);
 
   const wsMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -65,35 +102,51 @@ export const TabSearchPopover: React.FC = () => {
       .slice(0, 12);
   }, [closedTabs, query]);
 
+  const totalCount = filteredOpen.length + filteredClosed.length;
+
   useEffect(() => {
     setSelectedIdx(0);
   }, [query]);
 
   useEffect(() => {
-    if (selectedIdx >= filteredOpen.length && filteredOpen.length > 0) {
-      setSelectedIdx(filteredOpen.length - 1);
+    if (selectedIdx >= totalCount && totalCount > 0) {
+      setSelectedIdx(totalCount - 1);
     }
-  }, [filteredOpen.length, selectedIdx]);
+  }, [totalCount, selectedIdx]);
 
   useEffect(() => {
-    if (activePopover !== 'tab-search') return;
+    if (!isOpen) return;
     itemRefs.current[selectedIdx]?.scrollIntoView({ block: 'nearest' });
-  }, [activePopover, selectedIdx]);
+  }, [isOpen, selectedIdx]);
 
-  if (activePopover !== 'tab-search') return null;
+  const activateSelected = (idx: number) => {
+    if (idx < filteredOpen.length) {
+      const openTab = filteredOpen[idx];
+      if (!openTab) return;
+      void api.tabs.activate(openTab.id);
+      setActivePopover('none');
+      return;
+    }
+    const closedEntry = filteredClosed[idx - filteredOpen.length];
+    if (!closedEntry) return;
+    void api.tabs.create({ url: closedEntry.url, activate: true });
+    setActivePopover('none');
+  };
 
   return (
-    <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('tabs.searchTabs')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
-        className="surface-popover fixed top-[calc(var(--aether-tab-h)+8px)] right-2 sm:right-28 w-96 max-w-[calc(100vw-16px)] rounded-2xl bg-chrome-surface border border-chrome overflow-hidden flex flex-col max-h-[75vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <AnchoredPopover
+      isOpen={isOpen}
+      onClose={() => setActivePopover('none')}
+      ariaLabel={t('tabs.searchTabs')}
+      anchorRect={anchorRect}
+      align="end"
+      fallbackTop={46}
+      fallbackRight={48}
+      widthClassName="w-96 max-w-[calc(100vw-16px)]"
+      initialFocusRef={inputRef}
+      closeLabel={t('common.close')}
+    >
+      <div className="flex flex-col max-h-[75vh]">
         {/* Search Input */}
         <div className="flex items-center gap-2 px-3 h-10 border-b border-chrome shrink-0">
           <Search className="w-4 h-4 text-accent shrink-0" />
@@ -101,29 +154,26 @@ export const TabSearchPopover: React.FC = () => {
             ref={inputRef}
             role="combobox"
             aria-autocomplete="list"
-            aria-expanded={filteredOpen.length > 0}
+            aria-expanded={totalCount > 0}
             aria-controls="aether-tabsearch-listbox"
-            aria-activedescendant={
-              filteredOpen[selectedIdx] ? `aether-tabsearch-opt-${selectedIdx}` : undefined
-            }
+            aria-activedescendant={totalCount > 0 ? `aether-tabsearch-opt-${selectedIdx}` : undefined}
             aria-label={t('tabs.searchTabs')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                if (filteredOpen.length > 0) {
-                  setSelectedIdx((i) => (i + 1) % filteredOpen.length);
+                if (totalCount > 0) {
+                  setSelectedIdx((i) => (i + 1) % totalCount);
                 }
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
-                if (filteredOpen.length > 0) {
-                  setSelectedIdx((i) => (i - 1 + filteredOpen.length) % filteredOpen.length);
+                if (totalCount > 0) {
+                  setSelectedIdx((i) => (i - 1 + totalCount) % totalCount);
                 }
-              } else if (e.key === 'Enter' && filteredOpen[selectedIdx]) {
+              } else if (e.key === 'Enter' && totalCount > 0) {
                 e.preventDefault();
-                api.tabs.activate(filteredOpen[selectedIdx].id);
-                setActivePopover('none');
+                activateSelected(selectedIdx);
               }
             }}
             placeholder={`${t('tabs.searchTabs')} (Ctrl+Shift+A)...`}
@@ -139,9 +189,9 @@ export const TabSearchPopover: React.FC = () => {
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-2 space-y-3">
+        <div id="aether-tabsearch-listbox" role="listbox" className="flex-1 overflow-y-auto p-2 space-y-3">
           {/* Open Tabs */}
-          <div id="aether-tabsearch-listbox" role="listbox" className="space-y-1">
+          <div className="space-y-1">
             <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
               {t('tabs.openTabs')} ({filteredOpen.length})
             </div>
@@ -162,18 +212,20 @@ export const TabSearchPopover: React.FC = () => {
                     }}
                     role="option"
                     aria-selected={isSelected}
-                    tabIndex={0}
+                    tabIndex={isSelected ? 0 : -1}
                     onFocus={() => setSelectedIdx(idx)}
                     onMouseEnter={() => setSelectedIdx(idx)}
-                    onClick={() => {
-                      api.tabs.activate(tab.id);
-                      setActivePopover('none');
-                    }}
+                    onClick={() => activateSelected(idx)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        api.tabs.activate(tab.id);
-                        setActivePopover('none');
+                        activateSelected(idx);
+                      } else if (e.key === 'ArrowDown' && totalCount > 0) {
+                        e.preventDefault();
+                        setSelectedIdx((i) => (i + 1) % totalCount);
+                      } else if (e.key === 'ArrowUp' && totalCount > 0) {
+                        e.preventDefault();
+                        setSelectedIdx((i) => (i - 1 + totalCount) % totalCount);
                       }
                     }}
                     className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl cursor-pointer transition-colors ${
@@ -187,7 +239,11 @@ export const TabSearchPopover: React.FC = () => {
                     {tab.isHibernated ? (
                       <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
                     ) : (
-                      <Globe className="w-3.5 h-3.5 text-accent shrink-0" />
+                      <TabSearchFavicon
+                        src={tab.favicon}
+                        url={tab.url}
+                        fallback={<Globe className="w-3.5 h-3.5 text-accent shrink-0" />}
+                      />
                     )}
                     <div className="flex-1 min-w-0">
                       <div className="text-[12px] font-medium truncate">{tab.title || tab.url}</div>
@@ -200,6 +256,7 @@ export const TabSearchPopover: React.FC = () => {
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
+                        tabIndex={-1}
                         aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                         title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                         onClick={(e) => {
@@ -226,6 +283,7 @@ export const TabSearchPopover: React.FC = () => {
                       </button>
                       <button
                         type="button"
+                        tabIndex={-1}
                         aria-label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                         title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                         onClick={(e) => {
@@ -251,11 +309,12 @@ export const TabSearchPopover: React.FC = () => {
                       {!tab.isPinned && (
                         <button
                           type="button"
+                          tabIndex={-1}
                           aria-label={t('tabs.closeTab')}
                           title={t('tabs.closeTab')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            api.tabs.close(tab.id);
+                            void api.tabs.close(tab.id);
                           }}
                           className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
                         >
@@ -279,34 +338,50 @@ export const TabSearchPopover: React.FC = () => {
                 {t('tabs.noClosedTabs')}
               </div>
             ) : (
-              filteredClosed.map((entry, i) => (
-                <button
-                  key={`${entry.url}-${entry.closedAt}-${i}`}
-                  type="button"
-                  onClick={() => {
-                    api.tabs.create({ url: entry.url, activate: true });
-                    setActivePopover('none');
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl hover:bg-chrome-hover text-left"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[12px] font-medium truncate">{entry.title || entry.url}</div>
-                    <div className="text-[10px] text-chrome-muted truncate">
-                      {formatRelativeTime(entry.closedAt, {
-                        justNow: t('time.justNow'),
-                        minutesAgo: (count) => t('time.minutesAgo', { count }),
-                        hoursAgo: (count) => t('time.hoursAgo', { count }),
-                      })}{' '}
-                      • {entry.url}
+              filteredClosed.map((entry, i) => {
+                const flatIdx = filteredOpen.length + i;
+                const isSelected = flatIdx === selectedIdx;
+                return (
+                  <button
+                    id={`aether-tabsearch-opt-${flatIdx}`}
+                    key={`${entry.url}-${entry.closedAt}-${i}`}
+                    ref={(el) => {
+                      itemRefs.current[flatIdx] = el;
+                    }}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    tabIndex={isSelected ? 0 : -1}
+                    onFocus={() => setSelectedIdx(flatIdx)}
+                    onMouseEnter={() => setSelectedIdx(flatIdx)}
+                    onClick={() => activateSelected(flatIdx)}
+                    className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left transition-colors ${
+                      isSelected ? 'bg-accent-soft ring-1 ring-[var(--aether-accent)]' : 'hover:bg-chrome-hover'
+                    }`}
+                  >
+                    <TabSearchFavicon
+                      src={entry.favicon}
+                      url={entry.url}
+                      fallback={<RotateCcw className="w-3.5 h-3.5 text-chrome-muted shrink-0" />}
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-[12px] font-medium truncate">{entry.title || entry.url}</div>
+                      <div className="text-[10px] text-chrome-muted truncate">
+                        {formatRelativeTime(entry.closedAt, {
+                          justNow: t('time.justNow'),
+                          minutesAgo: (count) => t('time.minutesAgo', { count }),
+                          hoursAgo: (count) => t('time.hoursAgo', { count }),
+                        })}{' '}
+                        • {entry.url}
+                      </div>
                     </div>
-                  </div>
-                </button>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
       </div>
-    </div>
+    </AnchoredPopover>
   );
 };

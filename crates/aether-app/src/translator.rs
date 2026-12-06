@@ -26,6 +26,41 @@ type TranslationCacheMap = HashMap<(String, String), (String, u64)>;
 static TRANSLATION_CACHE: LazyLock<Mutex<TranslationCacheMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static ACTIVE_PROXY_URL: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Updates the process-wide local HTTP tunnel proxy URL (`http://127.0.0.1:<port>`) used by
+/// native `ureq` agents (translator, image downloader, remote AI, updater, HIBP, shield).
+pub fn set_active_proxy_url(proxy_url: Option<String>) {
+    if let Ok(mut g) = ACTIVE_PROXY_URL.lock() {
+        *g = proxy_url.filter(|s| !s.trim().is_empty());
+    }
+}
+
+/// Returns the active local tunnel proxy URL, if any.
+pub fn active_proxy_url() -> Option<String> {
+    ACTIVE_PROXY_URL.lock().ok().and_then(|g| g.clone())
+}
+
+/// Builds a `ureq::Agent` optionally routed through `proxy_url`, with explicit redirect limit.
+pub fn build_proxy_ureq_agent(
+    proxy_url: Option<&str>,
+    timeout_secs: u64,
+    redirects: u32,
+) -> ureq::Agent {
+    let mut builder = ureq::AgentBuilder::new()
+        .redirects(redirects)
+        .timeout_connect(Duration::from_secs(timeout_secs.clamp(4, 10)))
+        .timeout_read(Duration::from_secs(timeout_secs.max(5)))
+        .timeout_write(Duration::from_secs(8))
+        .timeout(Duration::from_secs(timeout_secs.max(5)));
+    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(proxy) = ureq::Proxy::new(raw_proxy) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build()
+}
+
 fn cache_get(lang: &str, text: &str) -> Option<String> {
     let mut map = TRANSLATION_CACHE.lock().ok()?;
     let entry = map.get_mut(&(lang.to_string(), text.to_string()))?;
@@ -75,12 +110,69 @@ fn ai_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .redirects(0)
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_secs(25))
             .timeout_write(Duration::from_secs(8))
             .timeout(Duration::from_secs(25))
             .build()
     })
+}
+
+fn active_translate_agent() -> ureq::Agent {
+    match active_proxy_url() {
+        Some(p) => build_proxy_ureq_agent(Some(&p), 12, 0),
+        None => translate_agent().clone(),
+    }
+}
+
+fn active_image_download_agent() -> ureq::Agent {
+    match active_proxy_url() {
+        Some(p) => build_proxy_ureq_agent(Some(&p), 20, 0),
+        None => image_download_agent().clone(),
+    }
+}
+
+fn active_ai_agent(is_loopback: bool) -> ureq::Agent {
+    if is_loopback {
+        return ai_agent().clone();
+    }
+    match active_proxy_url() {
+        Some(p) => build_proxy_ureq_agent(Some(&p), 25, 0),
+        None => ai_agent().clone(),
+    }
+}
+
+/// Splits a batch-translated string back into individual segments, tolerating whitespace or
+/// bracket variations inserted by translation backends around `AETHER_77`.
+pub fn split_batch_translation(blob: &str, expected_count: usize) -> Option<Vec<String>> {
+    if expected_count == 0 {
+        return Some(Vec::new());
+    }
+    let exact: Vec<&str> = blob.split("⟪AETHER_77⟫").collect();
+    if exact.len() == expected_count {
+        return Some(exact.into_iter().map(|s| s.trim().to_string()).collect());
+    }
+
+    // Fallback: tolerate spaces inside delimiter, e.g. `⟪ AETHER_77 ⟫` or `<<AETHER_77>>` or `AETHER_77`
+    let mut parts = Vec::new();
+    let mut rest = blob;
+    while let Some(pos) = rest.find("AETHER_77") {
+        let before = rest[..pos].trim_end_matches(|c: char| {
+            c.is_whitespace() || c == '⟪' || c == '<' || c == '[' || c == '('
+        });
+        parts.push(before.trim().to_string());
+        let after = &rest[pos + "AETHER_77".len()..];
+        rest = after.trim_start_matches(|c: char| {
+            c.is_whitespace() || c == '⟫' || c == '>' || c == ']' || c == ')'
+        });
+    }
+    parts.push(rest.trim().to_string());
+    if parts.len() == expected_count {
+        Some(parts)
+    } else {
+        None
+    }
 }
 
 /// Sends text via POST form body (avoids 414 URI Too Long and URL/proxy query logging).
@@ -90,7 +182,7 @@ fn call_google_translate(text: &str, target_lang: &str) -> Result<String, String
         "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={encoded_tl}&dt=t"
     );
 
-    let response = translate_agent()
+    let response = active_translate_agent()
         .post(&endpoint)
         .set(
             "User-Agent",
@@ -196,11 +288,9 @@ pub fn translate_batch_scoped(
             .join(BATCH_DELIM);
 
         let translated_blob = call_google_translate(&joined, target_lang)?;
-        let parts: Vec<&str> = translated_blob.split("⟪AETHER_77⟫").collect();
 
-        if parts.len() == indices.len() {
-            for (&i, part) in indices.iter().zip(parts.iter()) {
-                let clean = part.trim().to_string();
+        if let Some(parts) = split_batch_translation(&translated_blob, indices.len()) {
+            for (&i, clean) in indices.iter().zip(parts) {
                 if !is_private {
                     cache_put(target_lang, texts[i].trim(), clean.clone());
                 }
@@ -239,15 +329,66 @@ fn is_forbidden_ssrf_v4(ip: Ipv4Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_broadcast()
         || ip.is_multicast()
+        // 0.0.0.0/8 ("this network")
+        || oct[0] == 0
         // Carrier-grade NAT 100.64.0.0/10
         || (oct[0] == 100 && (oct[1] & 0xC0) == 64)
+        // IETF protocol assignments 192.0.0.0/24 & TEST-NET-1 192.0.2.0/24
+        || (oct[0] == 192 && oct[1] == 0 && (oct[2] == 0 || oct[2] == 2))
+        // Benchmarking 198.18.0.0/15
+        || (oct[0] == 198 && (oct[1] == 18 || oct[1] == 19))
+        // TEST-NET-2 198.51.100.0/24 & TEST-NET-3 203.0.113.0/24
+        || (oct[0] == 198 && oct[1] == 51 && oct[2] == 100)
+        || (oct[0] == 203 && oct[1] == 0 && oct[2] == 113)
+        // Reserved / Future use 240.0.0.0/4
+        || oct[0] >= 240
 }
 
 fn is_forbidden_ssrf_v6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_forbidden_ssrf_v4(v4);
     }
-    let seg0 = ip.segments()[0];
+    let seg = ip.segments();
+    let seg0 = seg[0];
+    // IPv4-compatible / loopback / unspecified ::/96
+    if seg[0..6] == [0, 0, 0, 0, 0, 0] {
+        return true;
+    }
+    // NAT64 well-known prefix 64:ff9b::/96 (check embedded IPv4)
+    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2..6] == [0, 0, 0, 0] {
+        let embedded = Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            seg[6] as u8,
+            (seg[7] >> 8) as u8,
+            seg[7] as u8,
+        );
+        return is_forbidden_ssrf_v4(embedded);
+    }
+    // NAT64 local-use prefix 64:ff9b:1::/48
+    if seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001 {
+        return true;
+    }
+    // 6to4 prefix 2002::/16 (check embedded IPv4)
+    if seg0 == 0x2002 {
+        let embedded = Ipv4Addr::new(
+            (seg[1] >> 8) as u8,
+            seg[1] as u8,
+            (seg[2] >> 8) as u8,
+            seg[2] as u8,
+        );
+        return is_forbidden_ssrf_v4(embedded);
+    }
+    // Teredo 2001:0000::/32
+    if seg0 == 0x2001 && seg[1] == 0x0000 {
+        return true;
+    }
+    // Documentation 2001:db8::/32 & Benchmarking 2001:2::/48 & Discard 0100::/64
+    if (seg0 == 0x2001 && (seg[1] == 0x0db8 || (seg[1] == 0x0002 && seg[2] == 0x0000)))
+        || (seg0 == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
+    {
+        return true;
+    }
+
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
@@ -255,12 +396,26 @@ fn is_forbidden_ssrf_v6(ip: Ipv6Addr) -> bool {
         || (seg0 & 0xFE00) == 0xFC00
         // Link-local fe80::/10
         || (seg0 & 0xFFC0) == 0xFE80
+        // Deprecated site-local fec0::/10
+        || (seg0 & 0xFFC0) == 0xFEC0
 }
 
 pub fn is_forbidden_ssrf_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_forbidden_ssrf_v4(v4),
         IpAddr::V6(v6) => is_forbidden_ssrf_v6(v6),
+    }
+}
+
+fn is_loopback_url_host(parsed: &url::Url) -> bool {
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+        Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+        Some(url::Host::Domain(d)) => {
+            let dl = d.trim_end_matches('.').to_ascii_lowercase();
+            dl == "localhost" || dl == "ip6-localhost"
+        }
+        None => false,
     }
 }
 
@@ -273,12 +428,36 @@ fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
     let host = parsed
         .host_str()
         .ok_or_else(|| "URL missing host".to_string())?;
-    let host_lower = host.to_ascii_lowercase();
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
     if host_lower == "localhost"
         || host_lower.ends_with(".localhost")
         || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+        || host_lower.ends_with(".arpa")
     {
         return Err("Blocked private/local host".into());
+    }
+
+    match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => {
+            if is_forbidden_ssrf_v4(v4) {
+                return Err("Blocked private/loopback/link-local IPv4".into());
+            }
+            return Ok(parsed);
+        }
+        Some(url::Host::Ipv6(v6)) => {
+            if is_forbidden_ssrf_v6(v6) {
+                return Err("Blocked private/loopback/link-local/NAT64 IPv6".into());
+            }
+            return Ok(parsed);
+        }
+        _ => {}
+    }
+
+    // Avoid clearnet OS DNS resolution when a local tunnel/Tor proxy is active; the tunnel
+    // proxy performs DoH/Tor resolution and enforces SSRF/LAN blocking remotely.
+    if active_proxy_url().is_some() {
+        return Ok(parsed);
     }
 
     let port = parsed.port_or_known_default().unwrap_or(443);
@@ -346,7 +525,7 @@ pub fn download_image_to_dir(
     download_dir: &Path,
 ) -> Result<(PathBuf, u64), String> {
     const MAX_REDIRECTS: usize = 5;
-    let agent = image_download_agent();
+    let agent = active_image_download_agent();
 
     let mut current_url = validate_public_http_url(image_url)?;
     let mut final_resp = None;
@@ -427,11 +606,23 @@ pub fn download_image_to_dir(
         counter += 1;
     }
 
+    if let Some(content_len) = resp
+        .header("Content-Length")
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        if content_len > MAX_IMAGE_BYTES {
+            return Err("Image exceeds maximum allowed size (30 MB)".into());
+        }
+    }
+
     let mut bytes = Vec::new();
     resp.into_reader()
-        .take(MAX_IMAGE_BYTES)
+        .take(MAX_IMAGE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Failed reading image bytes: {e}"))?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("Image exceeds maximum allowed size (30 MB)".into());
+    }
 
     std::fs::write(&target, &bytes).map_err(|e| format!("Failed saving image: {e}"))?;
     limiter::write_motw(&target, current_url.as_str());
@@ -462,8 +653,12 @@ pub fn ai_chat_sync(
                 trimmed_ep
             };
             let parsed = url::Url::parse(base).map_err(|_| "Invalid Ollama endpoint".to_string())?;
+            let is_loopback = is_loopback_url_host(&parsed);
+            if parsed.scheme() == "http" && !is_loopback {
+                return Err("Ollama http:// endpoints are restricted to loopback hosts; use https:// for remote hosts".into());
+            }
             if parsed.scheme() != "http" && parsed.scheme() != "https" {
-                return Err("Ollama endpoint must use http or https".into());
+                return Err("Ollama endpoint must use http (loopback) or https".into());
             }
             let target = if base.ends_with("/api/chat") {
                 base.to_string()
@@ -474,7 +669,7 @@ pub fn ai_chat_sync(
                 .iter()
                 .map(|(r, c)| json!({ "role": r, "content": c }))
                 .collect();
-            let req = ai_agent()
+            let req = active_ai_agent(is_loopback)
                 .post(&target)
                 .set("Content-Type", "application/json");
             let body = json!({
@@ -492,7 +687,8 @@ pub fn ai_chat_sync(
             } else {
                 format!("{trimmed_ep}/v1/messages")
             };
-            if !target.starts_with("https://") {
+            let parsed = url::Url::parse(&target).map_err(|_| "Invalid Anthropic endpoint".to_string())?;
+            if parsed.scheme() != "https" {
                 return Err("Anthropic endpoint must use https://".into());
             }
             if api_key.trim().is_empty() {
@@ -507,13 +703,13 @@ pub fn ai_chat_sync(
                     conv_msgs.push(json!({ "role": r, "content": c }));
                 }
             }
-            let req = ai_agent()
+            let req = active_ai_agent(is_loopback_url_host(&parsed))
                 .post(&target)
                 .set("Content-Type", "application/json")
                 .set("x-api-key", api_key.trim())
                 .set("anthropic-version", "2023-06-01");
             let mut body = json!({
-                "model": if model.trim().is_empty() { "claude-3-5-sonnet-latest" } else { model.trim() },
+                "model": if model.trim().is_empty() { "claude-sonnet-4-20250514" } else { model.trim() },
                 "max_tokens": 1024,
                 "messages": conv_msgs,
             });
@@ -528,18 +724,20 @@ pub fn ai_chat_sync(
                 "https://api.openai.com/v1/chat/completions".to_string()
             } else if trimmed_ep.ends_with("/chat/completions") {
                 trimmed_ep.to_string()
+            } else if trimmed_ep.ends_with("/v1") {
+                format!("{trimmed_ep}/chat/completions")
             } else {
                 format!("{trimmed_ep}/v1/chat/completions")
             };
             let parsed = url::Url::parse(&target).map_err(|_| "Invalid AI endpoint".to_string())?;
-            let is_local = matches!(
-                parsed.host_str().map(|h| h.to_ascii_lowercase()).as_deref(),
-                Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
-            );
+            let is_local = is_loopback_url_host(&parsed);
             if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_local) {
                 return Err("Remote AI endpoints must use https://".into());
             }
-            let mut req = ai_agent()
+            if !is_local {
+                let _ = validate_public_http_url(&target)?;
+            }
+            let mut req = active_ai_agent(is_local)
                 .post(&target)
                 .set("Content-Type", "application/json");
             if !api_key.trim().is_empty() {
@@ -623,6 +821,27 @@ mod tests {
         assert!(validate_public_http_url("http://localhost:8080/a.png").is_err());
         assert!(validate_public_http_url("http://169.254.169.254/latest/meta-data/").is_err());
         assert!(validate_public_http_url("file:///C:/Windows/win.ini").is_err());
+        // Extended IPv4/IPv6/NAT64 SSRF checks
+        assert!(validate_public_http_url("http://0.0.0.1/a.png").is_err());
+        assert!(validate_public_http_url("http://198.18.0.1/a.png").is_err());
+        assert!(validate_public_http_url("http://[64:ff9b::127.0.0.1]/a.png").is_err());
+        assert!(validate_public_http_url("http://[64:ff9b::169.254.169.254]/a.png").is_err());
+        assert!(validate_public_http_url("http://[64:ff9b:1::1]/a.png").is_err());
+        assert!(validate_public_http_url("http://[2002:7f00:0001::]/a.png").is_err());
+        assert!(validate_public_http_url("http://[fc00::1]/a.png").is_err());
+        assert!(!is_forbidden_ssrf_ip("8.8.8.8".parse().unwrap()));
+        assert!(!is_forbidden_ssrf_ip("64:ff9b::0808:0808".parse().unwrap()));
+    }
+
+    #[test]
+    fn ollama_rejects_remote_http_and_splits_mutated_batch_delimiters() {
+        let msgs = vec![("user".to_string(), "hi".to_string())];
+        let err = ai_chat_sync("ollama", "http://192.168.1.50:11434", "llama3.2", "", &msgs);
+        assert!(err.is_err());
+
+        let parts = split_batch_translation("Merhaba ⟪ AETHER_77 ⟫ Dünya\n<<AETHER_77>>Test", 3)
+            .expect("should parse whitespace-mutated batch delimiters");
+        assert_eq!(parts, vec!["Merhaba", "Dünya", "Test"]);
     }
 
     #[test]

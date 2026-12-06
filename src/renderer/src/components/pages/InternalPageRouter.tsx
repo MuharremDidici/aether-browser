@@ -46,7 +46,7 @@ const PageFallback: React.FC = () => (
 );
 
 export const InternalPageRouter: React.FC<{ url: string }> = React.memo(({ url }) => {
-  const host = url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0].toLowerCase();
+  const host = (url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0] ?? '').toLowerCase();
 
   let content: React.ReactNode;
   switch (host) {

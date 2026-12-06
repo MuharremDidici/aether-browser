@@ -1,0 +1,313 @@
+//! Tab hibernation, suspension/resume, RAM limit enforcement, Eco throttling, and Shield refresh.
+
+use super::{BrowserEngine, WebViewVisualState};
+use crate::limiter;
+use crate::webview2_hooks;
+use aether_core::hibernation::select_tabs_for_ram_limit;
+use aether_core::models::{now_millis, ResourceLimiterConfig, INTERNAL_PROTOCOL};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use tao::window::Window;
+
+impl BrowserEngine {
+    pub fn hibernate_tab(&mut self, tab_id: &str, window: &Window) -> bool {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if self.tabs[idx].is_hibernated {
+            return true;
+        }
+        if self.active_tab_id.as_deref() == Some(tab_id) {
+            self.exit_html_fullscreen_if_active(window);
+        }
+        self.tabs[idx].is_hibernated = true;
+        self.tabs[idx].is_suspended = false;
+        self.tabs[idx].is_loading = false;
+        self.tabs[idx].is_audible = false;
+        self.tabs[idx].media_paused = false;
+        self.tabs[idx].is_pip = false;
+        self.tabs[idx].memory_kb = 0;
+        self.tabs[idx].cpu_percent = 0.0;
+        self.remove_tab_webview(tab_id);
+        let _ = limiter::trim_process_memory(&self.tracked_pids);
+        self.layout_webviews(window);
+        self.emit_tabs_now();
+        true
+    }
+
+    pub fn kill_tab_process(&mut self, tab_id: &str, window: &Window) -> bool {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        if self.tabs[idx].url.starts_with(INTERNAL_PROTOCOL) {
+            return false;
+        }
+        if self.active_tab_id.as_deref() == Some(tab_id) {
+            self.exit_html_fullscreen_if_active(window);
+        }
+        self.tabs[idx].is_hibernated = true;
+        self.tabs[idx].is_suspended = false;
+        self.tabs[idx].is_loading = false;
+        self.tabs[idx].is_audible = false;
+        self.tabs[idx].media_paused = false;
+        self.tabs[idx].is_pip = false;
+        self.tabs[idx].memory_kb = 0;
+        self.tabs[idx].cpu_percent = 0.0;
+        self.remove_tab_webview(tab_id);
+        let _ = limiter::trim_process_memory(&self.tracked_pids);
+        self.layout_webviews(window);
+        self.emit_tabs_now();
+        true
+    }
+
+    pub fn wake_tab(&mut self, tab_id: &str, window: &Window) -> bool {
+        let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
+            return false;
+        };
+        let was_suspended = self.tabs[idx].is_suspended;
+        self.tabs[idx].is_hibernated = false;
+        self.tabs[idx].is_suspended = false;
+        self.tabs[idx].last_active_at = now_millis();
+        self.pending_suspend_tabs.remove(tab_id);
+        let url = self.tabs[idx].url.clone();
+        if was_suspended {
+            if let Some(wv) = self.tab_webviews.get(tab_id) {
+                webview2_hooks::resume_webview(wv);
+            }
+        }
+        if !url.starts_with(INTERNAL_PROTOCOL) {
+            self.ensure_tab_webview(tab_id, &url, window);
+        }
+        self.layout_webviews(window);
+        self.apply_eco_throttle_for_tab(tab_id);
+        self.emit_tabs_now();
+        true
+    }
+
+    pub(super) fn refresh_all_tab_shields(&self) {
+        if let Ok(guard) = self.runtime.shield.lock() {
+            let block_3p = guard.config().enabled && guard.config().block_third_party_cookies;
+            for (tid, wv) in &self.tab_webviews {
+                webview2_hooks::update_tracking_prevention(wv, block_3p);
+                let tab_url = self
+                    .tabs
+                    .iter()
+                    .find(|t| &t.id == tid)
+                    .map(|t| t.url.as_str())
+                    .unwrap_or("");
+                let cosmetic_js = guard.cosmetic_script(tab_url);
+                webview2_hooks::refresh_tab_shield_script_with_js(wv, tid, &cosmetic_js);
+            }
+        }
+    }
+
+    pub(super) fn apply_network_limiter_all(&self, cfg: &ResourceLimiterConfig) {
+        for (tid, wv) in &self.tab_webviews {
+            let is_web = self
+                .tabs
+                .iter()
+                .find(|t| &t.id == tid)
+                .map(|t| !t.is_hibernated && !t.url.starts_with(INTERNAL_PROTOCOL))
+                .unwrap_or(false);
+            if is_web {
+                webview2_hooks::apply_network_throttle_cdp(
+                    wv,
+                    cfg.network_limit_enabled,
+                    cfg.network_download_kbps,
+                    cfg.network_upload_kbps,
+                );
+            }
+        }
+    }
+
+    pub(super) fn apply_memory_target_all(&mut self) {
+        let low_bg = self.hibernation_lock().policy().memory_usage_target_low;
+        let visible = self.visible_tab_ids();
+        let tab_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        for tid in tab_ids {
+            if let Some(wv) = self.tab_webviews.get(&tid) {
+                let is_vis = visible.iter().any(|id| id == &tid);
+                let target_low = low_bg && !is_vis;
+                let prev = self.tab_visual_state.get(&tid).copied().unwrap_or_default();
+                if prev.low_memory != target_low && webview2_hooks::set_memory_usage_target_low(wv, target_low)
+                {
+                    self.tab_visual_state.insert(
+                        tid,
+                        WebViewVisualState {
+                            visible: prev.visible,
+                            low_memory: target_low,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn apply_eco_throttle_for_tab(&self, tab_id: &str) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        if tab.is_hibernated || tab.url.starts_with(INTERNAL_PROTOCOL) {
+            return;
+        }
+        let Some(wv) = self.tab_webviews.get(tab_id) else {
+            return;
+        };
+        let policy = self.hibernation_lock().policy();
+        let visible = self.visible_tab_ids();
+        let is_bg = !visible.iter().any(|id| id == tab_id);
+        let is_pip = tab.is_pip
+            || self
+                .tab_media_states
+                .get(tab_id)
+                .map(|m| m.is_pip)
+                .unwrap_or(false);
+        let throttle = policy.throttle_background_tabs && is_bg && !tab.is_audible && !is_pip;
+        let suspend_media = policy.suspend_audioless_background_media && throttle;
+        let max_fps = if throttle {
+            policy.background_frame_rate.max(1)
+        } else {
+            60
+        };
+        webview2_hooks::apply_background_eco_throttle_for_tab(
+            wv,
+            tab_id,
+            throttle,
+            suspend_media,
+            max_fps,
+        );
+    }
+
+    pub(super) fn apply_eco_throttle_all(&self) {
+        let tab_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        for tid in tab_ids {
+            self.apply_eco_throttle_for_tab(&tid);
+        }
+    }
+
+    pub(super) fn enforce_ram_limit(
+        &mut self,
+        current_ram_mb: u64,
+        limit_mb: u64,
+        hard_limit: bool,
+        window: &Window,
+    ) {
+        let _ = limiter::trim_process_memory(&self.tracked_pids);
+        let visible = self.visible_tab_ids();
+        let active_refs: Vec<&str> = visible.iter().map(String::as_str).collect();
+        let victims =
+            select_tabs_for_ram_limit(&self.tabs, &active_refs, current_ram_mb, limit_mb);
+        for id in victims {
+            if hard_limit {
+                self.hibernate_tab(&id, window);
+            } else if !self.pending_suspend_tabs.contains_key(&id) {
+                let already_suspended = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.is_suspended)
+                    .unwrap_or(true);
+                if !already_suspended {
+                    if let Some(wv) = self.tab_webviews.get(&id) {
+                        if webview2_hooks::set_memory_usage_target_low(wv, true) {
+                            let entry = self
+                                .tab_visual_state
+                                .entry(id.clone())
+                                .or_insert(WebViewVisualState {
+                                    visible: false,
+                                    low_memory: true,
+                                });
+                            entry.low_memory = true;
+                        }
+                        self.pending_suspend_tabs.insert(id.clone(), Instant::now());
+                        webview2_hooks::suspend_webview(wv, id, self.proxy.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn on_tab_suspend_completed(&mut self, tab_id: String, succeeded: bool) {
+        self.pending_suspend_tabs.remove(&tab_id);
+        let is_visible = self.visible_tab_ids().iter().any(|id| id == &tab_id);
+        if succeeded && !is_visible {
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.is_suspended = true;
+                self.emit_tabs_now();
+            }
+        } else if is_visible {
+            if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                webview2_hooks::resume_webview(wv);
+            }
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.is_suspended = false;
+            }
+        }
+    }
+
+    pub fn sweep_delayed_suspends(&mut self) {
+        let policy = self.hibernation_lock().policy();
+        let visible = self.visible_tab_ids();
+        let now = now_millis();
+        self.pending_suspend_tabs
+            .retain(|_, ts| now_instant_age_ok(*ts));
+        let candidates: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| {
+                !t.is_hibernated
+                    && !t.is_suspended
+                    && !t.is_pinned
+                    && !t.is_audible
+                    && !t.is_pip
+                    && !self.tab_media_states.get(&t.id).map(|m| m.is_pip).unwrap_or(false)
+                    && !visible.iter().any(|v| v == &t.id)
+                    && !t.url.starts_with(INTERNAL_PROTOCOL)
+                    && !self.pending_suspend_tabs.contains_key(&t.id)
+                    && now.saturating_sub(t.last_active_at)
+                        >= (policy.try_suspend_delay_secs / 2).max(15) * 1000
+            })
+            .map(|t| t.id.clone())
+            .collect();
+
+        if policy.memory_usage_target_low {
+            for id in candidates {
+                if let Some(wv) = self.tab_webviews.get(&id) {
+                    if webview2_hooks::set_memory_usage_target_low(wv, true) {
+                        let entry = self
+                            .tab_visual_state
+                            .entry(id.clone())
+                            .or_insert(WebViewVisualState {
+                                visible: false,
+                                low_memory: true,
+                            });
+                        entry.low_memory = true;
+                    }
+                    self.pending_suspend_tabs.insert(id.clone(), Instant::now());
+                    webview2_hooks::suspend_webview(wv, id, self.proxy.clone());
+                }
+            }
+        }
+    }
+
+    pub fn sweep_idle_tabs(&mut self, window: &Window) {
+        self.sweep_delayed_suspends();
+        self.check_vault_auto_lock();
+        let now = now_millis();
+        let active_ref = self.active_tab_id.clone();
+        let to_hibernate = self.hibernation_lock().find_tabs_to_hibernate(
+            &self.tabs,
+            active_ref.as_deref(),
+            &self.split_view,
+            now,
+        );
+        for id in to_hibernate {
+            self.hibernate_tab(&id, window);
+        }
+        let _ = self.runtime.block_heavy_media.load(Ordering::Relaxed);
+    }
+}
+
+fn now_instant_age_ok(ts: Instant) -> bool {
+    ts.elapsed() < Duration::from_secs(30)
+}

@@ -7,6 +7,10 @@ pub struct OverlayCutoutRect {
     pub height: f64,
     #[serde(default)]
     pub radius: f64,
+    #[serde(default)]
+    pub persistent: bool,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 /// Clamps a CSS border-radius (in logical pixels) scaled to physical pixels against half of the
@@ -24,12 +28,118 @@ pub fn clamp_cutout_radius(radius: f64, scale_factor: f64, rect_w: i32, rect_h: 
 #[cfg(target_os = "windows")]
 mod imp {
     use super::{clamp_cutout_radius, OverlayCutoutRect};
+    use tao::platform::windows::WindowExtWindows;
+    use tao::window::Window;
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{
         CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
     use wry::{WebView, WebViewExtWindows};
+
+    /// Synchronously positions, sizes, and clips a tab WebView2 container HWND + controller in
+    /// exact physical pixels without `SWP_ASYNCWINDOWPOS` or extra erase redraws (`bRedraw = false`),
+    /// eliminating black boxes and resize/scroll flicker.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_tab_webview_bounds_and_cutouts_sync(
+        webview: &WebView,
+        phys_x: i32,
+        phys_y: i32,
+        phys_w: i32,
+        phys_h: i32,
+        scale_factor: f64,
+        cutouts: &[OverlayCutoutRect],
+        redraw_rgn: bool,
+    ) {
+        let w = phys_w.max(1);
+        let h = phys_h.max(1);
+        unsafe {
+            let controller = webview.controller();
+            let mut hwnd = windows::Win32::Foundation::HWND::default();
+            if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+                let _ = SetWindowPos(hwnd, None, phys_x, phys_y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+                apply_rgn_to_hwnd(
+                    hwnd,
+                    phys_x as f64,
+                    phys_y as f64,
+                    w,
+                    h,
+                    scale_factor,
+                    cutouts,
+                    redraw_rgn,
+                );
+            }
+            let _ = controller.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: w,
+                bottom: h,
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn apply_rgn_to_hwnd(
+        hwnd: windows::Win32::Foundation::HWND,
+        child_phys_x: f64,
+        child_phys_y: f64,
+        phys_w: i32,
+        phys_h: i32,
+        scale_factor: f64,
+        cutouts: &[OverlayCutoutRect],
+        redraw: bool,
+    ) {
+        if cutouts.is_empty()
+            || phys_w <= 0
+            || phys_h <= 0
+            || !scale_factor.is_finite()
+            || scale_factor <= 0.0
+        {
+            let _ = SetWindowRgn(hwnd, None, redraw);
+            return;
+        }
+
+        let full_rgn = CreateRectRgn(0, 0, phys_w, phys_h);
+        let mut carved_any = false;
+
+        for rect in cutouts {
+            if rect.width <= 0.0 || rect.height <= 0.0 {
+                continue;
+            }
+            let l = (((rect.x * scale_factor) - child_phys_x).floor() as i32 - 1).clamp(0, phys_w);
+            let t = (((rect.y * scale_factor) - child_phys_y).floor() as i32 - 1).clamp(0, phys_h);
+            let r = ((((rect.x + rect.width) * scale_factor) - child_phys_x).ceil() as i32 + 1)
+                .clamp(0, phys_w);
+            let b = ((((rect.y + rect.height) * scale_factor) - child_phys_y).ceil() as i32 + 1)
+                .clamp(0, phys_h);
+
+            if r <= l || b <= t {
+                continue;
+            }
+
+            let rad = clamp_cutout_radius(rect.radius, scale_factor, r - l, b - t);
+            let hole = if rad > 0 {
+                CreateRoundRectRgn(l, t, r + 1, b + 1, rad * 2, rad * 2)
+            } else {
+                CreateRectRgn(l, t, r, b)
+            };
+            CombineRgn(Some(full_rgn), Some(full_rgn), Some(hole), RGN_DIFF);
+            let _ = DeleteObject(hole.into());
+            carved_any = true;
+        }
+
+        if !carved_any {
+            let _ = DeleteObject(full_rgn.into());
+            let _ = SetWindowRgn(hwnd, None, redraw);
+        } else {
+            let res = SetWindowRgn(hwnd, Some(full_rgn), redraw);
+            if res == 0 {
+                let _ = DeleteObject(full_rgn.into());
+            }
+        }
+    }
 
     /// Carves rounded transparent cutouts out of a child WebView2 container HWND using
     /// Win32 `SetWindowRgn` so floating Chrome UI popovers, dropdowns, context menus,
@@ -48,8 +158,7 @@ mod imp {
             if webview.controller().ParentWindow(&mut hwnd).is_err() || hwnd.is_invalid() {
                 return;
             }
-            if cutouts.is_empty()
-                || child_logical_w <= 0.0
+            if child_logical_w <= 0.0
                 || child_logical_h <= 0.0
                 || !scale_factor.is_finite()
                 || scale_factor <= 0.0
@@ -57,51 +166,11 @@ mod imp {
                 let _ = SetWindowRgn(hwnd, None, true);
                 return;
             }
-
+            let phys_x = (child_logical_x * scale_factor).round();
+            let phys_y = (child_logical_y * scale_factor).round();
             let phys_w = (child_logical_w * scale_factor).round().max(1.0) as i32;
             let phys_h = (child_logical_h * scale_factor).round().max(1.0) as i32;
-            let full_rgn = CreateRectRgn(0, 0, phys_w, phys_h);
-            let mut carved_any = false;
-
-            for rect in cutouts {
-                if rect.width <= 0.0 || rect.height <= 0.0 {
-                    continue;
-                }
-                let l = (((rect.x - child_logical_x) * scale_factor).floor() as i32 - 1)
-                    .clamp(0, phys_w);
-                let t = (((rect.y - child_logical_y) * scale_factor).floor() as i32 - 1)
-                    .clamp(0, phys_h);
-                let r = (((rect.x + rect.width - child_logical_x) * scale_factor).ceil() as i32
-                    + 1)
-                .clamp(0, phys_w);
-                let b = (((rect.y + rect.height - child_logical_y) * scale_factor).ceil() as i32
-                    + 1)
-                .clamp(0, phys_h);
-
-                if r <= l || b <= t {
-                    continue;
-                }
-
-                let rad = clamp_cutout_radius(rect.radius, scale_factor, r - l, b - t);
-                let hole = if rad > 0 {
-                    CreateRoundRectRgn(l, t, r + 1, b + 1, rad * 2, rad * 2)
-                } else {
-                    CreateRectRgn(l, t, r, b)
-                };
-                CombineRgn(Some(full_rgn), Some(full_rgn), Some(hole), RGN_DIFF);
-                let _ = DeleteObject(hole.into());
-                carved_any = true;
-            }
-
-            if !carved_any {
-                let _ = DeleteObject(full_rgn.into());
-                let _ = SetWindowRgn(hwnd, None, true);
-            } else {
-                let res = SetWindowRgn(hwnd, Some(full_rgn), true);
-                if res == 0 {
-                    let _ = DeleteObject(full_rgn.into());
-                }
-            }
+            apply_rgn_to_hwnd(hwnd, phys_x, phys_y, phys_w, phys_h, scale_factor, cutouts, true);
         }
     }
 
@@ -134,12 +203,83 @@ mod imp {
     pub fn notify_parent_position_changed(webview: &WebView) {
         let _ = unsafe { webview.controller().NotifyParentWindowPositionChanged() };
     }
+
+    pub fn send_webview_to_bottom(webview: &WebView) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::HWND_BOTTOM;
+        unsafe {
+            let mut hwnd = HWND::default();
+            if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_BOTTOM),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    /// Reparents an existing live child WebView2 container HWND & controller into `new_window`
+    /// directly via Win32 `SetParent` + `ICoreWebView2Controller::SetParentWindow`, bypassing
+    /// `wry::reparent()`'s stale `self.parent` behavior and keeping live session/DOM/video intact.
+    pub fn reparent_tab_webview(webview: &WebView, new_window: &Window) -> Result<(), String> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SetParent, SWP_FRAMECHANGED};
+
+        let new_parent_hwnd = HWND(new_window.hwnd() as *mut core::ffi::c_void);
+        if new_parent_hwnd.is_invalid() {
+            return Err("Target window HWND is invalid".into());
+        }
+        unsafe {
+            let controller = webview.controller();
+            let mut child_hwnd = HWND::default();
+            controller
+                .ParentWindow(&mut child_hwnd)
+                .map_err(|e| format!("Failed to query WebView2 container HWND: {e}"))?;
+            if child_hwnd.is_invalid() {
+                return Err("WebView2 container HWND is invalid".into());
+            }
+            SetParent(child_hwnd, Some(new_parent_hwnd))
+                .map_err(|e| format!("SetParent failed: {e}"))?;
+            let _ = controller.SetParentWindow(child_hwnd);
+            let _ = SetWindowRgn(child_hwnd, None, false);
+            let _ = SetWindowPos(
+                child_hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            let _ = controller.NotifyParentWindowPositionChanged();
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
     use super::OverlayCutoutRect;
+    use tao::window::Window;
     use wry::WebView;
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_tab_webview_bounds_and_cutouts_sync(
+        _webview: &WebView,
+        _phys_x: i32,
+        _phys_y: i32,
+        _phys_w: i32,
+        _phys_h: i32,
+        _scale_factor: f64,
+        _cutouts: &[OverlayCutoutRect],
+        _redraw_rgn: bool,
+    ) {
+    }
 
     pub fn apply_webview_cutouts(
         _webview: &WebView,
@@ -155,9 +295,18 @@ mod imp {
     pub fn sync_webview_to_client_rect(_webview: &WebView, _width: u32, _height: u32) {}
 
     pub fn notify_parent_position_changed(_webview: &WebView) {}
+
+    pub fn reparent_tab_webview(_webview: &WebView, _new_window: &Window) -> Result<(), String> {
+        Err("reparent unsupported on non-Windows".into())
+    }
+
+    pub fn send_webview_to_bottom(_webview: &WebView) {}
 }
 
-pub use imp::{apply_webview_cutouts, notify_parent_position_changed, sync_webview_to_client_rect};
+pub use imp::{
+    apply_webview_cutouts, notify_parent_position_changed, reparent_tab_webview,
+    send_webview_to_bottom, set_tab_webview_bounds_and_cutouts_sync, sync_webview_to_client_rect,
+};
 
 #[cfg(test)]
 mod tests {

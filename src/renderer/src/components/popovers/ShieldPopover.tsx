@@ -1,11 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Ban,
   ChevronDown,
   ChevronRight,
   Code2,
+  Cookie,
+  EyeOff,
   Fingerprint,
   Flame,
   GlobeLock,
+  Link2Off,
   Lock,
   RefreshCw,
   RotateCcw,
@@ -13,9 +17,10 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
-  X,
+  SlidersHorizontal,
 } from 'lucide-react';
-import type { SiteShieldOverride } from '@shared/security-types';
+import type { FilterListsStatus } from '@shared/types';
+import type { BlockedRequestEvent, SiteShieldOverride } from '@shared/security-types';
 import {
   useOverlay,
   useSettings,
@@ -24,11 +29,12 @@ import {
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
-import { aetherExtras, type FilterListsStatus } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
-import { formatBytes, getHostname } from '../../utils/format';
+import { formatBytes, formatNumber, getHostname } from '../../utils/format';
+import { AnchoredPopover } from '../AnchoredPopover';
+import { Checkbox } from '../Checkbox';
 import { ToggleSwitch } from '../ToggleSwitch';
+import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 export { ToggleSwitch };
 
@@ -39,39 +45,54 @@ export const ShieldPopover: React.FC = () => {
   const { activePopover, setActivePopover } = useOverlay();
   const { activeTab, openInternalPage } = useTabsCore();
   const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const [filterStatus, setFilterStatus] = useState<FilterListsStatus | null>(null);
   const [updatingLists, setUpdatingLists] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [showSiteControls, setShowSiteControls] = useState(false);
   const [confirmBurn, setConfirmBurn] = useState(false);
   const [burning, setBurning] = useState(false);
-  const dialogRef = useRef<HTMLDivElement>(null);
 
-  useFocusTrap(activePopover === 'shield', dialogRef, {
-    onEscape: () => setActivePopover('none'),
-  });
+  const isOpen = activePopover === 'shield';
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    ariaLabelButtonSelector(t('shield.title')),
+    '.aether-omnibox',
+  ]);
 
   useEffect(() => {
-    if (activePopover !== 'shield') return;
-    aetherExtras
+    if (!isOpen) {
+      setConfirmBurn(false);
+      return;
+    }
+    let active = true;
+    api.security
       .getFilterLists()
-      .then(setFilterStatus)
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
-  }, [activePopover, showToast, t]);
+      .then((res) => {
+        if (active) setFilterStatus(res);
+      })
+      .catch(() => {
+        if (active) showToast(t('common.actionFailed'), 'error');
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, api, showToast, t]);
 
-  if (activePopover !== 'shield') return null;
+  if (!isOpen) return null;
 
   const shield = settings.shield;
   const isInternal = !activeTab || activeTab.url.startsWith('aether://');
   const origin = activeSiteSecurity?.origin || activeTab?.url || '';
   const host = isInternal ? '' : getHostname(origin || activeTab?.url || '');
   const isWhitelisted = activeSiteSecurity?.isWhitelisted ?? false;
+  const siteActive = shield.enabled && !isWhitelisted;
   const siteOverride: SiteShieldOverride | undefined = host ? shield.siteOverrides?.[host] : undefined;
+  const blockedOnSite = activeSiteSecurity?.blockedOnPage ?? activeTab?.blockedCount ?? 0;
 
   const effectiveSite: SiteShieldOverride = siteOverride ?? {
     host,
-    enabled: !isWhitelisted && shield.enabled,
+    enabled: siteActive,
     blockAds: shield.blockAds,
     blockTrackers: shield.blockTrackers,
     blockScripts: false,
@@ -83,13 +104,13 @@ export const ShieldPopover: React.FC = () => {
   const handleUpdateLists = async () => {
     setUpdatingLists(true);
     try {
-      const res = await aetherExtras.updateFilterLists();
-      const fresh = await aetherExtras.getFilterLists();
+      const res = await api.security.updateFilterLists();
+      const fresh = await api.security.getFilterLists();
       setFilterStatus(fresh);
       const total = res.totalRules ?? fresh.totalRules;
-      showToast(t('filters.updated', { count: total.toLocaleString() }), 'shield');
+      showToast(t('filters.updated', { count: formatNumber(total, lang) }), 'shield');
     } catch {
-      showToast(t('filters.title'), 'error');
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setUpdatingLists(false);
     }
@@ -99,6 +120,16 @@ export const ShieldPopover: React.FC = () => {
     try {
       await api.security.updateShieldConfig(patch);
       if (toastMsg) showToast(toastMsg, 'shield');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleToggleWhitelist = async () => {
+    if (!origin) return;
+    try {
+      await api.security.toggleWhitelist(origin);
+      await refreshSiteSecurity();
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -133,9 +164,25 @@ export const ShieldPopover: React.FC = () => {
       setConfirmBurn(false);
       setActivePopover('none');
     } catch {
-      showToast(t('panic.title'), 'error');
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setBurning(false);
+    }
+  };
+
+  const getCategoryLabel = (category: BlockedRequestEvent['category']): string => {
+    switch (category) {
+      case 'ad':
+        return t('shield.adsBlocked');
+      case 'tracker':
+        return t('shield.trackers');
+      case 'cryptominer':
+        return t('shield.cryptominers');
+      case 'malware':
+        return t('shield.safeBrowsing');
+      case 'custom':
+      default:
+        return t('shield.customRule');
     }
   };
 
@@ -143,139 +190,223 @@ export const ShieldPopover: React.FC = () => {
     ? recentBlocked.filter((ev) => !ev.tabId || ev.tabId === activeTab.id)
     : recentBlocked;
 
-  return (
-    <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('shield.title')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
-        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-24 w-[340px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
-        onClick={(e) => e.stopPropagation()}
+  const footerContent = !confirmBurn ? (
+    <div className="grid grid-cols-2 gap-2">
+      <button
+        type="button"
+        onClick={() => void openInternalPage('settings?section=privacy')}
+        className="aether-btn-secondary py-1.5 px-2.5 text-[11.5px]"
       >
-        {/* Header & Global Toggle */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 min-w-0">
-            {shield.enabled ? (
-              <ShieldCheck className="w-5 h-5 text-[var(--aether-success-fg)] shrink-0" />
-            ) : (
-              <ShieldOff className="w-5 h-5 text-[var(--aether-danger-fg)] shrink-0" />
-            )}
-            <div className="min-w-0">
-              <div className="text-[14px] font-semibold leading-tight flex items-center gap-1.5">
-                <span className="truncate">{t('shield.title')}</span>
-                {shield.dohEnabled && (
-                  <span
-                    title={`${t('doh.title')}: ${shield.dohProvider}`}
-                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[9px] font-semibold uppercase shrink-0"
-                  >
-                    <GlobeLock className="w-2.5 h-2.5" /> DoH
-                  </span>
-                )}
-              </div>
-              <div className="text-[11px] text-chrome-muted">
-                {shield.enabled ? t('shield.active') : t('shield.paused')}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <ToggleSwitch
-              ariaLabel={t('shield.title')}
-              checked={shield.enabled}
-              onChange={(v) =>
-                updateShield({ enabled: v }, v ? t('shield.active') : t('shield.paused'))
-              }
-            />
-            <button
-              type="button"
-              aria-label={t('common.close')}
-              onClick={() => setActivePopover('none')}
-              className="btn-ghost w-7 h-7"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
+        <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-chrome-muted" />
+        <span className="truncate">{t('settings.privacy')}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setConfirmBurn(true)}
+        className="aether-btn-danger py-1.5 px-2.5 text-[11.5px]"
+      >
+        <Flame className="w-3.5 h-3.5 shrink-0" />
+        <span className="truncate">{t('panic.button')}</span>
+      </button>
+    </div>
+  ) : (
+    <div className="p-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2">
+      <div className="text-[11.5px] font-semibold text-[var(--aether-danger-fg)] flex items-center gap-1.5">
+        <Flame className="w-3.5 h-3.5 shrink-0" />
+        <span>{t('panic.title')}</span>
+      </div>
+      <div className="text-[11px] text-[var(--aether-danger-fg)] leading-snug opacity-95">
+        {t('panic.confirmDesc')}
+      </div>
+      <div className="flex gap-1.5">
+        <button
+          type="button"
+          disabled={burning}
+          onClick={() => void handlePanicBurn()}
+          className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-red-600 text-white text-[11.5px] font-semibold hover:bg-red-700 disabled:opacity-50"
+        >
+          <Flame className="w-3.5 h-3.5" />
+          {burning ? t('panic.burning') : t('panic.button')}
+        </button>
+        <button
+          type="button"
+          onClick={() => setConfirmBurn(false)}
+          className="aether-btn-secondary py-1.5 px-3 text-[11.5px]"
+        >
+          {t('common.cancel')}
+        </button>
+      </div>
+    </div>
+  );
 
-        {/* Per-site Master Toggle + Granular Site Overrides */}
+  return (
+    <AnchoredPopover
+      isOpen={isOpen}
+      onClose={() => setActivePopover('none')}
+      ariaLabel={t('shield.title')}
+      anchorRect={anchorRect}
+      align="end"
+      widthClassName="w-[356px] max-w-[calc(100vw-16px)]"
+      closeLabel={t('common.close')}
+      icon={
+        <div
+          className={`w-8 h-8 rounded-xl flex items-center justify-center border ${
+            shield.enabled
+              ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+              : 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
+          }`}
+        >
+          {shield.enabled ? (
+            <ShieldCheck className="w-4 h-4" />
+          ) : (
+            <ShieldOff className="w-4 h-4" />
+          )}
+        </div>
+      }
+      title={t('shield.title')}
+      subtitle={shield.enabled ? t('shield.active') : t('shield.paused')}
+      headerExtra={
+        <ToggleSwitch
+          ariaLabel={t('shield.title')}
+          checked={shield.enabled}
+          onChange={(v) =>
+            void updateShield({ enabled: v }, v ? t('shield.active') : t('shield.paused'))
+          }
+        />
+      }
+      footer={footerContent}
+    >
+      <div className="p-3.5 space-y-3">
+        {/* Brave Shields-Grade Current Site Hero Card */}
         {!isInternal && host && (
-          <div className="rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-2">
-              <div className="min-w-0 pr-2">
-                <div className="text-[12px] font-medium truncate flex items-center gap-1.5">
-                  <span>{isWhitelisted ? t('shield.sitePaused') : t('shield.siteActive')}</span>
+          <div
+            className={`rounded-xl border overflow-hidden transition-opacity ${
+              siteActive
+                ? 'bg-chrome-bg border-chrome-strong'
+                : 'bg-chrome-bg border-chrome opacity-80'
+            } ${!shield.enabled ? 'opacity-50' : ''}`}
+          >
+            <div className="p-3 flex items-center justify-between gap-3">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      siteActive ? 'bg-[var(--aether-success-fg)]' : 'bg-[var(--aether-danger-fg)]'
+                    }`}
+                  />
+                  <span className="text-[12.5px] font-semibold text-chrome truncate font-mono">
+                    {host}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[11px] text-chrome-secondary">
+                    {siteActive ? t('shield.siteActive') : t('shield.sitePaused')}
+                  </span>
                   {siteOverride && (
-                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-accent-soft text-accent font-semibold">
+                    <span className="aether-badge bg-accent-soft text-accent">
                       {t('shield.siteOverrideCustom')}
                     </span>
                   )}
                 </div>
-                <div className="text-[10px] text-chrome-muted truncate font-mono">{host}</div>
               </div>
               <ToggleSwitch
                 ariaLabel={`${t('shield.title')}: ${host}`}
-                checked={!isWhitelisted}
-                onChange={async () => {
-                  await api.security.toggleWhitelist(origin);
-                  await refreshSiteSecurity();
-                }}
+                checked={siteActive}
+                disabled={!shield.enabled}
+                onChange={() => void handleToggleWhitelist()}
               />
             </div>
 
+            {/* Per-site Blocked Hero Metric Strip */}
+            <div className="px-3 py-2 bg-chrome-surface border-t border-chrome flex items-center justify-between gap-2">
+              <div className="flex items-baseline gap-2 min-w-0">
+                <span className="text-[20px] font-bold leading-none tabular-nums text-chrome">
+                  {formatNumber(blockedOnSite, lang)}
+                </span>
+                <span className="text-[11px] text-chrome-muted truncate">
+                  {t('shield.blockedThisSite')}
+                </span>
+              </div>
+              {shield.dohEnabled && (
+                <span
+                  title={`${t('doh.title')}: ${shield.dohProvider}`}
+                  className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0"
+                >
+                  <GlobeLock className="w-3 h-3" />
+                  DoH
+                </span>
+              )}
+            </div>
+
+            {/* Expandable Per-Site Granular Controls */}
             <div className="border-t border-chrome">
               <button
                 type="button"
+                disabled={!shield.enabled}
+                aria-expanded={showSiteControls}
                 onClick={() => setShowSiteControls((v) => !v)}
-                className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] font-medium text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                className="w-full flex items-center justify-between px-3 py-2 text-[11.5px] font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover disabled:opacity-45 transition-colors"
               >
                 <span>{t('shield.siteOverrideTitle')}</span>
                 {showSiteControls ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
+                  <ChevronDown className="w-3.5 h-3.5 text-chrome-muted" />
                 ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronRight className="w-3.5 h-3.5 text-chrome-muted" />
                 )}
               </button>
 
               {showSiteControls && (
-                <div className="px-3 pb-2.5 pt-1 space-y-2 border-t border-chrome">
-                  <SiteOverrideRow
-                    label={t('settings.blockAds')}
+                <div
+                  className={`px-3 pb-3 pt-2 space-y-2 border-t border-chrome bg-chrome-surface/60 ${
+                    !shield.enabled ? 'opacity-50 pointer-events-none' : ''
+                  }`}
+                >
+                  <Checkbox
                     checked={effectiveSite.blockAds}
-                    onChange={(v) => updateSiteOverride({ blockAds: v })}
+                    disabled={!shield.enabled}
+                    onChange={(v) => void updateSiteOverride({ blockAds: v })}
+                    label={t('settings.blockAds')}
                   />
-                  <SiteOverrideRow
-                    label={t('settings.blockTrackers')}
+                  <Checkbox
                     checked={effectiveSite.blockTrackers}
-                    onChange={(v) => updateSiteOverride({ blockTrackers: v })}
+                    disabled={!shield.enabled}
+                    onChange={(v) => void updateSiteOverride({ blockTrackers: v })}
+                    label={t('settings.blockTrackers')}
                   />
-                  <SiteOverrideRow
-                    label={t('shield.blockScripts')}
-                    icon={<Code2 className="w-3 h-3 text-[var(--aether-warning-fg)]" />}
+                  <Checkbox
                     checked={effectiveSite.blockScripts}
-                    onChange={(v) => updateSiteOverride({ blockScripts: v })}
+                    disabled={!shield.enabled}
+                    onChange={(v) => void updateSiteOverride({ blockScripts: v })}
+                    label={
+                      <span className="inline-flex items-center gap-1.5">
+                        <Code2 className="w-3 h-3 text-[var(--aether-warning-fg)]" />
+                        {t('shield.blockScripts')}
+                      </span>
+                    }
                   />
-                  <SiteOverrideRow
-                    label={t('shield.antiFingerprint')}
+                  <Checkbox
                     checked={effectiveSite.antiFingerprint}
-                    onChange={(v) => updateSiteOverride({ antiFingerprint: v })}
+                    disabled={!shield.enabled}
+                    onChange={(v) => void updateSiteOverride({ antiFingerprint: v })}
+                    label={t('shield.antiFingerprint')}
                   />
-                  <SiteOverrideRow
-                    label={t('shield.block3pCookies')}
+                  <Checkbox
                     checked={effectiveSite.blockThirdPartyCookies}
-                    onChange={(v) => updateSiteOverride({ blockThirdPartyCookies: v })}
+                    disabled={!shield.enabled}
+                    onChange={(v) => void updateSiteOverride({ blockThirdPartyCookies: v })}
+                    label={t('shield.block3pCookies')}
                   />
-                  <SiteOverrideRow
-                    label={t('shield.httpsOnly')}
+                  <Checkbox
                     checked={effectiveSite.httpsOnly}
-                    onChange={(v) => updateSiteOverride({ httpsOnly: v })}
+                    disabled={!shield.enabled}
+                    onChange={(v) => void updateSiteOverride({ httpsOnly: v })}
+                    label={t('shield.httpsOnly')}
                   />
                   {siteOverride && (
                     <button
                       type="button"
-                      onClick={handleResetSiteOverride}
-                      className="w-full flex items-center justify-center gap-1 py-1 rounded-lg bg-chrome-surface border border-chrome hover:border-accent text-[11px] text-chrome-muted hover:text-chrome"
+                      onClick={() => void handleResetSiteOverride()}
+                      className="aether-btn-secondary w-full py-1.5 text-[11px]"
                     >
                       <RotateCcw className="w-3 h-3" />
                       {t('shield.siteOverrideReset')}
@@ -287,207 +418,221 @@ export const ShieldPopover: React.FC = () => {
           </div>
         )}
 
-        {/* Breakdown stats */}
-        <div className="grid grid-cols-2 gap-1.5">
-          <StatBox label={t('shield.adsBlocked')} value={shieldStats.adBlockCount} color="text-[var(--aether-success-fg)]" />
-          <StatBox label={t('shield.trackers')} value={shieldStats.trackerBlockCount} color="text-[var(--aether-info-fg)]" />
-          <StatBox label={t('shield.cookieBannersBlocked')} value={shieldStats.cookieBannersBlocked} color="text-[var(--aether-warning-fg)]" />
-          <StatBox label={t('shield.httpsUpgrades')} value={shieldStats.httpsUpgrades} color="text-accent" />
-        </div>
-
-        <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[11px] text-chrome-muted">
-          <span>
-            {t('shield.paramsStrippedLabel')}{' '}
-            <strong className="text-chrome tabular-nums">{shieldStats.trackingParamsStripped}</strong>
-          </span>
-          <span>
-            {t('shield.savedLabel')}{' '}
-            <strong className="text-[var(--aether-success-fg)] tabular-nums">
-              {formatBytes(shieldStats.estimatedBytesSaved)}
-            </strong>
-          </span>
-        </div>
-
-        {/* Global quick toggles */}
-        <div className="space-y-2 pt-2 border-t border-chrome">
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="flex items-center gap-2">
-              <Lock className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
-              {t('shield.httpsOnly')}
-            </span>
-            <ToggleSwitch
-              ariaLabel={t('shield.httpsOnly')}
-              checked={shield.httpsOnly}
-              onChange={(v) => updateShield({ httpsOnly: v })}
+        {/* Clean Total Protection Breakdown (Refined neutral hierarchy, zero harsh neon) */}
+        <div className="rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
+          <div className="grid grid-cols-2 divide-x divide-y divide-[var(--aether-border)]">
+            <StatTile
+              icon={<Ban className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />}
+              label={t('shield.adsBlocked')}
+              value={formatNumber(shieldStats.adBlockCount, lang)}
+            />
+            <StatTile
+              icon={<EyeOff className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />}
+              label={t('shield.trackers')}
+              value={formatNumber(shieldStats.trackerBlockCount, lang)}
+            />
+            <StatTile
+              icon={<Cookie className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />}
+              label={t('shield.cookieBannersBlocked')}
+              value={formatNumber(shieldStats.cookieBannersBlocked, lang)}
+            />
+            <StatTile
+              icon={<Lock className="w-3.5 h-3.5 text-accent" />}
+              label={t('shield.httpsUpgrades')}
+              value={formatNumber(shieldStats.httpsUpgrades, lang)}
             />
           </div>
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="flex items-center gap-2">
-              <Fingerprint className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />
-              {t('shield.antiFingerprint')}
+          <div className="flex items-center justify-between px-3 py-2 bg-chrome-surface/60 border-t border-chrome text-[11px] text-chrome-muted">
+            <span className="truncate">
+              {t('shield.paramsStrippedLabel')}{' '}
+              <strong className="text-chrome font-semibold tabular-nums">
+                {formatNumber(shieldStats.trackingParamsStripped, lang)}
+              </strong>
             </span>
-            <ToggleSwitch
-              ariaLabel={t('shield.antiFingerprint')}
-              checked={shield.antiFingerprint}
-              onChange={(v) => updateShield({ antiFingerprint: v })}
-            />
-          </div>
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="flex items-center gap-2">
-              <Shield className="w-3.5 h-3.5 text-accent" />
-              {t('shield.block3pCookies')}
+            <span className="shrink-0">
+              {t('shield.savedLabel')}{' '}
+              <strong className="text-[var(--aether-success-fg)] font-semibold tabular-nums">
+                {formatBytes(shieldStats.estimatedBytesSaved)}
+              </strong>
             </span>
-            <ToggleSwitch
-              ariaLabel={t('shield.block3pCookies')}
-              checked={shield.blockThirdPartyCookies}
-              onChange={(v) => updateShield({ blockThirdPartyCookies: v })}
-            />
-          </div>
-          <div className="flex items-center justify-between text-[12px]">
-            <span className="flex items-center gap-2">
-              <ShieldAlert className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
-              {t('shield.blockCookieBanners')}
-            </span>
-            <ToggleSwitch
-              ariaLabel={t('shield.blockCookieBanners')}
-              checked={shield.blockCookieBanners}
-              onChange={(v) => updateShield({ blockCookieBanners: v })}
-            />
           </div>
         </div>
 
-        {/* Live Recently Blocked Feed */}
-        <div className="pt-2 border-t border-chrome space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
-            <span>{t('shield.recentlyBlocked')}</span>
-            {tabBlocked.length > 0 && <span className="tabular-nums">{tabBlocked.length}</span>}
-          </div>
-          {tabBlocked.length === 0 ? (
-            <div className="text-[11px] text-chrome-muted py-1">
-              {t('shield.noneBlockedYet')}
-            </div>
-          ) : (
-            <div className="max-h-24 overflow-y-auto space-y-1 pr-0.5">
-              {tabBlocked.slice(0, 10).map((ev, i) => (
-                <div
-                  key={`${ev.timestamp}-${i}`}
-                  title={ev.url}
-                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px]"
-                >
-                  <span className="truncate text-chrome font-mono text-[10px]">
-                    {getHostname(ev.url)}
-                  </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase shrink-0 ${
-                      ev.category === 'ad'
-                        ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
-                        : ev.category === 'tracker'
-                          ? 'bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]'
-                          : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
-                    }`}
-                  >
-                    {ev.category}
-                  </span>
+        {/* Collapsible Global Protections, Blocked Log & Filter Lists */}
+        <div className="rounded-xl bg-chrome-bg border border-chrome overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowAdvanced((v) => !v)}
+            aria-expanded={showAdvanced}
+            className="w-full flex items-center justify-between px-3 py-2.5 text-[12px] font-semibold text-chrome hover:bg-chrome-hover transition-colors"
+          >
+            <span>{t('shield.globalProtections')}</span>
+            {showAdvanced ? (
+              <ChevronDown className="w-4 h-4 text-chrome-muted" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-chrome-muted" />
+            )}
+          </button>
+
+          {showAdvanced && (
+            <div className="px-3 pb-3 pt-2.5 border-t border-chrome space-y-3 bg-chrome-surface/40">
+              <div
+                className={`space-y-2 transition-opacity ${
+                  !shield.enabled ? 'opacity-45 pointer-events-none' : ''
+                }`}
+              >
+                <ShieldToggleRow
+                  icon={<Ban className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />}
+                  label={t('settings.blockAds')}
+                  checked={shield.blockAds}
+                  disabled={!shield.enabled}
+                  onChange={(v) => void updateShield({ blockAds: v })}
+                />
+                <ShieldToggleRow
+                  icon={<EyeOff className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />}
+                  label={t('settings.blockTrackers')}
+                  checked={shield.blockTrackers}
+                  disabled={!shield.enabled}
+                  onChange={(v) => void updateShield({ blockTrackers: v })}
+                />
+                <ShieldToggleRow
+                  icon={<Lock className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />}
+                  label={t('shield.httpsOnly')}
+                  checked={shield.httpsOnly}
+                  disabled={!shield.enabled}
+                  onChange={(v) => void updateShield({ httpsOnly: v })}
+                />
+                <ShieldToggleRow
+                  icon={<Fingerprint className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />}
+                  label={t('shield.antiFingerprint')}
+                  checked={shield.antiFingerprint}
+                  disabled={!shield.enabled}
+                  onChange={(v) => void updateShield({ antiFingerprint: v })}
+                />
+                <ShieldToggleRow
+                  icon={<Shield className="w-3.5 h-3.5 text-accent" />}
+                  label={t('shield.block3pCookies')}
+                  checked={shield.blockThirdPartyCookies}
+                  disabled={!shield.enabled}
+                  onChange={(v) => void updateShield({ blockThirdPartyCookies: v })}
+                />
+                <ShieldToggleRow
+                  icon={<ShieldAlert className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />}
+                  label={t('shield.blockCookieBanners')}
+                  checked={shield.blockCookieBanners}
+                  disabled={!shield.enabled}
+                  onChange={(v) => void updateShield({ blockCookieBanners: v })}
+                />
+                <ShieldToggleRow
+                  icon={<Link2Off className="w-3.5 h-3.5 text-chrome-muted" />}
+                  label={t('shield.stripTracking')}
+                  checked={shield.stripTrackingParams}
+                  disabled={!shield.enabled}
+                  onChange={(v) => void updateShield({ stripTrackingParams: v })}
+                />
+              </div>
+
+              {/* Live Recently Blocked Feed */}
+              <div className="pt-2.5 border-t border-chrome space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="aether-section-label">{t('shield.recentlyBlocked')}</span>
+                  {tabBlocked.length > 0 && (
+                    <span className="aether-badge bg-chrome-elevated text-chrome-secondary">
+                      {formatNumber(tabBlocked.length, lang)}
+                    </span>
+                  )}
                 </div>
-              ))}
+                {tabBlocked.length === 0 ? (
+                  <div className="text-[11px] text-chrome-muted py-1">
+                    {t('shield.noneBlockedYet')}
+                  </div>
+                ) : (
+                  <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
+                    {tabBlocked.slice(0, 12).map((ev, i) => (
+                      <div
+                        key={`${ev.timestamp}-${i}`}
+                        title={ev.url}
+                        className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[11px]"
+                      >
+                        <span className="truncate text-chrome font-mono">
+                          {getHostname(ev.url)}
+                        </span>
+                        <span
+                          className={`aether-badge shrink-0 ${
+                            ev.category === 'ad'
+                              ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
+                              : ev.category === 'tracker'
+                                ? 'bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]'
+                                : 'bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]'
+                          }`}
+                        >
+                          {getCategoryLabel(ev.category)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Filter Lists Summary + Refresh */}
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-chrome-surface border border-chrome text-[11px]">
+                <span className="text-chrome-secondary truncate">
+                  {filterStatus
+                    ? t('filters.rulesActive', { count: formatNumber(filterStatus.totalRules, lang) })
+                    : t('filters.title')}
+                </span>
+                <button
+                  type="button"
+                  disabled={updatingLists}
+                  onClick={() => void handleUpdateLists()}
+                  className="inline-flex items-center gap-1 text-accent hover:opacity-85 font-semibold disabled:opacity-50 shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${updatingLists ? 'animate-spin' : ''}`} />
+                  {updatingLists ? t('filters.updating') : t('filters.updateBtn')}
+                </button>
+              </div>
             </div>
           )}
         </div>
-
-        {/* Community Filter Lists Summary + Update */}
-        <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[11px]">
-          <span className="text-chrome-muted">
-            {filterStatus
-              ? t('filters.rulesActive', { count: filterStatus.totalRules.toLocaleString() })
-              : t('filters.title')}
-          </span>
-          <button
-            type="button"
-            disabled={updatingLists}
-            onClick={handleUpdateLists}
-            className="inline-flex items-center gap-1 text-accent hover:opacity-85 font-medium disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3 h-3 ${updatingLists ? 'animate-spin' : ''}`} />
-            {updatingLists ? t('filters.updating') : t('filters.updateBtn')}
-          </button>
-        </div>
-
-        {/* Panic Burn Session Control */}
-        {!confirmBurn ? (
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => openInternalPage('settings?section=privacy')}
-              className="py-1.5 px-2 rounded-lg bg-chrome-elevated hover:bg-chrome-hover text-[11px] font-medium text-chrome truncate"
-            >
-              {t('shield.configure')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setConfirmBurn(true)}
-              className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold text-[var(--aether-danger-fg)]"
-            >
-              <Flame className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{t('panic.button')}</span>
-            </button>
-          </div>
-        ) : (
-          <div className="p-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)] space-y-2">
-            <div className="text-[11px] text-[var(--aether-danger-fg)] leading-snug">
-              {t('panic.confirmDesc')}
-            </div>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                disabled={burning}
-                onClick={handlePanicBurn}
-                className="flex-1 flex items-center justify-center gap-1 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-fg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
-              >
-                <Flame className="w-3.5 h-3.5" />
-                {burning ? t('panic.burning') : t('panic.button')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmBurn(false)}
-                className="px-3 py-1.5 rounded-lg bg-chrome-elevated text-[11px]"
-              >
-                {t('common.cancel')}
-              </button>
-            </div>
-          </div>
-        )}
       </div>
-    </div>
+    </AnchoredPopover>
   );
 };
 
-const SiteOverrideRow: React.FC<{
-  label: string;
-  icon?: React.ReactNode;
-  checked: boolean;
-  onChange: (val: boolean) => void;
-}> = ({ label, icon, checked, onChange }) => (
-  <label className="flex items-center justify-between gap-2 text-[11px] cursor-pointer">
-    <span className="flex items-center gap-1.5 text-chrome truncate">
-      {icon}
-      <span className="truncate">{label}</span>
-    </span>
-    <input
-      type="checkbox"
-      checked={checked}
-      onChange={(e) => onChange(e.target.checked)}
-      className="accent-[var(--aether-accent)]"
-    />
-  </label>
-);
-
-const StatBox: React.FC<{ label: string; value: string | number; color: string }> = ({
+const StatTile: React.FC<{ icon: React.ReactNode; label: string; value: string | number }> = ({
+  icon,
   label,
   value,
-  color,
 }) => (
-  <div className="rounded-xl bg-chrome-bg border border-chrome px-3 py-2">
-    <div className={`text-[14px] font-bold tabular-nums ${color}`}>{value}</div>
-    <div className="text-[10px] text-chrome-muted truncate">{label}</div>
+  <div className="px-3 py-2.5 flex items-center gap-2.5 min-w-0">
+    <span className="w-7 h-7 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
+      {icon}
+    </span>
+    <div className="min-w-0 flex-1">
+      <div className="text-[14px] font-bold leading-tight tabular-nums text-chrome">{value}</div>
+      <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">{label}</div>
+    </div>
+  </div>
+);
+
+const ShieldToggleRow: React.FC<{
+  icon: React.ReactNode;
+  label: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}> = ({ icon, label, checked, disabled, onChange }) => (
+  <div className="flex items-center justify-between gap-2 text-[12px]">
+    <span className="flex items-center gap-2 min-w-0 text-chrome-secondary">
+      <span className="shrink-0">{icon}</span>
+      <span className="truncate">{label}</span>
+    </span>
+    <ToggleSwitch
+      size="sm"
+      ariaLabel={label}
+      checked={checked}
+      disabled={disabled}
+      onChange={onChange}
+    />
   </div>
 );

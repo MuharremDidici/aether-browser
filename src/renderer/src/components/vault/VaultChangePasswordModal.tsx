@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, KeyRound, ShieldAlert, X } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Loader2, ShieldAlert } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useSettings, useToast } from '../../store/useBrowserStore';
+import { ModalShell } from '../ModalShell';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 import { MIN_MASTER_PASSWORD_LENGTH, scorePasswordStrength } from './vaultUtils';
 
@@ -26,7 +26,6 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
   const [changeMasterError, setChangeMasterError] = useState('');
   const [changeMasterBusy, setChangeMasterBusy] = useState(false);
 
-  const changeMasterDialogRef = useRef<HTMLDivElement>(null);
   const currentMasterInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -38,19 +37,18 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
     setChangeMasterError('');
   }, [open]);
 
-  useFocusTrap(open, changeMasterDialogRef, {
-    initialFocusRef: currentMasterInputRef,
-    onEscape: () => {
-      if (!changeMasterBusy) onClose();
-    },
-  });
-
   const newMasterStrength = useMemo(
     () => scorePasswordStrength(newMasterInput),
     [newMasterInput]
   );
 
-  if (!open) return null;
+  const hasMismatch =
+    confirmNewMasterInput.length > 0 && newMasterInput !== confirmNewMasterInput;
+  const canSubmit =
+    !changeMasterBusy &&
+    currentMasterInput.length > 0 &&
+    newMasterInput.length >= MIN_MASTER_PASSWORD_LENGTH &&
+    newMasterInput === confirmNewMasterInput;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,119 +81,104 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      onClick={() => {
+    <ModalShell
+      isOpen={open}
+      onClose={() => {
         if (!changeMasterBusy) onClose();
       }}
+      ariaLabel={t('vault.changeMaster')}
+      title={t('vault.changeMaster')}
+      icon={<KeyRound className="w-4 h-4 text-accent" />}
+      closeLabel={t('common.close')}
+      maxWidthClassName="max-w-sm"
+      initialFocusRef={currentMasterInputRef}
+      scrim
     >
-      <div
-        ref={changeMasterDialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('vault.changeMaster')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
-        onClick={(e) => e.stopPropagation()}
-        className="surface-popover w-full max-w-sm rounded-2xl bg-chrome-surface border border-chrome p-5 space-y-4"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-accent" />
-            <h2 className="text-[14px] font-semibold">{t('vault.changeMaster')}</h2>
-          </div>
+      <form onSubmit={handleSubmit} className="p-5 space-y-3">
+        <div className="relative">
+          <input
+            ref={currentMasterInputRef}
+            type={showChangeMaster ? 'text' : 'password'}
+            required
+            disabled={changeMasterBusy}
+            value={currentMasterInput}
+            onChange={(e) => setCurrentMasterInput(e.target.value)}
+            placeholder={t('vault.currentPassword')}
+            aria-label={t('vault.currentPassword')}
+            className="w-full px-3 py-2 pr-9 rounded-xl bg-chrome-bg border border-chrome text-[13px] outline-none focus:border-accent"
+          />
           <button
             type="button"
-            aria-label={t('common.close')}
-            disabled={changeMasterBusy}
-            onClick={onClose}
-            className="btn-ghost w-7 h-7"
+            aria-label={showChangeMaster ? t('vault.hidePassword') : t('vault.showPassword')}
+            onClick={() => setShowChangeMaster((v) => !v)}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
           >
-            <X className="w-3.5 h-3.5" />
+            {showChangeMaster ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <div className="relative">
-            <input
-              ref={currentMasterInputRef}
-              type={showChangeMaster ? 'text' : 'password'}
-              required
-              disabled={changeMasterBusy}
-              value={currentMasterInput}
-              onChange={(e) => setCurrentMasterInput(e.target.value)}
-              placeholder={t('vault.currentPassword')}
-              aria-label={t('vault.currentPassword')}
-              className="w-full px-3 py-2 pr-9 rounded-xl bg-chrome-bg border border-chrome text-[13px] outline-none focus:border-accent"
-            />
-            <button
-              type="button"
-              aria-label={t('vault.password')}
-              onClick={() => setShowChangeMaster((v) => !v)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
-            >
-              {showChangeMaster ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-            </button>
+        <input
+          type={showChangeMaster ? 'text' : 'password'}
+          required
+          disabled={changeMasterBusy}
+          value={newMasterInput}
+          onChange={(e) => setNewMasterInput(e.target.value)}
+          placeholder={t('vault.newPassword')}
+          aria-label={t('vault.newPassword')}
+          className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[13px] outline-none focus:border-accent"
+        />
+
+        <PasswordStrengthMeter
+          length={newMasterInput.length}
+          level={newMasterStrength.level}
+          bits={newMasterStrength.bits}
+        />
+
+        <input
+          type={showChangeMaster ? 'text' : 'password'}
+          required
+          disabled={changeMasterBusy}
+          value={confirmNewMasterInput}
+          onChange={(e) => setConfirmNewMasterInput(e.target.value)}
+          placeholder={t('vault.confirmNewPassword')}
+          aria-label={t('vault.confirmNewPassword')}
+          className={`w-full px-3 py-2 rounded-xl bg-chrome-bg border text-[13px] outline-none focus:border-accent ${
+            hasMismatch ? 'border-[var(--aether-danger-border)]' : 'border-chrome'
+          }`}
+        />
+
+        {hasMismatch && (
+          <div className="text-[11px] text-[var(--aether-danger-fg)] px-1">
+            {t('vault.mismatch')}
           </div>
+        )}
 
-          <input
-            type={showChangeMaster ? 'text' : 'password'}
-            required
-            disabled={changeMasterBusy}
-            value={newMasterInput}
-            onChange={(e) => setNewMasterInput(e.target.value)}
-            placeholder={t('vault.newPassword')}
-            aria-label={t('vault.newPassword')}
-            className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[13px] outline-none focus:border-accent"
-          />
-
-          <PasswordStrengthMeter
-            length={newMasterInput.length}
-            level={newMasterStrength.level}
-            bits={newMasterStrength.bits}
-          />
-
-          <input
-            type={showChangeMaster ? 'text' : 'password'}
-            required
-            disabled={changeMasterBusy}
-            value={confirmNewMasterInput}
-            onChange={(e) => setConfirmNewMasterInput(e.target.value)}
-            placeholder={t('vault.confirmNewPassword')}
-            aria-label={t('vault.confirmNewPassword')}
-            className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome text-[13px] outline-none focus:border-accent"
-          />
-
-          {changeMasterError && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/30 text-[12px] text-[var(--aether-danger-fg)]">
-              <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
-              <span>{changeMasterError}</span>
-            </div>
-          )}
-
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              disabled={changeMasterBusy}
-              onClick={onClose}
-              className="px-3 py-1.5 rounded-xl bg-chrome-elevated hover:bg-chrome-hover text-[12px]"
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="submit"
-              disabled={
-                changeMasterBusy ||
-                !currentMasterInput ||
-                newMasterInput.length < MIN_MASTER_PASSWORD_LENGTH
-              }
-              className="px-4 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
-            >
-              {t('common.save')}
-            </button>
+        {changeMasterError && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[12px] text-[var(--aether-danger-fg)]">
+            <ShieldAlert className="w-4 h-4 shrink-0 text-[var(--aether-danger-fg)]" />
+            <span>{changeMasterError}</span>
           </div>
-        </form>
-      </div>
-    </div>
+        )}
+
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            disabled={changeMasterBusy}
+            onClick={onClose}
+            className="px-3 py-1.5 rounded-xl bg-chrome-elevated hover:bg-chrome-hover text-[12px] disabled:opacity-50"
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={!canSubmit}
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+          >
+            {changeMasterBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{t('common.save')}</span>
+          </button>
+        </div>
+      </form>
+    </ModalShell>
   );
 };

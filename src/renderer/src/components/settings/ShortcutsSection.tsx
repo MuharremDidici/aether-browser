@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Keyboard, RotateCcw, AlertTriangle } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Keyboard, RotateCcw, Search, X } from 'lucide-react';
 import {
   DEFAULT_SHORTCUT_BINDINGS,
   eventToKeyCombo,
@@ -9,6 +9,7 @@ import {
 } from '@shared/shortcuts';
 import { useSettings, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { fuzzyMatch } from '../../utils/format';
 import { SectionTitle } from './SettingsPrimitives';
 
 interface ShortcutItemMeta {
@@ -26,6 +27,7 @@ export const ShortcutsSection: React.FC = () => {
   const { showToast } = useToast();
   const { t } = useI18n();
 
+  const [query, setQuery] = useState('');
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [conflictInfo, setConflictInfo] = useState<{
     actionId: ShortcutActionId;
@@ -38,6 +40,17 @@ export const ShortcutsSection: React.FC = () => {
     () => resolveEffectiveShortcuts(overrides),
     [overrides]
   );
+
+  const activeBindingsForConflict = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const [id, combo] of Object.entries(effectiveBindings)) {
+      if (Object.prototype.hasOwnProperty.call(overrides, id) && overrides[id] === '') {
+        continue;
+      }
+      out[id] = combo;
+    }
+    return out;
+  }, [effectiveBindings, overrides]);
 
   const hasAnyOverride = Object.keys(overrides).length > 0;
 
@@ -54,6 +67,7 @@ export const ShortcutsSection: React.FC = () => {
           { id: 'tab.prev', label: `${t('settings.scNextPrev')} (←)` },
           { id: 'tab.search', label: t('settings.scTabSearch') },
           { id: 'tab.visual-switcher', label: t('settings.scVisualSwitcher') },
+          { id: 'tab.mute', label: t('settings.scMuteTab') },
           { id: 'tab.hibernateAll', label: t('settings.scHibernate') },
         ],
       },
@@ -61,6 +75,7 @@ export const ShortcutsSection: React.FC = () => {
         category: t('settings.scCatNav'),
         items: [
           { id: 'nav.focusOmnibox', label: t('settings.scFocusOmnibox') },
+          { id: 'nav.focusSearch', label: t('settings.scFocusSearch') },
           { id: 'nav.reload', label: t('settings.scReload') },
           { id: 'nav.hardReload', label: t('settings.scHardReload') },
           { id: 'nav.back', label: t('toolbar.back') },
@@ -90,7 +105,10 @@ export const ShortcutsSection: React.FC = () => {
         items: [
           { id: 'app.settings', label: t('settings.scSettings') },
           { id: 'tools.findInPage', label: t('settings.scFind') },
+          { id: 'tools.findNext', label: t('settings.scFindNext') },
+          { id: 'tools.findPrev', label: t('settings.scFindPrev') },
           { id: 'tools.bookmark', label: t('settings.scBookmark') },
+          { id: 'tools.bookmarks', label: t('settings.scBookmarks') },
           { id: 'tools.history', label: t('settings.scHistory') },
           { id: 'tools.downloads', label: t('settings.scDownloads') },
           { id: 'tools.screenshot', label: t('settings.scScreenshot') },
@@ -116,11 +134,43 @@ export const ShortcutsSection: React.FC = () => {
     return map;
   }, [groups]);
 
-  const saveOverrides = async (nextOverrides: Record<string, string>) => {
+  const filteredGroups = useMemo(() => {
+    const q = query.trim();
+    if (!q) return groups;
+    return groups
+      .map((g) => ({
+        category: g.category,
+        items: g.items.filter((item) => {
+          const isUnbound =
+            Object.prototype.hasOwnProperty.call(overrides, item.id) &&
+            overrides[item.id] === '';
+          const combo = isUnbound ? t('settings.scUnbound') : effectiveBindings[item.id];
+          return (
+            fuzzyMatch(q, item.label) > 0 ||
+            fuzzyMatch(q, combo) > 0 ||
+            fuzzyMatch(q, item.id) > 0
+          );
+        }),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [groups, query, overrides, effectiveBindings, t]);
+
+  useEffect(() => {
+    void api.shortcuts?.setRecording?.(recordingId !== null);
+    return () => {
+      if (recordingId !== null) {
+        void api.shortcuts?.setRecording?.(false);
+      }
+    };
+  }, [api, recordingId]);
+
+  const saveOverrides = async (nextOverrides: Record<string, string>): Promise<boolean> => {
     try {
       await api.settings.update({ shortcutOverrides: nextOverrides });
+      return true;
     } catch {
       showToast(t('common.actionFailed'), 'error');
+      return false;
     }
   };
 
@@ -132,11 +182,19 @@ export const ShortcutsSection: React.FC = () => {
     await saveOverrides(nextOverrides);
   };
 
+  const handleUnbindAction = async (actionId: ShortcutActionId) => {
+    const nextOverrides = { ...overrides, [actionId]: '' };
+    setConflictInfo(null);
+    if (recordingId === actionId) setRecordingId(null);
+    await saveOverrides(nextOverrides);
+  };
+
   const handleResetAll = async () => {
     setRecordingId(null);
     setConflictInfo(null);
-    await saveOverrides({});
-    showToast(t('settings.shortcutResetAll'), 'info');
+    if (await saveOverrides({})) {
+      showToast(t('settings.shortcutResetAll'), 'info');
+    }
   };
 
   const handleKeyDown = (actionId: ShortcutActionId, e: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -150,10 +208,15 @@ export const ShortcutsSection: React.FC = () => {
       return;
     }
 
+    const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(e.key);
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !isFunctionKey) {
+      return;
+    }
+
     const combo = eventToKeyCombo(e.nativeEvent);
     if (!combo) return;
 
-    const conflictActionId = findShortcutConflict(combo, actionId, effectiveBindings);
+    const conflictActionId = findShortcutConflict(combo, actionId, activeBindingsForConflict);
     if (conflictActionId) {
       setConflictInfo({ actionId, combo, conflictActionId });
       return;
@@ -187,82 +250,164 @@ export const ShortcutsSection: React.FC = () => {
         )}
       </div>
 
-      {conflictInfo && (
-        <div
-          role="alert"
-          className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[var(--aether-warning-bg)] border border-amber-500/40 text-[var(--aether-warning-fg)] text-[12px]"
-        >
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span className="flex-1 min-w-0">
-            {t('settings.shortcutConflict')} ({conflictInfo.combo} →{' '}
-            {labelByActionId.get(conflictInfo.conflictActionId) ?? conflictInfo.conflictActionId})
-          </span>
+      {/* Shortcut Filter Input */}
+      <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-chrome-surface border border-chrome focus-within:border-accent">
+        <Search className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t('settings.scFilterPlaceholder')}
+          aria-label={t('settings.scFilterPlaceholder')}
+          className="flex-1 min-w-0 bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
+        />
+        {query && (
+          <button
+            type="button"
+            aria-label={t('common.clear')}
+            title={t('common.clear')}
+            onClick={() => setQuery('')}
+            className="p-0.5 rounded-full hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {filteredGroups.length === 0 ? (
+        <div className="rounded-2xl bg-chrome-surface border border-chrome py-10 text-center text-[12px] text-chrome-muted">
+          {t('settings.noResults')}
         </div>
-      )}
+      ) : (
+        filteredGroups.map((group) => (
+          <div
+            key={group.category}
+            className="rounded-2xl bg-chrome-surface border border-chrome overflow-hidden"
+          >
+            <div className="px-4 py-2 bg-chrome-elevated border-b border-chrome text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+              {group.category}
+            </div>
+            <div className="divide-y divide-[var(--aether-border)]">
+              {group.items.map((sc) => {
+                const isRecording = recordingId === sc.id;
+                const isUnbound =
+                  Object.prototype.hasOwnProperty.call(overrides, sc.id) &&
+                  overrides[sc.id] === '';
+                const currentCombo = isUnbound ? t('settings.scUnbound') : effectiveBindings[sc.id];
+                const isCustomized =
+                  isUnbound || currentCombo !== DEFAULT_SHORTCUT_BINDINGS[sc.id];
+                const rowConflict = conflictInfo?.actionId === sc.id ? conflictInfo : null;
 
-      {groups.map((group) => (
-        <div
-          key={group.category}
-          className="rounded-2xl bg-chrome-surface border border-chrome overflow-hidden"
-        >
-          <div className="px-4 py-2 bg-chrome-elevated border-b border-chrome text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
-            {group.category}
-          </div>
-          <div className="divide-y divide-[var(--aether-border)]">
-            {group.items.map((sc) => {
-              const isRecording = recordingId === sc.id;
-              const currentCombo = effectiveBindings[sc.id];
-              const isCustomized = currentCombo !== DEFAULT_SHORTCUT_BINDINGS[sc.id];
+                return (
+                  <div key={sc.id} className="px-4 py-2.5 text-[12px] space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="truncate">{sc.label}</span>
+                        {isCustomized && (
+                          <span
+                            title={DEFAULT_SHORTCUT_BINDINGS[sc.id]}
+                            className="px-1.5 py-0.5 rounded-md bg-accent-soft text-accent text-[10px] font-semibold shrink-0"
+                          >
+                            {t('settings.scModified')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          aria-label={`${sc.label}: ${currentCombo}`}
+                          onClick={() => {
+                            setConflictInfo(null);
+                            setRecordingId((prev) => (prev === sc.id ? null : sc.id));
+                          }}
+                          onBlur={() => {
+                            if (recordingId === sc.id) {
+                              setRecordingId(null);
+                            }
+                          }}
+                          onKeyDown={(e) => handleKeyDown(sc.id, e)}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl border text-[11px] transition-all ${
+                            isRecording
+                              ? 'border-accent bg-accent-soft text-accent font-semibold ring-2 ring-[var(--aether-accent-soft)]'
+                              : isUnbound
+                                ? 'border-chrome bg-chrome-bg text-chrome-muted italic px-2.5'
+                                : isCustomized
+                                  ? 'border-accent bg-accent-soft/40 hover:border-accent'
+                                  : 'border-chrome bg-chrome-bg hover:border-accent'
+                          }`}
+                        >
+                          {isRecording ? (
+                            <>
+                              <Keyboard className="w-3 h-3 shrink-0" />
+                              <span className="font-mono">{t('settings.shortcutPressKeys')}</span>
+                            </>
+                          ) : isUnbound ? (
+                            <span>{currentCombo}</span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1">
+                              {currentCombo.split('+').map((part, idx) => (
+                                <React.Fragment key={`${part}-${idx}`}>
+                                  {idx > 0 && (
+                                    <span className="text-[10px] text-chrome-muted">+</span>
+                                  )}
+                                  <kbd
+                                    className={`aether-kbd ${
+                                      isCustomized ? 'text-accent border-accent' : 'text-chrome'
+                                    }`}
+                                  >
+                                    {part}
+                                  </kbd>
+                                </React.Fragment>
+                              ))}
+                            </span>
+                          )}
+                        </button>
+                        {!isUnbound && (
+                          <button
+                            type="button"
+                            aria-label={`${t('settings.scUnbind')}: ${sc.label}`}
+                            title={t('settings.scUnbind')}
+                            onClick={() => void handleUnbindAction(sc.id)}
+                            className="p-1 rounded-lg border border-chrome bg-chrome-bg text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                        {isCustomized && (
+                          <button
+                            type="button"
+                            aria-label={`${t('settings.shortcutReset')}: ${sc.label}`}
+                            title={`${t('settings.shortcutReset')} (${DEFAULT_SHORTCUT_BINDINGS[sc.id]})`}
+                            onClick={() => void handleResetAction(sc.id)}
+                            className="p-1 rounded-lg border border-chrome bg-chrome-bg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
 
-              return (
-                <div
-                  key={sc.id}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-[12px]"
-                >
-                  <span className="min-w-0 truncate">{sc.label}</span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      aria-label={`${sc.label}: ${currentCombo}`}
-                      onClick={() => {
-                        setConflictInfo(null);
-                        setRecordingId((prev) => (prev === sc.id ? null : sc.id));
-                      }}
-                      onBlur={() => {
-                        if (recordingId === sc.id) {
-                          setRecordingId(null);
-                        }
-                      }}
-                      onKeyDown={(e) => handleKeyDown(sc.id, e)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-[11px] transition-colors ${
-                        isRecording
-                          ? 'border-accent bg-accent-soft text-accent font-semibold'
-                          : isCustomized
-                            ? 'border-accent/60 bg-chrome-bg text-accent font-semibold hover:border-accent'
-                            : 'border-chrome bg-chrome-bg text-accent hover:border-accent/60'
-                      }`}
-                    >
-                      {isRecording && <Keyboard className="w-3 h-3 shrink-0" />}
-                      <span>{isRecording ? t('settings.shortcutPressKeys') : currentCombo}</span>
-                    </button>
-                    {isCustomized && (
-                      <button
-                        type="button"
-                        aria-label={`${t('settings.shortcutReset')}: ${sc.label}`}
-                        title={t('settings.shortcutReset')}
-                        onClick={() => void handleResetAction(sc.id)}
-                        className="p-1 rounded-lg border border-chrome bg-chrome-bg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+                    {rowConflict && (
+                      <div
+                        role="alert"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11px]"
                       >
-                        <RotateCcw className="w-3 h-3" />
-                      </button>
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {t('settings.shortcutConflict')} ({rowConflict.combo} →{' '}
+                          {labelByActionId.get(rowConflict.conflictActionId) ??
+                            rowConflict.conflictActionId}
+                          )
+                        </span>
+                      </div>
                     )}
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
-      ))}
+        ))
+      )}
     </>
   );
 };

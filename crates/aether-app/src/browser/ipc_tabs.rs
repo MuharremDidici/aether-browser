@@ -1,3 +1,4 @@
+use super::forgetful::is_url_forgetful;
 use super::{
     arg_str, extract_origin_strict, BrowserEngine, IpcMessage, IpcReply, MAX_SELECTION_TEXT_LEN,
     SELECTION_OPEN_COOLDOWN,
@@ -5,13 +6,22 @@ use super::{
 use crate::events::UserEvent;
 use crate::translator;
 use crate::webview2_hooks;
-use aether_core::models::{now_millis, ScreenshotClip, SplitViewState, INTERNAL_PROTOCOL};
+use aether_core::models::{
+    now_millis, ScreenshotClip, SplitViewState, INTERNAL_PROTOCOL,
+};
 use aether_core::omnibox::resolve_omnibox_input_with_custom;
 use base64::Engine as _;
 use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 use tao::window::Window;
+
+thread_local! {
+    /// Tabs awaiting a title update after navigation so history records the new page title/favicon.
+    static PENDING_HISTORY_TABS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
 
 /// Parses `(tab_id, mode, clip)` for `tab:capture-screenshot` and `screenshot:capture` across all IPC arg shapes.
 pub(crate) fn parse_screenshot_request(
@@ -127,7 +137,8 @@ pub fn reorder_tab_in_list(
         return false;
     };
     let from_pinned = tabs[from_idx].is_pinned;
-    let target_idx = match to_id_or_idx {
+    let from_ws = tabs[from_idx].workspace_id.clone();
+    match to_id_or_idx {
         Ok(to_id) => {
             if to_id == from_id {
                 return false;
@@ -135,7 +146,9 @@ pub fn reorder_tab_in_list(
             let Some(raw_to_idx) = tabs.iter().position(|t| t.id == to_id) else {
                 return false;
             };
-            if tabs[raw_to_idx].is_pinned != from_pinned {
+            if tabs[raw_to_idx].is_pinned != from_pinned
+                || tabs[raw_to_idx].workspace_id != from_ws
+            {
                 return false;
             }
             let item = tabs.remove(from_idx);
@@ -146,43 +159,78 @@ pub fn reorder_tab_in_list(
             };
             let insert_at = if place_after { adj_to_idx + 1 } else { adj_to_idx };
             tabs.insert(insert_at.min(tabs.len()), item);
-            return true;
+            true
         }
-        Err(idx) => idx,
-    };
-    let item = tabs.remove(from_idx);
-    let clamped = target_idx.min(tabs.len());
-    tabs.insert(clamped, item);
-    true
+        Err(idx) => {
+            let item = tabs.remove(from_idx);
+            let matching_positions: Vec<usize> = tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.workspace_id == from_ws && t.is_pinned == from_pinned)
+                .map(|(i, _)| i)
+                .collect();
+            let Some(&first_sib) = matching_positions.first() else {
+                tabs.insert(from_idx, item);
+                return false;
+            };
+            let last_sib = *matching_positions.last().unwrap();
+            let clamped = idx.clamp(first_sib, last_sib + 1).min(tabs.len());
+            if clamped == from_idx {
+                tabs.insert(from_idx, item);
+                return false;
+            }
+            tabs.insert(clamped, item);
+            true
+        }
+    }
 }
 
 impl BrowserEngine {
     // --- Event Callbacks from WebView2 ---
     pub fn on_tab_title_changed(&mut self, tab_id: &str, title: String, window: &Window) {
-        let is_forgetful = self
-            .tabs
-            .iter()
-            .find(|t| t.id == tab_id)
-            .map(|t| {
-                super::forgetful::is_url_forgetful(
-                    &t.url,
-                    &self.storage.settings_ref().shield.forgetful_domains,
-                )
-            })
-            .unwrap_or(false);
+        let is_forgetful = {
+            let storage = self.storage_lock();
+            self.tabs
+                .iter()
+                .find(|t| t.id == tab_id)
+                .map(|t| is_url_forgetful(&t.url, &storage.settings_ref().shield.forgetful_domains))
+                .unwrap_or(false)
+        };
+        let mut updated_info: Option<(String, Option<String>, String, bool)> = None;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.title = title.clone();
-            if !tab.is_private && !is_forgetful {
-                self.storage.record_history_title_update(
-                    &tab.url,
-                    &title,
-                    if tab.favicon.is_empty() {
-                        None
+            let favicon = if tab.favicon.is_empty() {
+                None
+            } else {
+                Some(tab.favicon.clone())
+            };
+            updated_info = Some((
+                tab.url.clone(),
+                favicon,
+                tab.workspace_id.clone(),
+                tab.is_private,
+            ));
+        }
+        if let Some((url, favicon, ws_id, is_private)) = updated_info {
+            if !is_private && !is_forgetful {
+                if let Some(stack) = self.tab_nav_history.get_mut(tab_id) {
+                    stack.update_current_meta(&url, Some(&title), favicon.as_deref());
+                }
+                let had_pending = PENDING_HISTORY_TABS.with(|cell| {
+                    let mut map = cell.borrow_mut();
+                    if map.get(tab_id).map(String::as_str) == Some(url.as_str()) {
+                        map.remove(tab_id);
+                        true
                     } else {
-                        Some(tab.favicon.clone())
-                    },
-                    Some(tab.workspace_id.clone()),
-                );
+                        false
+                    }
+                });
+                let mut storage = self.storage_lock();
+                if had_pending {
+                    storage.record_history(&url, &title, favicon, Some(ws_id));
+                } else {
+                    storage.record_history_title_update(&url, &title, favicon, Some(ws_id));
+                }
             }
             if self.active_tab_id.as_deref() == Some(tab_id) {
                 self.sync_window_title(window);
@@ -232,26 +280,49 @@ impl BrowserEngine {
             .as_deref()
             .map(|old| old.starts_with(INTERNAL_PROTOCOL) != url.starts_with(INTERNAL_PROTOCOL))
             .unwrap_or(false);
-        let is_forgetful = super::forgetful::is_url_forgetful(
-            &url,
-            &self.storage.settings_ref().shield.forgetful_domains,
-        );
+        let is_forgetful = {
+            let storage = self.storage_lock();
+            is_url_forgetful(&url, &storage.settings_ref().shield.forgetful_domains)
+        };
+        let mut tab_is_private = None;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            if tab.url.split('#').next() != url.split('#').next() {
+            let base_url_changed = tab.url.split('#').next() != url.split('#').next();
+            if base_url_changed {
                 tab.scroll_y = None;
             }
+            if origin_changed {
+                tab.favicon.clear();
+                if tab.url != url {
+                    tab.title = url.clone();
+                }
+            }
             tab.url = url.clone();
-            if !tab.is_private && !is_forgetful {
-                self.storage.record_history(
-                    &url,
-                    &tab.title,
-                    if tab.favicon.is_empty() {
-                        None
-                    } else {
-                        Some(tab.favicon.clone())
-                    },
-                    Some(tab.workspace_id.clone()),
+            tab_is_private = Some(tab.is_private);
+        }
+        if let Some(is_private) = tab_is_private {
+            if !is_private && !is_forgetful && !url.starts_with(INTERNAL_PROTOCOL) {
+                let (title_for_nav, ws_for_nav) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| (t.title.clone(), t.workspace_id.clone()))
+                    .unwrap_or_else(|| (url.clone(), self.active_workspace_id.clone()));
+                let stack = self.tab_nav_history.entry(tab_id.to_string()).or_default();
+                let ts = now_millis();
+                stack.record_navigation(
+                    tab_id,
+                    url.clone(),
+                    title_for_nav,
+                    Some(ws_for_nav),
+                    ts,
                 );
+                PENDING_HISTORY_TABS.with(|cell| {
+                    cell.borrow_mut().insert(tab_id.to_string(), url.clone());
+                });
+            } else {
+                PENDING_HISTORY_TABS.with(|cell| {
+                    cell.borrow_mut().remove(tab_id);
+                });
             }
             if internal_changed {
                 self.layout_webviews(window);
@@ -259,6 +330,7 @@ impl BrowserEngine {
             self.sync_telemetry_active();
             self.emit_tabs_now();
             if self.active_tab_id.as_deref() == Some(tab_id) {
+                self.emit("event:status-bar-text", json!({ "text": "" }));
                 self.emit_autofill_state_for_active_tab(false);
             }
             self.persist_session();
@@ -275,9 +347,42 @@ impl BrowserEngine {
     }
 
     pub fn on_tab_loading_changed(&mut self, tab_id: &str, loading: bool) {
+        let mut flush_info: Option<(String, String, Option<String>, String)> = None;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.is_loading = loading;
+            if !loading && !tab.is_private {
+                let favicon = if tab.favicon.is_empty() {
+                    None
+                } else {
+                    Some(tab.favicon.clone())
+                };
+                flush_info = Some((
+                    tab.url.clone(),
+                    tab.title.clone(),
+                    favicon,
+                    tab.workspace_id.clone(),
+                ));
+            }
             self.emit_tabs_now();
+        }
+        if let Some((url, title, favicon, ws_id)) = flush_info {
+            let should_flush = PENDING_HISTORY_TABS.with(|cell| {
+                let mut map = cell.borrow_mut();
+                if map.get(tab_id).map(String::as_str) == Some(url.as_str()) {
+                    map.remove(tab_id);
+                    true
+                } else {
+                    false
+                }
+            });
+            if should_flush {
+                let mut storage = self.storage_lock();
+                let is_forgetful =
+                    is_url_forgetful(&url, &storage.settings_ref().shield.forgetful_domains);
+                if !is_forgetful {
+                    storage.record_history(&url, &title, favicon, Some(ws_id));
+                }
+            }
         }
     }
 
@@ -297,10 +402,32 @@ impl BrowserEngine {
     }
 
     pub fn on_tab_favicon_changed(&mut self, tab_id: &str, favicon: String) {
+        let mut history_update: Option<(String, String, String, bool)> = None;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if tab.favicon != favicon {
-                tab.favicon = favicon;
+                tab.favicon = favicon.clone();
+                history_update = Some((
+                    tab.url.clone(),
+                    tab.title.clone(),
+                    tab.workspace_id.clone(),
+                    tab.is_private,
+                ));
                 self.emit_tabs_throttled();
+            }
+        }
+        if let Some((url, title, ws_id, is_private)) = history_update {
+            let pending = PENDING_HISTORY_TABS
+                .with(|cell| cell.borrow().get(tab_id).map(String::as_str) == Some(url.as_str()));
+            if !is_private && !pending && !favicon.is_empty() {
+                if let Some(stack) = self.tab_nav_history.get_mut(tab_id) {
+                    stack.update_current_meta(&url, None, Some(&favicon));
+                }
+                let mut storage = self.storage_lock();
+                let is_forgetful =
+                    is_url_forgetful(&url, &storage.settings_ref().shield.forgetful_domains);
+                if !is_forgetful {
+                    storage.record_history_title_update(&url, &title, Some(favicon), Some(ws_id));
+                }
             }
         }
     }
@@ -329,7 +456,7 @@ impl BrowserEngine {
                 }
                 if let Some(wv) = self.tab_webviews.get(tab_id) {
                     let _ = webview2_hooks::set_memory_usage_target_low(wv, false);
-                    let policy = self.hibernation.policy();
+                    let policy = self.hibernation_lock().policy();
                     webview2_hooks::apply_background_eco_throttle(
                         wv,
                         false,
@@ -377,7 +504,8 @@ impl BrowserEngine {
                 let encoded: String =
                     url::form_urlencoded::byte_serialize(trimmed.as_bytes()).collect();
                 let search_url = {
-                    let settings = self.storage.settings_ref();
+                    let storage = self.storage_lock();
+                    let settings = storage.settings_ref();
                     resolve_omnibox_input_with_custom(
                         &trimmed,
                         &settings.default_search_engine_id,
@@ -438,7 +566,7 @@ impl BrowserEngine {
                 }
             }
             "translate" => {
-                let target_lang = self.storage.settings().language;
+                let target_lang = self.storage_lock().settings().language;
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     let translated =
@@ -452,6 +580,288 @@ impl BrowserEngine {
             }
             _ => {}
         }
+    }
+
+    fn open_link_in_window(&mut self, url: String, source_tab_id: &str, window: &Window) {
+        if url.is_empty() {
+            return;
+        }
+        let (ws_id, is_priv) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == source_tab_id)
+            .map(|t| (Some(t.workspace_id.clone()), Some(t.is_private)))
+            .unwrap_or((None, None));
+        let win_payload = super::DetachedWindowPayload {
+            url: Some(url),
+            workspace_id: ws_id,
+            is_private: is_priv,
+            ..Default::default()
+        };
+        let _ = self.spawn_new_browser_window(&win_payload, window);
+    }
+
+    fn open_link_in_split(&mut self, url: String, source_tab_id: &str, window: &Window) {
+        if url.is_empty() {
+            return;
+        }
+        let source_info = self
+            .tabs
+            .iter()
+            .find(|t| t.id == source_tab_id)
+            .map(|t| (t.workspace_id.clone(), t.is_private));
+        let (ws_id, is_private) = match source_info {
+            Some((ws, priv_flag)) => (ws, Some(priv_flag)),
+            None => (self.active_workspace_id.clone(), None),
+        };
+        let mut left_id = self
+            .active_tab_id
+            .clone()
+            .filter(|aid| {
+                self.tabs
+                    .iter()
+                    .any(|t| &t.id == aid && t.workspace_id == ws_id)
+            })
+            .or_else(|| {
+                self.tabs
+                    .iter()
+                    .any(|t| t.id == source_tab_id)
+                    .then(|| source_tab_id.to_string())
+            });
+        let new_tab = self.create_tab(
+            Some(url),
+            Some(ws_id),
+            None,
+            true,
+            false,
+            is_private,
+            Some(source_tab_id.to_string()),
+            window,
+        );
+        if left_id.as_deref() == Some(new_tab.id.as_str()) {
+            left_id = None;
+        }
+        if let Some(ref lid) = left_id {
+            if self
+                .tabs
+                .iter()
+                .any(|t| t.id == *lid && t.is_suspended)
+            {
+                self.wake_tab(lid, window);
+            }
+        }
+        self.active_tab_id = Some(new_tab.id.clone());
+        self.split_view = SplitViewState {
+            enabled: left_id.is_some(),
+            left_tab_id: left_id,
+            right_tab_id: Some(new_tab.id),
+            active_pane: "right".into(),
+            ratio: self.split_view.ratio,
+        };
+        self.layout_webviews(window);
+        self.sync_window_title(window);
+        self.emit("event:split-view-updated", json!(self.split_view));
+        self.emit_tabs_now();
+        self.persist_session();
+    }
+
+    fn open_view_source_for_tab(&mut self, tab_id: &str, window: &Window) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() else {
+            return;
+        };
+        let Some(vs) = build_view_source_url(&tab.url) else {
+            return;
+        };
+        self.create_tab(
+            Some(vs),
+            Some(tab.workspace_id),
+            tab.group_id,
+            true,
+            false,
+            Some(tab.is_private),
+            Some(tab.id),
+            window,
+        );
+    }
+
+    fn spawn_save_image_task(&self, ipc_id: String, tab_id: String, img_url: String) {
+        let dl_dir = self.resolve_download_dir();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = translator::download_image_to_dir(&img_url, &dl_dir);
+            if let Ok((ref saved_path, _)) = result {
+                crate::limiter::write_motw(saved_path, &img_url);
+            }
+            let _ = proxy.send_event(UserEvent::SaveImageFinished {
+                ipc_id,
+                tab_id,
+                url: img_url,
+                result,
+            });
+        });
+    }
+
+    pub fn close_tabs_batch(&mut self, tab_ids: &[String], window: &Window) -> usize {
+        let close_set: HashSet<&str> = tab_ids
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if close_set.is_empty() {
+            return 0;
+        }
+        let closing_ids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| close_set.contains(t.id.as_str()))
+            .map(|t| t.id.clone())
+            .collect();
+        if closing_ids.is_empty() {
+            return 0;
+        }
+        let active_idx_before = self
+            .active_tab_id
+            .as_deref()
+            .and_then(|aid| self.tabs.iter().position(|t| t.id == aid));
+        let active_ws = self.active_workspace_id.clone();
+
+        self.burn_forgetful_origins_for_closing_tabs(&closing_ids);
+
+        let closing_lookup: HashSet<&str> = closing_ids.iter().map(String::as_str).collect();
+        let mut removed = Vec::with_capacity(closing_ids.len());
+        let mut surviving = Vec::with_capacity(self.tabs.len().saturating_sub(closing_ids.len()));
+        for tab in self.tabs.drain(..) {
+            if closing_lookup.contains(tab.id.as_str()) {
+                removed.push(tab);
+            } else {
+                surviving.push(tab);
+            }
+        }
+        self.tabs = surviving;
+
+        if let Ok(mut guard) = self.shield.lock() {
+            for tab in &removed {
+                guard.prune_tab(&tab.id);
+            }
+        }
+
+        let forgetful_domains = {
+            let storage = self.storage_lock();
+            storage.settings_ref().shield.forgetful_domains.clone()
+        };
+        let mut closed_active = false;
+        let mut closed_private = false;
+        let mut split_broken = false;
+        let now = now_millis();
+
+        for tab in &removed {
+            webview2_hooks::cancel_pending_permissions_for_tab(&tab.id);
+            PENDING_HISTORY_TABS.with(|cell| {
+                cell.borrow_mut().remove(&tab.id);
+            });
+            if self.active_tab_id.as_deref() == Some(tab.id.as_str()) {
+                closed_active = true;
+            }
+            if self.split_view.enabled
+                && (self.split_view.left_tab_id.as_deref() == Some(tab.id.as_str())
+                    || self.split_view.right_tab_id.as_deref() == Some(tab.id.as_str()))
+            {
+                split_broken = true;
+            }
+            if self
+                .pending_password_prompt
+                .as_ref()
+                .is_some_and(|p| p.tab_id == tab.id)
+            {
+                self.clear_pending_password_prompt();
+            }
+            self.password_form_tabs.remove(&tab.id);
+            self.tab_certificates.remove(&tab.id);
+            self.tab_media_states.remove(&tab.id);
+            self.pending_suspend_tabs.remove(&tab.id);
+            self.tab_visual_state.remove(&tab.id);
+            self.remove_tab_webview(&tab.id);
+
+            if tab.is_private {
+                closed_private = true;
+            } else if !tab.url.starts_with(INTERNAL_PROTOCOL)
+                && !is_url_forgetful(&tab.url, &forgetful_domains)
+            {
+                self.closed_tabs.insert(
+                    0,
+                    aether_core::models::ClosedTabEntry {
+                        url: tab.url.clone(),
+                        title: tab.title.clone(),
+                        favicon: tab.favicon.clone(),
+                        workspace_id: tab.workspace_id.clone(),
+                        group_id: tab.group_id.clone(),
+                        is_pinned: tab.is_pinned,
+                        closed_at: now,
+                    },
+                );
+            }
+        }
+        self.closed_tabs.truncate(30);
+
+        if closed_private {
+            self.wipe_private_context_if_empty();
+            self.purge_private_downloads_if_empty();
+        }
+        if split_broken {
+            self.split_view.enabled = false;
+            self.split_view.left_tab_id = None;
+            self.split_view.right_tab_id = None;
+            self.emit("event:split-view-updated", json!(self.split_view));
+        }
+
+        let closed_count = removed.len();
+        if closed_active {
+            self.emit("event:status-bar-text", json!({ "text": "" }));
+            if let Some(next_id) =
+                select_next_active_tab_after_batch_close(&self.tabs, &active_ws, active_idx_before)
+            {
+                self.activate_tab(&next_id, window);
+            } else {
+                let is_priv = self
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == active_ws)
+                    .map(|w| w.is_private)
+                    .unwrap_or(false);
+                self.create_tab(
+                    None,
+                    Some(active_ws),
+                    None,
+                    true,
+                    false,
+                    Some(is_priv),
+                    None,
+                    window,
+                );
+            }
+        } else if !self.tabs.iter().any(|t| t.workspace_id == active_ws) {
+            let is_priv = self
+                .workspaces
+                .iter()
+                .find(|w| w.id == active_ws)
+                .map(|w| w.is_private)
+                .unwrap_or(false);
+            self.create_tab(
+                None,
+                Some(active_ws),
+                None,
+                true,
+                false,
+                Some(is_priv),
+                None,
+                window,
+            );
+        } else {
+            self.layout_webviews(window);
+            self.emit_tabs_now();
+            self.persist_session();
+        }
+        closed_count
     }
 
     pub fn on_native_context_action(
@@ -468,21 +878,7 @@ impl BrowserEngine {
                 }
             }
             "open-link-window" => {
-                if !payload.is_empty() {
-                    let (ws_id, is_priv) = self
-                        .tabs
-                        .iter()
-                        .find(|t| t.id == tab_id)
-                        .map(|t| (Some(t.workspace_id.clone()), Some(t.is_private)))
-                        .unwrap_or((None, None));
-                    let win_payload = super::DetachedWindowPayload {
-                        url: Some(payload),
-                        workspace_id: ws_id,
-                        is_private: is_priv,
-                        ..Default::default()
-                    };
-                    let _ = self.spawn_new_browser_window(&win_payload, window);
-                }
+                self.open_link_in_window(payload, &tab_id, window);
             }
             "copy-link" => {
                 if !payload.is_empty() {
@@ -490,28 +886,7 @@ impl BrowserEngine {
                 }
             }
             "open-link-split" => {
-                if !payload.is_empty() {
-                    let new_tab = self.create_tab(
-                        Some(payload),
-                        None,
-                        None,
-                        false,
-                        false,
-                        None,
-                        Some(tab_id),
-                        window,
-                    );
-                    let left = self.active_tab_id.clone();
-                    self.split_view = SplitViewState {
-                        enabled: left.is_some(),
-                        left_tab_id: left,
-                        right_tab_id: Some(new_tab.id),
-                        active_pane: "right".into(),
-                        ratio: self.split_view.ratio,
-                    };
-                    self.layout_webviews(window);
-                    self.emit("event:split-view-updated", json!(self.split_view));
-                }
+                self.open_link_in_split(payload, &tab_id, window);
             }
             "open-link-private" => {
                 if !payload.is_empty() {
@@ -527,10 +902,25 @@ impl BrowserEngine {
                     );
                 }
             }
-            "save-reading-list" => {
+            "open-image-tab" => {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
+                    self.open_new_tab_from_link(safe, &tab_id, false, window);
+                }
+            }
+            "copy-image" => {
                 if !payload.is_empty() {
-                    self.storage
-                        .add_reading_list_item(payload.clone(), payload, None);
+                    webview2_hooks::write_text_to_clipboard(&payload);
+                }
+            }
+            "save-image" => {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
+                    self.spawn_save_image_task(String::new(), tab_id, safe);
+                }
+            }
+            "save-reading-list" => {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
+                    self.storage_lock()
+                        .add_reading_list_item(safe.clone(), safe, None);
                 }
             }
             "search-selection" => {
@@ -542,7 +932,7 @@ impl BrowserEngine {
                 self.on_selection_toolbar_action(tab_id, "translate".into(), payload, window);
             }
             "translate-page" => {
-                let target_lang = self.storage.settings().language;
+                let target_lang = self.storage_lock().settings().language;
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
                     webview2_hooks::extract_translatable_nodes_async(
                         wv,
@@ -555,7 +945,12 @@ impl BrowserEngine {
             }
             "pip" => {
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::control_tab_media(wv, "pip");
+                    webview2_hooks::control_tab_media_async(
+                        wv,
+                        "pip",
+                        String::new(),
+                        self.proxy.clone(),
+                    );
                 }
             }
             "save-pdf" => {
@@ -570,32 +965,60 @@ impl BrowserEngine {
                 }
             }
             "screenshot" => {
+                let dl_dir = self.resolve_download_dir();
+                let proxy = self.proxy.clone();
+                let is_private = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| t.is_private)
+                    .unwrap_or(false);
+                let page_url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tab_id)
+                    .map(|t| t.url.clone())
+                    .unwrap_or_default();
+                let tab_id_owned = tab_id.clone();
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::capture_screenshot_async(
-                        wv,
-                        String::new(),
-                        self.proxy.clone(),
-                    );
+                    webview2_hooks::capture_fullpage_screenshot_cdp(wv, move |bytes_opt| {
+                        let Some(bytes) = bytes_opt else {
+                            return;
+                        };
+                        let _ = std::fs::create_dir_all(&dl_dir);
+                        let now = now_millis();
+                        let filename = format!("aether-screenshot-{now}.png");
+                        let save_path = dl_dir.join(&filename);
+                        if std::fs::write(&save_path, &bytes).is_ok() {
+                            let sha = webview2_hooks::compute_file_sha256(&save_path);
+                            let size = bytes.len() as u64;
+                            let item = aether_core::models::DownloadItem {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                filename,
+                                url: page_url,
+                                save_path: save_path.to_string_lossy().to_string(),
+                                mime_type: "image/png".into(),
+                                total_bytes: size,
+                                received_bytes: size,
+                                speed_bytes_per_sec: 0,
+                                state: "completed".into(),
+                                started_at: now,
+                                completed_at: Some(now),
+                                sha256: sha,
+                                is_dangerous: false,
+                                danger_reason: None,
+                            };
+                            let _ = proxy.send_event(UserEvent::DownloadUpdated {
+                                item,
+                                tab_id: tab_id_owned,
+                                is_private,
+                            });
+                        }
+                    });
                 }
             }
             "view-source" => {
-                if let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id).cloned() {
-                    if !tab.url.starts_with(INTERNAL_PROTOCOL)
-                        && !tab.url.starts_with("view-source:")
-                    {
-                        let vs = format!("view-source:{}", tab.url);
-                        self.create_tab(
-                            Some(vs),
-                            Some(tab.workspace_id),
-                            tab.group_id,
-                            true,
-                            false,
-                            Some(tab.is_private),
-                            Some(tab.id),
-                            window,
-                        );
-                    }
-                }
+                self.open_view_source_for_tab(&tab_id, window);
             }
             "inspect" => {
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
@@ -606,8 +1029,10 @@ impl BrowserEngine {
         }
     }
 
-    pub fn on_status_bar_text(&self, text: String) {
-        self.emit("event:status-bar-text", json!({ "text": text }));
+    pub fn on_status_bar_text(&mut self, tab_id: &str, text: String) {
+        if self.active_tab_id.as_deref() == Some(tab_id) {
+            self.emit("event:status-bar-text", json!({ "text": text }));
+        }
     }
 
     pub fn on_find_result(&self, tab_id: String, active_match_ordinal: u32, matches: u32) {
@@ -722,6 +1147,29 @@ impl BrowserEngine {
                     json!({ "ok": false, "path": Value::Null }),
                 ))
             }
+            "tab:pip" => {
+                let id = msg
+                    .args
+                    .first()
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .or_else(|| self.active_tab_id.clone())
+                    .unwrap_or_default();
+                if let Some(wv) = self.tab_webviews.get(&id) {
+                    webview2_hooks::control_tab_media_async(
+                        wv,
+                        "pip",
+                        msg.id.clone(),
+                        self.proxy.clone(),
+                    );
+                    return Some(IpcReply::Deferred);
+                }
+                Some(IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    json!({ "ok": false, "error": "Tab webview is not available" }),
+                ))
+            }
             "tab:context-action" => {
                 let obj = msg.args.first().cloned().unwrap_or(json!({}));
                 let action = obj.get("action").and_then(|v| v.as_str()).unwrap_or("");
@@ -732,33 +1180,18 @@ impl BrowserEngine {
                         .map(String::from)
                         .or_else(|| self.active_tab_id.clone())
                         .unwrap_or_default();
-                    let img_url = obj
+                    let raw_img_url = obj
                         .get("payload")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    if img_url.is_empty() {
+                        .unwrap_or("");
+                    let Ok(img_url) = super::ipc_data::validate_http_https_url(raw_img_url) else {
                         return Some(IpcReply::Immediate(
                             msg.id.clone(),
                             true,
                             json!({ "ok": false }),
                         ));
-                    }
-                    let dl_dir = self.resolve_download_dir();
-                    let proxy = self.proxy.clone();
-                    let ipc_id = msg.id.clone();
-                    std::thread::spawn(move || {
-                        let result = translator::download_image_to_dir(&img_url, &dl_dir);
-                        if let Ok((ref saved_path, _)) = result {
-                            crate::limiter::write_motw(saved_path, &img_url);
-                        }
-                        let _ = proxy.send_event(UserEvent::SaveImageFinished {
-                            ipc_id,
-                            tab_id,
-                            url: img_url,
-                            result,
-                        });
-                    });
+                    };
+                    self.spawn_save_image_task(msg.id.clone(), tab_id, img_url);
                     return Some(IpcReply::Deferred);
                 }
                 None
@@ -822,6 +1255,11 @@ impl BrowserEngine {
             "tab:close" => {
                 self.close_tab(&arg_str(args, 0), window);
                 Ok(Value::Null)
+            }
+            "tabs:close-many" => {
+                let ids = parse_tab_ids_arg(args);
+                let closed = self.close_tabs_batch(&ids, window);
+                Ok(json!(closed))
             }
             "tabs:close-to-right" => {
                 let id = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
@@ -945,21 +1383,17 @@ impl BrowserEngine {
                 self.detach_tab_to_window(&tab_id, screen_pos, window)
                     .map(|ok| json!({ "ok": ok }))
             }
-            "tabs:get-closed" => Ok(json!(self.closed_tabs)),
-            "tab:pip" => {
-                let id = args
-                    .first()
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .or_else(|| self.active_tab_id.clone())
-                    .unwrap_or_default();
-                if let Some(wv) = self.tab_webviews.get(&id) {
-                    webview2_hooks::control_tab_media(wv, "pip");
-                    Ok(json!({ "ok": true }))
-                } else {
-                    Ok(json!({ "ok": false }))
+            "tab:drag-hover" => {
+                let active = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
+                if let Some(source_window_id) = self.window_id {
+                    let _ = self.proxy.send_event(UserEvent::DragTabHover {
+                        source_window_id,
+                        active,
+                    });
                 }
+                Ok(Value::Null)
             }
+            "tabs:get-closed" => Ok(json!(self.closed_tabs)),
             "tab:context-action" => Ok(self.handle_tab_context_action(args, window)),
             "tab:navigate" => {
                 self.navigate(&arg_str(args, 0), &arg_str(args, 1), window);
@@ -968,6 +1402,9 @@ impl BrowserEngine {
             "tab:go-back" => {
                 let id = arg_str(args, 0);
                 if let Some(wv) = self.tab_webviews.get(&id) {
+                    if let Some(stack) = self.tab_nav_history.get_mut(&id) {
+                        stack.step_back();
+                    }
                     webview2_hooks::go_back(wv);
                 }
                 if !self.overlay_visible && self.active_tab_id.as_deref() == Some(id.as_str()) {
@@ -978,12 +1415,49 @@ impl BrowserEngine {
             "tab:go-forward" => {
                 let id = arg_str(args, 0);
                 if let Some(wv) = self.tab_webviews.get(&id) {
+                    if let Some(stack) = self.tab_nav_history.get_mut(&id) {
+                        stack.step_forward();
+                    }
                     webview2_hooks::go_forward(wv);
                 }
                 if !self.overlay_visible && self.active_tab_id.as_deref() == Some(id.as_str()) {
                     self.focus_active_tab();
                 }
                 Ok(Value::Null)
+            }
+            "tab:get-nav-history" => {
+                let (tab_id, dir) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                    (
+                        obj.get("tabId")
+                            .and_then(|v| v.as_str())
+                            .map(String::from)
+                            .or_else(|| self.active_tab_id.clone())
+                            .unwrap_or_default(),
+                        obj.get("dir")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("back")
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        args.first()
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                            .or_else(|| self.active_tab_id.clone())
+                            .unwrap_or_default(),
+                        args.get(1)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("back")
+                            .to_string(),
+                    )
+                };
+                let entries = self
+                    .tab_nav_history
+                    .get(&tab_id)
+                    .map(|stack| stack.entries_for_dir(&dir))
+                    .unwrap_or_default();
+                Ok(json!(entries))
             }
             "tab:reload" => {
                 let id = arg_str(args, 0);
@@ -1011,14 +1485,49 @@ impl BrowserEngine {
                     .and_then(|v| v.as_f64())
                     .unwrap_or(1.0)
                     .clamp(0.25, 3.0);
+                let mut origin_to_persist = None;
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.zoom_factor = factor;
+                    origin_to_persist = extract_origin_strict(&t.url);
+                }
+                if let Some(ref origin) = origin_to_persist {
+                    self.runtime.set_origin_zoom(origin, factor);
                 }
                 if let Some(wv) = self.tab_webviews.get(&id) {
                     webview2_hooks::set_zoom_factor(wv, factor);
                 }
                 self.emit_tabs_now();
                 self.persist_session();
+                Ok(json!(factor))
+            }
+            "zoom:set" => (|| -> Result<Value, String> {
+                let (raw_origin, factor) = parse_zoom_set_args(args)?;
+                let origin = normalize_zoom_origin(&raw_origin)?;
+                self.runtime.set_origin_zoom(&origin, factor);
+                let mut matched_ids = Vec::new();
+                for tab in &mut self.tabs {
+                    if extract_origin_strict(&tab.url).as_deref() == Some(origin.as_str()) {
+                        tab.zoom_factor = factor;
+                        matched_ids.push(tab.id.clone());
+                    }
+                }
+                for id in &matched_ids {
+                    if let Some(wv) = self.tab_webviews.get(id) {
+                        webview2_hooks::set_zoom_factor(wv, factor);
+                    }
+                }
+                if !matched_ids.is_empty() {
+                    self.emit_tabs_now();
+                    self.persist_session();
+                }
+                Ok(json!(factor))
+            })(),
+            "zoom:get" => {
+                let raw_origin = parse_zoom_get_args(args);
+                let factor = normalize_zoom_origin(&raw_origin)
+                    .ok()
+                    .and_then(|origin| self.runtime.get_origin_zoom(&origin))
+                    .unwrap_or(1.0);
                 Ok(json!(factor))
             }
             "tabs:set-scroll-y" => {
@@ -1053,7 +1562,7 @@ impl BrowserEngine {
             "tab:hibernate" => Ok(json!(self.hibernate_tab(&arg_str(args, 0), window))),
             "tab:wake" => Ok(json!(self.wake_tab(&arg_str(args, 0), window))),
             "tab:hibernate-inactive" => {
-                let ids = self.hibernation.find_all_inactive_tabs(
+                let ids: Vec<String> = self.hibernation_lock().find_all_inactive_tabs(
                     &self.tabs,
                     self.active_tab_id.as_deref(),
                     &self.split_view,
@@ -1119,23 +1628,7 @@ impl BrowserEngine {
             }
             "tab:view-source" => {
                 let id = arg_str(args, 0);
-                if let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() {
-                    if !tab.url.starts_with(INTERNAL_PROTOCOL)
-                        && !tab.url.starts_with("view-source:")
-                    {
-                        let vs = format!("view-source:{}", tab.url);
-                        self.create_tab(
-                            Some(vs),
-                            Some(tab.workspace_id),
-                            tab.group_id,
-                            true,
-                            false,
-                            Some(tab.is_private),
-                            Some(tab.id),
-                            window,
-                        );
-                    }
-                }
+                self.open_view_source_for_tab(&id, window);
                 Ok(Value::Null)
             }
             _ => return None,
@@ -1174,7 +1667,7 @@ impl BrowserEngine {
             }
             "paste" => {
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    let _ = wv.evaluate_script("document.execCommand('paste')");
+                    webview2_hooks::paste_text_in_tab(wv);
                 }
             }
             "select-all" => {
@@ -1196,21 +1689,7 @@ impl BrowserEngine {
                 }
             }
             "open-link-window" => {
-                if !payload.is_empty() {
-                    let (ws_id, is_priv) = self
-                        .tabs
-                        .iter()
-                        .find(|t| t.id == tab_id)
-                        .map(|t| (Some(t.workspace_id.clone()), Some(t.is_private)))
-                        .unwrap_or((None, None));
-                    let win_payload = super::DetachedWindowPayload {
-                        url: Some(payload),
-                        workspace_id: ws_id,
-                        is_private: is_priv,
-                        ..Default::default()
-                    };
-                    let _ = self.spawn_new_browser_window(&win_payload, window);
-                }
+                self.open_link_in_window(payload, &tab_id, window);
             }
             "open-link-private" => {
                 if !payload.is_empty() {
@@ -1227,34 +1706,262 @@ impl BrowserEngine {
                 }
             }
             "open-link-split" => {
+                self.open_link_in_split(payload, &tab_id, window);
+            }
+            "open-image-tab" => {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
+                    self.open_new_tab_from_link(safe, &tab_id, false, window);
+                }
+            }
+            "copy-image" => {
                 if !payload.is_empty() {
-                    let new_tab = self.create_tab(
-                        Some(payload),
-                        None,
-                        None,
-                        false,
-                        false,
-                        None,
-                        Some(tab_id),
-                        window,
-                    );
-                    let left = self.active_tab_id.clone();
-                    self.split_view = SplitViewState {
-                        enabled: left.is_some(),
-                        left_tab_id: left,
-                        right_tab_id: Some(new_tab.id),
-                        active_pane: "right".into(),
-                        ratio: self.split_view.ratio,
-                    };
-                    self.layout_webviews(window);
-                    self.emit("event:split-view-updated", json!(self.split_view));
+                    webview2_hooks::write_text_to_clipboard(&payload);
+                }
+            }
+            "save-reading-list" => {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
+                    self.storage_lock()
+                        .add_reading_list_item(safe.clone(), safe, None);
                 }
             }
             "search-selection" if !payload.is_empty() => {
                 self.on_selection_toolbar_action(tab_id, "search".into(), payload, window);
             }
-            _ => {}
+            "translate-selection" if !payload.is_empty() => {
+                self.on_selection_toolbar_action(tab_id, "translate".into(), payload, window);
+            }
+            "translate-page" => {
+                let target_lang = self.storage_lock().settings().language;
+                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                    webview2_hooks::extract_translatable_nodes_async(
+                        wv,
+                        tab_id,
+                        target_lang,
+                        String::new(),
+                        self.proxy.clone(),
+                    );
+                }
+            }
+            "view-source" => {
+                self.open_view_source_for_tab(&tab_id, window);
+            }
+            "pip" => {
+                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                    webview2_hooks::control_tab_media_async(
+                        wv,
+                        "pip",
+                        String::new(),
+                        self.proxy.clone(),
+                    );
+                }
+            }
+            "save-pdf" => {
+                let dl_dir = self.resolve_download_dir();
+                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                    webview2_hooks::print_to_pdf_async(
+                        wv,
+                        dl_dir,
+                        String::new(),
+                        self.proxy.clone(),
+                    );
+                }
+            }
+            _ => {
+                return json!({ "ok": false });
+            }
         }
         json!({ "ok": true })
+    }
+}
+
+pub(crate) fn build_view_source_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.is_empty() || lower.starts_with(INTERNAL_PROTOCOL) || lower.starts_with("view-source:") {
+        return None;
+    }
+    Some(format!("view-source:{trimmed}"))
+}
+
+fn parse_tab_ids_arg(args: &[Value]) -> Vec<String> {
+    let arr_opt = args
+        .first()
+        .and_then(|v| v.as_array().or_else(|| v.get("tabIds").and_then(|ids| ids.as_array())));
+    match arr_opt {
+        Some(arr) => arr
+            .iter()
+            .filter_map(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn normalize_zoom_origin(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Missing origin".into());
+    }
+    Ok(extract_origin_strict(trimmed).unwrap_or_else(|| trimmed.to_ascii_lowercase()))
+}
+
+fn parse_zoom_set_args(args: &[Value]) -> Result<(String, f64), String> {
+    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+        let origin = obj
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let factor = obj.get("factor").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        return Ok((origin, factor.clamp(0.25, 3.0)));
+    }
+    let origin = arg_str(args, 0);
+    let factor = args.get(1).and_then(|v| v.as_f64()).unwrap_or(1.0);
+    Ok((origin, factor.clamp(0.25, 3.0)))
+}
+
+fn parse_zoom_get_args(args: &[Value]) -> String {
+    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+        return obj
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+    }
+    arg_str(args, 0)
+}
+
+pub(crate) fn select_next_active_tab_after_batch_close(
+    surviving: &[aether_core::models::Tab],
+    active_ws: &str,
+    prev_active_idx: Option<usize>,
+) -> Option<String> {
+    let ws_tabs: Vec<(usize, &aether_core::models::Tab)> = surviving
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.workspace_id == active_ws)
+        .collect();
+    if ws_tabs.is_empty() {
+        return None;
+    }
+    let target_pos = prev_active_idx.unwrap_or(0);
+    // Prefer an awake tab closest to the closed active tab so closing a batch never wakes hibernated neighbors.
+    if let Some((_, best_awake)) = ws_tabs
+        .iter()
+        .filter(|(_, t)| !t.is_suspended)
+        .min_by_key(|(idx, _)| idx.abs_diff(target_pos))
+    {
+        return Some(best_awake.id.clone());
+    }
+    ws_tabs
+        .iter()
+        .min_by_key(|(idx, _)| idx.abs_diff(target_pos))
+        .map(|(_, t)| t.id.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aether_core::models::Tab;
+
+    fn mk_tab(id: &str, ws: &str, pinned: bool, suspended: bool) -> Tab {
+        Tab {
+            id: id.into(),
+            url: format!("https://{id}.example.com"),
+            title: id.into(),
+            favicon: String::new(),
+            workspace_id: ws.into(),
+            group_id: None,
+            island_id: None,
+            is_pinned: pinned,
+            is_private: ws == "ws-private",
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            is_pip: false,
+            is_hibernated: suspended,
+            is_suspended: suspended,
+            media_paused: false,
+            can_go_back: false,
+            can_go_forward: false,
+            zoom_factor: 1.0,
+            last_active_at: 0,
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            blocked_count: None,
+            parent_tab_id: None,
+            scroll_y: None,
+        }
+    }
+
+    #[test]
+    fn reorder_numeric_index_respects_pinned_and_workspace_boundaries() {
+        let mut tabs = vec![
+            mk_tab("p1", "ws-1", true, false),
+            mk_tab("u1", "ws-1", false, false),
+            mk_tab("u2", "ws-1", false, false),
+            mk_tab("w2", "ws-2", false, false),
+        ];
+
+        // Trying to move unpinned u2 to index 0 must stop after pinned p1 (index 1).
+        assert!(reorder_tab_in_list(&mut tabs, "u2", Err(0), false));
+        let ids: Vec<&str> = tabs.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["p1", "u2", "u1", "w2"]);
+
+        // Trying to move u2 past the end into ws-2 must stay before w2.
+        assert!(reorder_tab_in_list(&mut tabs, "u2", Err(99), false));
+        let ids2: Vec<&str> = tabs.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids2, vec!["p1", "u1", "u2", "w2"]);
+
+        // Cross-workspace or cross-pin string target must be rejected.
+        assert!(!reorder_tab_in_list(&mut tabs, "u1", Ok("w2"), false));
+        assert!(!reorder_tab_in_list(&mut tabs, "u1", Ok("p1"), false));
+    }
+
+    #[test]
+    fn view_source_blocks_double_prefix_and_internal_urls() {
+        assert_eq!(
+            build_view_source_url("https://example.com/a"),
+            Some("view-source:https://example.com/a".into())
+        );
+        assert_eq!(build_view_source_url("view-source:https://example.com"), None);
+        assert_eq!(build_view_source_url("VIEW-SOURCE:https://example.com"), None);
+        assert_eq!(build_view_source_url("aether://settings"), None);
+    }
+
+    #[test]
+    fn batch_close_prefers_awake_neighbor_before_hibernated_tab() {
+        let surviving = vec![
+            mk_tab("hib", "ws-1", false, true),
+            mk_tab("awake", "ws-1", false, false),
+            mk_tab("other_ws", "ws-2", false, false),
+        ];
+        assert_eq!(
+            select_next_active_tab_after_batch_close(&surviving, "ws-1", Some(0)),
+            Some("awake".into())
+        );
+    }
+
+    #[test]
+    fn parse_tab_ids_and_zoom_args_handle_arrays_and_objects() {
+        assert_eq!(
+            parse_tab_ids_arg(&[json!(["t1", " t2 ", ""])]),
+            vec!["t1".to_string(), "t2".to_string()]
+        );
+        assert_eq!(
+            parse_tab_ids_arg(&[json!({ "tabIds": ["t3"] })]),
+            vec!["t3".to_string()]
+        );
+        assert_eq!(
+            parse_zoom_set_args(&[json!({ "origin": "https://example.com/foo", "factor": 5.0 })])
+                .unwrap(),
+            ("https://example.com/foo".into(), 3.0)
+        );
+        assert_eq!(
+            normalize_zoom_origin("https://example.com:8443/path").unwrap(),
+            "https://example.com:8443"
+        );
     }
 }

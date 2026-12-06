@@ -130,6 +130,81 @@ impl StorageManager {
         }
     }
 
+    /// Reorders bookmarks to match `ordered_ids` (preserving any omitted bookmarks in relative order).
+    pub fn reorder_bookmarks(&mut self, ordered_ids: &[String]) -> bool {
+        if ordered_ids.is_empty() || self.bookmarks.len() < 2 {
+            return false;
+        }
+        let mut rank: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(ordered_ids.len());
+        for (idx, id) in ordered_ids.iter().enumerate() {
+            rank.entry(id.as_str()).or_insert(idx);
+        }
+        let original_ids: Vec<String> = self.bookmarks.iter().map(|b| b.id.clone()).collect();
+        let fallback_base = ordered_ids.len();
+        let mut indexed: Vec<(usize, Bookmark)> = self
+            .bookmarks
+            .drain(..)
+            .enumerate()
+            .map(|(orig_idx, bm)| {
+                let key = rank
+                    .get(bm.id.as_str())
+                    .copied()
+                    .unwrap_or(fallback_base + orig_idx);
+                (key, bm)
+            })
+            .collect();
+        indexed.sort_by_key(|(key, _)| *key);
+        self.bookmarks = indexed.into_iter().map(|(_, bm)| bm).collect();
+        let changed = self
+            .bookmarks
+            .iter()
+            .zip(original_ids.iter())
+            .any(|(b, orig)| &b.id != orig);
+        if changed {
+            self.writer
+                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+        }
+        changed
+    }
+
+    /// Renames all bookmarks in `old_name` folder to `new_name` and persists if any updated.
+    pub fn rename_bookmark_folder(&mut self, old_name: &str, new_name: &str) -> usize {
+        let old_trimmed = old_name.trim();
+        let new_trimmed = new_name.trim();
+        if old_trimmed.is_empty() || new_trimmed.is_empty() || old_trimmed == new_trimmed {
+            return 0;
+        }
+        let mut updated = 0usize;
+        for bm in &mut self.bookmarks {
+            if bm.folder == old_trimmed {
+                bm.folder = new_trimmed.to_string();
+                updated += 1;
+            }
+        }
+        if updated > 0 {
+            self.writer
+                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+        }
+        updated
+    }
+
+    /// Deletes all bookmarks inside `folder_name` and persists if any removed.
+    pub fn delete_bookmark_folder(&mut self, folder_name: &str) -> usize {
+        let target = folder_name.trim();
+        if target.is_empty() {
+            return 0;
+        }
+        let before = self.bookmarks.len();
+        self.bookmarks.retain(|b| b.folder != target);
+        let removed = before - self.bookmarks.len();
+        if removed > 0 {
+            self.writer
+                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+        }
+        removed
+    }
+
     pub fn export_bookmarks_html(&self) -> String {
         let mut by_folder: BTreeMap<&str, Vec<&Bookmark>> = BTreeMap::new();
         for bm in &self.bookmarks {
@@ -178,7 +253,7 @@ impl StorageManager {
 pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
     let mut out = Vec::new();
     let lower = html.to_ascii_lowercase();
-    let mut folder_stack: Vec<String> = Vec::new();
+    let mut dl_stack: Vec<Option<String>> = Vec::new();
     let mut pending_folder: Option<String> = None;
     let mut idx = 0usize;
 
@@ -202,41 +277,47 @@ pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
                 continue;
             }
         } else if tail.starts_with("<dl") {
-            if let Some(name) = pending_folder.take() {
-                folder_stack.push(name);
-            }
+            dl_stack.push(pending_folder.take());
             idx = pos + 3;
             continue;
         } else if tail.starts_with("</dl>") {
-            folder_stack.pop();
+            dl_stack.pop();
             idx = pos + 5;
             continue;
         } else if tail.starts_with("<a ") {
             if let Some(end_tag) = tail.find("</a>") {
                 let chunk = &html[pos..pos + end_tag];
                 let chunk_lower = &lower[pos..pos + end_tag];
-                if let Some(href_pos) = chunk_lower.find("href=\"") {
-                    let after_href = &chunk[href_pos + 6..];
-                    if let Some(quote_end) = after_href.find('"') {
-                        let url = decode_html_entities(after_href[..quote_end].trim());
-                        let title = chunk
-                            .find('>')
-                            .map(|gt| decode_html_entities(chunk[gt + 1..].trim()))
-                            .unwrap_or_else(|| url.clone());
-                        if url.starts_with("http://") || url.starts_with("https://") {
-                            let folder = folder_stack
-                                .last()
-                                .cloned()
-                                .unwrap_or_else(|| "Imported".into());
-                            out.push(Bookmark {
-                                id: Uuid::new_v4().to_string(),
-                                title: if title.is_empty() { url.clone() } else { title },
-                                url,
-                                favicon: None,
-                                folder,
-                                created_at: now_millis(),
-                            });
-                        }
+                let raw_href = if let Some(href_pos) = chunk_lower.find("href=\"") {
+                    let after = &chunk[href_pos + 6..];
+                    after.find('"').map(|q| &after[..q])
+                } else if let Some(href_pos) = chunk_lower.find("href='") {
+                    let after = &chunk[href_pos + 6..];
+                    after.find('\'').map(|q| &after[..q])
+                } else {
+                    None
+                };
+                if let Some(href_slice) = raw_href {
+                    let url = decode_html_entities(href_slice.trim());
+                    let title = chunk
+                        .find('>')
+                        .map(|gt| decode_html_entities(chunk[gt + 1..].trim()))
+                        .unwrap_or_else(|| url.clone());
+                    if url.starts_with("http://") || url.starts_with("https://") {
+                        let folder = dl_stack
+                            .iter()
+                            .rev()
+                            .find_map(|o| o.as_ref())
+                            .cloned()
+                            .unwrap_or_else(|| "Imported".into());
+                        out.push(Bookmark {
+                            id: Uuid::new_v4().to_string(),
+                            title: if title.is_empty() { url.clone() } else { title },
+                            url,
+                            favicon: None,
+                            folder,
+                            created_at: now_millis(),
+                        });
                     }
                 }
                 idx = pos + end_tag + 4;
@@ -258,12 +339,51 @@ fn escape_html(s: &str) -> String {
 }
 
 pub fn decode_html_entities(s: &str) -> String {
-    s.replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < s.len() {
+        let rem = &s[i..];
+        if let Some(rel_amp) = rem.find('&') {
+            out.push_str(&rem[..rel_amp]);
+            let after_amp = &rem[rel_amp + 1..];
+            if let Some(semi) = after_amp.find(';') {
+                if semi > 0 && semi <= 10 {
+                    let entity = &after_amp[..semi];
+                    let decoded: Option<char> = match entity {
+                        "amp" => Some('&'),
+                        "lt" => Some('<'),
+                        "gt" => Some('>'),
+                        "quot" => Some('"'),
+                        "apos" => Some('\''),
+                        "nbsp" => Some('\u{00A0}'),
+                        _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                            u32::from_str_radix(&entity[2..], 16)
+                                .ok()
+                                .and_then(char::from_u32)
+                        }
+                        _ if entity.starts_with('#') => {
+                            entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                        }
+                        _ => None,
+                    };
+                    if let Some(ch) = decoded {
+                        out.push(ch);
+                        i += rel_amp + 1 + semi + 1;
+                        continue;
+                    }
+                }
+            }
+            out.push('&');
+            i += rel_amp + 1;
+        } else {
+            out.push_str(rem);
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -296,7 +416,50 @@ mod tests {
         assert_eq!(bms[0].title, "Rust & Docs <2>");
         assert_eq!(bms[0].folder, "Dev Tools");
 
+        // Nested <DL> without <H3> must not pop parent folder; numeric + double-escaped entities decode cleanly
+        let nested_html = r#"
+<DL><p>
+  <DT><H3>Engineering &amp; Design &#x2014; A</H3>
+  <DL><p>
+    <DL><p></DL><p>
+    <DT><A HREF='https://nested.example/?x=1&amp;y=2'>Item &#35;1 &amp;lt;tag&amp;gt;</A>
+  </DL><p>
+</DL><p>"#;
+        let parsed_nested = parse_netscape_bookmarks_html(nested_html);
+        assert_eq!(parsed_nested.len(), 1);
+        assert_eq!(parsed_nested[0].folder, "Engineering & Design — A");
+        assert_eq!(parsed_nested[0].url, "https://nested.example/?x=1&y=2");
+        assert_eq!(parsed_nested[0].title, "Item #1 &lt;tag&gt;");
+
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn reorder_and_folder_rename_delete_persist() {
+        let dir = std::env::temp_dir().join(format!("aether-bm-ops-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+        let b1 = store.add_bookmark("One".into(), "https://one.example".into(), "Work".into(), None);
+        let b2 = store.add_bookmark("Two".into(), "https://two.example".into(), "Work".into(), None);
+        let b3 = store.add_bookmark("Three".into(), "https://three.example".into(), "Personal".into(), None);
+
+        assert!(store.reorder_bookmarks(&[b1.id.clone(), b3.id.clone(), b2.id.clone()]));
+        let ids: Vec<String> = store.bookmarks_ref().iter().map(|b| b.id.clone()).collect();
+        assert_eq!(ids, vec![b1.id.clone(), b3.id.clone(), b2.id.clone()]);
+
+        assert_eq!(store.rename_bookmark_folder("Work", "Projects"), 2);
+        assert_eq!(
+            store
+                .bookmarks_ref()
+                .iter()
+                .filter(|b| b.folder == "Projects")
+                .count(),
+            2
+        );
+        assert_eq!(store.delete_bookmark_folder("Projects"), 2);
+        assert_eq!(store.bookmarks_ref().len(), 1);
+        assert_eq!(store.bookmarks_ref()[0].id, b3.id);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

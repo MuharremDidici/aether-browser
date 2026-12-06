@@ -1,8 +1,12 @@
-import React, { useMemo } from 'react';
-import { Copy, RefreshCw, Sliders, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, RefreshCw, Sliders, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { Checkbox } from '../Checkbox';
+import { PasswordStrengthMeter } from './PasswordStrengthMeter';
+import { scorePasswordStrength } from './vaultUtils';
 
 export interface VaultGeneratorDrawerProps {
+  compact?: boolean;
   genLength: number;
   genUpper: boolean;
   genLower: boolean;
@@ -20,7 +24,28 @@ export interface VaultGeneratorDrawerProps {
   onClose: () => void;
 }
 
+function renderColorizedPassword(pwd: string): React.ReactNode {
+  return Array.from(pwd).map((ch, idx) => {
+    if (/[0-9]/.test(ch)) {
+      return (
+        <span key={idx} className="text-accent font-semibold">
+          {ch}
+        </span>
+      );
+    }
+    if (/[^A-Za-z0-9]/.test(ch)) {
+      return (
+        <span key={idx} className="text-[var(--aether-warning-fg)] font-semibold">
+          {ch}
+        </span>
+      );
+    }
+    return <span key={idx}>{ch}</span>;
+  });
+}
+
 export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
+  compact = false,
   genLength,
   genUpper,
   genLower,
@@ -38,6 +63,31 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
   onClose,
 }) => {
   const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const activeCharsetCount =
+    (genUpper ? 1 : 0) + (genLower ? 1 : 0) + (genNumbers ? 1 : 0) + (genSymbols ? 1 : 0);
+
+  const isMountedRef = useRef(false);
+  useEffect(() => {
+    if (!isMountedRef.current) {
+      isMountedRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      onGenerate(false);
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [genLength, genUpper, genLower, genNumbers, genSymbols, onGenerate]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const genEntropyBits = useMemo(() => {
     let pool = 0;
@@ -49,14 +99,32 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
     return Math.round(genLength * Math.log2(pool));
   }, [genLength, genLower, genUpper, genNumbers, genSymbols]);
 
+  const previewStrength = useMemo(
+    () => scorePasswordStrength(generatedPreview),
+    [generatedPreview]
+  );
+
+  const handleCopy = () => {
+    if (!generatedPreview) return;
+    onCopy(generatedPreview, t('vault.password'));
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      copyTimerRef.current = null;
+    }, 1600);
+  };
+
   return (
-    <div className="surface-popover rounded-2xl bg-chrome-surface border border-accent/60 p-4 space-y-3">
+    <div className="surface-popover rounded-2xl bg-chrome-surface border border-accent p-4 space-y-3.5 shrink-0">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[13px] font-semibold">
+        <div className="flex items-center gap-2 text-[13px] font-semibold text-chrome">
           <Sliders className="w-4 h-4 text-accent" />
           <span>{t('vault.generate')}</span>
           <span
-            className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold ${
+            className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold tabular-nums ${
               genEntropyBits >= 80
                 ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
                 : genEntropyBits >= 55
@@ -71,38 +139,49 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
           type="button"
           aria-label={t('common.close')}
           onClick={onClose}
-          className="p-1 rounded hover:bg-chrome-hover text-chrome-muted"
+          className="btn-ghost p-1 rounded-lg"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="flex items-center gap-2">
-        <div className="flex-1 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome font-mono text-[13px] select-all truncate">
-          {generatedPreview || '—'}
+      <div className={`flex ${compact ? 'flex-col' : 'flex-wrap items-center'} gap-2`}>
+        <div className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-chrome-input border border-chrome font-mono text-[13.5px] tracking-wide select-all break-all">
+          {generatedPreview ? renderColorizedPassword(generatedPreview) : '—'}
         </div>
-        <button
-          type="button"
-          onClick={() => onGenerate(showForm)}
-          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] hover:opacity-90 text-[12px] font-semibold shrink-0"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          {t('vault.generate')}
-        </button>
-        {generatedPreview && (
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => onCopy(generatedPreview, t('vault.password'))}
-            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0"
+            onClick={() => onGenerate(showForm)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] hover:opacity-90 text-[12px] font-semibold shrink-0"
           >
-            <Copy className="w-3.5 h-3.5" />
-            {t('common.copy')}
+            <RefreshCw className="w-3.5 h-3.5" />
+            {t('vault.generate')}
           </button>
-        )}
+          {generatedPreview && (
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 shrink-0"
+            >
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {t('common.copy')}
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-4 text-[11px] text-chrome-muted">
-        <label className="flex items-center gap-2">
+      {generatedPreview && (
+        <PasswordStrengthMeter
+          length={generatedPreview.length}
+          level={previewStrength.level}
+          bits={genEntropyBits}
+          showMinLength={false}
+        />
+      )}
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-[11.5px] text-chrome-muted pt-0.5">
+        <label className="flex items-center gap-2.5">
           <span>
             {t('vault.length')}: <strong className="text-chrome tabular-nums">{genLength}</strong>
           </span>
@@ -112,45 +191,41 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
             max={64}
             value={genLength}
             onChange={(e) => onChangeLength(Number(e.target.value))}
-            className="accent-[var(--aether-accent)]"
+            className="accent-[var(--aether-accent)] w-28"
           />
         </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={genUpper}
-            onChange={(e) => onChangeUpper(e.target.checked)}
-            className="accent-[var(--aether-accent)]"
-          />
-          A–Z
-        </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={genLower}
-            onChange={(e) => onChangeLower(e.target.checked)}
-            className="accent-[var(--aether-accent)]"
-          />
-          a–z
-        </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={genNumbers}
-            onChange={(e) => onChangeNumbers(e.target.checked)}
-            className="accent-[var(--aether-accent)]"
-          />
-          {t('vault.numbers')} (0–9)
-        </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={genSymbols}
-            onChange={(e) => onChangeSymbols(e.target.checked)}
-            className="accent-[var(--aether-accent)]"
-          />
-          {t('vault.symbols')} (!@#)
-        </label>
+        <Checkbox
+          checked={genUpper}
+          disabled={genUpper && activeCharsetCount <= 1}
+          onChange={(v) => {
+            if (v || activeCharsetCount > 1) onChangeUpper(v);
+          }}
+          label="A–Z"
+        />
+        <Checkbox
+          checked={genLower}
+          disabled={genLower && activeCharsetCount <= 1}
+          onChange={(v) => {
+            if (v || activeCharsetCount > 1) onChangeLower(v);
+          }}
+          label="a–z"
+        />
+        <Checkbox
+          checked={genNumbers}
+          disabled={genNumbers && activeCharsetCount <= 1}
+          onChange={(v) => {
+            if (v || activeCharsetCount > 1) onChangeNumbers(v);
+          }}
+          label={`${t('vault.numbers')} (0–9)`}
+        />
+        <Checkbox
+          checked={genSymbols}
+          disabled={genSymbols && activeCharsetCount <= 1}
+          onChange={(v) => {
+            if (v || activeCharsetCount > 1) onChangeSymbols(v);
+          }}
+          label={`${t('vault.symbols')} (!@#)`}
+        />
       </div>
     </div>
   );

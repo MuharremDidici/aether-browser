@@ -1,6 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  Check,
   CheckCircle2,
   Globe,
   GlobeLock,
@@ -8,32 +10,49 @@ import {
   RefreshCw,
   ShieldCheck,
   ShieldOff,
+  SlidersHorizontal,
   Waypoints,
   Wifi,
-  X,
   Zap,
 } from 'lucide-react';
 import type { TunnelMode } from '@shared/security-types';
 import {
   useOverlay,
   useSettings,
+  useTabsCore,
   useToast,
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { formatBytes, formatNumber } from '../../utils/format';
+import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
+import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
-const DOH_QUICK_PROVIDERS: Array<{ id: string; labelKey?: string; fallbackLabel: string }> = [
-  { id: 'cloudflare', labelKey: 'doh.cloudflare', fallbackLabel: 'Cloudflare (1.1.1.1)' },
-  { id: 'quad9', labelKey: 'doh.quad9', fallbackLabel: 'Quad9 (9.9.9.9)' },
-  { id: 'mullvad', fallbackLabel: 'Mullvad DNS' },
-  { id: 'nextdns', labelKey: 'doh.nextdns', fallbackLabel: 'NextDNS' },
-  { id: 'adguard', labelKey: 'doh.adguard', fallbackLabel: 'AdGuard DNS' },
+const DOH_PROVIDERS: Array<{ id: string; labelKey: string }> = [
+  { id: 'cloudflare', labelKey: 'doh.cloudflare' },
+  { id: 'quad9', labelKey: 'doh.quad9' },
+  { id: 'google', labelKey: 'doh.google' },
+  { id: 'mullvad', labelKey: 'doh.mullvad' },
+  { id: 'nextdns', labelKey: 'doh.nextdns' },
+  { id: 'adguard', labelKey: 'doh.adguard' },
+  { id: 'custom', labelKey: 'doh.custom' },
 ];
+
+function isValidCustomDohUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname) && parsed.hostname.includes('.');
+  } catch {
+    return false;
+  }
+}
 
 export const TunnelPopover: React.FC = () => {
   const { api, settings } = useSettings();
+  const { openInternalPage } = useTabsCore();
   const { showToast } = useToast();
   const { activePopover, setActivePopover } = useOverlay();
   const {
@@ -45,30 +64,43 @@ export const TunnelPopover: React.FC = () => {
     newTorCircuit,
     testTunnelConnection,
   } = useTunnel();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
 
   const [switchingMode, setSwitchingMode] = useState<TunnelMode | null>(null);
   const [rotatingCircuit, setRotatingCircuit] = useState(false);
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const [customDohDraft, setCustomDohDraft] = useState(
+    () => settings.shield.dohCustomUrl || tunnelStatus.dohCustomUrl || ''
+  );
+  const [savingCustomDoh, setSavingCustomDoh] = useState(false);
+  const [customDohError, setCustomDohError] = useState('');
 
-  useFocusTrap(activePopover === 'tunnel', dialogRef, {
-    onEscape: () => setActivePopover('none'),
-  });
+  const isOpen = activePopover === 'tunnel';
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    ariaLabelButtonSelector(t('tunnel.title')),
+  ]);
 
-  if (activePopover !== 'tunnel') return null;
+  useEffect(() => {
+    setCustomDohDraft(settings.shield.dohCustomUrl || tunnelStatus.dohCustomUrl || '');
+    setCustomDohError('');
+  }, [settings.shield.dohCustomUrl, tunnelStatus.dohCustomUrl, isOpen]);
+
+  if (!isOpen) return null;
 
   const isEnabled = tunnelStatus.mode !== 'off';
   const isError = tunnelStatus.state === 'error';
   const isConnecting = tunnelStatus.state === 'connecting';
   const isTor = tunnelStatus.mode === 'tor';
+  const isDohMode = tunnelStatus.mode === 'doh';
+  const isFastDpi = tunnelStatus.mode === 'fast-dpi';
   const torPercent = Math.max(0, Math.min(100, Math.round(tunnelStatus.torBootstrapPercent ?? 0)));
   const currentDohProvider = settings.shield.dohProvider || tunnelStatus.dohProvider || 'cloudflare';
+  const isCustomDoh = currentDohProvider === 'custom';
 
   const statusBadge = (() => {
     if (isError) {
       return {
         label: t('tunnel.statusError'),
-        cls: 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border-rose-500/30',
+        cls: 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] border-[var(--aether-danger-border)]',
       };
     }
     if (tunnelStatus.mode === 'off') {
@@ -80,12 +112,12 @@ export const TunnelPopover: React.FC = () => {
     if (isConnecting) {
       return {
         label: t('tunnel.statusConnecting'),
-        cls: 'bg-violet-500/15 text-violet-300 border-violet-500/35',
+        cls: 'bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] border-[var(--aether-accent-soft-30)]',
       };
     }
     return {
       label: t('tunnel.statusConnected'),
-      cls: 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] border-emerald-500/35',
+      cls: 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] border-[var(--aether-success-border)]',
     };
   })();
 
@@ -94,6 +126,8 @@ export const TunnelPopover: React.FC = () => {
     setSwitchingMode(mode);
     try {
       await setTunnelMode(mode);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setSwitchingMode(null);
     }
@@ -104,6 +138,8 @@ export const TunnelPopover: React.FC = () => {
     setSwitchingMode(isEnabled ? 'off' : 'fast-dpi');
     try {
       await quickToggleTunnel();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setSwitchingMode(null);
     }
@@ -114,17 +150,51 @@ export const TunnelPopover: React.FC = () => {
     setRotatingCircuit(true);
     try {
       await newTorCircuit();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setRotatingCircuit(false);
     }
   };
 
   const handleDohProviderChange = async (provider: string) => {
+    setCustomDohError('');
     try {
-      await api.security.updateShieldConfig({ dohProvider: provider });
+      await api.security.updateShieldConfig({
+        dohEnabled: true,
+        dohProvider: provider,
+      });
+      if (provider !== 'custom') {
+        showToast(t('tunnel.toastConfigSaved'), 'shield');
+      }
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : t('common.actionFailed');
+      showToast(msg, 'error');
+    }
+  };
+
+  const handleSaveCustomDoh = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customDohDraft.trim();
+    if (!isValidCustomDohUrl(trimmed)) {
+      setCustomDohError(t('privacy.invalidDohUrl'));
+      return;
+    }
+    setCustomDohError('');
+    setSavingCustomDoh(true);
+    try {
+      await api.security.updateShieldConfig({
+        dohEnabled: true,
+        dohProvider: 'custom',
+        dohCustomUrl: trimmed,
+      });
       showToast(t('tunnel.toastConfigSaved'), 'shield');
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : t('privacy.invalidDohUrl');
+      setCustomDohError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setSavingCustomDoh(false);
     }
   };
 
@@ -141,6 +211,13 @@ export const TunnelPopover: React.FC = () => {
       title: t('tunnel.modeOff'),
       desc: t('tunnel.modeOffDesc'),
       icon: <ShieldOff className="w-4 h-4 text-chrome-muted" />,
+      activeClass: 'border-chrome-strong bg-chrome-elevated',
+    },
+    {
+      mode: 'doh',
+      title: t('tunnel.modeDoh'),
+      desc: t('tunnel.modeDohDesc'),
+      icon: <Globe className="w-4 h-4 text-accent" />,
       activeClass: 'border-accent bg-accent-soft',
     },
     {
@@ -149,91 +226,124 @@ export const TunnelPopover: React.FC = () => {
       desc: t('tunnel.modeFastDpiDesc'),
       badge: t('tunnel.recommendedBadge'),
       icon: <Zap className="w-4 h-4 text-[var(--aether-success-fg)]" />,
-      activeClass: 'border-emerald-500/50 bg-[var(--aether-success-bg)]',
+      activeClass: 'border-[var(--aether-success-border)] bg-[var(--aether-success-bg)]',
     },
     {
       mode: 'tor',
       title: t('tunnel.modeTor'),
       desc: t('tunnel.modeTorDesc'),
-      icon: <Waypoints className="w-4 h-4 text-violet-400" />,
-      activeClass: 'border-violet-500/50 bg-violet-500/12',
+      icon: <Waypoints className="w-4 h-4 text-[var(--aether-info-fg)]" />,
+      activeClass: 'border-accent bg-[var(--aether-info-bg)]',
     },
   ];
 
-  const sanitizedTorStatusText = (tunnelStatus.torStatusText || '').trim();
+  const rawTorStatus = (tunnelStatus.torStatusText || '').trim();
+  const sanitizedTorStatusText =
+    rawTorStatus && !rawTorStatus.includes('(preview)') ? rawTorStatus : '';
   const sanitizedLastError = (tunnelStatus.lastError || '').trim();
 
+  const headerIconClass = isError
+    ? 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
+    : isTor
+      ? 'bg-[var(--aether-info-bg)] border-[var(--aether-accent-soft-30)] text-[var(--aether-info-fg)]'
+      : isFastDpi
+        ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+        : isDohMode
+          ? 'bg-accent-soft border-accent text-accent'
+          : 'bg-chrome-bg border-chrome text-chrome-muted';
+
+  const hasTelemetry = isEnabled && tunnelStatus.proxyPort > 0;
+  const dohQueriesTotal = tunnelStatus.dohQueriesTotal ?? 0;
+  const blockedLeaks = tunnelStatus.blockedLeaks ?? 0;
+  const torCircuitGen = tunnelStatus.torCircuitGeneration ?? 0;
+
   return (
-    <div className="fixed inset-0 z-50" onClick={() => setActivePopover('none')}>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('tunnel.title')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
-        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-20 w-[356px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-100px)] overflow-y-auto rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header with Status Badge + 1-click Power Toggle */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div
-              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
-                isError
-                  ? 'bg-[var(--aether-danger-bg)] border-rose-500/35 text-[var(--aether-danger-fg)]'
-                  : tunnelStatus.mode === 'tor'
-                    ? 'bg-violet-500/15 border-violet-500/35 text-violet-400'
-                    : tunnelStatus.mode === 'fast-dpi'
-                      ? 'bg-[var(--aether-success-bg)] border-emerald-500/35 text-[var(--aether-success-fg)]'
-                      : 'bg-chrome-bg border-chrome text-chrome-muted'
-              }`}
-            >
-              <GlobeLock className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[14px] font-semibold leading-tight truncate">
-                  {t('tunnel.title')}
-                </span>
-                <span
-                  className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[9px] font-semibold shrink-0 ${statusBadge.cls}`}
-                >
-                  {statusBadge.label}
-                </span>
-              </div>
-              <div className="text-[11px] text-chrome-muted truncate">{t('tunnel.subtitle')}</div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <ToggleSwitch
-              ariaLabel={t('tunnel.powerToggle')}
-              checked={isEnabled}
-              disabled={switchingMode !== null}
-              onChange={() => {
-                void handlePowerToggle();
-              }}
-            />
-            <button
-              type="button"
-              aria-label={t('common.close')}
-              onClick={() => setActivePopover('none')}
-              className="btn-ghost w-7 h-7"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+    <AnchoredPopover
+      isOpen={isOpen}
+      onClose={() => setActivePopover('none')}
+      ariaLabel={t('tunnel.title')}
+      anchorRect={anchorRect}
+      align="end"
+      widthClassName="w-[372px] max-w-[calc(100vw-16px)]"
+      closeLabel={t('common.close')}
+      icon={
+        <div className={`w-8 h-8 rounded-xl flex items-center justify-center border ${headerIconClass}`}>
+          <GlobeLock className="w-4 h-4" />
         </div>
+      }
+      title={
+        <span className="flex items-center gap-1.5 min-w-0">
+          <span className="truncate">{t('tunnel.title')}</span>
+          <span
+            className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10.5px] font-semibold shrink-0 ${statusBadge.cls}`}
+          >
+            {statusBadge.label}
+          </span>
+        </span>
+      }
+      subtitle={t('tunnel.subtitle')}
+      headerExtra={
+        <ToggleSwitch
+          ariaLabel={t('tunnel.powerToggle')}
+          checked={isEnabled}
+          disabled={switchingMode !== null}
+          onChange={() => {
+            void handlePowerToggle();
+          }}
+        />
+      }
+      footer={
+        <div className="space-y-2">
+          {/* Balanced 3-Column Trust & Leak-Protection Strip */}
+          <div className="grid grid-cols-3 gap-1.5 text-[10px] text-chrome-muted">
+            <span className="flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-center leading-tight">
+              <Wifi className="w-3 h-3 text-[var(--aether-success-fg)] shrink-0" />
+              <span className="w-full">{t('tunnel.trustLoopback')}</span>
+            </span>
+            <span className="flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-center leading-tight">
+              <ShieldCheck className="w-3 h-3 text-[var(--aether-info-fg)] shrink-0" />
+              <span className="w-full">{t('tunnel.trustNoAdmin')}</span>
+            </span>
+            <span className="flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-center leading-tight">
+              <Lock className="w-3 h-3 text-[var(--aether-info-fg)] shrink-0" />
+              <span className="w-full">{t('tunnel.trustFailClosed')}</span>
+            </span>
+          </div>
 
-        {/* Error banner when tunnel reports an error */}
+          <button
+            type="button"
+            onClick={() => void openInternalPage('settings?section=privacy')}
+            className="w-full flex items-center justify-center gap-1.5 py-1 rounded-lg text-[11px] font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>{t('tunnel.openSettings')}</span>
+          </button>
+        </div>
+      }
+    >
+      <div data-aether-cutout="true" className="p-3.5 space-y-3">
+        {/* Actionable Error Banner */}
         {isError && sanitizedLastError && (
-          <div className="rounded-xl bg-[var(--aether-danger-bg)] border border-rose-500/35 px-3 py-2 text-[11px] text-[var(--aether-danger-fg)] break-words">
-            {sanitizedLastError}
+          <div className="rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] p-2.5 text-[11px] text-[var(--aether-danger-fg)] space-y-2">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span className="break-words leading-snug">{sanitizedLastError}</span>
+            </div>
+            {isTor && (
+              <button
+                type="button"
+                disabled={switchingMode !== null}
+                onClick={() => void handleSelectMode('tor')}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-chrome-surface border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${switchingMode === 'tor' ? 'animate-spin' : ''}`} />
+                {t('tunnel.torRetry')}
+              </button>
+            )}
           </div>
         )}
 
-        {/* 3 Selectable Mode Cards */}
+        {/* 4 Selectable Tunnel Mode Cards */}
         <div className="space-y-1.5" role="radiogroup" aria-label={t('tunnel.title')}>
           {modeCards.map((card) => {
             const selected = tunnelStatus.mode === card.mode;
@@ -247,23 +357,25 @@ export const TunnelPopover: React.FC = () => {
                 onClick={() => {
                   void handleSelectMode(card.mode);
                 }}
-                className={`w-full flex items-start gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-colors disabled:opacity-60 ${
+                className={`w-full flex items-start gap-2.5 px-3 py-2 rounded-xl border text-left transition-colors disabled:opacity-60 ${
                   selected
                     ? card.activeClass
-                    : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
+                    : 'border-chrome bg-chrome-bg hover:bg-chrome-hover hover:border-chrome-strong'
                 }`}
               >
                 <span className="mt-0.5 shrink-0">{card.icon}</span>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[12px] font-semibold truncate">{card.title}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[12px] font-semibold text-chrome truncate">
+                      {card.title}
+                    </span>
                     {card.badge && (
-                      <span className="px-1.5 py-0.5 rounded bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[9px] font-semibold shrink-0">
+                      <span className="aether-badge bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] shrink-0">
                         {card.badge}
                       </span>
                     )}
                   </div>
-                  <div className="text-[10px] text-chrome-muted leading-snug mt-0.5">
+                  <div className="text-[10.5px] text-chrome-muted leading-snug mt-0.5">
                     {card.desc}
                   </div>
                 </div>
@@ -280,15 +392,23 @@ export const TunnelPopover: React.FC = () => {
           })}
         </div>
 
-        {/* Live Tor Bootstrap Progress & Circuit Rotation */}
+        {/* Live Tor Bootstrap Progress, Engine & Circuit Identity */}
         {isTor && (
-          <div className="rounded-xl bg-chrome-bg border border-violet-500/35 p-3 space-y-2">
+          <div className="rounded-xl bg-chrome-bg border border-[var(--aether-accent-soft-30)] p-3 space-y-2">
             <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-semibold text-violet-300">{t('tunnel.torProgressLabel')}</span>
-              <span className="font-mono font-semibold tabular-nums text-violet-300">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-semibold text-[var(--aether-info-fg)] truncate">
+                  {t('tunnel.torProgressLabel')}
+                </span>
+                <span className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0">
+                  {t('tunnel.torEngineLabel')}
+                </span>
+              </div>
+              <span className="font-mono font-bold tabular-nums text-[var(--aether-info-fg)] shrink-0">
                 {torPercent}%
               </span>
             </div>
+
             <div
               role="progressbar"
               aria-valuemin={0}
@@ -298,62 +418,147 @@ export const TunnelPopover: React.FC = () => {
               className="w-full h-1.5 rounded-full bg-chrome-elevated overflow-hidden"
             >
               <div
-                className="h-full rounded-full bg-violet-400 transition-[width] duration-300"
+                className="h-full rounded-full bg-accent transition-[width] duration-300"
                 style={{ width: `${torPercent}%` }}
               />
             </div>
-            {sanitizedTorStatusText && (
-              <div className="text-[10px] text-chrome-muted truncate">
-                {sanitizedTorStatusText}
+
+            {(sanitizedTorStatusText || torCircuitGen > 0) && (
+              <div className="flex items-center justify-between gap-2 text-[10.5px] text-chrome-muted">
+                <span className="truncate">{sanitizedTorStatusText}</span>
+                {torCircuitGen > 0 && (
+                  <span className="font-mono shrink-0 tabular-nums text-chrome-secondary">
+                    {t('tunnel.circuitGen', { gen: torCircuitGen })}
+                  </span>
+                )}
               </div>
             )}
+
             <button
               type="button"
               disabled={rotatingCircuit}
               onClick={() => {
                 void handleNewCircuit();
               }}
-              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-violet-500/15 border border-violet-500/35 text-violet-200 hover:bg-violet-500/25 text-[11px] font-semibold disabled:opacity-50 transition-colors"
+              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl bg-[var(--aether-info-bg)] border border-[var(--aether-accent-soft-30)] text-[var(--aether-info-fg)] hover:opacity-90 text-[11.5px] font-semibold disabled:opacity-50 transition-opacity"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${rotatingCircuit ? 'animate-spin' : ''}`} />
-              {t('tunnel.newTorCircuit')}
+              {isError ? t('tunnel.torRetry') : t('tunnel.newTorCircuit')}
             </button>
           </div>
         )}
 
-        {/* Live DoH Provider Quick Selector */}
-        <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1.5">
+        {/* Stacked DoH Provider Selector + Inline Custom DoH Endpoint */}
+        <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="tunnel-doh-provider"
-              className="text-[11px] font-semibold text-chrome flex items-center gap-1.5"
+              className="text-[11.5px] font-semibold text-chrome flex items-center gap-1.5 min-w-0"
             >
-              <Globe className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />
-              {t('tunnel.dohQuickLabel')}
+              <Globe className="w-3.5 h-3.5 text-[var(--aether-info-fg)] shrink-0" />
+              <span className="truncate">{t('tunnel.dohQuickLabel')}</span>
             </label>
-            <select
-              id="tunnel-doh-provider"
-              aria-label={t('tunnel.dohQuickLabel')}
-              value={currentDohProvider}
-              onChange={(e) => {
-                void handleDohProviderChange(e.target.value);
-              }}
-              className="px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[11px] text-chrome outline-none focus:border-accent"
-            >
-              {DOH_QUICK_PROVIDERS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.labelKey ? t(p.labelKey) : p.fallbackLabel}
-                </option>
-              ))}
-              {currentDohProvider === 'custom' && (
-                <option value="custom">{t('doh.custom')}</option>
+            {typeof tunnelStatus.dohLastLatencyMs === 'number' &&
+              tunnelStatus.dohLastLatencyMs > 0 && (
+                <span className="aether-badge bg-chrome-surface border border-chrome text-chrome-secondary font-mono shrink-0">
+                  {tunnelStatus.dohLastLatencyMs} ms
+                </span>
               )}
-            </select>
           </div>
-          <p className="text-[10px] text-chrome-muted leading-snug">{t('tunnel.dohLiveNote')}</p>
+
+          <select
+            id="tunnel-doh-provider"
+            aria-label={t('tunnel.dohQuickLabel')}
+            value={currentDohProvider}
+            onChange={(e) => {
+              void handleDohProviderChange(e.target.value);
+            }}
+            className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+          >
+            {DOH_PROVIDERS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {t(p.labelKey)}
+              </option>
+            ))}
+          </select>
+
+          {isCustomDoh && (
+            <form onSubmit={(e) => void handleSaveCustomDoh(e)} className="space-y-1.5 pt-0.5">
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="url"
+                  value={customDohDraft}
+                  onChange={(e) => {
+                    setCustomDohDraft(e.target.value);
+                    if (customDohError) setCustomDohError('');
+                  }}
+                  placeholder={t('doh.customUrlPlaceholder')}
+                  aria-label={t('tunnel.customDohLabel')}
+                  className="aether-input flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={savingCustomDoh || !customDohDraft.trim()}
+                  className="aether-btn-primary px-2.5 py-1.5 text-[11px] shrink-0"
+                >
+                  <Check className="w-3 h-3" />
+                  {t('tunnel.saveCustomDoh')}
+                </button>
+              </div>
+              {customDohError && (
+                <p className="text-[10.5px] text-[var(--aether-danger-fg)] leading-snug">
+                  {customDohError}
+                </p>
+              )}
+            </form>
+          )}
+
+          <p className="text-[10.5px] text-chrome-muted leading-snug">{t('tunnel.dohLiveNote')}</p>
         </div>
 
-        {/* Connection Test Action & Result */}
+        {/* Live Switchboard Telemetry Strip */}
+        {hasTelemetry && (
+          <div className="grid grid-cols-3 divide-x divide-[var(--aether-border)] rounded-xl bg-chrome-bg border border-chrome overflow-hidden text-center">
+            <div className="py-2 px-1.5">
+              <div className="text-[11.5px] font-mono font-semibold text-chrome tabular-nums truncate">
+                :{tunnelStatus.proxyPort}
+              </div>
+              <div className="text-[10px] text-chrome-muted truncate mt-0.5">
+                {t('tunnel.localProxy')}
+              </div>
+            </div>
+            <div className="py-2 px-1.5">
+              <div className="text-[11.5px] font-semibold text-chrome tabular-nums truncate">
+                {dohQueriesTotal > 0
+                  ? formatNumber(dohQueriesTotal, lang)
+                  : formatBytes(tunnelStatus.bytesProxied)}
+              </div>
+              <div className="text-[10px] text-chrome-muted truncate mt-0.5">
+                {dohQueriesTotal > 0
+                  ? t('tunnel.dohQueries')
+                  : t('tunnel.activeConns', { count: tunnelStatus.activeConnections })}
+              </div>
+            </div>
+            <div className="py-2 px-1.5">
+              <div className="text-[11.5px] font-semibold text-[var(--aether-success-fg)] tabular-nums truncate">
+                {isTor || blockedLeaks > 0
+                  ? formatNumber(blockedLeaks, lang)
+                  : tunnelStatus.dpiActive
+                    ? 'SNI'
+                    : 'DoH'}
+              </div>
+              <div className="text-[10px] text-chrome-muted truncate mt-0.5">
+                {isTor || blockedLeaks > 0
+                  ? t('tunnel.blockedLeaks')
+                  : tunnelStatus.dpiActive
+                    ? t('tunnel.dpiActive')
+                    : t('tunnel.trustZeroDnsLeak')}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Live Connection Diagnostics & Test Action */}
         <div className="space-y-2">
           <button
             type="button"
@@ -361,7 +566,7 @@ export const TunnelPopover: React.FC = () => {
             onClick={() => {
               void testTunnelConnection();
             }}
-            className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-chrome-bg border border-chrome hover:border-accent text-[12px] font-semibold text-chrome disabled:opacity-50 transition-colors"
+            className="aether-btn-secondary w-full py-2 text-[12px]"
           >
             <Activity className={`w-3.5 h-3.5 ${tunnelTesting ? 'animate-pulse text-accent' : ''}`} />
             {tunnelTesting ? t('tunnel.testing') : t('tunnel.testConnection')}
@@ -371,46 +576,38 @@ export const TunnelPopover: React.FC = () => {
             <div
               className={`rounded-xl border px-3 py-2 text-[11px] space-y-1 ${
                 lastTestResult.ok
-                  ? 'bg-[var(--aether-success-bg)] border-emerald-500/35 text-[var(--aether-success-fg)]'
-                  : 'bg-[var(--aether-danger-bg)] border-rose-500/35 text-[var(--aether-danger-fg)]'
+                  ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+                  : 'bg-[var(--aether-danger-bg)] border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)]'
               }`}
             >
               <div className="flex items-center justify-between gap-2 font-semibold">
-                <span className="flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  {lastTestResult.ok
-                    ? typeof lastTestResult.latencyMs === 'number'
-                      ? t('tunnel.testSuccess', { ms: lastTestResult.latencyMs })
-                      : t('tunnel.testSuccessNoMs')
-                    : t('tunnel.testFailed')}
+                <span className="flex items-center gap-1.5 min-w-0">
+                  {lastTestResult.ok ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {lastTestResult.ok
+                      ? typeof lastTestResult.latencyMs === 'number'
+                        ? t('tunnel.testSuccess', { ms: lastTestResult.latencyMs })
+                        : t('tunnel.testSuccessNoMs')
+                      : t('tunnel.testFailed')}
+                  </span>
                 </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/15">
+                <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded-md bg-chrome-surface text-chrome border border-chrome shrink-0">
                   {lastTestResult.dohOk ? t('tunnel.testDohOk') : t('tunnel.testDohFail')}
                 </span>
               </div>
-              {lastTestResult.message && (
-                <div className="text-[10px] opacity-90 break-words">{lastTestResult.message}</div>
+              {lastTestResult.message && !lastTestResult.message.includes('(preview)') && (
+                <div className="text-[10.5px] opacity-90 break-words leading-snug">
+                  {lastTestResult.message}
+                </div>
               )}
             </div>
           )}
         </div>
-
-        {/* Compact Security Trust Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-chrome text-[10px] text-chrome-muted">
-          <span className="inline-flex items-center gap-1">
-            <Wifi className="w-3 h-3 text-[var(--aether-success-fg)]" />
-            {t('tunnel.trustLoopback')}
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <ShieldCheck className="w-3 h-3 text-[var(--aether-info-fg)]" />
-            {t('tunnel.trustNoAdmin')}
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <Lock className="w-3 h-3 text-violet-400" />
-            {t('tunnel.trustFailClosed')}
-          </span>
-        </div>
       </div>
-    </div>
+    </AnchoredPopover>
   );
 };

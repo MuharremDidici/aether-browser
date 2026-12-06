@@ -1,11 +1,12 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Info, Shield, X } from 'lucide-react';
-import { useToast, useToastList, type ToastTone } from '../store/useBrowserStore';
+import { useOverlay, useToast, useToastList, type ToastTone } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const ToastContainer: React.FC = React.memo(() => {
   const { toasts } = useToastList();
   const { dismissToast } = useToast();
+  const { sidebarPanel } = useOverlay();
   const { t } = useI18n();
 
   if (toasts.length === 0) return null;
@@ -20,15 +21,22 @@ export const ToastContainer: React.FC = React.memo(() => {
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-4 right-14 z-50 flex flex-col gap-1.5 pointer-events-none max-w-xs"
+      data-sidebar-open={sidebarPanel !== 'none' ? 'true' : 'false'}
+      style={{ right: 'calc(var(--aether-sidebar-offset, 0px) + 16px)' }}
+      className="fixed bottom-4 z-50 flex flex-col gap-1.5 pointer-events-none max-w-xs"
     >
       {toasts.map((tItem) => (
         <div
           key={tItem.id}
           data-aether-cutout="true"
+          data-aether-cutout-persistent="true"
           onClick={() => dismissToast(tItem.id)}
-          className={`surface-popover pointer-events-auto flex items-center gap-2 px-3 py-2 rounded-xl bg-chrome-surface border text-[12px] font-medium text-chrome cursor-pointer hover:border-accent ${
-            tItem.tone === 'error' ? 'border-rose-500/50' : 'border-chrome'
+          className={`aether-pop-in surface-popover pointer-events-auto flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-chrome-surface border text-[12px] font-medium text-chrome cursor-pointer hover:border-accent transition-colors ${
+            tItem.tone === 'error'
+              ? 'border-[var(--aether-danger-border)]'
+              : tItem.tone === 'success'
+                ? 'border-[var(--aether-success-border)]'
+                : 'border-chrome-strong'
           }`}
         >
           {renderIcon(tItem.tone)}
@@ -49,3 +57,5 @@ export const ToastContainer: React.FC = React.memo(() => {
     </div>
   );
 });
+
+ToastContainer.displayName = 'ToastContainer';
