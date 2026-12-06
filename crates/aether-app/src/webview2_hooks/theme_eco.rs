@@ -38,9 +38,14 @@ pub fn build_chromium_hardening_args(
         args.push(
             "--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>".to_string(),
         );
+        // Force HTTP/1.1 & HTTP/2 over the local TCP switchboard so HTTP/3 QUIC (UDP 443)
+        // never bypasses Tor, DoH, or DPI routing.
+        args.push("--disable-quic".to_string());
     }
 
-    if shield_config.enabled && shield_config.doh_enabled {
+    // Only configure Chromium's static startup DoH resolver when no local switchboard proxy is active;
+    // when proxy_port > 0, Aether Tunnel owns DoH/Tor DNS resolution dynamically without leaks.
+    if proxy_port == 0 && shield_config.enabled && shield_config.doh_enabled {
         let template = match shield_config.doh_provider.trim().to_ascii_lowercase().as_str() {
             "quad9" => Some("https://dns.quad9.net/dns-query"),
             "google" => Some("https://dns.google/dns-query"),
@@ -703,6 +708,8 @@ mod tests {
         assert!(with_proxy.contains("--proxy-server=http://127.0.0.1:49152"));
         assert!(with_proxy
             .contains("--proxy-bypass-list=aether.localhost;aether-chrome.localhost;<-loopback>"));
+        assert!(with_proxy.contains("--disable-quic"));
+        assert!(!with_proxy.contains("--dns-over-https-mode=secure"));
         assert!(!with_proxy.contains("127.0.0.1;"));
         assert!(with_proxy.contains("EncryptedClientHello"));
         assert!(!with_proxy.contains("--disable-gpu"));
@@ -710,6 +717,7 @@ mod tests {
         let without_proxy = build_chromium_hardening_args(&cfg, false, 0);
         assert!(!without_proxy.contains("--proxy-server="));
         assert!(!without_proxy.contains("--proxy-bypass-list="));
+        assert!(!without_proxy.contains("--disable-quic"));
         assert!(without_proxy.contains("EncryptedClientHello"));
         assert!(without_proxy.contains("--disable-gpu"));
 

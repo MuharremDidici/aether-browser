@@ -25,6 +25,20 @@ pub fn clamp_cutout_radius(radius: f64, scale_factor: f64, rect_w: i32, rect_h: 
     raw.min(max_rad)
 }
 
+/// Returns true if a single cutout rectangle covers the entire child WebView2 HWND,
+/// which would carve an empty `SetWindowRgn` and blank out the live webpage.
+/// Intentional full-viewport hiding uses `window:set-overlay-visible(true)` instead.
+pub fn is_full_viewport_cutout(
+    l: i32,
+    t: i32,
+    r: i32,
+    b: i32,
+    phys_w: i32,
+    phys_h: i32,
+) -> bool {
+    phys_w > 0 && phys_h > 0 && l <= 0 && t <= 0 && r >= phys_w && b >= phys_h
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::{clamp_cutout_radius, OverlayCutoutRect};
@@ -116,6 +130,9 @@ mod imp {
                 .clamp(0, phys_h);
 
             if r <= l || b <= t {
+                continue;
+            }
+            if super::is_full_viewport_cutout(l, t, r, b, phys_w, phys_h) {
                 continue;
             }
 
@@ -310,7 +327,7 @@ pub use imp::{
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_cutout_radius;
+    use super::{clamp_cutout_radius, is_full_viewport_cutout};
 
     #[test]
     fn clamp_cutout_radius_caps_rounded_full_to_half_min_dimension() {
@@ -319,5 +336,15 @@ mod tests {
         assert_eq!(clamp_cutout_radius(9999.0, 1.5, 450, 48), 24);
         assert_eq!(clamp_cutout_radius(12.0, 1.0, 200, 100), 12);
         assert_eq!(clamp_cutout_radius(-5.0, 1.0, 200, 100), 0);
+    }
+
+    #[test]
+    fn is_full_viewport_cutout_blocks_full_screen_scrims_only() {
+        assert!(is_full_viewport_cutout(0, 0, 1440, 816, 1440, 816));
+        assert!(is_full_viewport_cutout(-1, -1, 1441, 817, 1440, 816));
+        // Normal popovers, menus, and centered modals must pass through
+        assert!(!is_full_viewport_cutout(1080, 12, 1428, 520, 1440, 816));
+        assert!(!is_full_viewport_cutout(420, 90, 1020, 560, 1440, 816));
+        assert!(!is_full_viewport_cutout(0, 0, 0, 0, 0, 0));
     }
 }

@@ -238,10 +238,22 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           kind?: string;
         }> = [];
         let interactive = false;
+        const vpRect = viewportRef.current?.getBoundingClientRect() ?? null;
 
         for (const el of nodes) {
           const r = el.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) continue;
+          if (
+            vpRect &&
+            vpRect.width > 0 &&
+            vpRect.height > 0 &&
+            r.left <= vpRect.left + 4 &&
+            r.top <= vpRect.top + 4 &&
+            r.right >= vpRect.right - 4 &&
+            r.bottom >= vpRect.bottom - 4
+          ) {
+            continue;
+          }
           let radius = radiusCacheRef.current.get(el);
           if (radius === undefined) {
             radius = Math.round(
@@ -639,7 +651,7 @@ const BrowserShell: React.FC = () => {
             }
             break;
           case 'view.sidebar':
-            setSidebarPanel(s.sidebarPanel !== 'none' ? 'none' : 'bookmarks');
+            setSidebarPanel(s.sidebarPanel !== 'none' ? 'none' : 'ai');
             break;
           case 'view.bookmarksBar':
             await api.settings.update({ showBookmarksBar: !s.showBookmarksBar });
@@ -1399,18 +1411,6 @@ const BrowserShell: React.FC = () => {
 
       {/* Conditionally Mounted & Lazy-Loaded Overlays, Popovers & Modals (Zero wasted mounts!) */}
       <div ref={overlayRegionRef} className="contents">
-        {activePopover !== 'none' && hasVisibleWebTab && (
-          <div
-            aria-hidden="true"
-            data-aether-cutout="true"
-            data-cutout-interactive="true"
-            onMouseDown={(e) => {
-              e.stopPropagation();
-              setActivePopover('none');
-            }}
-            className="fixed inset-0 z-30 bg-transparent"
-          />
-        )}
         <div id="aether-floating-layer" className="contents" />
         <Suspense fallback={null}>
           {activePopover === 'site-info' && <SiteInfoPopover />}

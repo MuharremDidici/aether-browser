@@ -193,7 +193,12 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   const hasHeader = title !== undefined || icon !== undefined || headerExtra !== undefined;
 
   const content = (
-    <div className="fixed inset-0 z-50" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         ref={panelRef}
         tabIndex={-1}

@@ -124,7 +124,7 @@ function renderAppIcon(icon: string): React.ReactNode {
 export const Sidebar: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
   const { sidebarPanel, setSidebarPanel, toggleSidebarPanel, invalidateCutouts } = useOverlay();
-  const { tabs, activeTab, activeWorkspaceId, activeWorkspace } = useTabsCore();
+  const { tabs, activeTab, activeWorkspaceId, activeWorkspace, openInternalPage } = useTabsCore();
   const { t } = useI18n();
 
   const [railPinned, setRailPinned] = useState<boolean>(() =>
@@ -139,6 +139,11 @@ export const Sidebar: React.FC = React.memo(() => {
   const enabledApps = (settings.sidebarApps ?? []).filter((a) => a.enabled);
   const showRail = !railCollapsed && (railPinned || enabledApps.length > 0);
   const isPanelOpen = sidebarPanel !== 'none';
+  const activeInternalHost = (() => {
+    const raw = activeTab?.url ?? '';
+    if (!raw.toLowerCase().startsWith('aether://')) return '';
+    return (raw.replace(/^aether:\/\//i, '').split(/[/?#]/)[0] ?? '').toLowerCase();
+  })();
 
   useEffect(() => {
     return () => {
@@ -258,14 +263,8 @@ export const Sidebar: React.FC = React.memo(() => {
     icon: React.ReactNode;
   }[] = [
     { id: 'ai', label: t('ai.title'), icon: <Bot className="w-4 h-4" /> },
-    { id: 'bookmarks', label: t('menu.bookmarks'), icon: <Bookmark className="w-4 h-4" /> },
     { id: 'reading-list', label: t('menu.readingList'), icon: <BookMarked className="w-4 h-4" /> },
     { id: 'notes', label: t('menu.quickNotes'), icon: <StickyNote className="w-4 h-4" /> },
-    { id: 'history', label: t('menu.history'), icon: <Clock className="w-4 h-4" /> },
-    { id: 'downloads', label: t('menu.downloads'), icon: <Download className="w-4 h-4" /> },
-    { id: 'performance', label: t('menu.performance'), icon: <Activity className="w-4 h-4" /> },
-    { id: 'vault', label: t('menu.vault'), icon: <KeyRound className="w-4 h-4" /> },
-    { id: 'settings', label: t('menu.settings'), icon: <Settings className="w-4 h-4" /> },
   ];
 
   // 0px width when both expanded panel and Sidebar Apps rail are hidden
@@ -413,14 +412,7 @@ export const Sidebar: React.FC = React.memo(() => {
 
           <div className="w-5 h-px bg-[var(--aether-border)] my-0.5" />
 
-          {/* Built-in Utility Panels */}
-          <SidebarRailButton
-            title={t('menu.bookmarks')}
-            active={sidebarPanel === 'bookmarks'}
-            onClick={() => toggleSidebarPanel('bookmarks')}
-          >
-            <Bookmark className="w-4 h-4" />
-          </SidebarRailButton>
+          {/* Companion Side Panels */}
           <SidebarRailButton
             title={t('menu.readingList')}
             active={sidebarPanel === 'reading-list'}
@@ -435,34 +427,42 @@ export const Sidebar: React.FC = React.memo(() => {
           >
             <StickyNote className="w-4 h-4" />
           </SidebarRailButton>
+
+          <div className="w-5 h-px bg-[var(--aether-border)] my-0.5" />
+
+          {/* Full-Tab Browser Pages (open cleanly as dedicated tabs, never obscuring the current page) */}
+          <SidebarRailButton
+            title={t('menu.bookmarks')}
+            active={activeInternalHost === 'bookmarks' || sidebarPanel === 'bookmarks'}
+            onClick={() => void openInternalPage('bookmarks')}
+          >
+            <Bookmark className="w-4 h-4" />
+          </SidebarRailButton>
           <SidebarRailButton
             title={t('menu.history')}
-            active={sidebarPanel === 'history'}
-            onClick={() => toggleSidebarPanel('history')}
+            active={activeInternalHost === 'history' || sidebarPanel === 'history'}
+            onClick={() => void openInternalPage('history')}
           >
             <Clock className="w-4 h-4" />
           </SidebarRailButton>
           <SidebarRailButton
             title={t('menu.downloads')}
-            active={sidebarPanel === 'downloads'}
-            onClick={() => toggleSidebarPanel('downloads')}
+            active={activeInternalHost === 'downloads' || sidebarPanel === 'downloads'}
+            onClick={() => void openInternalPage('downloads')}
           >
             <Download className="w-4 h-4" />
           </SidebarRailButton>
-
-          <div className="w-5 h-px bg-[var(--aether-border)] my-0.5" />
-
           <SidebarRailButton
             title={t('menu.vault')}
-            active={sidebarPanel === 'vault'}
-            onClick={() => toggleSidebarPanel('vault')}
+            active={activeInternalHost === 'vault' || sidebarPanel === 'vault'}
+            onClick={() => void openInternalPage('vault')}
           >
             <KeyRound className="w-4 h-4" />
           </SidebarRailButton>
           <SidebarRailButton
             title={t('menu.performance')}
-            active={sidebarPanel === 'performance'}
-            onClick={() => toggleSidebarPanel('performance')}
+            active={activeInternalHost === 'performance' || sidebarPanel === 'performance'}
+            onClick={() => void openInternalPage('performance')}
           >
             <Activity className="w-4 h-4" />
           </SidebarRailButton>
@@ -471,8 +471,8 @@ export const Sidebar: React.FC = React.memo(() => {
 
           <SidebarRailButton
             title={t('menu.settings')}
-            active={sidebarPanel === 'settings'}
-            onClick={() => toggleSidebarPanel('settings')}
+            active={activeInternalHost === 'settings' || sidebarPanel === 'settings'}
+            onClick={() => void openInternalPage('settings')}
           >
             <Settings className="w-4 h-4" />
           </SidebarRailButton>

@@ -115,4 +115,21 @@ describe('Overhaul Regressions', () => {
     expect(getTunnelStatusMatch!.index).toBeGreaterThan(onTunnelStatusIdx);
     expect(auxProviders).toContain('statusEpochRef');
   });
+
+  it('never renders a full-viewport cutout scrim that blanks out the live WebView2 page behind popovers', () => {
+    const appSrc = readFileSync(join(ROOT, 'src', 'renderer', 'src', 'App.tsx'), 'utf8');
+    const cutoutsSrc = readFileSync(
+      join(ROOT, 'crates', 'aether-app', 'src', 'webview2_hooks', 'cutouts.rs'),
+      'utf8'
+    );
+
+    expect(appSrc).not.toMatch(
+      /<div[^>]*data-aether-cutout="true"[^>]*className="[^"]*fixed inset-0/
+    );
+    expect(appSrc).not.toMatch(
+      /<div[^>]*className="[^"]*fixed inset-0[^"]*"[^>]*data-aether-cutout="true"/
+    );
+    expect(appSrc).toContain('vpRect.right - 4');
+    expect(cutoutsSrc).toContain('is_full_viewport_cutout');
+  });
 });

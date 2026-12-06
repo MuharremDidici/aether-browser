@@ -592,7 +592,7 @@ export const Toolbar: React.FC = React.memo(() => {
         <NavButton
           label={t('toolbar.sidebar')}
           active={sidebarPanel !== 'none'}
-          onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'bookmarks')}
+          onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'ai')}
         >
           <PanelRight className="w-4 h-4" />
         </NavButton>

@@ -24,7 +24,7 @@ import {
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatBytes, formatNumber } from '../../utils/format';
+import { formatBytes, formatNumber, isInternalUrl } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
@@ -52,7 +52,7 @@ function isValidCustomDohUrl(raw: string): boolean {
 
 export const TunnelPopover: React.FC = () => {
   const { api, settings } = useSettings();
-  const { openInternalPage } = useTabsCore();
+  const { activeTab, openInternalPage } = useTabsCore();
   const { showToast } = useToast();
   const { activePopover, setActivePopover } = useOverlay();
   const {
@@ -149,7 +149,10 @@ export const TunnelPopover: React.FC = () => {
     if (rotatingCircuit) return;
     setRotatingCircuit(true);
     try {
-      await newTorCircuit();
+      const ok = await newTorCircuit();
+      if (ok && activeTab && !isInternalUrl(activeTab.url)) {
+        api.tabs.reload(activeTab.id, true).catch(() => {});
+      }
     } catch {
       showToast(t('common.actionFailed'), 'error');
     } finally {

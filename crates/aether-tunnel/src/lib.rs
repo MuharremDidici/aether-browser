@@ -621,6 +621,23 @@ impl TunnelManager {
                     }
                     let block_lan = state.current_config().block_lan_in_tor;
                     let started = Instant::now();
+                    if let Some(ip) = probe_tor_exit_ip(&state.tor, block_lan).await {
+                        let ms = started.elapsed().as_millis() as u64;
+                        return TunnelTestResult {
+                            ok: proxy_reachable,
+                            mode,
+                            latency_ms: Some(ms),
+                            doh_ok: true,
+                            message: if proxy_reachable {
+                                format!("Tor exit IP: {ip}")
+                            } else {
+                                "Local proxy unreachable".into()
+                            },
+                            doh_latency_ms: None,
+                            doh_provider,
+                            proxy_reachable,
+                        };
+                    }
                     match state.tor.connect("example.com", 443, block_lan).await {
                         Ok(_) => {
                             let ms = started.elapsed().as_millis() as u64;
@@ -698,4 +715,39 @@ impl Drop for TunnelManager {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+async fn probe_tor_exit_ip(tor: &TorEngine, block_lan: bool) -> Option<String> {
+    use std::net::IpAddr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut stream = tor.connect("api.ipify.org", 80, block_lan).await.ok()?;
+    let req = b"GET / HTTP/1.1\r\nHost: api.ipify.org\r\nUser-Agent: AetherBrowser\r\nConnection: close\r\n\r\n";
+    tokio::time::timeout(Duration::from_secs(8), async {
+        stream.write_all(req).await?;
+        stream.flush().await
+    })
+    .await
+    .ok()?
+    .ok()?;
+
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 512];
+    let _ = tokio::time::timeout(Duration::from_secs(8), async {
+        while buf.len() < 1024 {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            let take = n.min(1024 - buf.len());
+            buf.extend_from_slice(&chunk[..take]);
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await;
+
+    let text = std::str::from_utf8(&buf).ok()?;
+    let (_, body) = text.split_once("\r\n\r\n")?;
+    let candidate = body.trim();
+    candidate.parse::<IpAddr>().ok().map(|ip| ip.to_string())
 }
