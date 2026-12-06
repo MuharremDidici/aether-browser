@@ -1,6 +1,7 @@
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const RENDERER_SRC_DIR = path.join(REPO_ROOT, 'src/renderer/src');
@@ -21,6 +22,12 @@ function listFiles(dir: string, exts: string[]): string[] {
 }
 
 describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
+  beforeAll(() => {
+    if (!fs.existsSync(OUT_ASSETS_DIR)) {
+      execSync('pnpm run build:renderer', { cwd: REPO_ROOT, stdio: 'pipe' });
+    }
+  }, 60_000);
+
   it('contains zero dropped or invalid Tailwind utility classes across src/renderer/src', () => {
     const bannedPatterns: Array<{ name: string; pattern: RegExp }> = [
       { name: 'border-current/<opacity>', pattern: /\bborder-current\/\d+/ },

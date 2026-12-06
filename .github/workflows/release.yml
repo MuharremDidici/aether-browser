@@ -81,11 +81,11 @@ jobs:
       - name: Typecheck frontend
         run: pnpm typecheck
 
-      - name: Run frontend unit tests
-        run: pnpm test
-
       - name: Build renderer bundle
         run: pnpm build:renderer
+
+      - name: Run frontend unit tests
+        run: pnpm test
 
       - name: Run Rust workspace tests
         run: cargo test --workspace
