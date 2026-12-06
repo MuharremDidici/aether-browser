@@ -169,6 +169,7 @@ fn loopback_proxy_fast_dpi_splits_tls_sni_and_round_trips() {
         dpi_split_sni: true,
         dpi_chunk_size: 2,
         block_lan_in_tor: true,
+        tor_exit_country: String::new(),
     };
 
     let mgr = TunnelManager::start(
@@ -571,6 +572,7 @@ fn fast_dpi_skips_splitting_when_disabled_or_localhost_sni() {
         dpi_split_sni: false,
         dpi_chunk_size: 2,
         block_lan_in_tor: true,
+        tor_exit_country: String::new(),
     };
     let mgr = TunnelManager::start(
         &data_dir,

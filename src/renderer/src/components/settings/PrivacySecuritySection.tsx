@@ -14,6 +14,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
+import { TOR_EXIT_COUNTRIES } from '@shared/constants';
 import type { FilterListInfo, FilterListsStatus, UserAgentPreset } from '@shared/types';
 import type { ShieldConfig, TunnelMode } from '@shared/security-types';
 import {
@@ -616,6 +617,27 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
               </div>
             </div>
           )}
+
+          <SettingRow
+            label={t('tunnel.exitCountry')}
+            description={t('tunnel.exitCountryHint')}
+          >
+            <select
+              aria-label={t('tunnel.exitCountry')}
+              value={tunnelConfig.torExitCountry || ''}
+              onChange={(e) => {
+                void updateTunnelConfig({ torExitCountry: e.target.value });
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] text-chrome"
+            >
+              <option value="">{t('tunnel.exitCountryAuto')}</option>
+              {TOR_EXIT_COUNTRIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </SettingRow>
 
           <SettingRow
             label={t('tunnel.blockLanInTor')}

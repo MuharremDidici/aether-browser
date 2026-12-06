@@ -1,12 +1,14 @@
 use std::collections::HashMap;
 use std::fmt;
+use std::net::IpAddr;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use arti_client::config::{BoolOrAuto, TorClientConfigBuilder};
-use arti_client::{BootstrapBehavior, DataStream, IsolationToken, StreamPrefs, TorClient};
+use arti_client::{BootstrapBehavior, CountryCode, DataStream, IsolationToken, StreamPrefs, TorClient};
 use futures::StreamExt;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -66,6 +68,7 @@ pub struct TorEngine {
     generation: AtomicU64,
     status_text: RwLock<String>,
     last_error: RwLock<Option<String>>,
+    exit_country: RwLock<String>,
 }
 
 impl TorEngine {
@@ -87,7 +90,36 @@ impl TorEngine {
             generation: AtomicU64::new(0),
             status_text: RwLock::new("Tor idle".into()),
             last_error: RwLock::new(None),
+            exit_country: RwLock::new(String::new()),
         }
+    }
+
+    pub fn exit_country(&self) -> String {
+        self.exit_country
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Sets the preferred Tor exit node ISO 3166-1 alpha-2 country code (`""` = automatic).
+    /// When changed, rotates active Tor circuits immediately so pooled streams drop and reopen
+    /// through the newly selected country.
+    pub fn set_exit_country(&self, raw: &str) -> bool {
+        let next = sanitize_exit_country(raw);
+        let changed = if let Ok(mut guard) = self.exit_country.write() {
+            if *guard == next {
+                false
+            } else {
+                *guard = next;
+                true
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.rotate_circuit();
+        }
+        changed
     }
 
     pub fn is_ready(&self) -> bool {
@@ -402,6 +434,12 @@ impl TorEngine {
 
         let mut prefs = StreamPrefs::new();
         prefs.set_isolation(token);
+        let country_code = self.exit_country();
+        if !country_code.is_empty() {
+            if let Ok(cc) = CountryCode::from_str(&country_code) {
+                prefs.exit_country(cc);
+            }
+        }
         if block_lan_in_tor {
             prefs.connect_to_local_addrs(BoolOrAuto::Explicit(false));
             prefs.resolve_local_addrs(BoolOrAuto::Explicit(false));
@@ -461,12 +499,58 @@ impl TorEngine {
     }
 }
 
+fn sanitize_exit_country(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_uppercase();
+    if trimmed.len() == 2 && trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
+        trimmed
+    } else {
+        String::new()
+    }
+}
+
+/// Normalizes a hostname to its registrable site domain (eTLD+1) so subdomains belonging to the
+/// same site (e.g. `kick.com`, `api.kick.com`, `files.kick.com`) share the SAME Tor circuit and
+/// exit IP instead of triggering Cloudflare/Kick geo-IP mismatches across random circuits.
 fn normalize_isolation_host(host: &str) -> String {
-    host.trim()
+    let cleaned = host
+        .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.')
-        .to_ascii_lowercase()
+        .to_ascii_lowercase();
+    if cleaned.is_empty() || cleaned.parse::<IpAddr>().is_ok() {
+        return cleaned;
+    }
+    let labels: Vec<&str> = cleaned.split('.').filter(|s| !s.is_empty()).collect();
+    if labels.len() <= 2 {
+        return labels.join(".");
+    }
+    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
+    let take = if matches!(
+        last_two.as_str(),
+        "co.uk"
+            | "org.uk"
+            | "ac.uk"
+            | "gov.uk"
+            | "com.tr"
+            | "net.tr"
+            | "org.tr"
+            | "gov.tr"
+            | "edu.tr"
+            | "com.br"
+            | "com.au"
+            | "co.jp"
+            | "co.kr"
+            | "com.mx"
+            | "co.nz"
+            | "co.za"
+    ) {
+        3
+    } else {
+        2
+    };
+    let start = labels.len().saturating_sub(take);
+    labels[start..].join(".")
 }
 
 async fn wait_for_generation_cancel(rx: &mut watch::Receiver<u64>, current_gen: u64) {
@@ -491,10 +575,16 @@ mod tests {
 
         let tok_a1 = engine.isolation_token_for("alpha.example");
         let tok_a2 = engine.isolation_token_for("ALPHA.EXAMPLE.");
+        let tok_sub = engine.isolation_token_for("api.kick.com");
+        let tok_root = engine.isolation_token_for("kick.com");
+        let tok_files = engine.isolation_token_for("files.kick.com");
         let tok_b = engine.isolation_token_for("beta.example");
 
         assert_eq!(tok_a1, tok_a2);
+        assert_eq!(tok_root, tok_sub);
+        assert_eq!(tok_root, tok_files);
         assert_ne!(tok_a1, tok_b);
+        assert_ne!(tok_root, tok_b);
 
         let next_gen = engine.rotate_circuit();
         assert_eq!(next_gen, 2);
@@ -502,6 +592,14 @@ mod tests {
         assert_eq!(*rx.borrow(), 2);
         let tok_a_after = engine.isolation_token_for("alpha.example");
         assert_ne!(tok_a1, tok_a_after);
+
+        assert!(engine.set_exit_country("ca"));
+        assert_eq!(engine.exit_country(), "CA");
+        assert_eq!(engine.circuit_generation(), 3);
+        assert!(!engine.set_exit_country("CA"));
+        assert!(engine.set_exit_country("invalid-country"));
+        assert_eq!(engine.exit_country(), "");
+        assert_eq!(engine.circuit_generation(), 4);
     }
 
     #[tokio::test]

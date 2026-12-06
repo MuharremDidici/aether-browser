@@ -14,7 +14,7 @@ import type {
 import type { ShieldConfig } from './security-types';
 
 export const APP_NAME = 'Aether Browser';
-export const APP_VERSION = '2.4.1';
+export const APP_VERSION = '2.4.2';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
 export const INTERNAL_ERROR_URL = 'aether://error';
 export const INTERNAL_PROTOCOL = 'aether:';
@@ -357,3 +357,19 @@ export const MIN_ZOOM_FACTOR = 0.25;
 export const MAX_ZOOM_FACTOR = 3.0;
 export const MAX_CLOSED_TABS = 30;
 export const MAX_HISTORY_ENTRIES = 5000;
+
+export const TOR_EXIT_COUNTRIES: ReadonlyArray<{ code: string; label: string }> = [
+  { code: 'CA', label: 'Canada (CA)' },
+  { code: 'CH', label: 'Switzerland (CH)' },
+  { code: 'FI', label: 'Finland (FI)' },
+  { code: 'NO', label: 'Norway (NO)' },
+  { code: 'SE', label: 'Sweden (SE)' },
+  { code: 'RO', label: 'Romania (RO)' },
+  { code: 'DE', label: 'Germany (DE)' },
+  { code: 'NL', label: 'Netherlands (NL)' },
+  { code: 'GB', label: 'United Kingdom (GB)' },
+  { code: 'US', label: 'United States (US)' },
+  { code: 'JP', label: 'Japan (JP)' },
+  { code: 'SG', label: 'Singapore (SG)' },
+  { code: 'BR', label: 'Brazil (BR)' },
+];

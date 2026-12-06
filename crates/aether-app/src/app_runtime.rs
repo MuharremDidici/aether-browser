@@ -101,6 +101,7 @@ impl AppRuntime {
             dpi_split_sni: clean_tunnel_cfg.dpi_split_sni,
             dpi_chunk_size: clean_tunnel_cfg.dpi_chunk_size,
             block_lan_in_tor: clean_tunnel_cfg.block_lan_in_tor,
+            tor_exit_country: clean_tunnel_cfg.tor_exit_country.clone(),
         };
         let tunnel_proxy = proxy.clone();
         let tunnel = TunnelManager::start_with_preferred_port(

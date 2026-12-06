@@ -292,6 +292,7 @@ export interface TunnelConfig {
   dpiSplitSni: boolean;
   dpiChunkSize: number;
   blockLanInTor: boolean;
+  torExitCountry?: string;
 }
 
 export interface TunnelStatus {
@@ -313,6 +314,7 @@ export interface TunnelStatus {
   torCircuitGeneration?: number;
   torEngine?: string;
   dpiActive?: boolean;
+  torExitCountry?: string;
 }
 
 export interface TunnelTestResult {

@@ -1045,6 +1045,9 @@ const tr: TranslationDictionary = {
   "tunnel.openSettings": "Tünel ve Gizlilik Ayarları",
   "tunnel.dpiActive": "SNI Bölme Etkin",
   "tunnel.sniChunkSize": "SNI Parça Boyutu",
+  "tunnel.exitCountry": "Tor Çıkış Ülkesi",
+  "tunnel.exitCountryAuto": "Otomatik (En Hızlı)",
+  "tunnel.exitCountryHint": "Bölge kısıtlamalı siteler (örn. Kick) için CA, CH, FI veya RO seçin. DoH/DPI IP konumunu değiştirmez.",
 };
 
 export default tr;

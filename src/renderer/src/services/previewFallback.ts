@@ -126,12 +126,14 @@ function normalizeTunnelMode(mode: unknown): TunnelMode {
 }
 
 function sanitizeTunnelConfig(cfg: TunnelConfig): TunnelConfig {
+  const cc = typeof cfg.torExitCountry === 'string' ? cfg.torExitCountry.trim().toUpperCase() : '';
   return {
     mode: normalizeTunnelMode(cfg.mode),
     autoConnectOnStart: Boolean(cfg.autoConnectOnStart),
     dpiSplitSni: Boolean(cfg.dpiSplitSni),
     dpiChunkSize: Math.round(clamp(Number(cfg.dpiChunkSize), 1, 32)),
     blockLanInTor: Boolean(cfg.blockLanInTor),
+    torExitCountry: /^[A-Z]{2}$/.test(cc) ? cc : '',
   };
 }
 
@@ -218,6 +220,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
     dpiSplitSni: true,
     dpiChunkSize: 2,
     blockLanInTor: true,
+    torExitCountry: '',
   };
   settings = { ...settings, tunnel: { ...tunnelConfig } };
   let tunnelStatus: TunnelStatus = {
@@ -239,6 +242,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
     torCircuitGeneration: 0,
     torEngine: 'arti-embedded',
     dpiActive: false,
+    torExitCountry: '',
   };
   let shieldStats: ShieldStats = {
     totalBlocked: 0,
@@ -2132,6 +2136,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
           tunnelStatus = {
             ...tunnelStatus,
             dpiActive: tunnelStatus.mode === 'fast-dpi' && Boolean(tunnelConfig.dpiSplitSni),
+            torExitCountry: tunnelConfig.torExitCountry ?? '',
           };
           emitTunnelStatus();
         }

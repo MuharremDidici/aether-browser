@@ -73,6 +73,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       dpiSplitSni: true,
       dpiChunkSize: 2,
       blockLanInTor: true,
+      torExitCountry: '',
     });
 
     expect(DEFAULT_TUNNEL_STATUS).toEqual({
@@ -85,6 +86,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       bytesProxied: 0,
       dohProvider: 'cloudflare',
       lastError: null,
+      torExitCountry: '',
     });
   });
 
@@ -148,10 +150,12 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       dpiSplitSni: false,
       dpiChunkSize: 32,
       blockLanInTor: false,
+      torExitCountry: '',
     });
 
-    await api.tunnel.updateConfig({ dpiChunkSize: 0 });
+    await api.tunnel.updateConfig({ dpiChunkSize: 0, torExitCountry: 'ca' });
     expect((await api.app.getSnapshot()).settings.tunnel?.dpiChunkSize).toBe(1);
+    expect((await api.app.getSnapshot()).settings.tunnel?.torExitCountry).toBe('CA');
 
     // Switch back to Off
     const off = await api.tunnel.setMode('off');
@@ -405,6 +409,8 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     expect(torHtml).toContain('64%');
     expect(torHtml).toContain('Bootstrapping Tor (64%)');
     expect(torHtml).toContain('Yeni Tor Devresi');
+    expect(torHtml).toContain('Tor Çıkış Ülkesi');
+    expect(torHtml).toContain('value="CA"');
 
     // Error state renders error message cleanly without raw HTML injection
     const errHtml = renderToStaticMarkup(

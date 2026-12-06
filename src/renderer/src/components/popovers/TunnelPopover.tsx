@@ -15,6 +15,7 @@ import {
   Wifi,
   Zap,
 } from 'lucide-react';
+import { TOR_EXIT_COUNTRIES } from '@shared/constants';
 import type { TunnelMode } from '@shared/security-types';
 import {
   useOverlay,
@@ -57,10 +58,12 @@ export const TunnelPopover: React.FC = () => {
   const { activePopover, setActivePopover } = useOverlay();
   const {
     tunnelStatus,
+    tunnelConfig,
     tunnelTesting,
     lastTestResult,
     setTunnelMode,
     quickToggleTunnel,
+    updateTunnelConfig,
     newTorCircuit,
     testTunnelConnection,
   } = useTunnel();
@@ -448,6 +451,39 @@ export const TunnelPopover: React.FC = () => {
               <RefreshCw className={`w-3.5 h-3.5 ${rotatingCircuit ? 'animate-spin' : ''}`} />
               {isError ? t('tunnel.torRetry') : t('tunnel.newTorCircuit')}
             </button>
+
+            <div className="pt-1 border-t border-[var(--aether-accent-soft-30)] space-y-1.5">
+              <label
+                htmlFor="tunnel-tor-exit-country"
+                className="block text-[11px] font-semibold text-chrome"
+              >
+                {t('tunnel.exitCountry')}
+              </label>
+              <select
+                id="tunnel-tor-exit-country"
+                aria-label={t('tunnel.exitCountry')}
+                value={tunnelConfig.torExitCountry || ''}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  void updateTunnelConfig({ torExitCountry: next }).then((res) => {
+                    if (res && activeTab && !isInternalUrl(activeTab.url)) {
+                      api.tabs.reload(activeTab.id, true).catch(() => {});
+                    }
+                  });
+                }}
+                className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
+              >
+                <option value="">{t('tunnel.exitCountryAuto')}</option>
+                {TOR_EXIT_COUNTRIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[10px] text-chrome-muted leading-snug">
+                {t('tunnel.exitCountryHint')}
+              </p>
+            </div>
           </div>
         )}
 

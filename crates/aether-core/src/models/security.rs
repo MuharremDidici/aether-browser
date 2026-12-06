@@ -28,6 +28,8 @@ pub struct TunnelConfig {
     pub dpi_chunk_size: u16,
     #[serde(default = "default_true")]
     pub block_lan_in_tor: bool,
+    #[serde(default)]
+    pub tor_exit_country: String,
 }
 
 impl Default for TunnelConfig {
@@ -38,6 +40,7 @@ impl Default for TunnelConfig {
             dpi_split_sni: true,
             dpi_chunk_size: default_dpi_chunk_size(),
             block_lan_in_tor: true,
+            tor_exit_country: String::new(),
         }
     }
 }
@@ -51,6 +54,12 @@ impl TunnelConfig {
             _ => default_tunnel_mode(),
         };
         self.dpi_chunk_size = self.dpi_chunk_size.clamp(1, 32);
+        let cc = self.tor_exit_country.trim().to_ascii_uppercase();
+        self.tor_exit_country = if cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic()) {
+            cc
+        } else {
+            String::new()
+        };
         self
     }
 }
@@ -551,9 +560,10 @@ mod tests {
         assert!(cfg.dpi_split_sni);
         assert_eq!(cfg.dpi_chunk_size, 2);
         assert!(cfg.block_lan_in_tor);
+        assert_eq!(cfg.tor_exit_country, "");
 
         let parsed = serde_json::from_str::<TunnelConfig>(
-            r#"{"mode":"TOR","autoConnectOnStart":true,"dpiSplitSni":false,"dpiChunkSize":99,"blockLanInTor":false}"#,
+            r#"{"mode":"TOR","autoConnectOnStart":true,"dpiSplitSni":false,"dpiChunkSize":99,"blockLanInTor":false,"torExitCountry":"ca"}"#,
         )
         .unwrap()
         .sanitized();
@@ -562,6 +572,7 @@ mod tests {
         assert!(!parsed.dpi_split_sni);
         assert_eq!(parsed.dpi_chunk_size, 32);
         assert!(!parsed.block_lan_in_tor);
+        assert_eq!(parsed.tor_exit_country, "CA");
 
         let doh_only = serde_json::from_str::<TunnelConfig>(r#"{"mode":"DoH"}"#)
             .unwrap()
@@ -569,12 +580,13 @@ mod tests {
         assert_eq!(doh_only.mode, "doh");
 
         let invalid = serde_json::from_str::<TunnelConfig>(
-            r#"{"mode":"invalid-mode","dpiChunkSize":0}"#,
+            r#"{"mode":"invalid-mode","dpiChunkSize":0,"torExitCountry":"invalid"}"#,
         )
         .unwrap()
         .sanitized();
         assert_eq!(invalid.mode, "off");
         assert_eq!(invalid.dpi_chunk_size, 1);
+        assert_eq!(invalid.tor_exit_country, "");
     }
 
     #[test]

@@ -91,6 +91,8 @@ pub struct TunnelRuntimeConfig {
     pub dpi_chunk_size: u16,
     #[serde(default = "default_true")]
     pub block_lan_in_tor: bool,
+    #[serde(default)]
+    pub tor_exit_country: String,
 }
 
 impl Default for TunnelRuntimeConfig {
@@ -101,6 +103,7 @@ impl Default for TunnelRuntimeConfig {
             dpi_split_sni: true,
             dpi_chunk_size: 2,
             block_lan_in_tor: true,
+            tor_exit_country: String::new(),
         }
     }
 }
@@ -112,6 +115,12 @@ impl TunnelRuntimeConfig {
             .unwrap_or(TunnelMode::Off)
             .as_str()
             .to_string();
+        let cc = self.tor_exit_country.trim().to_ascii_uppercase();
+        self.tor_exit_country = if cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic()) {
+            cc
+        } else {
+            String::new()
+        };
         self
     }
 }
@@ -146,6 +155,8 @@ pub struct TunnelStatus {
     pub tor_engine: String,
     #[serde(default)]
     pub dpi_active: bool,
+    #[serde(default)]
+    pub tor_exit_country: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +227,7 @@ fn build_status(
         tor_circuit_generation: tor_snap.circuit_generation,
         tor_engine: TOR_ENGINE_ID.to_string(),
         dpi_active: mode == TunnelMode::FastDpi && cfg.dpi_split_sni,
+        tor_exit_country: state.tor.exit_country(),
     }
 }
 
@@ -286,6 +298,7 @@ impl TunnelManager {
         let tor = Arc::new(TorEngine::new(data_dir_buf));
         let mut clean_cfg = initial_config.sanitized();
         clean_cfg.mode = initial_mode.as_str().to_string();
+        tor.set_exit_country(&clean_cfg.tor_exit_country);
 
         let (mode_epoch_tx, _) = watch::channel(1u64);
         let state = Arc::new(ProxySharedState {
@@ -393,6 +406,7 @@ impl TunnelManager {
         let mut sanitized = config.sanitized();
         // Preserve active mode in config unless caller explicitly uses `set_mode` / `update_config_and_mode`.
         sanitized.mode = self.state.current_mode().as_str().to_string();
+        self.state.tor.set_exit_country(&sanitized.tor_exit_country);
         if let Ok(mut guard) = self.state.config.write() {
             *guard = sanitized;
         }
@@ -415,6 +429,7 @@ impl TunnelManager {
         let target_mode = next_mode.unwrap_or(prev_mode);
         let mut sanitized = config.sanitized();
         sanitized.mode = target_mode.as_str().to_string();
+        self.state.tor.set_exit_country(&sanitized.tor_exit_country);
 
         if let Ok(mut guard) = self.state.config.write() {
             *guard = sanitized;
@@ -621,6 +636,28 @@ impl TunnelManager {
                     }
                     let block_lan = state.current_config().block_lan_in_tor;
                     let started = Instant::now();
+                    if let Some((ip, cc, name)) = probe_tor_exit_info(&state.tor, block_lan).await {
+                        let ms = started.elapsed().as_millis() as u64;
+                        let msg = match (cc, name) {
+                            (Some(c), Some(n)) => format!("Tor exit: {ip} ({c} · {n})"),
+                            (Some(c), None) => format!("Tor exit: {ip} ({c})"),
+                            _ => format!("Tor exit IP: {ip}"),
+                        };
+                        return TunnelTestResult {
+                            ok: proxy_reachable,
+                            mode,
+                            latency_ms: Some(ms),
+                            doh_ok: true,
+                            message: if proxy_reachable {
+                                msg
+                            } else {
+                                "Local proxy unreachable".into()
+                            },
+                            doh_latency_ms: None,
+                            doh_provider,
+                            proxy_reachable,
+                        };
+                    }
                     if let Some(ip) = probe_tor_exit_ip(&state.tor, block_lan).await {
                         let ms = started.elapsed().as_millis() as u64;
                         return TunnelTestResult {
@@ -715,6 +752,61 @@ impl Drop for TunnelManager {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+async fn probe_tor_exit_info(
+    tor: &TorEngine,
+    block_lan: bool,
+) -> Option<(String, Option<String>, Option<String>)> {
+    use std::net::IpAddr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut stream = tor.connect("ip-api.com", 80, block_lan).await.ok()?;
+    let req = b"GET /json/?fields=status,countryCode,country,query HTTP/1.1\r\nHost: ip-api.com\r\nUser-Agent: AetherBrowser\r\nConnection: close\r\n\r\n";
+    tokio::time::timeout(Duration::from_secs(8), async {
+        stream.write_all(req).await?;
+        stream.flush().await
+    })
+    .await
+    .ok()?
+    .ok()?;
+
+    let mut buf = Vec::with_capacity(2048);
+    let mut chunk = [0u8; 512];
+    let _ = tokio::time::timeout(Duration::from_secs(8), async {
+        while buf.len() < 2048 {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            let take = n.min(2048 - buf.len());
+            buf.extend_from_slice(&chunk[..take]);
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await;
+
+    let text = std::str::from_utf8(&buf).ok()?;
+    let (_, body) = text.split_once("\r\n\r\n")?;
+    let json_start = body.find('{')?;
+    let json_end = body.rfind('}')?;
+    if json_end < json_start {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(&body[json_start..=json_end]).ok()?;
+    let query = val.get("query")?.as_str()?.trim();
+    let ip = query.parse::<IpAddr>().ok()?.to_string();
+    let cc = val
+        .get("countryCode")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty());
+    let country = val
+        .get("country")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Some((ip, cc, country))
 }
 
 async fn probe_tor_exit_ip(tor: &TorEngine, block_lan: bool) -> Option<String> {

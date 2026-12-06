@@ -38,6 +38,7 @@ pub(crate) fn to_runtime_config(cfg: &TunnelConfig) -> TunnelRuntimeConfig {
         dpi_split_sni: clean.dpi_split_sni,
         dpi_chunk_size: clean.dpi_chunk_size,
         block_lan_in_tor: clean.block_lan_in_tor,
+        tor_exit_country: clean.tor_exit_country,
     }
 }
 
@@ -138,6 +139,7 @@ impl BrowserEngine {
                         tor_circuit_generation: 0,
                         tor_engine: aether_tunnel::tor::TOR_ENGINE_ID.into(),
                         dpi_active: false,
+                        tor_exit_country: String::new(),
                     }))
                 }
             }
@@ -287,6 +289,7 @@ mod tests {
             dpi_split_sni: false,
             dpi_chunk_size: 999,
             block_lan_in_tor: false,
+            tor_exit_country: "fi".into(),
         };
         let rt = to_runtime_config(&cfg);
         assert_eq!(rt.mode, "fast-dpi");
@@ -294,5 +297,6 @@ mod tests {
         assert!(!rt.dpi_split_sni);
         assert_eq!(rt.dpi_chunk_size, 32);
         assert!(!rt.block_lan_in_tor);
+        assert_eq!(rt.tor_exit_country, "FI");
     }
 }

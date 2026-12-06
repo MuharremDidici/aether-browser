@@ -1045,6 +1045,9 @@ const en: TranslationDictionary = {
   "tunnel.openSettings": "Tunnel & Privacy Settings",
   "tunnel.dpiActive": "SNI Split Active",
   "tunnel.sniChunkSize": "SNI Chunk Size",
+  "tunnel.exitCountry": "Tor Exit Country",
+  "tunnel.exitCountryAuto": "Automatic (Fastest)",
+  "tunnel.exitCountryHint": "For geo-restricted sites (e.g. Kick), select CA, CH, FI, or RO. DoH/DPI does not change your IP country.",
 };
 
 export default en;

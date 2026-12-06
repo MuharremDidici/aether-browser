@@ -19,6 +19,7 @@ import {
   useStatusBar,
   useTabsCore,
   useToast,
+  useTunnel,
   useWindowState,
 } from './store/useBrowserStore';
 import { I18nProvider, useI18n } from './i18n';
@@ -418,7 +419,23 @@ const BrowserShell: React.FC = () => {
   const { showToast } = useToast();
   const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
   const { updateState, bannerDismissed } = useAppUpdate();
+  const { tunnelStatus } = useTunnel();
   const { t } = useI18n();
+
+  const prevTunnelStateRef = useRef(tunnelStatus.state);
+  useEffect(() => {
+    const prev = prevTunnelStateRef.current;
+    prevTunnelStateRef.current = tunnelStatus.state;
+    if (
+      prev === 'connecting' &&
+      tunnelStatus.state === 'connected' &&
+      tunnelStatus.mode === 'tor' &&
+      activeTab &&
+      !isInternalUrl(activeTab.url)
+    ) {
+      api.tabs.reload(activeTab.id, true).catch(() => {});
+    }
+  }, [api, tunnelStatus.state, tunnelStatus.mode, activeTab]);
 
   const lastAutofillStateRef = useRef<typeof autofillState>(null);
   useEffect(() => {
