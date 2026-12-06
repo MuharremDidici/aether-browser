@@ -26,6 +26,7 @@ import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
 import { getGroupColorHex } from '../utils/theme';
+import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
   clearTabSelection,
@@ -370,6 +371,16 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     [workspaceTabs]
   );
 
+  const workspaceTabCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const tab of tabs) {
+      counts.set(tab.workspaceId, (counts.get(tab.workspaceId) ?? 0) + 1);
+    }
+    return counts;
+  }, [tabs]);
+
+  const framedCanvas = settings.framedCanvas ?? true;
+
   const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || verticalTabsCollapsed) return;
     e.preventDefault();
@@ -431,9 +442,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   return (
     <aside
       style={!verticalTabsCollapsed ? { width: `${widthPx}px` } : undefined}
-      className={`relative flex flex-col bg-chrome-bg border-t border-r border-chrome shrink-0 select-none ${
-        verticalTabsCollapsed ? 'w-14' : ''
-      }`}
+      className={`relative flex flex-col shrink-0 select-none ${
+        framedCanvas
+          ? 'aether-rail-card overflow-hidden'
+          : 'bg-chrome-bg border-t border-r border-chrome'
+      } ${verticalTabsCollapsed ? 'w-14' : ''}`}
     >
       {/* Top Workspace Header + Collapse (duplicate Tab Search button removed) */}
       <div className="flex items-center gap-1.5 px-2.5 py-2 border-b border-chrome">
@@ -883,6 +896,92 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           <Plus className="w-4 h-4 shrink-0" />
           {!verticalTabsCollapsed && <span>{t('tabs.newTab')}</span>}
         </button>
+      </div>
+
+      {/* Tactile Bottom Workspace Switcher Dock */}
+      <div
+        aria-label={t('shell.workspaceDock')}
+        className={`border-t border-chrome bg-chrome-bg/50 ${
+          verticalTabsCollapsed ? 'px-1.5 py-2 flex flex-col items-center gap-1.5' : 'px-2 py-2 space-y-1.5'
+        }`}
+      >
+        {!verticalTabsCollapsed && (
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
+              {t('shell.workspaceDock')}
+            </span>
+            <button
+              type="button"
+              aria-label={t('workspace.title')}
+              title={t('workspace.title')}
+              onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
+              className="p-0.5 rounded text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+        <div
+          className={
+            verticalTabsCollapsed
+              ? 'flex flex-col items-center gap-1.5 w-full'
+              : 'grid grid-cols-4 gap-1'
+          }
+        >
+          {workspaces.map((ws) => {
+            const wsHex = getGroupColorHex(ws.color);
+            const isActiveWs = ws.id === activeWorkspaceId;
+            const wsName = getLocalizedWorkspaceName(ws, t);
+            const wsCount = workspaceTabCounts.get(ws.id) ?? 0;
+            return (
+              <button
+                key={ws.id}
+                type="button"
+                aria-label={`${wsName} (${wsCount})`}
+                aria-pressed={isActiveWs}
+                title={`${wsName} (${wsCount})`}
+                onClick={() => {
+                  if (!isActiveWs) void api.workspaces.switch(ws.id);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setActivePopover('workspace');
+                }}
+                style={
+                  isActiveWs
+                    ? {
+                        borderColor: wsHex,
+                        backgroundColor: `${wsHex}22`,
+                        boxShadow: `0 0 0 1px ${wsHex}55`,
+                      }
+                    : undefined
+                }
+                className={`relative flex items-center justify-center rounded-xl border transition-all ${
+                  verticalTabsCollapsed ? 'w-9 h-8' : 'h-8 px-1.5 gap-1'
+                } ${
+                  isActiveWs
+                    ? 'text-chrome font-semibold'
+                    : 'bg-chrome-surface/70 border-chrome text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                }`}
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: wsHex }}
+                />
+                {!verticalTabsCollapsed && (
+                  <span className="text-chrome-secondary shrink-0">
+                    {renderWorkspaceIcon(ws.icon)}
+                  </span>
+                )}
+                {wsCount > 0 && !verticalTabsCollapsed && (
+                  <span className="text-[9.5px] tabular-nums text-chrome-muted">
+                    {wsCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Clean Bottom Utility Bar (Sleep Idle, Downloads, Performance, Settings) */}

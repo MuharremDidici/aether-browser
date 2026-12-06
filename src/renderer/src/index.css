@@ -641,10 +641,40 @@ body,
   cursor: not-allowed;
 }
 
-/* Unified Atmospheric Workspace Frame (Opera One / Arc / Brave) */
+/* Unified Atmospheric Workspace Frame (Opera One / Arc / Spatial Studio) */
 .unified-frame {
   background-color: var(--aether-bg);
-  background-image: linear-gradient(180deg, var(--aether-workspace-tint) 0%, transparent 116px);
+  background-image:
+    radial-gradient(ellipse 55% 26% at 14% 0%, var(--aether-workspace-tint), transparent 72%),
+    linear-gradient(180deg, var(--aether-workspace-tint) 0%, transparent 132px);
+}
+
+/* Spatial Studio Zero-Blur Framed Stage & Floating Surface Primitives */
+.aether-stage-frame {
+  border-radius: 12px;
+  border: 1px solid var(--aether-border-strong);
+  box-shadow: var(--aether-shadow-card);
+}
+
+.aether-rail-card {
+  border-radius: 14px;
+  background-color: var(--aether-surface);
+  border: 1px solid var(--aether-border);
+  box-shadow: var(--aether-specular), var(--aether-shadow-card);
+}
+
+.aether-island-pill {
+  border-radius: 9999px;
+  background-color: var(--aether-surface);
+  border: 1px solid var(--aether-border);
+  box-shadow: var(--aether-specular), var(--aether-shadow-card);
+}
+
+.aether-tab-capsule {
+  border-radius: 10px;
+  background-color: var(--aether-surface);
+  border: 1px solid var(--aether-border-strong);
+  box-shadow: var(--aether-specular), var(--aether-shadow-card);
 }
 
 /* Reusable Design-System Component Primitives */

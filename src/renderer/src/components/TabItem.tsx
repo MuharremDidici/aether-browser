@@ -104,6 +104,7 @@ interface TabItemProps {
   isSelected?: boolean;
   isInSplit: boolean;
   variant: 'horizontal' | 'vertical';
+  capsule?: boolean;
   tabIndex?: number;
   collapsed?: boolean;
   favoriteTile?: boolean;
@@ -155,6 +156,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
     isSelected = false,
     isInSplit,
     variant,
+    capsule = false,
     tabIndex = 0,
     collapsed = false,
     favoriteTile = false,
@@ -309,15 +311,29 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           onMouseLeave={handleMouseLeave}
           onContextMenu={(e) => onContextMenu(e, tab.id)}
           className={`app-no-drag group relative flex items-center gap-2 cursor-pointer transition-colors shrink-0 overflow-hidden ${
-            tab.isPinned ? 'w-9 justify-center px-0' : 'px-3 min-w-[96px] max-w-[232px] flex-1'
+            tab.isPinned
+              ? capsule
+                ? 'w-8 justify-center px-0'
+                : 'w-9 justify-center px-0'
+              : capsule
+                ? 'px-2.5 min-w-[88px] max-w-[216px] flex-1'
+                : 'px-3 min-w-[96px] max-w-[232px] flex-1'
           } ${
-            isActive
-              ? 'tab-active-connected h-[var(--aether-tab-h,34px)] rounded-t-[11px] text-chrome'
-              : `h-[calc(var(--aether-tab-h,34px)-5px)] mb-[3px] rounded-lg ${
-                  isSelected
-                    ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
-                    : 'text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
-                }`
+            capsule
+              ? isActive
+                ? 'aether-tab-capsule h-[calc(var(--aether-tab-h,34px)-2px)] text-chrome'
+                : `h-[calc(var(--aether-tab-h,34px)-4px)] rounded-[10px] ${
+                    isSelected
+                      ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
+                      : 'text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
+                  }`
+              : isActive
+                ? 'tab-active-connected h-[var(--aether-tab-h,34px)] rounded-t-[11px] text-chrome'
+                : `h-[calc(var(--aether-tab-h,34px)-5px)] mb-[3px] rounded-lg ${
+                    isSelected
+                      ? 'bg-accent-soft/40 ring-1 ring-inset ring-accent/70 text-chrome'
+                      : 'text-chrome-secondary hover:bg-chrome-hover hover:text-chrome'
+                  }`
           } ${isSleeping && !isDragging ? 'opacity-65' : ''} ${
             isDragging && !isDetaching
               ? 'z-30 shadow-lg ring-1 ring-accent/50 bg-chrome-surface text-chrome opacity-100'

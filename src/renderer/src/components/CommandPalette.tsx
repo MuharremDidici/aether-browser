@@ -19,6 +19,7 @@ import {
   KeyRound,
   Languages,
   Layers,
+  LayoutGrid,
   Leaf,
   Maximize2,
   Moon,
@@ -215,6 +216,35 @@ export const CommandPalette: React.FC = () => {
           const count = await api.tabs.hibernateInactive();
           showToast(count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'), 'success');
         },
+      },
+      {
+        id: 'cmd-shell-island',
+        label: `${t('shell.title')}: ${t('shell.island')}`,
+        category: cmdCat,
+        icon: <LayoutGrid className="w-4 h-4 text-accent" />,
+        run: () => api.settings.update({ chromeStyle: 'island', tabLayout: 'horizontal' }),
+      },
+      {
+        id: 'cmd-shell-spatial',
+        label: `${t('shell.title')}: ${t('shell.spatial')}`,
+        category: cmdCat,
+        icon: <LayoutGrid className="w-4 h-4 text-accent" />,
+        run: () => api.settings.update({ chromeStyle: 'spatial', tabLayout: 'vertical' }),
+      },
+      {
+        id: 'cmd-shell-classic',
+        label: `${t('shell.title')}: ${t('shell.classic')}`,
+        category: cmdCat,
+        icon: <LayoutGrid className="w-4 h-4 text-accent" />,
+        run: () => api.settings.update({ chromeStyle: 'classic', tabLayout: 'horizontal' }),
+      },
+      {
+        id: 'cmd-framed-canvas',
+        label: t('shell.framedCanvas'),
+        subtitle: (settings.framedCanvas ?? true) ? t('common.active') : t('common.disabled'),
+        category: cmdCat,
+        icon: <LayoutGrid className="w-4 h-4 text-accent" />,
+        run: () => api.settings.update({ framedCanvas: !(settings.framedCanvas ?? true) }),
       },
       {
         id: 'cmd-toggle-vertical',
@@ -554,6 +584,8 @@ export const CommandPalette: React.FC = () => {
     bookmarks,
     historyItems,
     settings.tabLayout,
+    settings.chromeStyle,
+    settings.framedCanvas,
     settings.showBookmarksBar,
     settings.highContrast,
     settings.themeScheduleEnabled,

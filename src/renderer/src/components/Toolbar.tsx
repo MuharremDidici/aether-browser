@@ -20,276 +20,29 @@ import {
   Shield,
   Sparkles,
   Square,
-  Timer,
   X,
 } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
 import {
-  useDownloads,
-  useFocusTimer,
-  useMetrics,
   useOverlay,
   useSettings,
   useTabsCore,
-  useTunnel,
   useWindowState,
 } from '../store/useBrowserStore';
 import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
-import { computeAggregateDownloadProgress } from '../utils/downloads';
-import { formatCountdown, isSafeChromeImageSrc } from '../utils/format';
-
-const FocusTimerPill: React.FC = () => {
-  const { focusTimer } = useFocusTimer();
-  const { activePopover, setActivePopover } = useOverlay();
-  const { t } = useI18n();
-
-  if (!focusTimer.running) return null;
-
-  return (
-    <button
-      type="button"
-      aria-label={t('timer.title')}
-      title={t('timer.title')}
-      onClick={() =>
-        setActivePopover(activePopover === 'focus-timer' ? 'none' : 'focus-timer')
-      }
-      className="app-no-drag flex items-center gap-1 h-7 px-2 rounded-full bg-accent-soft text-accent text-[11px] font-mono font-semibold tabular-nums shrink-0"
-    >
-      <Timer className="w-3 h-3" />
-      {formatCountdown(focusTimer.secondsLeft)}
-    </button>
-  );
-};
-
-const EcoStatusButton: React.FC<{ className?: string }> = ({ className = '' }) => {
-  const { metrics } = useMetrics();
-  const { settings } = useSettings();
-  const { activePopover, setActivePopover } = useOverlay();
-  const { t } = useI18n();
-
-  const ecoDotColors: Record<string, string> = {
-    performance: 'bg-[var(--aether-info-fg)]',
-    balanced: 'bg-accent',
-    eco: 'bg-[var(--aether-success-fg)]',
-    'ultra-eco': 'bg-[var(--aether-warning-fg)]',
-  };
-
-  const limiterActive =
-    settings.resourceLimiter.cpuLimitEnabled ||
-    settings.resourceLimiter.ramLimitEnabled ||
-    settings.resourceLimiter.networkLimitEnabled;
-
-  const ecoTooltip = metrics
-    ? `${t('eco.title')} (${settings.eco.mode.toUpperCase()}) • ${metrics.totalCpuPercent.toFixed(1)}% CPU • ${Math.round(metrics.totalMemoryMB)} MB RAM${limiterActive ? ` • ${t('limiter.activeBadge')}` : ''}`
-    : `${t('eco.title')} (${settings.eco.mode.toUpperCase()})`;
-
-  return (
-    <button
-      type="button"
-      aria-label={t('eco.title')}
-      title={ecoTooltip}
-      onClick={() => setActivePopover(activePopover === 'eco' ? 'none' : 'eco')}
-      className={`app-no-drag btn-ghost relative w-8 h-8 shrink-0 ${
-        activePopover === 'eco'
-          ? 'bg-accent-soft text-accent'
-          : 'text-chrome-secondary hover:text-chrome'
-      } ${className}`}
-    >
-      <Leaf className="w-4 h-4" />
-      <span
-        className={`absolute bottom-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-          limiterActive
-            ? 'bg-[var(--aether-danger-fg)]'
-            : ecoDotColors[settings.eco.mode] ?? 'bg-[var(--aether-success-fg)]'
-        }`}
-      />
-    </button>
-  );
-};
-
-const TunnelStatusButton: React.FC<{ className?: string }> = ({ className = '' }) => {
-  const { tunnelStatus } = useTunnel();
-  const { activePopover, setActivePopover } = useOverlay();
-  const { t } = useI18n();
-
-  const isOpen = activePopover === 'tunnel';
-  const isError = tunnelStatus.state === 'error';
-  const isTor = tunnelStatus.mode === 'tor';
-  const isProxy = tunnelStatus.mode === 'proxy';
-  const isFastDpi = tunnelStatus.mode === 'fast-dpi';
-  const isDoh = tunnelStatus.mode === 'doh';
-  const isTorConnecting = isTor && tunnelStatus.state === 'connecting';
-  const isActive = isError || isTor || isProxy || isFastDpi || isDoh;
-  const torPercent = Math.max(
-    0,
-    Math.min(100, Math.round(tunnelStatus.torBootstrapPercent ?? 0))
-  );
-
-  const label = isError
-    ? t('tunnel.errorShort')
-    : isTor
-      ? isTorConnecting
-        ? t('tunnel.torConnectingShort', { percent: torPercent })
-        : t('tunnel.torShort')
-      : isProxy
-        ? t('tunnel.proxyShort')
-        : isFastDpi
-          ? t('tunnel.fastDpiShort')
-          : isDoh
-            ? t('tunnel.dohShort')
-            : t('tunnel.offShort');
-
-  const tooltip = isError
-    ? t('tunnel.tooltipError')
-    : isTor
-      ? t('tunnel.tooltipTor')
-      : isProxy
-        ? t('tunnel.tooltipProxy')
-        : isFastDpi
-          ? t('tunnel.tooltipFastDpi')
-          : isDoh
-            ? t('tunnel.tooltipDoh')
-            : t('tunnel.tooltipOff');
-
-  const pillClasses = isError
-    ? 'border-rose-500/45 bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] px-2.5'
-    : isTor
-      ? 'border-violet-600/35 dark:border-violet-400/40 bg-violet-600/10 dark:bg-violet-500/20 text-violet-800 dark:text-violet-200 hover:bg-violet-600/15 dark:hover:bg-violet-500/25 px-2.5'
-      : isProxy
-        ? 'border-amber-500/45 bg-amber-500/10 dark:bg-amber-400/15 text-amber-800 dark:text-amber-200 px-2.5'
-        : isFastDpi
-          ? 'border-emerald-500/40 bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] px-2.5'
-          : isDoh
-            ? 'border-sky-500/40 bg-sky-500/10 dark:bg-sky-400/15 text-sky-700 dark:text-sky-300 px-2.5'
-            : isOpen
-              ? 'border-accent bg-accent-soft text-accent px-2'
-              : 'border-chrome bg-chrome-bg/90 text-chrome-secondary hover:text-chrome hover:bg-chrome-hover hover:border-chrome-strong px-2';
-
-  const dotClasses = isError
-    ? 'bg-[var(--aether-danger-fg)]'
-    : isTor
-      ? `bg-violet-600 dark:bg-violet-400 ${isTorConnecting ? 'animate-pulse' : ''}`
-      : isProxy
-        ? 'bg-amber-500 dark:bg-amber-400'
-        : isFastDpi
-          ? 'bg-[var(--aether-success-fg)]'
-          : isDoh
-            ? 'bg-sky-500 dark:bg-sky-400'
-            : 'bg-chrome-muted/70';
-
-  return (
-    <button
-      type="button"
-      aria-label={t('tunnel.title')}
-      aria-expanded={isOpen}
-      title={tooltip}
-      onClick={() => setActivePopover(isOpen ? 'none' : 'tunnel')}
-      className={`app-no-drag inline-flex items-center gap-1.5 h-7 rounded-full border text-[11px] font-semibold transition-all duration-150 shrink-0 ${pillClasses} ${className}`}
-    >
-      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClasses}`} />
-      <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting ? 'animate-pulse' : ''}`} />
-      {isActive ? (
-        <span className="hidden lg:inline tabular-nums leading-none">{label}</span>
-      ) : (
-        <span className="sr-only">{label}</span>
-      )}
-    </button>
-  );
-};
-
-const DownloadsBadgeButton: React.FC<{ className?: string }> = ({ className = '' }) => {
-  const { downloads, hasUnreadDownload, clearUnreadDownload } = useDownloads();
-  const { activePopover, setActivePopover } = useOverlay();
-  const { t } = useI18n();
-
-  const { activeCount, isIndeterminate, percent } = useMemo(
-    () => computeAggregateDownloadProgress(downloads),
-    [downloads]
-  );
-  const hasActive = activeCount > 0;
-  const isOpen = activePopover === 'downloads';
-
-  const tooltip = hasActive
-    ? isIndeterminate
-      ? `${t('toolbar.downloads')} (${t('downloads.activeCount', { count: activeCount })})`
-      : `${t('toolbar.downloads')} (${percent}%)`
-    : t('toolbar.downloads');
-
-  return (
-    <button
-      type="button"
-      aria-label={t('toolbar.downloads')}
-      aria-expanded={isOpen}
-      title={tooltip}
-      onClick={() => {
-        clearUnreadDownload();
-        setActivePopover(isOpen ? 'none' : 'downloads');
-      }}
-      className={`app-no-drag btn-ghost relative h-8 shrink-0 ${hasActive ? 'px-1.5 gap-1' : 'w-8'} ${
-        isOpen ? 'bg-accent-soft text-accent' : 'text-chrome-secondary hover:text-chrome'
-      } ${className}`}
-    >
-      <span className="relative flex items-center justify-center w-6 h-6 shrink-0">
-        {hasActive && (
-          <svg
-            className={`absolute inset-0 w-6 h-6 ${isIndeterminate ? 'animate-spin' : '-rotate-90'}`}
-            viewBox="0 0 24 24"
-          >
-            <circle
-              cx="12"
-              cy="12"
-              r="10"
-              fill="none"
-              stroke="currentColor"
-              strokeOpacity="0.2"
-              strokeWidth="2"
-            />
-            {isIndeterminate ? (
-              <circle
-                cx="12"
-                cy="12"
-                r="10"
-                fill="none"
-                stroke="var(--aether-accent)"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeDasharray="20 44"
-              />
-            ) : (
-              <circle
-                cx="12"
-                cy="12"
-                r="10"
-                fill="none"
-                stroke="var(--aether-accent)"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeDasharray={62.83}
-                strokeDashoffset={62.83 - (62.83 * percent) / 100}
-                className="transition-[stroke-dashoffset] duration-200"
-              />
-            )}
-          </svg>
-        )}
-        <Download className={`w-4 h-4 ${hasActive ? 'download-pulse text-accent' : ''}`} />
-      </span>
-      {hasActive && (
-        <span className="text-[10px] font-mono font-semibold tabular-nums text-accent">
-          {isIndeterminate ? activeCount : `${percent}%`}
-        </span>
-      )}
-      {!hasActive && hasUnreadDownload && (
-        <span
-          aria-hidden="true"
-          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--aether-success-fg)] ring-2 ring-[var(--aether-surface)]"
-        />
-      )}
-    </button>
-  );
-};
+import { StudioLayoutButton } from './StudioLayoutButton';
+import {
+  DownloadsBadgeButton,
+  EcoStatusButton,
+  FocusTimerPill,
+  NavButton,
+  OverflowItem,
+  TunnelStatusButton,
+} from './chrome/ToolbarPrimitives';
+import { isSafeChromeImageSrc } from '../utils/format';
 
 export const Toolbar: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
@@ -424,8 +177,10 @@ export const Toolbar: React.FC = React.memo(() => {
   return (
     <div
       onMouseDown={handleUnifiedBarMouseDown}
-      className={`aether-toolbar relative flex items-center h-[44px] bg-chrome-surface shrink-0 select-none gap-1.5 sm:gap-2 ${
-        isVerticalLayout ? 'app-drag pl-2 pr-0' : 'px-2 sm:px-3'
+      className={`aether-toolbar relative flex items-center shrink-0 select-none gap-1.5 sm:gap-2 ${
+        isVerticalLayout
+          ? 'app-drag h-[42px] bg-chrome-bg pl-2.5 pr-0'
+          : 'h-[44px] bg-chrome-surface px-2 sm:px-3'
       }`}
     >
       {/* Left Navigation Ghost Cluster */}
@@ -513,6 +268,7 @@ export const Toolbar: React.FC = React.memo(() => {
           onClick={() =>
             api.settings.update({
               tabLayout: isVerticalLayout ? 'horizontal' : 'vertical',
+              chromeStyle: isVerticalLayout ? 'island' : 'spatial',
             })
           }
         >
@@ -596,6 +352,23 @@ export const Toolbar: React.FC = React.memo(() => {
           aria-hidden="true"
           className="hidden min-[920px]:block w-px h-4 bg-[var(--aether-border-strong)] mx-0.5 shrink-0 opacity-70"
         />
+
+        {/* Quick Split View Toggle */}
+        <span className="hidden min-[920px]:inline-flex items-center">
+          <NavButton
+            label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
+            active={splitView.enabled}
+            onClick={() => {
+              if (splitView.enabled) void api.splitView.disable();
+              else void api.splitView.enable();
+            }}
+          >
+            <Columns2 className="w-4 h-4" />
+          </NavButton>
+        </span>
+
+        {/* Studio Layout Switcher */}
+        <StudioLayoutButton />
 
         {/* Right Sidebar Toggle: 1 click closes ANY open sidebar panel */}
         <NavButton
@@ -802,75 +575,3 @@ export const Toolbar: React.FC = React.memo(() => {
 });
 
 Toolbar.displayName = 'Toolbar';
-
-const OverflowItem: React.FC<{
-  icon: React.ReactNode;
-  label: string;
-  onClick: () => void;
-}> = ({ icon, label, onClick }) => (
-  <button
-    type="button"
-    onClick={onClick}
-    className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-chrome-hover text-left transition-colors"
-  >
-    <span className="shrink-0">{icon}</span>
-    <span className="truncate">{label}</span>
-  </button>
-);
-
-const NavButton: React.FC<{
-  buttonRef?: React.RefObject<HTMLButtonElement | null>;
-  label: string;
-  disabled?: boolean;
-  active?: boolean;
-  className?: string;
-  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
-  onMouseDown?: (e: React.MouseEvent<HTMLButtonElement>) => void;
-  onAuxClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
-  onPointerDown?: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  onPointerUp?: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  onPointerLeave?: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  onPointerCancel?: (e: React.PointerEvent<HTMLButtonElement>) => void;
-  onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
-  children: React.ReactNode;
-}> = ({
-  buttonRef,
-  label,
-  disabled,
-  active,
-  className = '',
-  onClick,
-  onMouseDown,
-  onAuxClick,
-  onPointerDown,
-  onPointerUp,
-  onPointerLeave,
-  onPointerCancel,
-  onContextMenu,
-  children,
-}) => (
-  <button
-    ref={buttonRef}
-    type="button"
-    aria-label={label}
-    title={label}
-    disabled={disabled}
-    onClick={onClick}
-    onMouseDown={onMouseDown}
-    onAuxClick={onAuxClick}
-    onPointerDown={onPointerDown}
-    onPointerUp={onPointerUp}
-    onPointerLeave={onPointerLeave}
-    onPointerCancel={onPointerCancel}
-    onContextMenu={onContextMenu}
-    className={`btn-ghost w-8 h-8 ${className} ${
-      disabled
-        ? 'opacity-30 cursor-not-allowed'
-        : active
-          ? 'bg-accent-soft text-accent'
-          : 'text-chrome-secondary hover:text-chrome'
-    }`}
-  >
-    {children}
-  </button>
-);

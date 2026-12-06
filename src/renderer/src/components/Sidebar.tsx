@@ -267,13 +267,15 @@ export const Sidebar: React.FC = React.memo(() => {
     { id: 'notes', label: t('menu.quickNotes'), icon: <StickyNote className="w-4 h-4" /> },
   ];
 
+  const framedCanvas = settings.framedCanvas ?? true;
+
   // 0px width when both expanded panel and Sidebar Apps rail are hidden
   if (!isPanelOpen && !showRail) {
     return null;
   }
 
   return (
-    <div className="flex h-full shrink-0">
+    <div className={`flex h-full shrink-0 ${framedCanvas ? 'gap-2' : ''}`}>
       {/* Expanded Right Panel with Left-Edge Drag Resize */}
       {isPanelOpen && (
         <aside
@@ -285,7 +287,9 @@ export const Sidebar: React.FC = React.memo(() => {
             }
           }}
           style={{ width: `min(${panelWidth}px, 85vw)` }}
-          className="relative flex flex-col bg-chrome-surface border-t border-l border-chrome shrink-0 overflow-hidden"
+          className={`relative flex flex-col bg-chrome-surface shrink-0 overflow-hidden ${
+            framedCanvas ? 'aether-rail-card' : 'border-t border-l border-chrome'
+          }`}
         >
           <div
             role="separator"
@@ -368,7 +372,9 @@ export const Sidebar: React.FC = React.memo(() => {
       {showRail && (
         <nav
           aria-label={t('sidebarApps.title')}
-          className="w-11 flex flex-col items-center py-2.5 gap-1.5 bg-chrome-surface border-t border-l border-chrome shrink-0 select-none"
+          className={`w-11 flex flex-col items-center py-2.5 gap-1.5 bg-chrome-surface shrink-0 select-none ${
+            framedCanvas ? 'aether-rail-card' : 'border-t border-l border-chrome'
+          }`}
         >
           {/* Aether AI Quick Launch */}
           <SidebarRailButton

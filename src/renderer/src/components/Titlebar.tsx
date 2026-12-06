@@ -716,8 +716,8 @@ export const Titlebar: React.FC = React.memo(() => {
     window.addEventListener('blur', cleanup);
   };
 
-  // Vertical Tabs Mode collapses Titlebar + Toolbar into ONE unified 44px top bar in Toolbar.tsx
-  if (!isHorizontal) {
+  // Only Floating Deck ('classic') horizontal mode uses the separate 40px Titlebar row
+  if (!isHorizontal || (settings.chromeStyle ?? 'island') !== 'classic') {
     return null;
   }
 

@@ -74,6 +74,10 @@ fn default_vault_auto_lock_minutes() -> u32 {
     15
 }
 
+fn default_chrome_style() -> String {
+    "island".into()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteBoostConfig {
@@ -228,6 +232,10 @@ pub struct BrowserSettings {
     #[serde(default)]
     pub custom_accent_hex: String,
     pub tab_layout: String,
+    #[serde(default = "default_chrome_style")]
+    pub chrome_style: String,
+    #[serde(default = "default_true")]
+    pub framed_canvas: bool,
     pub default_search_engine_id: String,
     pub homepage_url: String,
     #[serde(default = "default_new_tab_page")]
@@ -299,6 +307,8 @@ impl Default for BrowserSettings {
             accent_id: default_accent_id(),
             custom_accent_hex: String::new(),
             tab_layout: "horizontal".into(),
+            chrome_style: default_chrome_style(),
+            framed_canvas: true,
             default_search_engine_id: "duckduckgo".into(),
             homepage_url: INTERNAL_NEW_TAB_URL.into(),
             new_tab_page: default_new_tab_page(),
@@ -563,6 +573,8 @@ mod tests {
         assert_eq!(parsed.custom_accent_hex, "#10b981");
         assert!(parsed.compact_mode);
         assert_eq!(parsed.tab_layout, "horizontal");
+        assert_eq!(parsed.chrome_style, "island");
+        assert!(parsed.framed_canvas);
         assert_eq!(parsed.default_search_engine_id, "duckduckgo");
         assert!(parsed.restore_session_on_startup);
         assert_eq!(parsed.eco.mode, EcoMode::UltraEco);
@@ -578,6 +590,8 @@ mod tests {
 
         let minimal: BrowserSettings = serde_json::from_str(r#"{"showBookmarksBar": true}"#).unwrap();
         assert!(minimal.show_bookmarks_bar);
+        assert_eq!(minimal.chrome_style, "island");
+        assert!(minimal.framed_canvas);
         assert_eq!(minimal.theme, "dark");
         assert_eq!(minimal.accent_id, "indigo");
         assert_eq!(minimal.custom_accent_hex, "");
@@ -592,6 +606,8 @@ mod tests {
         assert!(minimal.shortcut_overrides.is_empty());
 
         let scheduled_json = r#"{
+            "chromeStyle": "spatial",
+            "framedCanvas": false,
             "highContrast": true,
             "themeScheduleEnabled": true,
             "themeScheduleLightStart": "06:30",
@@ -603,6 +619,8 @@ mod tests {
             "shortcutOverrides": { "tab.new": "Ctrl+Shift+N" }
         }"#;
         let scheduled: BrowserSettings = serde_json::from_str(scheduled_json).unwrap();
+        assert_eq!(scheduled.chrome_style, "spatial");
+        assert!(!scheduled.framed_canvas);
         assert!(scheduled.high_contrast);
         assert!(scheduled.theme_schedule_enabled);
         assert_eq!(scheduled.theme_schedule_light_start, "06:30");

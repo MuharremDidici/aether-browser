@@ -14,7 +14,7 @@ import type {
 import type { ShieldConfig } from './security-types';
 
 export const APP_NAME = 'Aether Browser';
-export const APP_VERSION = '2.4.3';
+export const APP_VERSION = '2.5.0';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
 export const INTERNAL_ERROR_URL = 'aether://error';
 export const INTERNAL_PROTOCOL = 'aether:';
@@ -141,6 +141,8 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   themeScheduleLightTheme: 'light',
   themeScheduleDarkTheme: 'dark',
   tabLayout: 'horizontal',
+  chromeStyle: 'island',
+  framedCanvas: true,
   defaultSearchEngineId: 'duckduckgo',
   homepageUrl: INTERNAL_NEW_TAB_URL,
   newTabPage: 'aether',

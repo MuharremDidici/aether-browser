@@ -66,6 +66,7 @@ mod imp {
         scale_factor: f64,
         cutouts: &[OverlayCutoutRect],
         redraw_rgn: bool,
+        corner_radius: i32,
     ) {
         let w = phys_w.max(1);
         let h = phys_h.max(1);
@@ -83,6 +84,7 @@ mod imp {
                     scale_factor,
                     cutouts,
                     redraw_rgn,
+                    corner_radius,
                 );
             }
             let _ = controller.SetBounds(RECT {
@@ -104,18 +106,23 @@ mod imp {
         scale_factor: f64,
         cutouts: &[OverlayCutoutRect],
         redraw: bool,
+        corner_radius: i32,
     ) {
-        if cutouts.is_empty()
-            || phys_w <= 0
-            || phys_h <= 0
-            || !scale_factor.is_finite()
-            || scale_factor <= 0.0
-        {
+        if phys_w <= 0 || phys_h <= 0 || !scale_factor.is_finite() || scale_factor <= 0.0 {
+            let _ = SetWindowRgn(hwnd, None, redraw);
+            return;
+        }
+        let outer_rad = clamp_cutout_radius(corner_radius.max(0) as f64, scale_factor, phys_w, phys_h);
+        if cutouts.is_empty() && outer_rad == 0 {
             let _ = SetWindowRgn(hwnd, None, redraw);
             return;
         }
 
-        let full_rgn = CreateRectRgn(0, 0, phys_w, phys_h);
+        let full_rgn = if outer_rad > 0 {
+            CreateRoundRectRgn(0, 0, phys_w + 1, phys_h + 1, outer_rad * 2, outer_rad * 2)
+        } else {
+            CreateRectRgn(0, 0, phys_w, phys_h)
+        };
         let mut carved_any = false;
 
         for rect in cutouts {
@@ -147,7 +154,7 @@ mod imp {
             carved_any = true;
         }
 
-        if !carved_any {
+        if !carved_any && outer_rad == 0 {
             let _ = DeleteObject(full_rgn.into());
             let _ = SetWindowRgn(hwnd, None, redraw);
         } else {
@@ -161,6 +168,7 @@ mod imp {
     /// Carves rounded transparent cutouts out of a child WebView2 container HWND using
     /// Win32 `SetWindowRgn` so floating Chrome UI popovers, dropdowns, context menus,
     /// modals, toasts, and status pills render live at 60 FPS above playing video without freezing.
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_webview_cutouts(
         webview: &WebView,
         child_logical_x: f64,
@@ -169,6 +177,7 @@ mod imp {
         child_logical_h: f64,
         scale_factor: f64,
         cutouts: &[OverlayCutoutRect],
+        corner_radius: i32,
     ) {
         unsafe {
             let mut hwnd = windows::Win32::Foundation::HWND::default();
@@ -187,7 +196,17 @@ mod imp {
             let phys_y = (child_logical_y * scale_factor).round();
             let phys_w = (child_logical_w * scale_factor).round().max(1.0) as i32;
             let phys_h = (child_logical_h * scale_factor).round().max(1.0) as i32;
-            apply_rgn_to_hwnd(hwnd, phys_x, phys_y, phys_w, phys_h, scale_factor, cutouts, true);
+            apply_rgn_to_hwnd(
+                hwnd,
+                phys_x,
+                phys_y,
+                phys_w,
+                phys_h,
+                scale_factor,
+                cutouts,
+                true,
+                corner_radius,
+            );
         }
     }
 
@@ -295,9 +314,11 @@ mod imp {
         _scale_factor: f64,
         _cutouts: &[OverlayCutoutRect],
         _redraw_rgn: bool,
+        _corner_radius: i32,
     ) {
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_webview_cutouts(
         _webview: &WebView,
         _child_logical_x: f64,
@@ -306,6 +327,7 @@ mod imp {
         _child_logical_h: f64,
         _scale_factor: f64,
         _cutouts: &[OverlayCutoutRect],
+        _corner_radius: i32,
     ) {
     }
 
@@ -336,6 +358,8 @@ mod tests {
         assert_eq!(clamp_cutout_radius(9999.0, 1.5, 450, 48), 24);
         assert_eq!(clamp_cutout_radius(12.0, 1.0, 200, 100), 12);
         assert_eq!(clamp_cutout_radius(-5.0, 1.0, 200, 100), 0);
+        // Viewport stage corner radius scales cleanly with DPI
+        assert_eq!(clamp_cutout_radius(12.0, 1.25, 1600, 900), 15);
     }
 
     #[test]

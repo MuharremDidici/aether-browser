@@ -15,7 +15,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { BrowserSettings, NtpWidgetConfig, ThemeMode } from '@shared/types';
+import type { BrowserSettings, ChromeStyleMode, NtpWidgetConfig, ThemeMode } from '@shared/types';
 import { useI18n } from '../../i18n';
 import {
   BACKDROP_KEY,
@@ -744,6 +744,82 @@ export const ThemeAppearanceSection: React.FC<{
         </div>
       </div>
 
+      {/* Shell Architecture (One-Bar Island / Spatial Rail / Floating Deck) + Framed Stage */}
+      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
+        <div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
+            {t('shell.title')}
+          </div>
+          <p className="text-[11.5px] text-chrome-muted mt-0.5">{t('shell.desc')}</p>
+        </div>
+
+        <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
+          {(
+            [
+              {
+                id: 'island' as ChromeStyleMode,
+                title: t('shell.island'),
+                desc: t('shell.islandDesc'),
+                tabLayout: 'horizontal' as const,
+              },
+              {
+                id: 'spatial' as ChromeStyleMode,
+                title: t('shell.spatial'),
+                desc: t('shell.spatialDesc'),
+                tabLayout: 'vertical' as const,
+              },
+              {
+                id: 'classic' as ChromeStyleMode,
+                title: t('shell.classic'),
+                desc: t('shell.classicDesc'),
+                tabLayout: 'horizontal' as const,
+              },
+            ] as const
+          ).map((opt) => {
+            const currentShell: ChromeStyleMode =
+              settings.tabLayout === 'vertical'
+                ? 'spatial'
+                : settings.chromeStyle === 'classic'
+                  ? 'classic'
+                  : 'island';
+            const active = currentShell === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => updateSetting({ chromeStyle: opt.id, tabLayout: opt.tabLayout })}
+                className={`flex flex-col gap-1.5 p-3 rounded-xl border text-left transition-colors ${
+                  active
+                    ? 'border-accent bg-accent-soft text-chrome'
+                    : 'border-chrome bg-chrome-bg hover:border-chrome-strong hover:bg-chrome-hover'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-[12.5px] font-semibold ${active ? 'text-accent' : 'text-chrome'}`}>
+                    {opt.title}
+                  </span>
+                  {active && <Check className="w-3.5 h-3.5 text-accent shrink-0" />}
+                </div>
+                <p className="text-[11px] text-chrome-muted leading-snug">{opt.desc}</p>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="pt-2 border-t border-chrome flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-[13px] font-semibold">{t('shell.framedCanvas')}</div>
+            <p className="text-[11px] text-chrome-muted mt-0.5">{t('shell.framedCanvasDesc')}</p>
+          </div>
+          <ToggleSwitch
+            ariaLabel={t('shell.framedCanvas')}
+            checked={settings.framedCanvas ?? true}
+            onChange={(v) => updateSetting({ framedCanvas: v })}
+          />
+        </div>
+      </div>
+
       {/* Chrome Layout & Density */}
       <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
@@ -754,9 +830,18 @@ export const ThemeAppearanceSection: React.FC<{
           <select
             aria-label={t('settings.tabBarLayout')}
             value={settings.tabLayout}
-            onChange={(e) =>
-              updateSetting({ tabLayout: e.target.value as 'horizontal' | 'vertical' })
-            }
+            onChange={(e) => {
+              const nextLayout = e.target.value as 'horizontal' | 'vertical';
+              updateSetting({
+                tabLayout: nextLayout,
+                chromeStyle:
+                  nextLayout === 'vertical'
+                    ? 'spatial'
+                    : settings.chromeStyle === 'classic'
+                      ? 'classic'
+                      : 'island',
+              });
+            }}
             className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
           >
             <option value="horizontal">{t('settings.tabHorizontal')}</option>

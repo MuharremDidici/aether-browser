@@ -37,7 +37,7 @@ import {
   splitUrlForDisplay,
 } from './omnibox/omniboxUtils';
 
-export const Omnibox: React.FC = () => {
+export const Omnibox: React.FC<{ compactIsland?: boolean }> = ({ compactIsland = false }) => {
   const { api, settings, boosts } = useSettings();
   const {
     tabs,
@@ -711,7 +711,17 @@ export const Omnibox: React.FC = () => {
   const displayParts = !isEditing ? splitUrlForDisplay(displayedInputValue) : null;
 
   return (
-    <div className="relative flex-1 min-w-0 max-w-3xl mx-auto">
+    <div
+      className={
+        compactIsland
+          ? `relative shrink-0 transition-[width] duration-150 ${
+              isEditing || omniboxDropdownOpen
+                ? 'w-[330px] md:w-[420px] lg:w-[480px]'
+                : 'w-[210px] md:w-[250px] lg:w-[300px]'
+            }`
+          : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
+      }
+    >
       <form
         onSubmit={handleSubmit}
         className={`aether-omnibox flex items-center h-[34px] rounded-full border px-2.5 gap-1.5 transition-all duration-150 ${
@@ -889,6 +899,7 @@ export const Omnibox: React.FC = () => {
         <OmniboxActions
           activeTab={activeTab}
           activeWorkspace={activeWorkspace}
+          hideWorkspaceBadge={compactIsland}
           isWebPage={isWebPage}
           isBookmarked={isBookmarked}
           isTranslated={isTranslated}

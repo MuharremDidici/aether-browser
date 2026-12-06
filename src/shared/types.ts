@@ -28,6 +28,7 @@ export type ThemeMode =
   | 'forest'
   | 'paper';
 export type TabLayoutMode = 'horizontal' | 'vertical';
+export type ChromeStyleMode = 'island' | 'spatial' | 'classic';
 export type SidebarPanel =
   | 'none'
   | 'bookmarks'
@@ -130,6 +131,7 @@ export interface ChromeLayoutInsets {
   left: number;
   right: number;
   bottom: number;
+  cornerRadius?: number;
 }
 
 export interface OverlayCutoutRect {
@@ -433,6 +435,8 @@ export interface BrowserSettings {
   themeScheduleLightTheme: ThemeMode;
   themeScheduleDarkTheme: ThemeMode;
   tabLayout: TabLayoutMode;
+  chromeStyle?: ChromeStyleMode;
+  framedCanvas?: boolean;
   defaultSearchEngineId: string;
   homepageUrl: string;
   newTabPage: 'aether' | 'blank' | 'custom' | string;

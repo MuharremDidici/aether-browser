@@ -85,6 +85,7 @@ const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPag
 interface OmniboxActionsProps {
   activeTab: Tab | null;
   activeWorkspace?: Workspace | null;
+  hideWorkspaceBadge?: boolean;
   isWebPage: boolean;
   isBookmarked: boolean;
   isTranslated: boolean;
@@ -97,6 +98,7 @@ interface OmniboxActionsProps {
 export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
   activeTab,
   activeWorkspace,
+  hideWorkspaceBadge = false,
   isWebPage,
   isBookmarked,
   isTranslated,
@@ -161,7 +163,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
 
   return (
     <div className="flex items-center gap-0.5 shrink-0">
-      {activeWorkspace && activeWorkspace.id !== 'ws-default' && (
+      {!hideWorkspaceBadge && activeWorkspace && activeWorkspace.id !== 'ws-default' && (
         <button
           type="button"
           title={t('containers.title')}

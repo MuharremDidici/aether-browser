@@ -1,18 +1,39 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowRight,
+  Bookmark,
+  Bot,
+  Clock,
+  Command,
+  Cpu,
   Download,
+  Globe,
+  GlobeLock,
+  History,
+  KeyRound,
+  Layers,
   Lock,
+  Moon,
   Palette,
+  RotateCcw,
   Search,
+  Settings,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   StickyNote,
   X,
 } from 'lucide-react';
 import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
-import type { NtpWidgetConfig, OmniboxSuggestion } from '@shared/types';
+import type {
+  ChromeStyleMode,
+  ClosedTabEntry,
+  HistoryEntry,
+  NtpWidgetConfig,
+  OmniboxSuggestion,
+} from '@shared/types';
 import {
   useBookmarks,
   useMetrics,
@@ -21,9 +42,19 @@ import {
   useShieldStats,
   useTabsCore,
   useToast,
+  useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatDate, formatTime } from '../../utils/format';
+import {
+  formatDate,
+  formatMB,
+  formatTime,
+  fuzzyMatch,
+  getHostname,
+  isInternalUrl,
+  isSafeChromeImageSrc,
+} from '../../utils/format';
+import { getGroupColorHex } from '../../utils/theme';
 import {
   createNotesSaveController,
   getDisplayNoteTitle,
@@ -32,6 +63,7 @@ import {
   updateActiveNoteContent,
   type NotesStateV2,
 } from '../../utils/notesUtils';
+import { getLocalizedWorkspaceName } from '../TabItem';
 import { OmniboxSuggestions } from '../omnibox/OmniboxSuggestions';
 import {
   buildOmniboxSuggestions,
@@ -58,14 +90,19 @@ import {
 
 export { validateCustomWallpaperUrl } from './newtab/ntpTypes';
 
+type NexusMode = 'search' | 'ai' | 'commands' | 'tabs';
+const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
+
 export const NewTabPage: React.FC = () => {
   const { api, settings } = useSettings();
   const { shieldStats } = useShieldStats();
   const { metrics } = useMetrics();
+  const { tunnelStatus } = useTunnel();
   const { showToast } = useToast();
-  const { setCommandPaletteOpen } = useOverlay();
+  const { setCommandPaletteOpen, setSidebarPanel, setActivePopover, setZenMode } = useOverlay();
   const {
     tabs,
+    workspaceTabs,
     activeTab,
     activeTabId,
     workspaces,
@@ -110,11 +147,14 @@ export const NewTabPage: React.FC = () => {
     [settings.shortcutOverrides]
   );
 
+  const [nexusMode, setNexusMode] = useState<NexusMode>('search');
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [remoteSuggestions, setRemoteSuggestions] = useState<OmniboxSuggestion[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [recentHistory, setRecentHistory] = useState<HistoryEntry[]>([]);
+  const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
   const latestRemoteQueryRef = useRef<string>('');
   const remoteSuggestSeqRef = useRef<number>(0);
   const hasManualSelectionRef = useRef(false);
@@ -166,6 +206,33 @@ export const NewTabPage: React.FC = () => {
   }, [api, widgets.showNotes, isPrivateMode, showToast, t]);
 
   useEffect(() => {
+    if (isPrivateMode) return;
+    let active = true;
+    const wsFilter = activeWorkspace?.strictIsolation ? activeWorkspaceId : null;
+    Promise.all([
+      api.history.query('', 8, wsFilter).catch(() => [] as HistoryEntry[]),
+      api.tabs.getClosed().catch(() => [] as ClosedTabEntry[]),
+    ]).then(([hist, closed]) => {
+      if (!active) return;
+      const unique: HistoryEntry[] = [];
+      const seenHosts = new Set<string>();
+      for (const h of hist) {
+        if (isInternalUrl(h.url)) continue;
+        const host = getHostname(h.url) || h.url;
+        if (seenHosts.has(host)) continue;
+        seenHosts.add(host);
+        unique.push(h);
+        if (unique.length >= 4) break;
+      }
+      setRecentHistory(unique);
+      setClosedTabs(closed.slice(0, 2));
+    });
+    return () => {
+      active = false;
+    };
+  }, [api, isPrivateMode, activeWorkspace?.strictIsolation, activeWorkspaceId]);
+
+  useEffect(() => {
     return () => {
       void notesSaverRef.current.flush();
       if (searchBlurTimerRef.current !== null) {
@@ -182,7 +249,7 @@ export const NewTabPage: React.FC = () => {
 
   useEffect(() => {
     const q = query.trim();
-    if (!searchFocused || !q || q.startsWith('?')) {
+    if (nexusMode !== 'search' || !searchFocused || !q || q.startsWith('?')) {
       remoteSuggestSeqRef.current += 1;
       latestRemoteQueryRef.current = '';
       setRemoteSuggestions([]);
@@ -205,10 +272,10 @@ export const NewTabPage: React.FC = () => {
       }
     }, 35);
     return () => window.clearTimeout(timer);
-  }, [api, query, searchFocused, activeWorkspaceId, activeWorkspace?.strictIsolation]);
+  }, [api, query, searchFocused, nexusMode, activeWorkspaceId, activeWorkspace?.strictIsolation]);
 
   const ntpSuggestions = useMemo(() => {
-    if (!query.trim()) return [];
+    if (nexusMode !== 'search' || !query.trim()) return [];
     return buildOmniboxSuggestions({
       query,
       bookmarks,
@@ -222,6 +289,7 @@ export const NewTabPage: React.FC = () => {
       customSearchEngines: allSearchEngines,
     });
   }, [
+    nexusMode,
     query,
     bookmarks,
     tabs,
@@ -234,15 +302,36 @@ export const NewTabPage: React.FC = () => {
     allSearchEngines,
   ]);
 
+  const matchingTabs = useMemo(() => {
+    if (nexusMode !== 'tabs') return [];
+    const q = query.trim();
+    const candidates = tabs.filter((tab) => tab.id !== activeTabId);
+    if (!q) return candidates.slice(0, 6);
+    return candidates
+      .map((tab) => ({
+        tab,
+        score: Math.max(fuzzyMatch(q, tab.title || ''), fuzzyMatch(q, tab.url) * 0.8),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6)
+      .map((x) => x.tab);
+  }, [nexusMode, query, tabs, activeTabId]);
+
   useEffect(() => {
     setSelectedIndex(0);
     hasManualSelectionRef.current = false;
-  }, [ntpSuggestions.length, query]);
+  }, [ntpSuggestions.length, matchingTabs.length, query, nexusMode]);
 
   const safeSelectedIndex =
-    ntpSuggestions.length > 0 ? Math.min(selectedIndex, ntpSuggestions.length - 1) : 0;
+    nexusMode === 'tabs'
+      ? matchingTabs.length > 0
+        ? Math.min(selectedIndex, matchingTabs.length - 1)
+        : 0
+      : ntpSuggestions.length > 0
+        ? Math.min(selectedIndex, ntpSuggestions.length - 1)
+        : 0;
 
-  // Sync clock strictly on exact minute boundaries (zero idle timer drift)
   useEffect(() => {
     if (!widgets.showClock) return;
     setNow(new Date());
@@ -364,6 +453,39 @@ export const NewTabPage: React.FC = () => {
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = query.trim();
+
+    if (nexusMode === 'ai') {
+      if (q) {
+        try {
+          sessionStorage.setItem(AI_PENDING_PROMPT_KEY, q);
+        } catch {
+          // ignore
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('aether:ai-prefill', { detail: q }));
+        }
+      }
+      setQuery('');
+      setSidebarPanel('ai');
+      return;
+    }
+
+    if (nexusMode === 'commands') {
+      setCommandPaletteOpen(true);
+      return;
+    }
+
+    if (nexusMode === 'tabs') {
+      const target = matchingTabs[safeSelectedIndex] ?? matchingTabs[0];
+      if (target) {
+        if (target.workspaceId !== activeWorkspaceId) {
+          await api.workspaces.switch(target.workspaceId);
+        }
+        await api.tabs.activate(target.id);
+      }
+      return;
+    }
+
     if (!q) return;
 
     let activeSuggestions = ntpSuggestions;
@@ -442,6 +564,13 @@ export const NewTabPage: React.FC = () => {
     }
   };
 
+  const switchShellLayout = (mode: ChromeStyleMode) => {
+    const tabLayout = mode === 'spatial' ? 'vertical' : 'horizontal';
+    void api.settings
+      .update({ chromeStyle: mode, tabLayout })
+      .catch(() => showToast(t('common.actionFailed'), 'error'));
+  };
+
   const hour = now.getHours();
   const greeting =
     hour < 5 || hour >= 22
@@ -459,6 +588,13 @@ export const NewTabPage: React.FC = () => {
   });
 
   const activeBackdrop = BACKDROPS.find((b) => b.id === backdrop) ?? BACKDROPS[0]!;
+  const wsColorHex = activeWorkspace ? getGroupColorHex(activeWorkspace.color) : '#6366f1';
+  const currentShellMode: ChromeStyleMode =
+    settings.tabLayout === 'vertical'
+      ? 'spatial'
+      : settings.chromeStyle === 'classic'
+        ? 'classic'
+        : 'island';
 
   const ecoModeLabels: Record<string, string> = {
     performance: t('eco.performance'),
@@ -489,6 +625,18 @@ export const NewTabPage: React.FC = () => {
     );
   }
 
+  const nexusPlaceholder =
+    nexusMode === 'ai'
+      ? t('newtab.aiPromptPlaceholder')
+      : nexusMode === 'commands'
+        ? t('newtab.commandsPlaceholder')
+        : nexusMode === 'tabs'
+          ? t('newtab.tabsPlaceholder')
+          : t('newtab.searchPlaceholder', { engine: activeEngine.name });
+
+  const showTelemetryCard = widgets.showShieldStats || widgets.showEcoStats;
+  const hasRightBentoColumn = !isPrivateMode && (showTelemetryCard || true);
+
   return (
     <div
       className={`relative h-full overflow-hidden bg-chrome-bg ${
@@ -515,131 +663,321 @@ export const NewTabPage: React.FC = () => {
         />
       )}
 
-      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-6 py-7">
-        <div className="max-w-3xl w-full mx-auto space-y-8 my-auto py-4">
-          {widgets.showClock && (
-            <div className="text-center space-y-2.5 select-none">
-              <div className="text-6xl sm:text-[72px] font-light tracking-[-0.04em] tabular-nums leading-none text-chrome">
-                {timeStr}
+      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-5 sm:px-8 py-6">
+        <div className="max-w-5xl w-full mx-auto space-y-6 my-auto py-2">
+          {/* Studio Top Ribbon: Clock + Active Workspace + Quick Shell Switcher */}
+          <div className="flex flex-wrap items-end justify-between gap-4 select-none">
+            {widgets.showClock ? (
+              <div className="space-y-1">
+                <div className="text-5xl sm:text-6xl font-light tracking-[-0.04em] tabular-nums leading-none text-chrome">
+                  {timeStr}
+                </div>
+                <div className="inline-flex items-center gap-2 text-[13px] text-chrome-muted font-medium tracking-tight">
+                  <span>{greeting}</span>
+                  <span aria-hidden="true" className="opacity-40">
+                    ·
+                  </span>
+                  <span className="capitalize">{dateStr}</span>
+                </div>
               </div>
-              <div className="inline-flex items-center gap-2 text-[13.5px] sm:text-[14.5px] text-chrome-muted font-medium tracking-tight">
-                <span>{greeting}</span>
-                <span aria-hidden="true" className="opacity-40">
-                  ·
-                </span>
-                <span className="capitalize">{dateStr}</span>
-              </div>
-            </div>
-          )}
-
-          {/* Hero Search Bar */}
-          <form onSubmit={handleSearch} className="relative max-w-[600px] mx-auto">
-            <div className="surface-specular flex items-center gap-2 h-[52px] px-3 rounded-2xl bg-chrome-surface/95 border border-chrome shadow-lg focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)] transition-all">
-              <select
-                aria-label={t('settings.defaultSearch')}
-                value={activeEngine.id}
-                onChange={(e) => setSelectedEngineId(e.target.value)}
-                className="h-8 px-2.5 rounded-xl bg-chrome-elevated border border-chrome text-[11.5px] font-semibold text-chrome focus:border-accent cursor-pointer max-w-[128px] truncate shrink-0 outline-none hover:bg-chrome-hover transition-colors"
-              >
-                {allSearchEngines.map((eng) => (
-                  <option key={eng.id} value={eng.id}>
-                    {eng.name}
-                  </option>
-                ))}
-              </select>
-              <span
-                aria-hidden="true"
-                className="w-px h-5 bg-[var(--aether-border-strong)] shrink-0"
-              />
-              <Search className="w-4 h-4 text-chrome-muted shrink-0 ml-0.5" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setSearchFocused(true);
-                }}
-                onFocus={() => {
-                  if (searchBlurTimerRef.current !== null) {
-                    window.clearTimeout(searchBlurTimerRef.current);
-                    searchBlurTimerRef.current = null;
-                  }
-                  setSearchFocused(true);
-                }}
-                onBlur={() => {
-                  if (searchBlurTimerRef.current !== null) {
-                    window.clearTimeout(searchBlurTimerRef.current);
-                  }
-                  searchBlurTimerRef.current = window.setTimeout(() => {
-                    searchBlurTimerRef.current = null;
-                    setSearchFocused(false);
-                  }, 140);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    hasManualSelectionRef.current = true;
-                    setSelectedIndex((i) =>
-                      Math.min(i + 1, Math.max(0, ntpSuggestions.length - 1))
-                    );
-                  } else if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    hasManualSelectionRef.current = true;
-                    setSelectedIndex((i) => Math.max(i - 1, 0));
-                  } else if (e.key === 'Escape') {
-                    setSearchFocused(false);
-                  }
-                }}
-                placeholder={t('newtab.searchPlaceholder', { engine: activeEngine.name })}
-                className="flex-1 min-w-0 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
-              />
-              {query.length > 0 && (
-                <button
-                  type="button"
-                  aria-label={t('common.clear')}
-                  title={t('common.clear')}
-                  onClick={() => setQuery('')}
-                  className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {query.trim().length > 0 ? (
-                <button
-                  type="submit"
-                  aria-label={t('common.go')}
-                  title={t('common.go')}
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 shrink-0"
-                >
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setCommandPaletteOpen(true)}
-                  title={`${t('menu.commandPalette')} (${commandPaletteShortcut})`}
-                  className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-chrome-elevated border border-chrome text-[11px] font-mono text-chrome-muted hover:text-chrome hover:border-accent shrink-0"
-                >
-                  {commandPaletteShortcut}
-                </button>
-              )}
-            </div>
-            {searchFocused && query.trim().length > 0 && ntpSuggestions.length > 0 && (
-              <OmniboxSuggestions
-                topClassName="top-[58px]"
-                suggestions={ntpSuggestions}
-                selectedIndex={safeSelectedIndex}
-                inputValue={query}
-                activeWorkspaceId={activeWorkspaceId}
-                workspaceMap={workspaceMap}
-                onSelect={(item) => void executeNtpSuggestion(item)}
-                onHover={(idx) => {
-                  hasManualSelectionRef.current = true;
-                  setSelectedIndex(idx);
-                }}
-              />
+            ) : (
+              <div />
             )}
-          </form>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActivePopover('workspace')}
+                className="aether-island-pill inline-flex items-center gap-2 h-8 px-3 text-[11.5px] font-semibold text-chrome hover:border-chrome-strong transition-colors"
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: wsColorHex }}
+                />
+                <span>{getLocalizedWorkspaceName(activeWorkspace, t)}</span>
+                <span className="text-chrome-muted font-normal tabular-nums">
+                  · {t('newtab.openTabsCount', { count: workspaceTabs.length })}
+                </span>
+              </button>
+
+              <div className="aether-island-pill hidden md:inline-flex items-center p-0.5 gap-0.5 text-[11px]">
+                {(
+                  [
+                    { id: 'island', label: t('shell.island') },
+                    { id: 'spatial', label: t('shell.spatial') },
+                    { id: 'classic', label: t('shell.classic') },
+                  ] as const
+                ).map((mode) => {
+                  const active = currentShellMode === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => switchShellLayout(mode.id)}
+                      className={`px-2.5 py-1 rounded-full font-medium transition-colors ${
+                        active
+                          ? 'bg-accent text-[var(--aether-accent-fg)] font-semibold'
+                          : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setZenMode(true)}
+                  className="px-2.5 py-1 rounded-full font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
+                >
+                  {t('menu.zenShort')}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Multi-Mode Command Nexus */}
+          <div className="max-w-3xl mx-auto space-y-2.5">
+            <div className="flex items-center justify-center gap-1.5 flex-wrap">
+              {(
+                [
+                  {
+                    id: 'search',
+                    label: t('newtab.modeSearch'),
+                    icon: <Search className="w-3.5 h-3.5" />,
+                  },
+                  {
+                    id: 'ai',
+                    label: t('newtab.modeAi'),
+                    icon: <Bot className="w-3.5 h-3.5" />,
+                  },
+                  {
+                    id: 'commands',
+                    label: t('newtab.modeCommands'),
+                    icon: <Command className="w-3.5 h-3.5" />,
+                  },
+                  {
+                    id: 'tabs',
+                    label: `${t('newtab.modeTabs')} (${tabs.length})`,
+                    icon: <Layers className="w-3.5 h-3.5" />,
+                  },
+                ] as const
+              ).map((m) => {
+                const active = nexusMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      if (m.id === 'commands') {
+                        setCommandPaletteOpen(true);
+                      } else {
+                        setNexusMode(m.id);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium transition-colors ${
+                      active
+                        ? 'bg-accent-soft border-accent text-accent font-semibold'
+                        : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome hover:bg-chrome-hover'
+                    }`}
+                  >
+                    {m.icon}
+                    <span>{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <form onSubmit={handleSearch} className="relative">
+              <div className="surface-specular flex items-center gap-2 h-[54px] px-3.5 rounded-2xl bg-chrome-surface/95 border border-chrome-strong shadow-lg focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)] transition-all">
+                {nexusMode === 'search' ? (
+                  <>
+                    <select
+                      aria-label={t('settings.defaultSearch')}
+                      value={activeEngine.id}
+                      onChange={(e) => setSelectedEngineId(e.target.value)}
+                      className="h-8 px-2.5 rounded-xl bg-chrome-elevated border border-chrome text-[11.5px] font-semibold text-chrome focus:border-accent cursor-pointer max-w-[128px] truncate shrink-0 outline-none hover:bg-chrome-hover transition-colors"
+                    >
+                      {allSearchEngines.map((eng) => (
+                        <option key={eng.id} value={eng.id}>
+                          {eng.name}
+                        </option>
+                      ))}
+                    </select>
+                    <span
+                      aria-hidden="true"
+                      className="w-px h-5 bg-[var(--aether-border-strong)] shrink-0"
+                    />
+                    <Search className="w-4 h-4 text-chrome-muted shrink-0 ml-0.5" />
+                  </>
+                ) : nexusMode === 'ai' ? (
+                  <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </span>
+                ) : nexusMode === 'tabs' ? (
+                  <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
+                    <Layers className="w-4 h-4" />
+                  </span>
+                ) : (
+                  <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
+                    <Command className="w-4 h-4" />
+                  </span>
+                )}
+
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setSearchFocused(true);
+                  }}
+                  onFocus={() => {
+                    if (searchBlurTimerRef.current !== null) {
+                      window.clearTimeout(searchBlurTimerRef.current);
+                      searchBlurTimerRef.current = null;
+                    }
+                    setSearchFocused(true);
+                  }}
+                  onBlur={() => {
+                    if (searchBlurTimerRef.current !== null) {
+                      window.clearTimeout(searchBlurTimerRef.current);
+                    }
+                    searchBlurTimerRef.current = window.setTimeout(() => {
+                      searchBlurTimerRef.current = null;
+                      setSearchFocused(false);
+                    }, 140);
+                  }}
+                  onKeyDown={(e) => {
+                    const count =
+                      nexusMode === 'tabs' ? matchingTabs.length : ntpSuggestions.length;
+                    if (e.key === 'ArrowDown' && count > 0) {
+                      e.preventDefault();
+                      hasManualSelectionRef.current = true;
+                      setSelectedIndex((i) => Math.min(i + 1, count - 1));
+                    } else if (e.key === 'ArrowUp' && count > 0) {
+                      e.preventDefault();
+                      hasManualSelectionRef.current = true;
+                      setSelectedIndex((i) => Math.max(i - 1, 0));
+                    } else if (e.key === 'Escape') {
+                      setSearchFocused(false);
+                    }
+                  }}
+                  placeholder={nexusPlaceholder}
+                  className="flex-1 min-w-0 bg-transparent text-[14px] text-chrome outline-none placeholder:text-chrome-muted"
+                />
+
+                {query.length > 0 && (
+                  <button
+                    type="button"
+                    aria-label={t('common.clear')}
+                    title={t('common.clear')}
+                    onClick={() => setQuery('')}
+                    className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {query.trim().length > 0 || nexusMode === 'ai' ? (
+                  <button
+                    type="submit"
+                    aria-label={t('common.go')}
+                    title={t('common.go')}
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 shrink-0"
+                  >
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setCommandPaletteOpen(true)}
+                    title={`${t('menu.commandPalette')} (${commandPaletteShortcut})`}
+                    className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-chrome-elevated border border-chrome text-[11px] font-mono text-chrome-muted hover:text-chrome hover:border-accent shrink-0"
+                  >
+                    {commandPaletteShortcut}
+                  </button>
+                )}
+              </div>
+
+              {nexusMode === 'search' &&
+                searchFocused &&
+                query.trim().length > 0 &&
+                ntpSuggestions.length > 0 && (
+                  <OmniboxSuggestions
+                    topClassName="top-[60px]"
+                    suggestions={ntpSuggestions}
+                    selectedIndex={safeSelectedIndex}
+                    inputValue={query}
+                    activeWorkspaceId={activeWorkspaceId}
+                    workspaceMap={workspaceMap}
+                    onSelect={(item) => void executeNtpSuggestion(item)}
+                    onHover={(idx) => {
+                      hasManualSelectionRef.current = true;
+                      setSelectedIndex(idx);
+                    }}
+                  />
+                )}
+
+              {nexusMode === 'tabs' && (
+                <div className="surface-popover mt-2 rounded-2xl bg-chrome-surface border border-chrome p-1.5 space-y-0.5">
+                  {matchingTabs.length === 0 ? (
+                    <div className="py-4 text-center text-[12px] text-chrome-muted">
+                      {t('switcher.noMatches')}
+                    </div>
+                  ) : (
+                    matchingTabs.map((tab, idx) => {
+                      const ws = workspaceMap.get(tab.workspaceId);
+                      const wsHex = ws ? getGroupColorHex(ws.color) : '#6366f1';
+                      const selected = idx === safeSelectedIndex;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={async () => {
+                            if (tab.workspaceId !== activeWorkspaceId) {
+                              await api.workspaces.switch(tab.workspaceId);
+                            }
+                            await api.tabs.activate(tab.id);
+                          }}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
+                            selected ? 'bg-accent-soft text-chrome' : 'hover:bg-chrome-hover'
+                          }`}
+                        >
+                          {isSafeChromeImageSrc(tab.favicon) ? (
+                            <img
+                              src={tab.favicon}
+                              alt=""
+                              className="w-4 h-4 rounded-sm shrink-0 object-contain"
+                            />
+                          ) : (
+                            <Globe className="w-4 h-4 text-chrome-muted shrink-0" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[12.5px] font-medium truncate">
+                              {tab.title || tab.url}
+                            </div>
+                            <div className="text-[10.5px] text-chrome-muted truncate">
+                              {getHostname(tab.url) || tab.url}
+                            </div>
+                          </div>
+                          {ws && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-chrome-bg border border-chrome text-[10px] text-chrome-muted shrink-0">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full"
+                                style={{ backgroundColor: wsHex }}
+                              />
+                              {getLocalizedWorkspaceName(ws, t)}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </form>
+          </div>
 
           {isPrivateMode ? (
             <div className="max-w-xl mx-auto surface-specular rounded-2xl bg-chrome-surface/95 border border-chrome p-6 space-y-4">
@@ -676,17 +1014,186 @@ export const NewTabPage: React.FC = () => {
               </div>
             </div>
           ) : (
-            <>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              {/* Primary Bento Speed Dials */}
               {widgets.showSpeedDial && (
-                <QuickDialGrid
-                  dials={dials}
-                  onChangeDials={handleChangeDials}
-                  onOpenUrl={openUrl}
-                />
+                <section
+                  className={`aether-card rounded-2xl p-4 ${
+                    hasRightBentoColumn ? 'lg:col-span-7' : 'lg:col-span-12'
+                  }`}
+                >
+                  <QuickDialGrid
+                    dials={dials}
+                    onChangeDials={handleChangeDials}
+                    onOpenUrl={openUrl}
+                  />
+                </section>
               )}
 
+              {/* Secondary Bento Stack: Jump Back In + Studio Pulse */}
+              <div
+                className={`space-y-4 ${
+                  widgets.showSpeedDial ? 'lg:col-span-5' : 'lg:col-span-12 grid grid-cols-1 md:grid-cols-2 gap-4 space-y-0'
+                }`}
+              >
+                {/* Continue / Jump Back In */}
+                <section className="aether-card rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-chrome">
+                      <History className="w-3.5 h-3.5 text-accent" />
+                      {t('newtab.jumpBackIn')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openInternalPage('history')}
+                      className="text-[11px] font-medium text-accent hover:underline"
+                    >
+                      {t('menu.history')}
+                    </button>
+                  </div>
+
+                  {recentHistory.length === 0 ? (
+                    <p className="text-[11.5px] text-chrome-muted py-2">
+                      {t('newtab.noRecentHistory')}
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      {recentHistory.map((entry) => (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => openUrl(entry.url)}
+                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-chrome-bg/70 hover:bg-chrome-hover border border-transparent hover:border-chrome text-left transition-colors"
+                        >
+                          {isSafeChromeImageSrc(entry.favicon) ? (
+                            <img
+                              src={entry.favicon}
+                              alt=""
+                              className="w-3.5 h-3.5 rounded-sm shrink-0 object-contain"
+                            />
+                          ) : (
+                            <Globe className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+                          )}
+                          <span className="text-[12px] font-medium text-chrome truncate flex-1">
+                            {entry.title || getHostname(entry.url) || entry.url}
+                          </span>
+                          <span className="text-[10.5px] text-chrome-muted truncate max-w-[110px] shrink-0">
+                            {getHostname(entry.url)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {closedTabs.length > 0 && (
+                    <div className="pt-2 border-t border-chrome space-y-1.5">
+                      <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
+                        <span>{t('newtab.recentlyClosed')}</span>
+                        <button
+                          type="button"
+                          onClick={() => void api.tabs.reopenClosed()}
+                          className="inline-flex items-center gap-1 text-accent hover:underline normal-case font-medium"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          {t('newtab.reopen')}
+                        </button>
+                      </div>
+                      {closedTabs.map((ct, idx) => (
+                        <button
+                          key={`${ct.url}-${idx}`}
+                          type="button"
+                          onClick={() => openUrl(ct.url)}
+                          className="w-full flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-chrome-hover text-left text-[11.5px] text-chrome-secondary hover:text-chrome transition-colors"
+                        >
+                          <Clock className="w-3 h-3 text-chrome-muted shrink-0" />
+                          <span className="truncate flex-1">{ct.title || ct.url}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* Studio Pulse Telemetry & Quick Controls */}
+                {showTelemetryCard && (
+                  <section className="aether-card rounded-2xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-chrome">
+                        <Cpu className="w-3.5 h-3.5 text-accent" />
+                        {t('newtab.quickControls')}
+                      </span>
+                      <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-accent-soft text-accent">
+                        {ecoLabel}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="p-2.5 rounded-xl bg-chrome-bg border border-chrome">
+                        <div className="text-[10.5px] text-chrome-muted flex items-center gap-1">
+                          <Shield className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                          <span className="truncate">{t('shield.adsBlocked')}</span>
+                        </div>
+                        <div className="text-[16px] font-bold tabular-nums text-chrome mt-0.5">
+                          {shieldStats.totalBlocked.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-chrome-bg border border-chrome">
+                        <div className="text-[10.5px] text-chrome-muted flex items-center gap-1">
+                          <Moon className="w-3 h-3 text-[var(--aether-warning-fg)]" />
+                          <span className="truncate">{t('eco.ramSaved')}</span>
+                        </div>
+                        <div className="text-[16px] font-bold tabular-nums text-chrome mt-0.5">
+                          {metrics ? formatMB(metrics.estimatedMemorySavedMB) : '0 MB'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const count = await api.tabs.hibernateInactive();
+                          showToast(
+                            count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
+                            'success'
+                          );
+                        }}
+                        className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
+                      >
+                        <Moon className="w-3 h-3 text-[var(--aether-warning-fg)]" />
+                        <span>{t('eco.hibernateNow')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await api.performance.trimMemory();
+                          showToast(
+                            t('limiter.memoryTrimmed', { mb: Math.round(res?.freedMB ?? 0) }),
+                            'success'
+                          );
+                        }}
+                        className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
+                      >
+                        <Sparkles className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                        <span>{t('limiter.trimMemory')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActivePopover('tunnel')}
+                        className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
+                      >
+                        <GlobeLock className="w-3 h-3 text-accent" />
+                        <span>
+                          {t('tunnel.title')} · {tunnelStatus.mode.toUpperCase()}
+                        </span>
+                      </button>
+                    </div>
+                  </section>
+                )}
+              </div>
+
+              {/* Scratchpad Quick Notes Bento Card */}
               {widgets.showNotes && activeNote && (
-                <div className="max-w-2xl mx-auto surface-specular rounded-2xl bg-chrome-surface/95 border border-chrome p-4 space-y-2.5">
+                <section className="lg:col-span-12 surface-specular rounded-2xl bg-chrome-surface/95 border border-chrome p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-[12px]">
                     <span className="font-semibold flex items-center gap-2 text-chrome">
                       <StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />
@@ -722,14 +1229,40 @@ export const NewTabPage: React.FC = () => {
                     placeholder={t('notes.placeholder')}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-chrome-bg border border-chrome text-[12.5px] leading-relaxed outline-none focus:border-accent resize-y"
                   />
-                </div>
+                </section>
               )}
-            </>
+            </div>
           )}
         </div>
 
-        {/* Unified Bottom Dock: Import CTA + Telemetry + Customizer */}
-        <div className="relative z-10 max-w-4xl w-full mx-auto pt-4 pb-1 flex flex-wrap items-center justify-center gap-2.5">
+        {/* Unified Bottom Dock: Quick Pages + Telemetry + Customizer */}
+        <div className="relative z-10 max-w-5xl w-full mx-auto pt-4 pb-1 flex flex-wrap items-center justify-center gap-2">
+          {!isPrivateMode && (
+            <div className="aether-island-pill inline-flex items-center gap-0.5 px-1.5 h-8">
+              {(
+                [
+                  { id: 'bookmarks', label: t('menu.bookmarks'), icon: <Bookmark className="w-3.5 h-3.5" /> },
+                  { id: 'history', label: t('menu.history'), icon: <Clock className="w-3.5 h-3.5" /> },
+                  { id: 'downloads', label: t('menu.downloads'), icon: <Download className="w-3.5 h-3.5" /> },
+                  { id: 'vault', label: t('menu.vault'), icon: <KeyRound className="w-3.5 h-3.5" /> },
+                  { id: 'performance', label: t('menu.performance'), icon: <Activity className="w-3.5 h-3.5" /> },
+                  { id: 'settings', label: t('menu.settings'), icon: <Settings className="w-3.5 h-3.5" /> },
+                ] as const
+              ).map((nav) => (
+                <button
+                  key={nav.id}
+                  type="button"
+                  title={nav.label}
+                  aria-label={nav.label}
+                  onClick={() => void openInternalPage(nav.id)}
+                  className="btn-ghost w-7 h-7 rounded-full"
+                >
+                  {nav.icon}
+                </button>
+              ))}
+            </div>
+          )}
+
           {bookmarks.length === 0 && !importCtaDismissed && !isPrivateMode && (
             <div className="surface-specular inline-flex items-center gap-1.5 pl-3 pr-1.5 h-8 rounded-full bg-chrome-surface/90 border border-chrome text-[11.5px] text-chrome-muted">
               <button

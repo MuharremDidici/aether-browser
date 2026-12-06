@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Maximize2, RotateCcw, X } from 'lucide-react';
+import { AlertTriangle, RotateCcw, X } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import {
   eventToKeyCombo,
@@ -26,6 +26,8 @@ import { I18nProvider, useI18n } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Titlebar } from './components/Titlebar';
 import { Toolbar } from './components/Toolbar';
+import { UnifiedIslandBar } from './components/UnifiedIslandBar';
+import { ZenCommandIsland } from './components/ZenCommandIsland';
 import { BookmarksBar } from './components/BookmarksBar';
 import { SplitViewBar } from './components/SplitViewBar';
 import { VerticalTabBar } from './components/VerticalTabBar';
@@ -382,7 +384,9 @@ const BrowserShell: React.FC = () => {
     workspaceTabs,
     activeTab,
     activeTabId,
+    workspaces,
     activeWorkspace,
+    activeWorkspaceId,
     splitView,
     uncleanShutdown,
     dismissCrashBanner,
@@ -461,6 +465,15 @@ const BrowserShell: React.FC = () => {
     suppressContext: boolean;
   }>({ active: false, startX: 0, startY: 0, seq: '', suppressContext: false });
 
+  const isFullScreen = windowState.isFullScreen;
+  const hideChrome = isFullScreen;
+  const edgeToEdge = isFullScreen || zenMode;
+  const effectiveChromeStyle = settings.chromeStyle ?? 'island';
+  const useIslandHeader = settings.tabLayout === 'horizontal' && effectiveChromeStyle === 'island';
+  const useFramedCanvas = (settings.framedCanvas ?? true) && !edgeToEdge;
+  const useFramedCanvasRef = useRef(useFramedCanvas);
+  useFramedCanvasRef.current = useFramedCanvas;
+
   // Sync exact native WebView2 insets whenever chrome geometry changes
   const syncInsets = useCallback(() => {
     if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
@@ -472,7 +485,8 @@ const BrowserShell: React.FC = () => {
     const left = Math.round(rect.left);
     const right = Math.max(0, Math.round(window.innerWidth - rect.right));
     const bottom = Math.max(0, Math.round(window.innerHeight - rect.bottom));
-    api.window.setInsets({ top, left, right, bottom }).catch(() => {});
+    const cornerRadius = useFramedCanvasRef.current ? 12 : 0;
+    api.window.setInsets({ top, left, right, bottom, cornerRadius }).catch(() => {});
   }, [api]);
 
   useEffect(() => {
@@ -494,6 +508,8 @@ const BrowserShell: React.FC = () => {
   }, [
     syncInsets,
     settings.tabLayout,
+    settings.chromeStyle,
+    settings.framedCanvas,
     settings.showBookmarksBar,
     settings.compactMode,
     splitView.enabled,
@@ -524,6 +540,8 @@ const BrowserShell: React.FC = () => {
     activeTab,
     activeTabId,
     workspaceTabs,
+    workspaces,
+    activeWorkspaceId,
     splitViewEnabled: splitView.enabled,
     tabLayout: settings.tabLayout,
     showBookmarksBar: settings.showBookmarksBar,
@@ -539,6 +557,8 @@ const BrowserShell: React.FC = () => {
     activeTab,
     activeTabId,
     workspaceTabs,
+    workspaces,
+    activeWorkspaceId,
     splitViewEnabled: splitView.enabled,
     tabLayout: settings.tabLayout,
     showBookmarksBar: settings.showBookmarksBar,
@@ -550,14 +570,12 @@ const BrowserShell: React.FC = () => {
     visualSwitcherOpen,
     currentPrompt,
   };
-  const zenDragCleanupRef = useRef<(() => void) | null>(null);
   const splitDragCleanupRef = useRef<(() => void) | null>(null);
   const [draggingSplitRatio, setDraggingSplitRatio] = useState<number | null>(null);
   const [internalResetKey, setInternalResetKey] = useState(0);
 
   useEffect(() => {
     return () => {
-      zenDragCleanupRef.current?.();
       splitDragCleanupRef.current?.();
     };
   }, []);
@@ -568,6 +586,14 @@ const BrowserShell: React.FC = () => {
       const s = shellStateRef.current;
       const tr = tRef.current;
       try {
+        if (shortcutId.startsWith('workspace.select-')) {
+          const idx = Number(shortcutId.slice('workspace.select-'.length)) - 1;
+          const targetWs = s.workspaces[idx];
+          if (targetWs && targetWs.id !== s.activeWorkspaceId) {
+            await api.workspaces.switch(targetWs.id);
+          }
+          return;
+        }
         if (shortcutId.startsWith('tab.select-') || shortcutId.startsWith('tab.index.')) {
           const prefix = shortcutId.startsWith('tab.select-') ? 'tab.select-' : 'tab.index.';
           const n = Number(shortcutId.slice(prefix.length));
@@ -933,6 +959,11 @@ const BrowserShell: React.FC = () => {
         dispatch('nav.focusOmnibox');
         return;
       }
+      if (e.altKey && !ctrl && !e.shiftKey && /^[1-4]$/.test(e.key)) {
+        e.preventDefault();
+        dispatch(`workspace.select-${e.key}`);
+        return;
+      }
       if (!ctrl) return;
 
       if (e.key === 'F4') {
@@ -1068,9 +1099,6 @@ const BrowserShell: React.FC = () => {
     }
   };
 
-  const isFullScreen = windowState.isFullScreen;
-  const hideChrome = isFullScreen;
-  const edgeToEdge = isFullScreen || zenMode;
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
   const isSplitActive = splitView.enabled && !isFullScreen;
@@ -1126,11 +1154,14 @@ const BrowserShell: React.FC = () => {
     gestureHud !== null;
 
   const effectiveRatio = draggingSplitRatio ?? splitView.ratio;
-  const chromeTopOverride =
-    settings.tabLayout === 'vertical'
+  const chromeTopOverride = useIslandHeader
+    ? settings.compactMode
+      ? '42px'
+      : '48px'
+    : settings.tabLayout === 'vertical'
       ? settings.compactMode
         ? '38px'
-        : '44px'
+        : '42px'
       : undefined;
 
   return (
@@ -1163,78 +1194,30 @@ const BrowserShell: React.FC = () => {
         toolbarRegionRef={toolbarRegionRef}
         radiusCacheRef={radiusCacheRef}
       />
-      {/* True Edge-to-Edge Fullscreen hides ALL chrome; Zen Mode shows 28px strip; Normal shows full chrome */}
-      {!hideChrome &&
-        (zenMode ? (
-          <div
-            onMouseDown={(e) => {
-              if (e.button !== 0) return;
-              const target = e.target as HTMLElement | null;
-              if (target?.closest('button, .app-no-drag')) return;
-              if (e.detail >= 2) {
-                e.preventDefault();
-                zenDragCleanupRef.current?.();
-                zenDragCleanupRef.current = null;
-                api.window.toggleMaximize().catch(() => {
-                  showToast(t('common.actionFailed'), 'error');
-                });
-                return;
-              }
-              const startX = e.clientX;
-              const startY = e.clientY;
-              zenDragCleanupRef.current?.();
-              const cleanup = () => {
-                window.removeEventListener('mousemove', onMove);
-                window.removeEventListener('mouseup', cleanup);
-                window.removeEventListener('blur', cleanup);
-                if (zenDragCleanupRef.current === cleanup) {
-                  zenDragCleanupRef.current = null;
-                }
-              };
-              const onMove = (ev: MouseEvent) => {
-                if ((ev.buttons & 1) !== 1) {
-                  cleanup();
-                  return;
-                }
-                if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
-                  cleanup();
-                  api.window.startDrag();
-                }
-              };
-              zenDragCleanupRef.current = cleanup;
-              window.addEventListener('mousemove', onMove);
-              window.addEventListener('mouseup', cleanup);
-              window.addEventListener('blur', cleanup);
-            }}
-            className="app-drag flex items-center justify-between h-7 px-3 bg-chrome-bg border-b border-chrome text-[11px] shrink-0 select-none"
-          >
-            <span className="truncate text-chrome-muted max-w-[60vw]">
-              {activeTab?.title || activeTab?.url || 'Aether'}
-            </span>
-            <button
-              type="button"
-              onClick={() => setZenMode(false)}
-              className="app-no-drag flex items-center gap-1 px-2 py-0.5 rounded-md bg-chrome-surface border border-chrome text-chrome hover:border-accent text-[10px] font-medium"
-            >
-              <Maximize2 className="w-3 h-3 text-accent" />
-              {t('zen.exit')} (Alt+Z)
-            </button>
-          </div>
-        ) : (
-          <>
-            <Titlebar />
+      {/* True Edge-to-Edge Fullscreen & Zen Mode 2.0 hide ALL static chrome; Normal shows Island or Classic/Spatial chrome */}
+      {!hideChrome && !zenMode && (
+        <>
+          {useIslandHeader ? (
             <div ref={toolbarRegionRef} className="contents">
-              <Toolbar />
+              <UnifiedIslandBar />
             </div>
-            {settings.showBookmarksBar && (
-              <div ref={bookmarksRegionRef} className="contents">
-                <BookmarksBar />
+          ) : (
+            <>
+              <Titlebar />
+              <div ref={toolbarRegionRef} className="contents">
+                <Toolbar />
               </div>
-            )}
-            <SplitViewBar />
-            <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
-          </>
-        ))}
+            </>
+          )}
+          {settings.showBookmarksBar && (
+            <div ref={bookmarksRegionRef} className="contents">
+              <BookmarksBar />
+            </div>
+          )}
+          <SplitViewBar />
+          <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
+        </>
+      )}
 
       {/* Non-Intrusive Crash Recovery Banner */}
       {!edgeToEdge && uncleanShutdown && (
@@ -1265,17 +1248,25 @@ const BrowserShell: React.FC = () => {
         </div>
       )}
 
-      {/* Main Content Area: Vertical Tab Bar + Edge-to-Edge Viewport + Right Sidebar/Apps Rail */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
+      {/* Main Content Area: Floating Spatial Vertical Rail + Framed Rounded Stage + Floating Companion Sidebar */}
+      <div
+        className={`flex flex-1 min-h-0 overflow-hidden ${
+          useFramedCanvas ? 'px-2 pb-2 pt-1 gap-2' : ''
+        }`}
+      >
         {!edgeToEdge && settings.tabLayout === 'vertical' && <VerticalTabBar />}
 
         <main
           className={`relative flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-chrome-bg ${
             edgeToEdge
               ? ''
-              : isPrivateMode
-                ? 'border-t border-[var(--aether-info-fg)]'
-                : 'border-t border-chrome'
+              : useFramedCanvas
+                ? `aether-stage-frame ${
+                    isPrivateMode ? 'border-[var(--aether-info-fg)]' : ''
+                  }`
+                : isPrivateMode
+                  ? 'border-t border-[var(--aether-info-fg)]'
+                  : 'border-t border-chrome'
           }`}
         >
           <div
@@ -1453,6 +1444,9 @@ const BrowserShell: React.FC = () => {
           {currentPrompt && <PermissionPromptBanner />}
           {showUpdateBanner && <UpdateBanner />}
         </Suspense>
+
+        {/* Zen Mode 2.0 Floating Hover Command Island */}
+        {!hideChrome && zenMode && <ZenCommandIsland />}
 
         {/* Mouse Gesture HUD */}
         {gestureHud && (

@@ -73,8 +73,22 @@ impl BrowserEngine {
         if !self.is_live_web_tab(tab_id) {
             return;
         }
+        let effective_radius = if self.html_fullscreen || self.f11_fullscreen {
+            0
+        } else {
+            self.viewport_corner_radius
+        };
         if let Some(wv) = self.tab_webviews.get(tab_id) {
-            webview2_hooks::apply_webview_cutouts(wv, x, y, w, h, scale, &self.overlay_cutouts);
+            webview2_hooks::apply_webview_cutouts(
+                wv,
+                x,
+                y,
+                w,
+                h,
+                scale,
+                &self.overlay_cutouts,
+                effective_radius,
+            );
         }
     }
 

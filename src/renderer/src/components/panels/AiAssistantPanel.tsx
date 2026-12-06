@@ -26,6 +26,7 @@ import { Checkbox } from '../Checkbox';
 import { SafeMarkdownPreview } from './SafeMarkdownPreview';
 
 const AI_CHAT_STORAGE_KEY = 'aether.ai.chatHistory';
+const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
 
 function loadSavedMessages(): AiChatMessage[] {
   try {
@@ -77,7 +78,36 @@ export const AiAssistantPanel: React.FC = () => {
   }, [input]);
 
   useEffect(() => {
+    const consumePendingPrompt = (incoming?: string) => {
+      let text = incoming?.trim() ?? '';
+      if (!text) {
+        try {
+          text = sessionStorage.getItem(AI_PENDING_PROMPT_KEY)?.trim() ?? '';
+          if (text) sessionStorage.removeItem(AI_PENDING_PROMPT_KEY);
+        } catch {
+          // ignore
+        }
+      } else {
+        try {
+          sessionStorage.removeItem(AI_PENDING_PROMPT_KEY);
+        } catch {
+          // ignore
+        }
+      }
+      if (text) {
+        setInput(text);
+        window.requestAnimationFrame(() => textareaRef.current?.focus());
+      }
+    };
+
+    consumePendingPrompt();
+    const onPrefill = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      consumePendingPrompt(typeof detail === 'string' ? detail : undefined);
+    };
+    window.addEventListener('aether:ai-prefill', onPrefill);
     return () => {
+      window.removeEventListener('aether:ai-prefill', onPrefill);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }

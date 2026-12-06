@@ -213,6 +213,11 @@ impl BrowserEngine {
             if prev.low_memory {
                 webview2_hooks::set_memory_usage_target_low(wv, false);
             }
+            let effective_radius = if self.html_fullscreen || self.f11_fullscreen {
+                0
+            } else {
+                self.viewport_corner_radius
+            };
             webview2_hooks::set_tab_webview_bounds_and_cutouts_sync(
                 wv,
                 px,
@@ -222,6 +227,7 @@ impl BrowserEngine {
                 scale,
                 &self.overlay_cutouts,
                 false,
+                effective_radius,
             );
             if !prev.visible {
                 let _ = wv.set_visible(true);
@@ -369,10 +375,17 @@ impl BrowserEngine {
                             right: insets.right.clamp(0, 700),
                             bottom: insets.bottom.clamp(0, 400),
                         };
+                        let next_radius = arg
+                            .get("cornerRadius")
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(0)
+                            .clamp(0, 24) as i32;
                         if (self.insets.top, self.insets.left, self.insets.right, self.insets.bottom)
                             != (clamped.top, clamped.left, clamped.right, clamped.bottom)
+                            || self.viewport_corner_radius != next_radius
                         {
                             self.insets = clamped;
+                            self.viewport_corner_radius = next_radius;
                             self.layout_webviews(window);
                         }
                     }

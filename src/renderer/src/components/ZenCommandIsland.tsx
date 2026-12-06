@@ -1,0 +1,317 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bot,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  GripVertical,
+  Maximize2,
+  Pin,
+  PinOff,
+  RotateCw,
+  Search,
+  Shield,
+  X,
+} from 'lucide-react';
+import { useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
+import { useI18n } from '../i18n';
+import { getDisplayTabTitle, getHostname } from '../utils/format';
+import { getGroupColorHex } from '../utils/theme';
+
+export const ZenCommandIsland: React.FC = React.memo(() => {
+  const { api } = useSettings();
+  const {
+    workspaceTabs,
+    activeTab,
+    activeTabId,
+    activeWorkspace,
+    splitView,
+  } = useTabsCore();
+  const {
+    zenMode,
+    setZenMode,
+    setCommandPaletteOpen,
+    sidebarPanel,
+    setSidebarPanel,
+  } = useOverlay();
+  const { t } = useI18n();
+
+  const [expanded, setExpanded] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const collapseTimerRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  const clearCollapseTimer = useCallback(() => {
+    if (collapseTimerRef.current !== null) {
+      window.clearTimeout(collapseTimerRef.current);
+      collapseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearCollapseTimer();
+      dragCleanupRef.current?.();
+    };
+  }, [clearCollapseTimer]);
+
+  const isExpanded = expanded || pinned;
+
+  useEffect(() => {
+    if (!zenMode) {
+      setExpanded(false);
+      setPinned(false);
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    }
+  }, [zenMode, isExpanded]);
+
+  const activeIdx = useMemo(() => {
+    if (!activeTabId) return -1;
+    return workspaceTabs.findIndex((tab) => tab.id === activeTabId);
+  }, [workspaceTabs, activeTabId]);
+
+  if (!zenMode) return null;
+
+  const wsColorHex = activeWorkspace ? getGroupColorHex(activeWorkspace.color) : '#6366f1';
+  const host = activeTab ? getHostname(activeTab.url) : '';
+  const displayLabel = host || (activeTab ? getDisplayTabTitle(activeTab, t) : 'Aether');
+  const blockedCount = activeTab?.blockedCount ?? 0;
+
+  const handleMouseEnter = () => {
+    clearCollapseTimer();
+    setExpanded(true);
+  };
+
+  const handleMouseLeave = () => {
+    if (pinned) return;
+    clearCollapseTimer();
+    collapseTimerRef.current = window.setTimeout(() => {
+      collapseTimerRef.current = null;
+      setExpanded(false);
+    }, 350);
+  };
+
+  const handleIslandMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, a, .app-no-drag')) return;
+
+    if (e.detail >= 2) {
+      e.preventDefault();
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+      void api.window.toggleMaximize();
+      return;
+    }
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    dragCleanupRef.current?.();
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onMove = (ev: MouseEvent) => {
+      if ((ev.buttons & 1) !== 1) {
+        cleanup();
+        return;
+      }
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+        cleanup();
+        api.window.startDrag();
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
+  };
+
+  const switchRelativeTab = (delta: number) => {
+    if (workspaceTabs.length < 2 || activeIdx === -1) return;
+    const next = workspaceTabs[(activeIdx + delta + workspaceTabs.length) % workspaceTabs.length];
+    if (next) void api.tabs.activate(next.id);
+  };
+
+  return (
+    <div
+      data-aether-cutout="true"
+      data-aether-cutout-persistent="true"
+      data-cutout-interactive={isExpanded ? 'true' : undefined}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      onMouseDown={handleIslandMouseDown}
+      role="region"
+      aria-label={t('newtab.onboardingZen')}
+      className={`surface-popover fixed top-2 left-1/2 -translate-x-1/2 z-40 rounded-full bg-chrome-surface border border-chrome-strong select-none transition-all duration-150 ${
+        isExpanded
+          ? 'flex items-center gap-1 h-9 px-2 max-w-[calc(100vw-24px)]'
+          : 'flex items-center gap-2 h-7 px-3 cursor-pointer opacity-90 hover:opacity-100'
+      }`}
+    >
+      {!isExpanded ? (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          title={t('zen.hoverHint')}
+          className="flex items-center gap-2 text-[11.5px] font-medium text-chrome max-w-[260px]"
+        >
+          <span
+            aria-hidden="true"
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: wsColorHex }}
+          />
+          <span className="truncate">{displayLabel}</span>
+          {blockedCount > 0 && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[9.5px] font-semibold tabular-nums shrink-0">
+              <Shield className="w-2.5 h-2.5" />
+              {blockedCount}
+            </span>
+          )}
+          <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
+        </button>
+      ) : (
+        <>
+          <span
+            aria-hidden="true"
+            title={t('zen.hoverHint')}
+            className="flex items-center justify-center w-5 h-6 text-chrome-muted cursor-grab shrink-0"
+          >
+            <GripVertical className="w-3.5 h-3.5" />
+          </span>
+
+          <div className="app-no-drag flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              aria-label={t('toolbar.back')}
+              disabled={!activeTab?.canGoBack}
+              onClick={() => activeTabId && void api.tabs.goBack(activeTabId)}
+              className="btn-ghost w-7 h-7"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={t('toolbar.forward')}
+              disabled={!activeTab?.canGoForward}
+              onClick={() => activeTabId && void api.tabs.goForward(activeTabId)}
+              className="btn-ghost w-7 h-7"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
+              onClick={() => {
+                if (!activeTabId) return;
+                if (activeTab?.isLoading) void api.tabs.stop(activeTabId);
+                else void api.tabs.reload(activeTabId, false);
+              }}
+              className="btn-ghost w-7 h-7"
+            >
+              {activeTab?.isLoading ? (
+                <X className="w-3.5 h-3.5" />
+              ) : (
+                <RotateCw className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            className="app-no-drag flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-chrome-bg border border-chrome hover:border-accent text-[11.5px] text-chrome max-w-[220px] min-w-[110px] transition-colors"
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: wsColorHex }}
+            />
+            <Search className="w-3 h-3 text-chrome-muted shrink-0" />
+            <span className="truncate flex-1 text-left">{displayLabel || t('zen.quickSearch')}</span>
+          </button>
+
+          {workspaceTabs.length > 1 && (
+            <div className="app-no-drag flex items-center gap-0.5 px-1 rounded-full bg-chrome-bg border border-chrome h-7 shrink-0">
+              <button
+                type="button"
+                aria-label={t('tabs.scrollLeft')}
+                onClick={() => switchRelativeTab(-1)}
+                className="btn-ghost w-5 h-5"
+              >
+                <ChevronLeft className="w-3 h-3" />
+              </button>
+              <span className="text-[10.5px] font-mono tabular-nums text-chrome-muted px-1">
+                {activeIdx + 1}/{workspaceTabs.length}
+              </span>
+              <button
+                type="button"
+                aria-label={t('tabs.scrollRight')}
+                onClick={() => switchRelativeTab(1)}
+                className="btn-ghost w-5 h-5"
+              >
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          <div className="app-no-drag flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              aria-label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
+              title={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
+              onClick={() => {
+                if (splitView.enabled) void api.splitView.disable();
+                else void api.splitView.enable();
+              }}
+              className={`btn-ghost w-7 h-7 ${splitView.enabled ? 'bg-accent-soft text-accent' : ''}`}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={t('ai.title')}
+              title={t('ai.title')}
+              onClick={() => setSidebarPanel(sidebarPanel === 'ai' ? 'none' : 'ai')}
+              className={`btn-ghost w-7 h-7 ${sidebarPanel === 'ai' ? 'bg-accent-soft text-accent' : ''}`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={pinned ? t('zen.unpinIsland') : t('zen.pinIsland')}
+              title={pinned ? t('zen.unpinIsland') : t('zen.pinIsland')}
+              aria-pressed={pinned}
+              onClick={() => setPinned((p) => !p)}
+              className={`btn-ghost w-7 h-7 ${pinned ? 'bg-accent-soft text-accent' : ''}`}
+            >
+              {pinned ? <PinOff className="w-3.5 h-3.5" /> : <Pin className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setZenMode(false)}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90 shrink-0"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>{t('zen.exit')}</span>
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+});
+
+ZenCommandIsland.displayName = 'ZenCommandIsland';
