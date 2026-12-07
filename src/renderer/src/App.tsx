@@ -27,6 +27,8 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Titlebar } from './components/Titlebar';
 import { Toolbar } from './components/Toolbar';
 import { UnifiedIslandBar } from './components/UnifiedIslandBar';
+import { GlassDrawer } from './components/GlassDrawer';
+import { AuraCaptionBar } from './components/AuraCaptionBar';
 import { ZenCommandIsland } from './components/ZenCommandIsland';
 import { BookmarksBar } from './components/BookmarksBar';
 import { SplitViewBar } from './components/SplitViewBar';
@@ -99,6 +101,11 @@ const ScreenshotPopover = lazy(() =>
     default: m.ScreenshotPopover,
   }))
 );
+const ControlCenterPopover = lazy(() =>
+  import('./components/popovers/ControlCenterPopover').then((m) => ({
+    default: m.ControlCenterPopover,
+  }))
+);
 const QrCodeModal = lazy(() =>
   import('./components/QrCodeModal').then((m) => ({ default: m.QrCodeModal }))
 );
@@ -144,6 +151,7 @@ interface OverlayCutoutSyncProps {
   cutoutCacheVersion: number;
   splitViewEnabled: boolean;
   splitViewRatio: number;
+  isFullScreen: boolean;
   viewportRef: React.RefObject<HTMLDivElement | null>;
   overlayRegionRef: React.RefObject<HTMLDivElement | null>;
   bookmarksRegionRef: React.RefObject<HTMLDivElement | null>;
@@ -166,6 +174,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     cutoutCacheVersion,
     splitViewEnabled,
     splitViewRatio,
+    isFullScreen,
     viewportRef,
     overlayRegionRef,
     bookmarksRegionRef,
@@ -364,6 +373,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       cutoutCacheVersion,
       splitViewEnabled,
       splitViewRatio,
+      isFullScreen,
       viewportRef,
       overlayRegionRef,
       bookmarksRegionRef,
@@ -399,6 +409,7 @@ const BrowserShell: React.FC = () => {
     sidebarPanel,
     setSidebarPanel,
     verticalTabsCollapsed,
+    glassDrawerOpen = false,
     activePopover,
     commandPaletteOpen,
     findBarOpen,
@@ -470,6 +481,8 @@ const BrowserShell: React.FC = () => {
   const edgeToEdge = isFullScreen || zenMode;
   const effectiveChromeStyle = settings.chromeStyle ?? 'island';
   const useIslandHeader = settings.tabLayout === 'horizontal' && effectiveChromeStyle === 'island';
+  const useVerticalAura =
+    !hideChrome && !zenMode && settings.tabLayout === 'vertical' && effectiveChromeStyle !== 'classic';
   const useFramedCanvas = (settings.framedCanvas ?? true) && !edgeToEdge;
   const useFramedCanvasRef = useRef(useFramedCanvas);
   useFramedCanvasRef.current = useFramedCanvas;
@@ -505,6 +518,8 @@ const BrowserShell: React.FC = () => {
 
   useEffect(() => {
     syncInsets();
+    const raf = window.requestAnimationFrame(() => syncInsets());
+    return () => window.cancelAnimationFrame(raf);
   }, [
     syncInsets,
     settings.tabLayout,
@@ -515,6 +530,8 @@ const BrowserShell: React.FC = () => {
     splitView.enabled,
     sidebarPanel,
     verticalTabsCollapsed,
+    glassDrawerOpen,
+    useVerticalAura,
     findBarOpen,
     zenMode,
     uncleanShutdown,
@@ -1122,6 +1139,7 @@ const BrowserShell: React.FC = () => {
   const isPerfOpen =
     Boolean(activeTab?.url?.toLowerCase().startsWith('aether://performance')) ||
     activePopover === 'eco' ||
+    activePopover === 'control-center' ||
     sidebarPanel === 'performance';
 
   useEffect(() => {
@@ -1156,13 +1174,203 @@ const BrowserShell: React.FC = () => {
   const effectiveRatio = draggingSplitRatio ?? splitView.ratio;
   const chromeTopOverride = useIslandHeader
     ? settings.compactMode
-      ? '42px'
-      : '48px'
-    : settings.tabLayout === 'vertical'
-      ? settings.compactMode
-        ? '38px'
-        : '42px'
-      : undefined;
+      ? '44px'
+      : '50px'
+    : useVerticalAura
+      ? '38px'
+      : settings.tabLayout === 'vertical'
+        ? settings.compactMode
+          ? '38px'
+          : '42px'
+        : undefined;
+
+  const crashRecoveryBanner = !edgeToEdge && uncleanShutdown && (
+    <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0">
+      <div className="flex items-center gap-2 min-w-0">
+        <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+        <span className="font-semibold text-[var(--aether-warning-fg)] truncate">{t('crash.title')}</span>
+        <span className="hidden md:inline text-chrome-muted truncate">{t('crash.desc')}</span>
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={handleRestoreCrash}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
+        >
+          <RotateCcw className="w-3 h-3" />
+          {t('crash.restoreBtn')}
+        </button>
+        <button
+          type="button"
+          onClick={dismissCrashBanner}
+          aria-label={t('crash.dismissBtn')}
+          className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+
+  const stageMainContent = (
+    <main
+      className={`relative flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-chrome-bg ${
+        edgeToEdge
+          ? ''
+          : useFramedCanvas
+            ? `aether-stage-frame ${
+                isPrivateMode ? 'border-[var(--aether-info-fg)]' : ''
+              }`
+            : isPrivateMode
+              ? 'border-t border-[var(--aether-info-fg)]'
+              : 'border-t border-chrome'
+      }`}
+    >
+      <div
+        ref={viewportRef}
+        style={{ '--split-ratio': String(effectiveRatio) } as React.CSSProperties}
+        className="relative flex-1 min-w-0 w-full h-full overflow-hidden"
+      >
+        {isSplitActive ? (
+          <>
+            {leftSplitTab && isInternalUrl(leftSplitTab.url) && (
+              <div
+                data-aether-internal-root="true"
+                onMouseDown={() => {
+                  if (splitView.activePane !== 'left') {
+                    void api.splitView.setActivePane('left');
+                  }
+                }}
+                style={{ width: 'calc((100% - 6px) * var(--split-ratio))' }}
+                className="absolute top-0 bottom-0 left-0 overflow-hidden bg-chrome-bg"
+              >
+                <ErrorBoundary
+                  key={`split-left-${leftSplitTab.id}-${internalResetKey}`}
+                  onReset={() => setInternalResetKey((k) => k + 1)}
+                >
+                  <InternalPageRouter url={leftSplitTab.url} />
+                </ErrorBoundary>
+              </div>
+            )}
+
+            {rightSplitTab && isInternalUrl(rightSplitTab.url) && (
+              <div
+                data-aether-internal-root="true"
+                onMouseDown={() => {
+                  if (splitView.activePane !== 'right') {
+                    void api.splitView.setActivePane('right');
+                  }
+                }}
+                style={{ left: 'calc((100% - 6px) * var(--split-ratio) + 6px)' }}
+                className="absolute top-0 bottom-0 right-0 overflow-hidden bg-chrome-bg"
+              >
+                <ErrorBoundary
+                  key={`split-right-${rightSplitTab.id}-${internalResetKey}`}
+                  onReset={() => setInternalResetKey((k) => k + 1)}
+                >
+                  <InternalPageRouter url={rightSplitTab.url} />
+                </ErrorBoundary>
+              </div>
+            )}
+          </>
+        ) : showInternalPage ? (
+          <div data-aether-internal-root="true" className="w-full h-full overflow-hidden">
+            <ErrorBoundary
+              key={`internal-${activeTab?.id ?? 'none'}-${internalResetKey}`}
+              onReset={() => setInternalResetKey((k) => k + 1)}
+            >
+              <InternalPageRouter url={activeTab?.url ?? 'aether://newtab'} />
+            </ErrorBoundary>
+          </div>
+        ) : (
+          <div className="relative w-full h-full bg-chrome-bg overflow-hidden" />
+        )}
+
+        {isSplitActive && !edgeToEdge && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('split.dragToResize')}
+            title={t('split.dragToResize')}
+            onDoubleClick={() => {
+              setDraggingSplitRatio(null);
+              void api.splitView.setRatio(0.5);
+            }}
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              const vp = viewportRef.current;
+              if (!vp) return;
+              e.preventDefault();
+              splitDragCleanupRef.current?.();
+              const dividerEl = e.currentTarget;
+              const pointerId = e.pointerId;
+              try {
+                dividerEl.setPointerCapture(pointerId);
+              } catch {
+                // ignore synthetic events
+              }
+              let raf = 0;
+              let pendingRatio = splitView.ratio;
+              const flushRatio = () => {
+                raf = 0;
+                void api.splitView.setRatio(pendingRatio);
+              };
+              const onMove = (ev: PointerEvent) => {
+                const rect = vp.getBoundingClientRect();
+                if (rect.width <= 0) return;
+                const raw = (ev.clientX - rect.left) / rect.width;
+                pendingRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
+                setDraggingSplitRatio(pendingRatio);
+                if (!raf) {
+                  raf = window.requestAnimationFrame(flushRatio);
+                }
+              };
+              const cleanup = () => {
+                if (raf) {
+                  window.cancelAnimationFrame(raf);
+                  raf = 0;
+                }
+                window.removeEventListener('pointermove', onMove, true);
+                window.removeEventListener('pointerup', onUp, true);
+                window.removeEventListener('pointercancel', onUp, true);
+                window.removeEventListener('blur', onUp);
+                try {
+                  if (dividerEl.hasPointerCapture?.(pointerId)) {
+                    dividerEl.releasePointerCapture(pointerId);
+                  }
+                } catch {
+                  // ignore
+                }
+                if (splitDragCleanupRef.current === cleanup) {
+                  splitDragCleanupRef.current = null;
+                }
+                setDraggingSplitRatio(null);
+              };
+              const onUp = () => {
+                const finalR = pendingRatio;
+                cleanup();
+                void api.splitView.setRatio(finalR);
+              };
+              splitDragCleanupRef.current = cleanup;
+              window.addEventListener('pointermove', onMove, true);
+              window.addEventListener('pointerup', onUp, true);
+              window.addEventListener('pointercancel', onUp, true);
+              window.addEventListener('blur', onUp);
+            }}
+            className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 transition-colors"
+            style={{
+              left: 'calc((100% - 6px) * var(--split-ratio))',
+            }}
+          >
+            <span className="w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors" />
+          </div>
+        )}
+
+        {/* Dynamic-offset Reader View mounted cleanly inside viewport */}
+        <Suspense fallback={null}>{readerContent && <ReaderOverlay />}</Suspense>
+      </div>
+    </main>
+  );
 
   return (
     <div
@@ -1188,234 +1396,81 @@ const BrowserShell: React.FC = () => {
         cutoutCacheVersion={cutoutCacheVersion}
         splitViewEnabled={isSplitActive}
         splitViewRatio={effectiveRatio}
+        isFullScreen={isFullScreen}
         viewportRef={viewportRef}
         overlayRegionRef={overlayRegionRef}
         bookmarksRegionRef={bookmarksRegionRef}
         toolbarRegionRef={toolbarRegionRef}
         radiusCacheRef={radiusCacheRef}
       />
-      {/* True Edge-to-Edge Fullscreen & Zen Mode 2.0 hide ALL static chrome; Normal shows Island or Classic/Spatial chrome */}
-      {!hideChrome && !zenMode && (
-        <>
-          {useIslandHeader ? (
-            <div ref={toolbarRegionRef} className="contents">
-              <UnifiedIslandBar />
-            </div>
-          ) : (
-            <>
-              <Titlebar />
-              <div ref={toolbarRegionRef} className="contents">
-                <Toolbar />
-              </div>
-            </>
-          )}
-          {settings.showBookmarksBar && (
-            <div ref={bookmarksRegionRef} className="contents">
-              <BookmarksBar />
-            </div>
-          )}
-          <SplitViewBar />
-          <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
-        </>
-      )}
-
-      {/* Non-Intrusive Crash Recovery Banner */}
-      {!edgeToEdge && uncleanShutdown && (
-        <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
-            <span className="font-semibold text-[var(--aether-warning-fg)] truncate">{t('crash.title')}</span>
-            <span className="hidden md:inline text-chrome-muted truncate">{t('crash.desc')}</span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleRestoreCrash}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
-            >
-              <RotateCcw className="w-3 h-3" />
-              {t('crash.restoreBtn')}
-            </button>
-            <button
-              type="button"
-              onClick={dismissCrashBanner}
-              aria-label={t('crash.dismissBtn')}
-              className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Content Area: Floating Spatial Vertical Rail + Framed Rounded Stage + Floating Companion Sidebar */}
-      <div
-        className={`flex flex-1 min-h-0 overflow-hidden ${
-          useFramedCanvas ? 'px-2 pb-2 pt-1 gap-2' : ''
-        }`}
-      >
-        {!edgeToEdge && settings.tabLayout === 'vertical' && <VerticalTabBar />}
-
-        <main
-          className={`relative flex-1 min-w-0 h-full flex flex-col overflow-hidden bg-chrome-bg ${
-            edgeToEdge
-              ? ''
-              : useFramedCanvas
-                ? `aether-stage-frame ${
-                    isPrivateMode ? 'border-[var(--aether-info-fg)]' : ''
-                  }`
-                : isPrivateMode
-                  ? 'border-t border-[var(--aether-info-fg)]'
-                  : 'border-t border-chrome'
+      {useVerticalAura ? (
+        /* True Full-Height 1. Dikey (Aura) Shell: Full-height left sidebar + right AuraCaptionBar & Stage */
+        <div
+          className={`flex flex-1 min-h-0 overflow-hidden ${
+            useFramedCanvas ? 'p-2 gap-2' : ''
           }`}
         >
-          <div
-            ref={viewportRef}
-            style={{ '--split-ratio': String(effectiveRatio) } as React.CSSProperties}
-            className="relative flex-1 min-w-0 w-full h-full overflow-hidden"
-          >
-            {isSplitActive ? (
-              <>
-                {leftSplitTab && isInternalUrl(leftSplitTab.url) && (
-                  <div
-                    data-aether-internal-root="true"
-                    onMouseDown={() => {
-                      if (splitView.activePane !== 'left') {
-                        void api.splitView.setActivePane('left');
-                      }
-                    }}
-                    style={{ width: 'calc((100% - 6px) * var(--split-ratio))' }}
-                    className="absolute top-0 bottom-0 left-0 overflow-hidden bg-chrome-bg"
-                  >
-                    <ErrorBoundary
-                      key={`split-left-${leftSplitTab.id}-${internalResetKey}`}
-                      onReset={() => setInternalResetKey((k) => k + 1)}
-                    >
-                      <InternalPageRouter url={leftSplitTab.url} />
-                    </ErrorBoundary>
-                  </div>
-                )}
-
-                {rightSplitTab && isInternalUrl(rightSplitTab.url) && (
-                  <div
-                    data-aether-internal-root="true"
-                    onMouseDown={() => {
-                      if (splitView.activePane !== 'right') {
-                        void api.splitView.setActivePane('right');
-                      }
-                    }}
-                    style={{ left: 'calc((100% - 6px) * var(--split-ratio) + 6px)' }}
-                    className="absolute top-0 bottom-0 right-0 overflow-hidden bg-chrome-bg"
-                  >
-                    <ErrorBoundary
-                      key={`split-right-${rightSplitTab.id}-${internalResetKey}`}
-                      onReset={() => setInternalResetKey((k) => k + 1)}
-                    >
-                      <InternalPageRouter url={rightSplitTab.url} />
-                    </ErrorBoundary>
-                  </div>
-                )}
-              </>
-            ) : showInternalPage ? (
-              <div data-aether-internal-root="true" className="w-full h-full overflow-hidden">
-                <ErrorBoundary
-                  key={`internal-${activeTab?.id ?? 'none'}-${internalResetKey}`}
-                  onReset={() => setInternalResetKey((k) => k + 1)}
-                >
-                  <InternalPageRouter url={activeTab?.url ?? 'aether://newtab'} />
-                </ErrorBoundary>
-              </div>
-            ) : (
-              <div className="relative w-full h-full bg-chrome-bg overflow-hidden" />
-            )}
-
-            {isSplitActive && !edgeToEdge && (
-              <div
-                role="separator"
-                aria-orientation="vertical"
-                aria-label={t('split.dragToResize')}
-                title={t('split.dragToResize')}
-                onDoubleClick={() => {
-                  setDraggingSplitRatio(null);
-                  void api.splitView.setRatio(0.5);
-                }}
-                onPointerDown={(e) => {
-                  if (e.button !== 0) return;
-                  const vp = viewportRef.current;
-                  if (!vp) return;
-                  e.preventDefault();
-                  splitDragCleanupRef.current?.();
-                  const dividerEl = e.currentTarget;
-                  const pointerId = e.pointerId;
-                  try {
-                    dividerEl.setPointerCapture(pointerId);
-                  } catch {
-                    // ignore synthetic events
-                  }
-                  let raf = 0;
-                  let pendingRatio = splitView.ratio;
-                  const flushRatio = () => {
-                    raf = 0;
-                    void api.splitView.setRatio(pendingRatio);
-                  };
-                  const onMove = (ev: PointerEvent) => {
-                    const rect = vp.getBoundingClientRect();
-                    if (rect.width <= 0) return;
-                    const raw = (ev.clientX - rect.left) / rect.width;
-                    pendingRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
-                    setDraggingSplitRatio(pendingRatio);
-                    if (!raf) {
-                      raf = window.requestAnimationFrame(flushRatio);
-                    }
-                  };
-                  const cleanup = () => {
-                    if (raf) {
-                      window.cancelAnimationFrame(raf);
-                      raf = 0;
-                    }
-                    window.removeEventListener('pointermove', onMove, true);
-                    window.removeEventListener('pointerup', onUp, true);
-                    window.removeEventListener('pointercancel', onUp, true);
-                    window.removeEventListener('blur', onUp);
-                    try {
-                      if (dividerEl.hasPointerCapture?.(pointerId)) {
-                        dividerEl.releasePointerCapture(pointerId);
-                      }
-                    } catch {
-                      // ignore
-                    }
-                    if (splitDragCleanupRef.current === cleanup) {
-                      splitDragCleanupRef.current = null;
-                    }
-                    setDraggingSplitRatio(null);
-                  };
-                  const onUp = () => {
-                    const finalR = pendingRatio;
-                    cleanup();
-                    void api.splitView.setRatio(finalR);
-                  };
-                  splitDragCleanupRef.current = cleanup;
-                  window.addEventListener('pointermove', onMove, true);
-                  window.addEventListener('pointerup', onUp, true);
-                  window.addEventListener('pointercancel', onUp, true);
-                  window.addEventListener('blur', onUp);
-                }}
-                className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 transition-colors"
-                style={{
-                  left: 'calc((100% - 6px) * var(--split-ratio))',
-                }}
-              >
-                <span className="w-[2px] h-10 rounded-full bg-[var(--aether-border-strong)] group-hover:bg-accent transition-colors" />
-              </div>
-            )}
-
-            {/* Dynamic-offset Reader View mounted cleanly inside viewport */}
-            <Suspense fallback={null}>{readerContent && <ReaderOverlay />}</Suspense>
+          <div ref={toolbarRegionRef} className="contents">
+            <VerticalTabBar />
           </div>
-        </main>
+          <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden gap-1.5">
+            <AuraCaptionBar />
+            {settings.showBookmarksBar && (
+              <div ref={bookmarksRegionRef} className="contents">
+                <BookmarksBar />
+              </div>
+            )}
+            <SplitViewBar />
+            <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
+            {crashRecoveryBanner}
+            <div className="flex flex-1 min-h-0 overflow-hidden gap-2">
+              {stageMainContent}
+              <Sidebar />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* True Edge-to-Edge Fullscreen & Zen Mode 2.0 hide ALL static chrome; Normal shows Island or Classic chrome */}
+          {!hideChrome && !zenMode && (
+            <>
+              {useIslandHeader ? (
+                <div ref={toolbarRegionRef} className="contents">
+                  <UnifiedIslandBar />
+                </div>
+              ) : (
+                <>
+                  <Titlebar />
+                  <div ref={toolbarRegionRef} className="contents">
+                    <Toolbar />
+                  </div>
+                </>
+              )}
+              {settings.showBookmarksBar && (
+                <div ref={bookmarksRegionRef} className="contents">
+                  <BookmarksBar />
+                </div>
+              )}
+              <SplitViewBar />
+              <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
+            </>
+          )}
 
-        {!edgeToEdge && <Sidebar />}
-      </div>
+          {crashRecoveryBanner}
+
+          {/* Main Content Area: Toggleable Glass Drawer / Classic Vertical Rail + Framed Rounded Stage + Companion Sidebar */}
+          <div
+            className={`flex flex-1 min-h-0 overflow-hidden ${
+              useFramedCanvas ? 'px-2 pb-2 pt-1 gap-2' : ''
+            }`}
+          >
+            {!edgeToEdge && useIslandHeader && glassDrawerOpen && <GlassDrawer />}
+            {!edgeToEdge && settings.tabLayout === 'vertical' && <VerticalTabBar />}
+            {stageMainContent}
+            {!edgeToEdge && <Sidebar />}
+          </div>
+        </>
+      )}
 
       {/* Conditionally Mounted & Lazy-Loaded Overlays, Popovers & Modals (Zero wasted mounts!) */}
       <div ref={overlayRegionRef} className="contents">
@@ -1435,6 +1490,7 @@ const BrowserShell: React.FC = () => {
           {activePopover === 'screenshot' && <ScreenshotPopover />}
           {activePopover === 'password' && <PasswordPopover />}
           {activePopover === 'downloads' && <DownloadsPopover />}
+          {activePopover === 'control-center' && <ControlCenterPopover />}
           {qrModalOpen && <QrCodeModal />}
           {regionCaptureOpen && <RegionCaptureOverlay viewportRef={viewportRef} />}
           {visualSwitcherOpen && <VisualTabSwitcher />}

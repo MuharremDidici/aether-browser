@@ -141,6 +141,9 @@ impl BrowserEngine {
             opener_tab_id.as_deref(),
         );
         if activate {
+            if self.html_fullscreen {
+                self.exit_html_fullscreen_if_active(window);
+            }
             stamp_outgoing_active_tab(
                 &mut self.tabs,
                 self.active_tab_id.as_deref(),
@@ -197,6 +200,9 @@ impl BrowserEngine {
         let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
             return;
         };
+        if self.html_fullscreen && self.active_tab_id.as_deref() != Some(tab_id) {
+            self.exit_html_fullscreen_if_active(window);
+        }
         let now = now_millis();
         stamp_outgoing_active_tab(&mut self.tabs, self.active_tab_id.as_deref(), tab_id, now);
         self.active_tab_id = Some(tab_id.to_string());

@@ -18,6 +18,7 @@ import {
   PanelRight,
   RotateCw,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Square,
   X,
@@ -61,9 +62,10 @@ export const Toolbar: React.FC = React.memo(() => {
 
   const isVerticalLayout = settings.tabLayout === 'vertical';
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
 
   const mediaTabCount = useMemo(
-    () => tabs.filter((tab) => tab.isAudible || tab.isMuted).length,
+    () => tabs.filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused).length,
     [tabs]
   );
 
@@ -179,8 +181,8 @@ export const Toolbar: React.FC = React.memo(() => {
       onMouseDown={handleUnifiedBarMouseDown}
       className={`aether-toolbar relative flex items-center shrink-0 select-none gap-1.5 sm:gap-2 ${
         isVerticalLayout
-          ? 'app-drag h-[42px] bg-chrome-bg pl-2.5 pr-0'
-          : 'h-[44px] bg-chrome-surface px-2 sm:px-3'
+          ? `app-drag h-[42px] ${ecoReducedMotion ? 'bg-chrome-bg' : 'aether-glass border-b border-chrome'} pl-2.5 pr-0`
+          : `h-[44px] ${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass border-b border-chrome'} px-2 sm:px-3`
       }`}
     >
       {/* Left Navigation Ghost Cluster */}
@@ -367,6 +369,31 @@ export const Toolbar: React.FC = React.memo(() => {
           </NavButton>
         </span>
 
+        {/* Unified Control Center Pill */}
+        <button
+          type="button"
+          aria-label={t('controlCenter.title')}
+          aria-expanded={activePopover === 'control-center'}
+          title={t('controlCenter.title')}
+          onClick={() =>
+            setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center')
+          }
+          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold shrink-0 transition-colors ${
+            activePopover === 'control-center'
+              ? 'bg-accent-soft border-accent text-accent'
+              : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`w-1.5 h-1.5 rounded-full ${
+              settings.shield.enabled ? 'bg-[var(--aether-success-fg)]' : 'bg-[var(--aether-warning-fg)]'
+            }`}
+          />
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">{t('controlCenter.title')}</span>
+        </button>
+
         {/* Studio Layout Switcher */}
         <StudioLayoutButton />
 
@@ -501,6 +528,14 @@ export const Toolbar: React.FC = React.memo(() => {
         ariaLabel={moreToolsLabel}
       >
         <div className="py-1.5 text-[12px] text-chrome">
+          <OverflowItem
+            icon={<SlidersHorizontal className="w-4 h-4 text-accent" />}
+            label={t('controlCenter.title')}
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              setActivePopover('control-center');
+            }}
+          />
           <OverflowItem
             icon={<GlobeLock className="w-4 h-4 text-accent" />}
             label={t('tunnel.title')}

@@ -187,6 +187,26 @@ pub fn build_background_eco_throttle_script(
     )
 }
 
+/// Builds a bounded, Shadow-DOM-aware JS snippet for HTML5 media control (`play | pause | toggle | pip`).
+/// Returns `None` for unsupported actions.
+pub fn build_media_control_script(action: &str) -> Option<&'static str> {
+    match action {
+        "play" => Some(
+            "(() => { const collect = (tag) => { const out = []; const seen = new Set(); const walk = (root, d) => { if (!root || d > 4 || out.length >= 32) return; root.querySelectorAll(tag).forEach((el) => { if (!seen.has(el)) { seen.add(el); out.push(el); } }); if (d < 4) { const all = root.querySelectorAll('*'); const cap = Math.min(all.length, 400); for (let i = 0; i < cap && out.length < 32; i++) { const sr = all[i] && all[i].shadowRoot; if (sr) walk(sr, d + 1); } } }; walk(document, 0); return out; }; const list = collect('video,audio'); const targets = list.filter((m) => !m.ended); (targets.length ? targets : list).forEach((m) => { try { const p = m.play(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) {} }); })()",
+        ),
+        "pause" => Some(
+            "(() => { const collect = (tag) => { const out = []; const seen = new Set(); const walk = (root, d) => { if (!root || d > 4 || out.length >= 32) return; root.querySelectorAll(tag).forEach((el) => { if (!seen.has(el)) { seen.add(el); out.push(el); } }); if (d < 4) { const all = root.querySelectorAll('*'); const cap = Math.min(all.length, 400); for (let i = 0; i < cap && out.length < 32; i++) { const sr = all[i] && all[i].shadowRoot; if (sr) walk(sr, d + 1); } } }; walk(document, 0); return out; }; collect('video,audio').forEach((m) => { try { m.pause(); } catch (_) {} }); })()",
+        ),
+        "toggle" => Some(
+            "(() => { const collect = (tag) => { const out = []; const seen = new Set(); const walk = (root, d) => { if (!root || d > 4 || out.length >= 32) return; root.querySelectorAll(tag).forEach((el) => { if (!seen.has(el)) { seen.add(el); out.push(el); } }); if (d < 4) { const all = root.querySelectorAll('*'); const cap = Math.min(all.length, 400); for (let i = 0; i < cap && out.length < 32; i++) { const sr = all[i] && all[i].shadowRoot; if (sr) walk(sr, d + 1); } } }; walk(document, 0); return out; }; const list = collect('video,audio'); const playing = list.some((m) => !m.paused && !m.ended); if (playing) { list.forEach((m) => { try { m.pause(); } catch (_) {} }); } else { const targets = list.filter((m) => !m.ended); (targets.length ? targets : list).forEach((m) => { try { const p = m.play(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) {} }); } })()",
+        ),
+        "pip" => Some(
+            "(async () => { try { const collect = (tag) => { const out = []; const seen = new Set(); const walk = (root, d) => { if (!root || d > 4 || out.length >= 32) return; root.querySelectorAll(tag).forEach((el) => { if (!seen.has(el)) { seen.add(el); out.push(el); } }); if (d < 4) { const all = root.querySelectorAll('*'); const cap = Math.min(all.length, 400); for (let i = 0; i < cap && out.length < 32; i++) { const sr = all[i] && all[i].shadowRoot; if (sr) walk(sr, d + 1); } } }; walk(document, 0); return out; }; if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return; } const vids = collect('video'); const score = (v) => { const r = v.getBoundingClientRect(); return (r.width || 0) * (r.height || 0); }; const playing = vids.filter((v) => !v.paused && !v.ended).sort((a, b) => score(b) - score(a)); const v = playing[0] || vids.sort((a, b) => score(b) - score(a))[0]; if (!v) return; await v.requestPictureInPicture(); } catch (_) {} })()",
+        ),
+        _ => None,
+    }
+}
+
 /// Applies or clears background eco throttling (pausing muted/audioless media and throttling
 /// `requestAnimationFrame` to `max_fps`) on a tab `WebView`.
 pub fn apply_background_eco_throttle(
@@ -356,20 +376,8 @@ mod imp {
 
     /// Controls HTML5 media playback (`play`, `pause`, `toggle`, `pip`) inside a tab for the Media Hub.
     pub fn control_tab_media(webview: &WebView, action: &str) {
-        let script = match action {
-            "play" => {
-                "(() => { document.querySelectorAll('video,audio').forEach(m => { try { m.play(); } catch (_) {} }); })()"
-            }
-            "pause" => {
-                "(() => { document.querySelectorAll('video,audio').forEach(m => { try { m.pause(); } catch (_) {} }); })()"
-            }
-            "toggle" => {
-                "(() => { const list = Array.from(document.querySelectorAll('video,audio')); const playing = list.some(m => !m.paused); list.forEach(m => { try { if (playing) m.pause(); else m.play(); } catch (_) {} }); })()"
-            }
-            "pip" => {
-                "(async()=>{try{const vids=Array.from(document.querySelectorAll('video'));const score=v=>{const r=v.getBoundingClientRect();return (r.width||0)*(r.height||0);};const playing=vids.filter(v=>!v.paused&&!v.ended).sort((a,b)=>score(b)-score(a));const v=playing[0]||vids.sort((a,b)=>score(b)-score(a))[0];if(!v)return;if(document.pictureInPictureElement){await document.exitPictureInPicture();}else{await v.requestPictureInPicture();}}catch(_){}})()"
-            }
-            _ => return,
+        let Some(script) = super::build_media_control_script(action) else {
+            return;
         };
         let _ = webview.evaluate_script(script);
     }
@@ -397,7 +405,27 @@ mod imp {
       await document.exitPictureInPicture();
       return { ok: true, active: false };
     }
-    const vids = Array.from(document.querySelectorAll('video'));
+    const collect = (tag) => {
+      const out = [];
+      const seen = new Set();
+      const walk = (root, d) => {
+        if (!root || d > 4 || out.length >= 32) return;
+        root.querySelectorAll(tag).forEach((el) => {
+          if (!seen.has(el)) { seen.add(el); out.push(el); }
+        });
+        if (d < 4) {
+          const all = root.querySelectorAll('*');
+          const cap = Math.min(all.length, 400);
+          for (let i = 0; i < cap && out.length < 32; i++) {
+            const sr = all[i] && all[i].shadowRoot;
+            if (sr) walk(sr, d + 1);
+          }
+        }
+      };
+      walk(document, 0);
+      return out;
+    };
+    const vids = collect('video');
     const area = (v) => { const r = v.getBoundingClientRect(); return (r.width || 0) * (r.height || 0); };
     const playing = vids.filter(v => !v.paused && !v.ended).sort((a, b) => area(b) - area(a));
     const target = playing[0] || vids.sort((a, b) => area(b) - area(a))[0];
@@ -728,5 +756,24 @@ mod tests {
         let google_args = build_chromium_hardening_args(&google_cfg, true, 0);
         assert!(google_args.contains("--dns-over-https-templates=https://dns.google/dns-query"));
         assert!(google_args.contains("--dns-over-https-mode=secure"));
+    }
+
+    #[test]
+    fn media_control_script_handles_valid_actions_shadow_dom_and_rejects_invalid() {
+        use super::build_media_control_script;
+
+        for action in ["play", "pause", "toggle", "pip"] {
+            let script = build_media_control_script(action).expect("valid media action script");
+            assert!(script.contains("shadowRoot"), "{action} should traverse open shadow roots");
+            if action == "play" || action == "toggle" {
+                assert!(script.contains("p.catch"), "{action} must catch rejected play() promises");
+            }
+            if action == "pip" {
+                assert!(script.contains("requestPictureInPicture"));
+                assert!(script.contains("exitPictureInPicture"));
+            }
+        }
+        assert_eq!(build_media_control_script("unknown"), None);
+        assert_eq!(build_media_control_script(""), None);
     }
 }

@@ -14,6 +14,19 @@ pub enum FocusOwner {
     ContentTab,
 }
 
+/// Returns an empty slice when HTML5 fullscreen is active so no floating toast, status pill,
+/// or popover carves a transparent cutout hole over a fullscreen video.
+pub(super) fn effective_cutouts_for_mode<'a>(
+    html_fullscreen: bool,
+    cutouts: &'a [webview2_hooks::OverlayCutoutRect],
+) -> &'a [webview2_hooks::OverlayCutoutRect] {
+    if html_fullscreen {
+        &[]
+    } else {
+        cutouts
+    }
+}
+
 impl BrowserEngine {
     pub fn focus_chrome_ui(&self) {
         self.focus_owner.set(FocusOwner::ChromeUi);
@@ -78,6 +91,7 @@ impl BrowserEngine {
         } else {
             self.viewport_corner_radius
         };
+        let cutouts = effective_cutouts_for_mode(self.html_fullscreen, &self.overlay_cutouts);
         if let Some(wv) = self.tab_webviews.get(tab_id) {
             webview2_hooks::apply_webview_cutouts(
                 wv,
@@ -86,7 +100,7 @@ impl BrowserEngine {
                 w,
                 h,
                 scale,
-                &self.overlay_cutouts,
+                cutouts,
                 effective_radius,
             );
         }
@@ -118,7 +132,7 @@ impl BrowserEngine {
         }
 
         let size = window.inner_size().to_logical::<i32>(scale);
-        if self.split_view.enabled {
+        if self.split_view.enabled && !self.f11_fullscreen {
             let split =
                 compute_split_bounds(size.width, size.height, self.insets, self.split_view.ratio, 6);
             for (opt_id, rect) in [
@@ -164,7 +178,7 @@ impl BrowserEngine {
             self.apply_cutouts_to_visible(window);
             self.emit("event:dismiss-overlays", json!({ "keepPersistent": true }));
         }
-        if self.split_view.enabled {
+        if self.split_view.enabled && !self.f11_fullscreen {
             let new_pane = if self.split_view.left_tab_id.as_deref() == Some(&tab_id) {
                 Some("left")
             } else if self.split_view.right_tab_id.as_deref() == Some(&tab_id) {

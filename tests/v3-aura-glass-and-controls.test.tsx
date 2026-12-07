@@ -1,0 +1,331 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_WORKSPACES } from '../src/shared/constants';
+import type { Tab } from '../src/shared/types';
+import {
+  BrowserProvider,
+  OverlayContext,
+  TabsCoreContext,
+  type OverlayContextValue,
+  type TabsCoreContextValue,
+} from '../src/renderer/src/store/useBrowserStore';
+import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
+import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
+import { ControlCenterPopover } from '../src/renderer/src/components/popovers/ControlCenterPopover';
+import { UnifiedIslandBar } from '../src/renderer/src/components/UnifiedIslandBar';
+import { Toolbar } from '../src/renderer/src/components/Toolbar';
+import { VerticalTabBar } from '../src/renderer/src/components/VerticalTabBar';
+import { ZenCommandIsland } from '../src/renderer/src/components/ZenCommandIsland';
+import { GlassDrawer } from '../src/renderer/src/components/GlassDrawer';
+import { AuraCaptionBar } from '../src/renderer/src/components/AuraCaptionBar';
+import { NewTabPage } from '../src/renderer/src/components/pages/NewTabPage';
+
+function makeOverlayValue(overrides: Partial<OverlayContextValue> = {}): OverlayContextValue {
+  return {
+    sidebarPanel: 'none',
+    setSidebarPanel: () => {},
+    toggleSidebarPanel: () => {},
+    verticalTabsCollapsed: false,
+    setVerticalTabsCollapsed: () => {},
+    activePopover: 'none',
+    setActivePopover: () => {},
+    focusOmnibox: () => {},
+    commandPaletteOpen: false,
+    setCommandPaletteOpen: () => {},
+    findBarOpen: false,
+    setFindBarOpen: () => {},
+    clearDataModalOpen: false,
+    setClearDataModalOpen: () => {},
+    zenMode: false,
+    setZenMode: () => {},
+    visualSwitcherOpen: false,
+    setVisualSwitcherOpen: () => {},
+    qrModalOpen: false,
+    setQrModalOpen: () => {},
+    regionCaptureOpen: false,
+    setRegionCaptureOpen: () => {},
+    lastScreenshot: null,
+    setLastScreenshot: () => {},
+    readerContent: null,
+    setReaderContent: () => {},
+    tabContextMenu: null,
+    setTabContextMenu: () => {},
+    hasOverlay: false,
+    passwordPrompt: null,
+    setPasswordPrompt: () => {},
+    autofillState: null,
+    setAutofillState: () => {},
+    closeAllOverlays: () => {},
+    registerDismissHandler: () => () => {},
+    cutoutCacheVersion: 0,
+    invalidateCutouts: () => {},
+    ...overrides,
+  };
+}
+
+function makeTab(overrides: Partial<Tab> = {}): Tab {
+  return {
+    id: 'tab-media-1',
+    url: 'https://www.youtube.com/watch?v=123',
+    title: 'Tokyo 4K Night',
+    favicon: '',
+    isLoading: false,
+    canGoBack: false,
+    canGoForward: false,
+    isPinned: false,
+    isMuted: false,
+    isAudible: false,
+    isHibernated: false,
+    groupId: null,
+    workspaceId: 'ws-personal',
+    memoryKB: 42000,
+    cpuPercent: 0.4,
+    lastActiveAt: Date.now(),
+    isPrivate: false,
+    zoomFactor: 1.0,
+    mediaPaused: false,
+    ...overrides,
+  };
+}
+
+function makeTabsCoreValue(tabs: Tab[]): TabsCoreContextValue {
+  const ws = DEFAULT_WORKSPACES[0]!;
+  return {
+    ready: true,
+    tabs,
+    workspaceTabs: tabs,
+    activeTabId: tabs[0]?.id ?? null,
+    activeTab: tabs[0] ?? null,
+    tabGroups: [],
+    workspaces: DEFAULT_WORKSPACES,
+    activeWorkspaceId: ws.id,
+    activeWorkspace: ws,
+    splitView: {
+      enabled: false,
+      leftTabId: null,
+      rightTabId: null,
+      activePane: 'left',
+      ratio: 0.5,
+    },
+    uncleanShutdown: false,
+    dismissCrashBanner: () => {},
+    openInternalPage: async () => {},
+    toggleReaderMode: async () => {},
+    closeTabsToRight: async () => 0,
+  };
+}
+
+describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
+  afterEach(() => {
+    resetLocaleCache();
+    resetAetherAPICache();
+  });
+
+  it('renders ControlCenterPopover with interactive Liquid Glass cutout, quick toggles, and layout/theme switchers', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            OverlayContext.Provider,
+            { value: makeOverlayValue({ activePopover: 'control-center' }) },
+            React.createElement(ControlCenterPopover)
+          )
+        )
+      )
+    );
+
+    expect(html).toContain('role="dialog"');
+    expect(html).toContain('data-aether-cutout="true"');
+    expect(html).toContain('data-cutout-interactive="true"');
+    expect(html).toContain('aether-glass-popover');
+    expect(html).toContain(TRANSLATIONS.tr['controlCenter.title']);
+    expect(html).toContain(TRANSLATIONS.tr['controlCenter.layoutVertical']);
+    expect(html).toContain(TRANSLATIONS.tr['controlCenter.layoutTopGlass']);
+    expect(html).toContain(TRANSLATIONS.tr['controlCenter.themeDark']);
+    expect(html).toContain(TRANSLATIONS.tr['controlCenter.themeLight']);
+  });
+
+  it('keeps media trigger visible in UnifiedIslandBar and Toolbar when playback is paused (mediaPaused)', () => {
+    const pausedTab = makeTab({ isAudible: false, isMuted: false, mediaPaused: true });
+    const tabsCore = makeTabsCoreValue([pausedTab]);
+
+    const islandHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            TabsCoreContext.Provider,
+            { value: tabsCore },
+            React.createElement(UnifiedIslandBar)
+          )
+        )
+      )
+    );
+    expect(islandHtml).toContain(`aria-label="${TRANSLATIONS.tr['media.title']}"`);
+    expect(islandHtml).toContain(`aria-label="${TRANSLATIONS.tr['controlCenter.title']}"`);
+
+    const toolbarHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            TabsCoreContext.Provider,
+            { value: tabsCore },
+            React.createElement(Toolbar)
+          )
+        )
+      )
+    );
+    expect(toolbarHtml).toContain(`aria-label="${TRANSLATIONS.tr['media.title']}"`);
+    expect(toolbarHtml).toContain(`aria-label="${TRANSLATIONS.tr['controlCenter.title']}"`);
+  });
+
+  it('renders Live Now Playing mini-card in VerticalTabBar only when an audible or paused media tab exists', () => {
+    const audibleTab = makeTab({ isAudible: true, title: 'Lo-Fi Radio Stream' });
+    const silentTab = makeTab({ id: 'tab-plain', isAudible: false, isMuted: false, mediaPaused: false });
+
+    const withMediaHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            TabsCoreContext.Provider,
+            { value: makeTabsCoreValue([audibleTab]) },
+            React.createElement(VerticalTabBar)
+          )
+        )
+      )
+    );
+    expect(withMediaHtml).toContain('Lo-Fi Radio Stream');
+    expect(withMediaHtml).toContain(TRANSLATIONS.tr['controlCenter.mediaPlaying']);
+    expect(withMediaHtml).toContain(TRANSLATIONS.tr['controlCenter.quickSplit']);
+    expect(withMediaHtml).toContain(TRANSLATIONS.tr['controlCenter.quickZen']);
+
+    const withoutMediaHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            TabsCoreContext.Provider,
+            { value: makeTabsCoreValue([silentTab]) },
+            React.createElement(VerticalTabBar)
+          )
+        )
+      )
+    );
+    expect(withoutMediaHtml).not.toContain(TRANSLATIONS.tr['controlCenter.mediaPlaying']);
+    expect(withoutMediaHtml).not.toContain(TRANSLATIONS.tr['controlCenter.mediaPaused']);
+  });
+
+  it('keeps ZenCommandIsland persistent without interactive focus lock at rest and uses aether-glass-popover', () => {
+    const zenHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            OverlayContext.Provider,
+            { value: makeOverlayValue({ zenMode: true }) },
+            React.createElement(ZenCommandIsland)
+          )
+        )
+      )
+    );
+
+    expect(zenHtml).toContain('data-aether-cutout="true"');
+    expect(zenHtml).toContain('data-aether-cutout-persistent="true"');
+    expect(zenHtml).toContain('aether-glass-popover');
+    expect(zenHtml).not.toContain('data-cutout-interactive="true"');
+  });
+
+  it('defines Liquid Glass classes in index.css while disabling backdrop-filter in Eco and High-Contrast modes', () => {
+    const css = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/index.css'),
+      'utf8'
+    );
+    expect(css).toContain('.aether-glass');
+    expect(css).toContain('.aether-glass-popover');
+    expect(css).toContain('.aether-glass-capsule');
+    expect(css).toContain('.aether-ntp-glass-bg');
+    expect(css).toContain('backdrop-filter: blur(');
+    expect(css).toMatch(/\.eco-reduced-motion[\s\S]*backdrop-filter:\s*none\s*!important/);
+    expect(css).toMatch(/\.high-contrast[\s\S]*backdrop-filter:\s*none\s*!important/);
+  });
+
+  it('renders GlassDrawer and AuraCaptionBar with expected Aura & Glass controls', () => {
+    const drawerHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(I18nProvider, null, React.createElement(GlassDrawer))
+      )
+    );
+    expect(drawerHtml).toContain(TRANSLATIONS.tr['glassDrawer.title']);
+    expect(drawerHtml).toContain(TRANSLATIONS.tr['glassDrawer.openTabs']);
+    expect(drawerHtml).toContain(TRANSLATIONS.tr['glassDrawer.readingList']);
+
+    const captionHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(I18nProvider, null, React.createElement(AuraCaptionBar))
+      )
+    );
+    expect(captionHtml).toContain(TRANSLATIONS.tr['controlCenter.title']);
+    expect(captionHtml).toContain(TRANSLATIONS.tr['titlebar.minimize']);
+  });
+
+  it('embeds Omnibox and Top Glass switch in VerticalTabBar, Glass Drawer and Theme toggles in UnifiedIslandBar, and Liquid Glass classes in NewTabPage', () => {
+    const verticalHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(I18nProvider, null, React.createElement(VerticalTabBar))
+      )
+    );
+    expect(verticalHtml).toContain('aether-omnibox');
+    expect(verticalHtml).toContain(TRANSLATIONS.tr['controlCenter.switchToTopGlass']);
+
+    const islandHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(I18nProvider, null, React.createElement(UnifiedIslandBar))
+      )
+    );
+    expect(islandHtml).toContain(TRANSLATIONS.tr['controlCenter.glassDrawer']);
+    expect(islandHtml).toContain(TRANSLATIONS.tr['controlCenter.toggleTheme']);
+
+    const ntpHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(I18nProvider, null, React.createElement(NewTabPage))
+      )
+    );
+    expect(ntpHtml).toContain('aether-ntp-glass-bg');
+    expect(ntpHtml).toContain('aether-glass-capsule');
+  });
+});

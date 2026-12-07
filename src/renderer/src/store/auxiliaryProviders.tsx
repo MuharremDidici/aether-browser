@@ -85,6 +85,7 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
   const omniboxDispatch = useContext(OmniboxOverlayDispatchContext);
   const [sidebarPanel, setSidebarPanel] = useState<ExtendedSidebarPanel>('none');
   const [verticalTabsCollapsed, setVerticalTabsCollapsed] = useState(false);
+  const [glassDrawerOpen, setGlassDrawerOpen] = useState(false);
   const [activePopover, setActivePopover] = useState<ActivePopover>('none');
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [findBarOpen, setFindBarOpen] = useState(false);
@@ -216,6 +217,8 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
       toggleSidebarPanel,
       verticalTabsCollapsed,
       setVerticalTabsCollapsed,
+      glassDrawerOpen,
+      setGlassDrawerOpen,
       activePopover,
       setActivePopover,
       focusOmnibox,
@@ -253,6 +256,7 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
       sidebarPanel,
       toggleSidebarPanel,
       verticalTabsCollapsed,
+      glassDrawerOpen,
       activePopover,
       focusOmnibox,
       commandPaletteOpen,

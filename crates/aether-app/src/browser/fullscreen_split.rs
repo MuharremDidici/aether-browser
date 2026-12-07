@@ -77,11 +77,21 @@ impl BrowserEngine {
         }
         self.html_fullscreen = is_fullscreen;
         if is_fullscreen {
+            self.overlay_cutouts
+                .retain(|r| r.persistent || r.kind.as_deref() == Some("persistent"));
+            self.overlay_interactive = false;
+            self.emit("event:dismiss-overlays", json!({ "keepPersistent": true }));
             self.enter_borderless_fullscreen(window);
         } else if !self.f11_fullscreen {
             self.exit_borderless_fullscreen(window);
         }
         self.layout_webviews(window);
+        if !is_fullscreen {
+            self.apply_cutouts_to_visible(window);
+        }
+        if !self.overlay_visible && !self.overlay_interactive {
+            self.focus_active_tab();
+        }
         let st = self.window_state(window);
         self.emit("event:window-state-updated", json!(st));
     }

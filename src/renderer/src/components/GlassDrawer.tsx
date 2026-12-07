@@ -1,0 +1,242 @@
+import React, { useEffect, useState } from 'react';
+import {
+  BookOpen,
+  Globe,
+  Layers,
+  Plus,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import type { ReadingListItem } from '@shared/types';
+import { useI18n } from '../i18n';
+import {
+  useMetrics,
+  useOverlay,
+  useSettings,
+  useShieldStats,
+  useTabsCore,
+} from '../store/useBrowserStore';
+import { getLocalizedWorkspaceName } from './TabItem';
+import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
+import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
+import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+
+export const GlassDrawer: React.FC = () => {
+  const { t } = useI18n();
+  const { api } = useSettings();
+  const {
+    tabs,
+    workspaceTabs,
+    activeTabId,
+    workspaces,
+    activeWorkspaceId,
+  } = useTabsCore();
+  const { setGlassDrawerOpen } = useOverlay();
+  const { shieldStats } = useShieldStats();
+  const { metrics } = useMetrics();
+  const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.readingList
+      .list()
+      .then((items) => {
+        if (!cancelled) setReadingItems(items);
+      })
+      .catch(() => {
+        // Ignore unavailable reading list in preview fallback
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
+
+  return (
+    <aside
+      aria-label={t('glassDrawer.title')}
+      className="aether-glass w-[264px] shrink-0 h-full border-r border-chrome flex flex-col select-none z-20 overflow-hidden"
+    >
+      <div className="flex items-center justify-between px-3 py-2.5 border-b border-chrome">
+        <div className="flex items-center gap-2 min-w-0">
+          <Layers className="w-4 h-4 text-accent shrink-0" />
+          <span className="text-[12.5px] font-semibold text-chrome truncate">
+            {t('glassDrawer.title')}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setGlassDrawerOpen?.(false)}
+          aria-label={t('common.close')}
+          title={t('common.close')}
+          className="w-6 h-6 rounded-lg flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2.5 space-y-4">
+        <section>
+          <div className="px-1 mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
+            {t('shell.workspaceDock')}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {workspaces.map((ws) => {
+              const isActive = ws.id === activeWorkspaceId;
+              const wsColor = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
+              const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
+              return (
+                <button
+                  key={ws.id}
+                  type="button"
+                  onClick={() => {
+                    void api.workspaces.switch(ws.id);
+                  }}
+                  className={`flex items-center gap-1.5 px-2 py-1.5 rounded-xl border text-left transition-all ${
+                    isActive
+                      ? 'bg-accent-soft border-accent/40 text-chrome'
+                      : 'bg-chrome-elevated/40 border-chrome text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                  }`}
+                >
+                  <span
+                    className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 text-white text-[11px]"
+                    style={{ backgroundColor: wsColor }}
+                  >
+                    {renderWorkspaceIcon(ws.icon)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11.5px] font-medium truncate">
+                      {getLocalizedWorkspaceName(ws, t)}
+                    </div>
+                    <div className="text-[10px] text-chrome-muted">{count}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        <section>
+          <div className="flex items-center justify-between px-1 mb-1.5">
+            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
+              {t('glassDrawer.openTabs')} ({workspaceTabs.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void api.tabs.create({ workspaceId: activeWorkspaceId });
+              }}
+              aria-label={t('tabs.newTab')}
+              title={t('tabs.newTab')}
+              className="w-5 h-5 rounded-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="space-y-1">
+            {workspaceTabs.map((tab) => {
+              const isActive = tab.id === activeTabId;
+              const safeFavicon = isSafeChromeImageSrc(tab.favicon) ? tab.favicon : undefined;
+              const subtitle = isInternalUrl(tab.url) ? t('tabs.newTab') : getHostname(tab.url);
+              return (
+                <div
+                  key={tab.id}
+                  className={`group flex items-center gap-2 px-2 py-1.5 rounded-xl border transition-colors ${
+                    isActive
+                      ? 'bg-accent-soft border-accent/40 text-chrome'
+                      : 'border-transparent hover:bg-chrome-hover text-chrome-muted hover:text-chrome'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void api.tabs.activate(tab.id);
+                    }}
+                    className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                  >
+                    <span className="w-4 h-4 rounded-sm flex items-center justify-center shrink-0">
+                      {safeFavicon ? (
+                        <img
+                          src={safeFavicon}
+                          alt=""
+                          className="w-3.5 h-3.5 rounded-sm object-contain"
+                        />
+                      ) : (
+                        <Globe className="w-3.5 h-3.5 text-chrome-muted" />
+                      )}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[12px] font-medium truncate text-chrome">
+                        {tab.title || subtitle || t('tabs.newTab')}
+                      </span>
+                      {subtitle && (
+                        <span className="block text-[10px] text-chrome-muted truncate">
+                          {subtitle}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void api.tabs.close(tab.id);
+                    }}
+                    aria-label={t('tabs.closeTab')}
+                    className="opacity-0 group-hover:opacity-100 w-5 h-5 rounded-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-elevated transition-opacity shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section>
+          <div className="flex items-center gap-1.5 px-1 mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
+            <BookOpen className="w-3 h-3" />
+            <span>{t('glassDrawer.readingList')}</span>
+          </div>
+          {readingItems.length === 0 ? (
+            <div className="px-2.5 py-2 rounded-xl border border-chrome bg-chrome-elevated/35 text-[11.5px] text-chrome-muted">
+              {t('glassDrawer.emptyReadingList')}
+            </div>
+          ) : (
+            <div className="space-y-1">
+              {readingItems.slice(0, 4).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    void api.tabs.create({ url: item.url, workspaceId: activeWorkspaceId });
+                  }}
+                  className="w-full flex items-start gap-2 px-2 py-1.5 rounded-xl hover:bg-chrome-hover text-left transition-colors"
+                >
+                  <span className="mt-0.5 text-[10px] text-chrome-muted shrink-0">
+                    {item.isRead ? '✓' : '•'}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[11.5px] font-medium text-chrome truncate">
+                      {item.title || getHostname(item.url)}
+                    </span>
+                    <span className="block text-[10px] text-chrome-muted truncate">
+                      {getHostname(item.url)}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <div className="px-3 py-2.5 border-t border-chrome bg-chrome-elevated/30 flex items-center justify-between text-[11px] text-chrome-muted">
+        <span className="inline-flex items-center gap-1.5 font-medium text-chrome">
+          <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+          {t('controlCenter.blockedShort', { count: shieldStats.totalBlocked })}
+        </span>
+        <span className="tabular-nums">{Math.round(metrics?.totalMemoryMB ?? 0)} MB</span>
+      </div>
+    </aside>
+  );
+};

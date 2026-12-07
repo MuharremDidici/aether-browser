@@ -729,3 +729,22 @@
         // Target workspace with no tabs falls back to tabs.len().
         assert_eq!(super::compute_redock_insert_index(&tabs, "ws-empty", 0.5), 4);
     }
+
+    #[test]
+    fn effective_cutouts_for_mode_suppresses_cutouts_in_html_fullscreen() {
+        let sample = vec![crate::webview2_hooks::OverlayCutoutRect {
+            x: 12.0,
+            y: 12.0,
+            width: 300.0,
+            height: 44.0,
+            radius: 12.0,
+            persistent: true,
+            kind: Some("persistent".into()),
+        }];
+
+        assert!(super::focus_cutouts::effective_cutouts_for_mode(true, &sample).is_empty());
+        assert_eq!(
+            super::focus_cutouts::effective_cutouts_for_mode(false, &sample).len(),
+            1
+        );
+    }

@@ -17,14 +17,17 @@ import {
   Layers,
   Leaf,
   Minus,
+  Moon,
   MoreHorizontal,
-  PanelRight,
+  PanelLeft,
   Plus,
   RotateCw,
   Search,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Square,
+  Sun,
   X,
 } from 'lucide-react';
 import type { HistoryEntry, Tab, TabGroup } from '@shared/types';
@@ -33,6 +36,7 @@ import {
   useOverlay,
   useSettings,
   useTabsCore,
+  useTunnel,
   useWindowState,
 } from '../store/useBrowserStore';
 import {
@@ -43,11 +47,10 @@ import {
 import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
-import { getContrastTextColor, getGroupColorHex } from '../utils/theme';
+import { getContrastTextColor, getGroupColorHex, resolveThemePolarity } from '../utils/theme';
 import { isSafeChromeImageSrc } from '../utils/format';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
-import { StudioLayoutButton } from './StudioLayoutButton';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
   clearTabSelection,
@@ -61,7 +64,6 @@ import {
 import { TabGroupContextMenu, type GroupContextMenuState } from './TabGroupContextMenu';
 import {
   DownloadsBadgeButton,
-  EcoStatusButton,
   FocusTimerPill,
   NavButton,
   OverflowItem,
@@ -125,7 +127,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   const lastWheelWorkspaceSwitchRef = useRef<number>(0);
 
   const mediaTabCount = useMemo(
-    () => tabs.filter((tab) => tab.isAudible || tab.isMuted).length,
+    () => tabs.filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused).length,
     [tabs]
   );
 
@@ -779,50 +781,18 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
   const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
   const moreToolsLabel = t('toolbar.moreTools');
+  const { tunnelStatus } = useTunnel();
+  const { glassDrawerOpen, setGlassDrawerOpen } = useOverlay();
+  const isDarkTheme = resolveThemePolarity(settings.theme) === 'dark';
 
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className={`aether-island-bar relative app-drag flex items-center pl-2 pr-0 bg-chrome-bg select-none shrink-0 gap-1.5 ${
-        settings.compactMode ? 'h-[42px]' : 'h-[48px]'
-      }`}
+      className={`aether-island-bar relative app-drag flex items-center pl-2 pr-0 select-none shrink-0 gap-1.5 ${
+        ecoReducedMotion ? 'bg-chrome-bg' : 'aether-glass border-b border-chrome'
+      } ${settings.compactMode ? 'h-[44px]' : 'h-[50px]'}`}
     >
-      {/* Workspace Orb Pill (scroll wheel cycles workspaces!) */}
-      <button
-        type="button"
-        aria-label={t('workspace.title')}
-        title={`${getLocalizedWorkspaceName(activeWorkspace, t)} · ${t('workspace.title')}`}
-        onWheel={cycleWorkspaceByWheel}
-        onClick={() =>
-          setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
-        }
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[12px] font-semibold shrink-0 transition-colors ${
-          activePopover === 'workspace'
-            ? 'bg-accent-soft border-accent text-accent'
-            : 'bg-chrome-surface border-chrome text-chrome hover:bg-chrome-elevated hover:border-chrome-strong'
-        }`}
-      >
-        <span
-          className="w-2 h-2 rounded-full shrink-0"
-          style={{ backgroundColor: workspaceColorHex }}
-        />
-        <span className="text-chrome-secondary">
-          {renderWorkspaceIcon(activeWorkspace?.icon ?? 'globe')}
-        </span>
-        <span className="hidden xl:inline max-w-[84px] truncate">
-          {getLocalizedWorkspaceName(activeWorkspace, t)}
-        </span>
-        <ChevronDown className="w-3 h-3 text-chrome-muted" />
-      </button>
-
-      {activeWorkspace?.isPrivate && (
-        <span className="app-no-drag hidden sm:inline-flex items-center gap-1 h-5 px-2 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] border border-violet-500/40 text-[10px] font-semibold shrink-0">
-          <Shield className="w-3 h-3" />
-          {t('tabs.privateBadge')}
-        </span>
-      )}
-
-      {/* Navigation Ghost Cluster */}
+      {/* Navigation Ghost Cluster + Glass Drawer Toggle + Compact Workspace Orb */}
       <div className="app-no-drag flex items-center gap-0.5 shrink-0">
         <NavButton
           buttonRef={backBtnRef}
@@ -898,6 +868,57 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           )}
         </NavButton>
       </div>
+
+      <button
+        type="button"
+        aria-label={t('controlCenter.glassDrawer')}
+        aria-expanded={Boolean(glassDrawerOpen)}
+        title={t('controlCenter.glassDrawer')}
+        onClick={() => setGlassDrawerOpen?.(!glassDrawerOpen)}
+        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold shrink-0 transition-colors ${
+          glassDrawerOpen
+            ? 'bg-accent-soft border-accent text-accent'
+            : 'bg-chrome-surface/80 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
+        }`}
+      >
+        <Layers className="w-3.5 h-3.5 shrink-0" />
+        <span className="hidden lg:inline">{t('controlCenter.glassDrawer')}</span>
+      </button>
+
+      {/* Workspace Orb Pill (scroll wheel cycles workspaces!) */}
+      <button
+        type="button"
+        aria-label={t('workspace.title')}
+        title={`${getLocalizedWorkspaceName(activeWorkspace, t)} · ${t('workspace.title')}`}
+        onWheel={cycleWorkspaceByWheel}
+        onClick={() =>
+          setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
+        }
+        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[12px] font-semibold shrink-0 transition-colors ${
+          activePopover === 'workspace'
+            ? 'bg-accent-soft border-accent text-accent'
+            : 'bg-chrome-surface/80 border-chrome text-chrome hover:bg-chrome-elevated hover:border-chrome-strong'
+        }`}
+      >
+        <span
+          className="w-2 h-2 rounded-full shrink-0"
+          style={{ backgroundColor: workspaceColorHex }}
+        />
+        <span className="text-chrome-secondary">
+          {renderWorkspaceIcon(activeWorkspace?.icon ?? 'globe')}
+        </span>
+        <span className="hidden 2xl:inline max-w-[84px] truncate">
+          {getLocalizedWorkspaceName(activeWorkspace, t)}
+        </span>
+        <ChevronDown className="w-3 h-3 text-chrome-muted" />
+      </button>
+
+      {activeWorkspace?.isPrivate && (
+        <span className="app-no-drag hidden sm:inline-flex items-center gap-1 h-5 px-2 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] border border-violet-500/40 text-[10px] font-semibold shrink-0">
+          <Shield className="w-3 h-3" />
+          {t('tabs.privateBadge')}
+        </span>
+      )}
 
       {/* Morphing Smart Address Capsule */}
       <div className="app-no-drag shrink-0">
@@ -1050,31 +1071,35 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         <div className="min-w-[16px] h-full shrink-0" />
       </div>
 
-      {/* Right Utility Cluster */}
-      <div className="app-no-drag relative z-10 flex items-center gap-0.5 shrink-0">
+      {/* Decluttered Right Utility Cluster */}
+      <div className="app-no-drag relative z-10 flex items-center gap-1 shrink-0">
         <FocusTimerPill />
+        {mediaTabCount > 0 && (
+          <button
+            type="button"
+            aria-label={t('media.title')}
+            title={t('media.title')}
+            onClick={() =>
+              setActivePopover(activePopover === 'media' ? 'none' : 'media')
+            }
+            className={`btn-ghost relative w-8 h-8 shrink-0 ${
+              activePopover === 'media'
+                ? 'bg-accent-soft text-accent'
+                : 'text-[var(--aether-success-fg)]'
+            }`}
+          >
+            <Headphones className="w-4 h-4" />
+            <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-success-fg)] text-[9px] font-bold text-[var(--aether-bg)] flex items-center justify-center tabular-nums">
+              {mediaTabCount}
+            </span>
+          </button>
+        )}
+        {tunnelStatus.mode !== 'off' && (
+          <TunnelStatusButton compactLabelBreakpoint="2xl" />
+        )}
+        <DownloadsBadgeButton />
 
         <span className="hidden min-[1080px]:inline-flex items-center gap-0.5">
-          {mediaTabCount > 0 && (
-            <button
-              type="button"
-              aria-label={t('media.title')}
-              title={t('media.title')}
-              onClick={() =>
-                setActivePopover(activePopover === 'media' ? 'none' : 'media')
-              }
-              className={`btn-ghost relative w-8 h-8 shrink-0 ${
-                activePopover === 'media'
-                  ? 'bg-accent-soft text-accent'
-                  : 'text-[var(--aether-success-fg)]'
-              }`}
-            >
-              <Headphones className="w-4 h-4" />
-              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-success-fg)] text-[9px] font-bold text-[var(--aether-bg)] flex items-center justify-center tabular-nums">
-                {mediaTabCount}
-              </span>
-            </button>
-          )}
           <NavButton
             label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
             active={splitView.enabled}
@@ -1085,9 +1110,13 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           >
             <Columns2 className="w-4 h-4" />
           </NavButton>
-          <TunnelStatusButton compactLabelBreakpoint="2xl" />
-          <EcoStatusButton />
-          <DownloadsBadgeButton />
+          <NavButton
+            label={t('toolbar.sidebar')}
+            active={sidebarPanel !== 'none'}
+            onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'ai')}
+          >
+            <Sparkles className="w-4 h-4" />
+          </NavButton>
         </span>
 
         <span className="inline-flex min-[1080px]:hidden items-center">
@@ -1108,29 +1137,49 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
         <button
           type="button"
-          data-tab-search-trigger="true"
-          aria-label={t('tabs.searchTabs')}
-          title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
+          aria-label={t('controlCenter.title')}
+          aria-expanded={activePopover === 'control-center'}
+          title={t('controlCenter.title')}
           onClick={() =>
-            setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
+            setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center')
           }
-          className={`hidden min-[1180px]:inline-flex btn-ghost w-8 h-8 shrink-0 ${
-            activePopover === 'tab-search'
-              ? 'bg-accent-soft text-accent'
-              : 'text-chrome-secondary hover:text-chrome'
+          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold shrink-0 transition-colors ${
+            activePopover === 'control-center'
+              ? 'bg-accent-soft border-accent text-accent'
+              : 'bg-chrome-surface/85 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
           }`}
         >
-          <Search className="w-3.5 h-3.5" />
+          <span
+            aria-hidden="true"
+            className={`w-1.5 h-1.5 rounded-full ${
+              settings.shield.enabled ? 'bg-[var(--aether-success-fg)]' : 'bg-[var(--aether-warning-fg)]'
+            }`}
+          />
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">{t('controlCenter.title')}</span>
         </button>
 
-        <StudioLayoutButton />
+        <NavButton
+          label={t('controlCenter.switchToVertical')}
+          onClick={() =>
+            void api.settings.update({
+              tabLayout: 'vertical',
+              chromeStyle: 'spatial',
+            })
+          }
+        >
+          <PanelLeft className="w-4 h-4" />
+        </NavButton>
 
         <NavButton
-          label={t('toolbar.sidebar')}
-          active={sidebarPanel !== 'none'}
-          onClick={() => setSidebarPanel(sidebarPanel !== 'none' ? 'none' : 'ai')}
+          label={t('controlCenter.toggleTheme')}
+          onClick={() =>
+            void api.settings.update({
+              theme: isDarkTheme ? 'light' : 'dark',
+            })
+          }
         >
-          <PanelRight className="w-4 h-4" />
+          {isDarkTheme ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </NavButton>
 
         <NavButton
@@ -1252,6 +1301,14 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         ariaLabel={moreToolsLabel}
       >
         <div className="py-1.5 text-[12px] text-chrome">
+          <OverflowItem
+            icon={<SlidersHorizontal className="w-4 h-4 text-accent" />}
+            label={t('controlCenter.title')}
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              setActivePopover('control-center');
+            }}
+          />
           <OverflowItem
             icon={<Search className="w-4 h-4 text-accent" />}
             label={t('tabs.searchTabs')}

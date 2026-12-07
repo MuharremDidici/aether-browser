@@ -289,6 +289,7 @@ impl BrowserEngine {
             let base_url_changed = tab.url.split('#').next() != url.split('#').next();
             if base_url_changed {
                 tab.scroll_y = None;
+                tab.media_paused = false;
             }
             if origin_changed {
                 tab.favicon.clear();

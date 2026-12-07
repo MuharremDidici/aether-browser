@@ -218,6 +218,8 @@ impl BrowserEngine {
             } else {
                 self.viewport_corner_radius
             };
+            let cutouts =
+                super::focus_cutouts::effective_cutouts_for_mode(self.html_fullscreen, &self.overlay_cutouts);
             webview2_hooks::set_tab_webview_bounds_and_cutouts_sync(
                 wv,
                 px,
@@ -225,7 +227,7 @@ impl BrowserEngine {
                 pw,
                 ph,
                 scale,
-                &self.overlay_cutouts,
+                cutouts,
                 false,
                 effective_radius,
             );
@@ -362,6 +364,9 @@ impl BrowserEngine {
                     self.enter_borderless_fullscreen(window);
                 }
                 self.layout_webviews(window);
+                if !self.overlay_visible && !self.overlay_interactive {
+                    self.focus_active_tab();
+                }
                 let st = self.window_state(window);
                 self.emit("event:window-state-updated", json!(st));
                 Ok(json!(st))
@@ -397,7 +402,9 @@ impl BrowserEngine {
                 if self.overlay_visible != next_visible {
                     self.overlay_visible = next_visible;
                     self.layout_webviews(window);
-                    if !next_visible {
+                    if next_visible {
+                        self.focus_chrome_ui();
+                    } else {
                         self.focus_active_tab();
                     }
                 }

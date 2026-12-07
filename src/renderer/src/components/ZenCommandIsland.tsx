@@ -8,12 +8,16 @@ import {
   ChevronRight,
   Columns2,
   GripVertical,
+  LayoutGrid,
   Maximize2,
+  Pause,
   Pin,
   PinOff,
+  Play,
   RotateCw,
   Search,
   Shield,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
@@ -22,8 +26,9 @@ import { getDisplayTabTitle, getHostname } from '../utils/format';
 import { getGroupColorHex } from '../utils/theme';
 
 export const ZenCommandIsland: React.FC = React.memo(() => {
-  const { api } = useSettings();
+  const { api, settings } = useSettings();
   const {
+    tabs,
     workspaceTabs,
     activeTab,
     activeTabId,
@@ -36,6 +41,8 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
     setCommandPaletteOpen,
     sidebarPanel,
     setSidebarPanel,
+    activePopover,
+    setActivePopover,
   } = useOverlay();
   const { t } = useI18n();
 
@@ -75,6 +82,15 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
     if (!activeTabId) return -1;
     return workspaceTabs.findIndex((tab) => tab.id === activeTabId);
   }, [workspaceTabs, activeTabId]);
+
+  const nowPlayingTab = useMemo(
+    () =>
+      tabs.find((tab) => tab.isAudible) ??
+      tabs.find((tab) => tab.mediaPaused) ??
+      null,
+    [tabs]
+  );
+  const isVerticalLayout = settings.tabLayout === 'vertical';
 
   if (!zenMode) return null;
 
@@ -156,7 +172,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
       onMouseDown={handleIslandMouseDown}
       role="region"
       aria-label={t('newtab.onboardingZen')}
-      className={`surface-popover fixed top-2 left-1/2 -translate-x-1/2 z-40 rounded-full bg-chrome-surface border border-chrome-strong select-none transition-all duration-150 ${
+      className={`surface-popover aether-glass-popover fixed top-2 left-1/2 -translate-x-1/2 z-40 rounded-full bg-chrome-surface border border-chrome-strong select-none transition-all duration-150 ${
         isExpanded
           ? 'flex items-center gap-1 h-9 px-2 max-w-[calc(100vw-24px)]'
           : 'flex items-center gap-2 h-7 px-3 cursor-pointer opacity-90 hover:opacity-100'
@@ -268,6 +284,26 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
           )}
 
           <div className="app-no-drag flex items-center gap-0.5 shrink-0">
+            {nowPlayingTab && (
+              <button
+                type="button"
+                aria-label={nowPlayingTab.mediaPaused ? t('media.play') : t('media.pause')}
+                title={nowPlayingTab.mediaPaused ? t('media.play') : t('media.pause')}
+                onClick={() =>
+                  void api.media.control(
+                    nowPlayingTab.id,
+                    nowPlayingTab.mediaPaused ? 'play' : 'pause'
+                  )
+                }
+                className="btn-ghost w-7 h-7 bg-accent-soft text-accent"
+              >
+                {nowPlayingTab.mediaPaused ? (
+                  <Play className="w-3.5 h-3.5" />
+                ) : (
+                  <Pause className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               aria-label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
@@ -288,6 +324,42 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               className={`btn-ghost w-7 h-7 ${sidebarPanel === 'ai' ? 'bg-accent-soft text-accent' : ''}`}
             >
               <Bot className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={t('controlCenter.title')}
+              aria-expanded={activePopover === 'control-center'}
+              title={t('controlCenter.title')}
+              onClick={() =>
+                setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center')
+              }
+              className={`btn-ghost w-7 h-7 ${
+                activePopover === 'control-center' ? 'bg-accent-soft text-accent' : ''
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={
+                isVerticalLayout
+                  ? t('controlCenter.switchToTopGlass')
+                  : t('controlCenter.switchToVertical')
+              }
+              title={
+                isVerticalLayout
+                  ? t('controlCenter.switchToTopGlass')
+                  : t('controlCenter.switchToVertical')
+              }
+              onClick={() =>
+                void api.settings.update({
+                  tabLayout: isVerticalLayout ? 'horizontal' : 'vertical',
+                  chromeStyle: isVerticalLayout ? 'island' : 'spatial',
+                })
+              }
+              className="btn-ghost w-7 h-7"
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"

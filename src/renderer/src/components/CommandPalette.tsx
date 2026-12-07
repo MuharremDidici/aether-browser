@@ -31,6 +31,7 @@ import {
   Search,
   Settings,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   StickyNote,
   Sun,
@@ -44,7 +45,7 @@ import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
-import { THEME_DEFINITIONS } from '../utils/theme';
+import { resolveThemePolarity, THEME_DEFINITIONS } from '../utils/theme';
 
 interface PaletteAction {
   id: string;
@@ -123,9 +124,32 @@ export const CommandPalette: React.FC = () => {
       .catch(() => setHistoryItems([]));
   }, [commandPaletteOpen, api]);
 
+  const isDarkPolarity = resolveThemePolarity(settings.theme) === 'dark';
+
   const actions = useMemo<PaletteAction[]>(() => {
     const cmdCat = t('menu.commandPalette');
     const cmds: PaletteAction[] = [
+      {
+        id: 'cmd-control-center',
+        label: t('controlCenter.title'),
+        subtitle: t('controlCenter.subtitle'),
+        category: cmdCat,
+        icon: <SlidersHorizontal className="w-4 h-4 text-accent" />,
+        run: () => setActivePopover('control-center'),
+      },
+      {
+        id: 'cmd-toggle-theme',
+        label: `${t('controlCenter.themeLabel')}: ${
+          isDarkPolarity ? t('controlCenter.themeLight') : t('controlCenter.themeDark')
+        }`,
+        category: cmdCat,
+        icon: isDarkPolarity ? (
+          <Sun className="w-4 h-4 text-[var(--aether-warning-fg)]" />
+        ) : (
+          <Moon className="w-4 h-4 text-accent" />
+        ),
+        run: () => api.settings.update({ theme: isDarkPolarity ? 'light' : 'dark' }),
+      },
       {
         id: 'cmd-new-tab',
         label: t('tabs.newTab'),
@@ -587,8 +611,10 @@ export const CommandPalette: React.FC = () => {
     settings.chromeStyle,
     settings.framedCanvas,
     settings.showBookmarksBar,
+    settings.theme,
     settings.highContrast,
     settings.themeScheduleEnabled,
+    isDarkPolarity,
     splitView.enabled,
     zenMode,
     query,
@@ -639,7 +665,7 @@ export const CommandPalette: React.FC = () => {
         aria-label={t('menu.commandPalette')}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="surface-popover aether-pop-in w-full max-w-xl mx-4 rounded-2xl bg-chrome-surface border border-chrome-strong overflow-hidden"
+        className="surface-popover aether-glass-popover aether-pop-in w-full max-w-xl mx-4 rounded-2xl bg-chrome-surface border border-chrome-strong overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 px-4 h-[52px] border-b border-chrome">

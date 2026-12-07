@@ -37,7 +37,10 @@ import {
   splitUrlForDisplay,
 } from './omnibox/omniboxUtils';
 
-export const Omnibox: React.FC<{ compactIsland?: boolean }> = ({ compactIsland = false }) => {
+export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: boolean }> = ({
+  compactIsland = false,
+  sidebarEmbedded = false,
+}) => {
   const { api, settings, boosts } = useSettings();
   const {
     tabs,
@@ -713,21 +716,27 @@ export const Omnibox: React.FC<{ compactIsland?: boolean }> = ({ compactIsland =
   return (
     <div
       className={
-        compactIsland
-          ? `relative shrink-0 transition-[width] duration-150 ${
-              isEditing || omniboxDropdownOpen
-                ? 'w-[330px] md:w-[420px] lg:w-[480px]'
-                : 'w-[210px] md:w-[250px] lg:w-[300px]'
-            }`
-          : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
+        sidebarEmbedded
+          ? 'relative w-full min-w-0'
+          : compactIsland
+            ? `relative shrink-0 transition-[width] duration-150 ${
+                isEditing || omniboxDropdownOpen
+                  ? 'w-[330px] md:w-[420px] lg:w-[480px]'
+                  : 'w-[210px] md:w-[250px] lg:w-[300px]'
+              }`
+            : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
       }
     >
       <form
         onSubmit={handleSubmit}
-        className={`aether-omnibox flex items-center h-[34px] rounded-full border px-2.5 gap-1.5 transition-all duration-150 ${
+        className={`aether-omnibox flex items-center rounded-full border px-2.5 gap-1.5 transition-all duration-150 ${
+          sidebarEmbedded ? 'h-[36px] aether-glass-capsule' : 'h-[34px]'
+        } ${
           omniboxDropdownOpen || isEditing
             ? 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring)] bg-chrome-surface'
-            : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
+            : sidebarEmbedded
+              ? 'border-chrome hover:border-chrome-strong'
+              : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
         }`}
       >
         <button
@@ -899,7 +908,7 @@ export const Omnibox: React.FC<{ compactIsland?: boolean }> = ({ compactIsland =
         <OmniboxActions
           activeTab={activeTab}
           activeWorkspace={activeWorkspace}
-          hideWorkspaceBadge={compactIsland}
+          hideWorkspaceBadge={compactIsland || sidebarEmbedded}
           isWebPage={isWebPage}
           isBookmarked={isBookmarked}
           isTranslated={isTranslated}
@@ -930,6 +939,7 @@ export const Omnibox: React.FC<{ compactIsland?: boolean }> = ({ compactIsland =
           inputValue={inputValue}
           activeWorkspaceId={activeWorkspaceId}
           workspaceMap={workspaceMap}
+          panelClassName={sidebarEmbedded ? 'left-0 w-[440px] max-w-[82vw]' : 'left-0 right-0'}
           onSelect={executeSuggestion}
           onHover={(idx) => {
             hasManualSelectionRef.current = true;

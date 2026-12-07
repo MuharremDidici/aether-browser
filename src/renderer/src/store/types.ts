@@ -38,6 +38,7 @@ import type {
 
 export type ActivePopover =
   | 'none'
+  | 'control-center'
   | 'site-info'
   | 'shield'
   | 'eco'
@@ -173,6 +174,8 @@ export interface OverlayContextValue {
   toggleSidebarPanel: (panel: Exclude<ExtendedSidebarPanel, 'none'>) => void;
   verticalTabsCollapsed: boolean;
   setVerticalTabsCollapsed: (collapsed: boolean) => void;
+  glassDrawerOpen?: boolean;
+  setGlassDrawerOpen?: (open: boolean) => void;
   activePopover: ActivePopover;
   setActivePopover: (popover: ActivePopover) => void;
   focusOmnibox: () => void;

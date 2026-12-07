@@ -635,12 +635,15 @@ export const NewTabPage: React.FC = () => {
           : t('newtab.searchPlaceholder', { engine: activeEngine.name });
 
   const showTelemetryCard = widgets.showShieldStats || widgets.showEcoStats;
-  const hasRightBentoColumn = !isPrivateMode && (showTelemetryCard || true);
 
   return (
     <div
       className={`relative h-full overflow-hidden bg-chrome-bg ${
-        safeWallpaperUrl || activeBackdrop.backgroundImage ? '' : activeBackdrop.className
+        safeWallpaperUrl || activeBackdrop.backgroundImage
+          ? ''
+          : activeBackdrop.id === 'aurora' || activeBackdrop.id === 'accent-sync'
+            ? 'aether-ntp-glass-bg'
+            : activeBackdrop.className
       } text-chrome`}
       style={
         safeWallpaperUrl
@@ -663,81 +666,77 @@ export const NewTabPage: React.FC = () => {
         />
       )}
 
-      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-5 sm:px-8 py-6">
-        <div className="max-w-5xl w-full mx-auto space-y-6 my-auto py-2">
-          {/* Studio Top Ribbon: Clock + Active Workspace + Quick Shell Switcher */}
-          <div className="flex flex-wrap items-end justify-between gap-4 select-none">
-            {widgets.showClock ? (
-              <div className="space-y-1">
-                <div className="text-5xl sm:text-6xl font-light tracking-[-0.04em] tabular-nums leading-none text-chrome">
-                  {timeStr}
-                </div>
-                <div className="inline-flex items-center gap-2 text-[13px] text-chrome-muted font-medium tracking-tight">
-                  <span>{greeting}</span>
-                  <span aria-hidden="true" className="opacity-40">
-                    ·
-                  </span>
-                  <span className="capitalize">{dateStr}</span>
-                </div>
-              </div>
-            ) : (
-              <div />
-            )}
+      <div className="relative z-10 h-full overflow-y-auto flex flex-col justify-between px-5 sm:px-8 py-5">
+        <div className="max-w-4xl w-full mx-auto space-y-6 my-auto py-2">
+          {/* Top Floating Shell Switcher & Workspace Pill */}
+          <div className="flex flex-wrap items-center justify-center gap-2 select-none">
+            <button
+              type="button"
+              onClick={() => setActivePopover('workspace')}
+              className="aether-glass inline-flex items-center gap-2 h-8 px-3 rounded-full border border-chrome text-[11.5px] font-semibold text-chrome hover:border-chrome-strong transition-colors"
+            >
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: wsColorHex }}
+              />
+              <span>{getLocalizedWorkspaceName(activeWorkspace, t)}</span>
+              <span className="text-chrome-muted font-normal tabular-nums">
+                · {t('newtab.openTabsCount', { count: workspaceTabs.length })}
+              </span>
+            </button>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="aether-glass hidden sm:inline-flex items-center p-0.5 gap-0.5 rounded-full border border-chrome text-[11px]">
+              {(
+                [
+                  { id: 'island', label: t('controlCenter.layoutTopGlass') },
+                  { id: 'spatial', label: t('controlCenter.layoutVertical') },
+                ] as const
+              ).map((mode) => {
+                const active = currentShellMode === mode.id;
+                return (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => switchShellLayout(mode.id)}
+                    className={`px-3 py-1 rounded-full font-medium transition-colors ${
+                      active
+                        ? 'bg-accent text-[var(--aether-accent-fg)] font-semibold'
+                        : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                );
+              })}
               <button
                 type="button"
-                onClick={() => setActivePopover('workspace')}
-                className="aether-island-pill inline-flex items-center gap-2 h-8 px-3 text-[11.5px] font-semibold text-chrome hover:border-chrome-strong transition-colors"
+                onClick={() => setZenMode(true)}
+                className="px-3 py-1 rounded-full font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
               >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: wsColorHex }}
-                />
-                <span>{getLocalizedWorkspaceName(activeWorkspace, t)}</span>
-                <span className="text-chrome-muted font-normal tabular-nums">
-                  · {t('newtab.openTabsCount', { count: workspaceTabs.length })}
-                </span>
+                {t('menu.zenShort')}
               </button>
-
-              <div className="aether-island-pill hidden md:inline-flex items-center p-0.5 gap-0.5 text-[11px]">
-                {(
-                  [
-                    { id: 'island', label: t('shell.island') },
-                    { id: 'spatial', label: t('shell.spatial') },
-                    { id: 'classic', label: t('shell.classic') },
-                  ] as const
-                ).map((mode) => {
-                  const active = currentShellMode === mode.id;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => switchShellLayout(mode.id)}
-                      className={`px-2.5 py-1 rounded-full font-medium transition-colors ${
-                        active
-                          ? 'bg-accent text-[var(--aether-accent-fg)] font-semibold'
-                          : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
-                      }`}
-                    >
-                      {mode.label}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => setZenMode(true)}
-                  className="px-2.5 py-1 rounded-full font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
-                >
-                  {t('menu.zenShort')}
-                </button>
-              </div>
             </div>
           </div>
 
-          {/* Multi-Mode Command Nexus */}
-          <div className="max-w-3xl mx-auto space-y-2.5">
+          {/* Centered Liquid Glass Clock & Greeting Hero */}
+          {widgets.showClock && (
+            <div className="text-center space-y-1.5 select-none pt-1">
+              <div className="text-6xl sm:text-7xl font-extralight tracking-[-0.04em] tabular-nums leading-none text-chrome">
+                {timeStr}
+              </div>
+              <div className="inline-flex items-center justify-center gap-2 text-[13px] text-chrome-muted font-medium tracking-tight">
+                <span>{greeting}</span>
+                <span aria-hidden="true" className="opacity-40">
+                  ·
+                </span>
+                <span className="capitalize">{dateStr}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Centered Multi-Mode Command Nexus */}
+          <div className="max-w-2xl mx-auto space-y-2.5">
             <div className="flex items-center justify-center gap-1.5 flex-wrap">
               {(
                 [
@@ -779,7 +778,7 @@ export const NewTabPage: React.FC = () => {
                     className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium transition-colors ${
                       active
                         ? 'bg-accent-soft border-accent text-accent font-semibold'
-                        : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome hover:bg-chrome-hover'
+                        : 'aether-glass border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
                     }`}
                   >
                     {m.icon}
@@ -790,14 +789,14 @@ export const NewTabPage: React.FC = () => {
             </div>
 
             <form onSubmit={handleSearch} className="relative">
-              <div className="surface-specular flex items-center gap-2 h-[54px] px-3.5 rounded-2xl bg-chrome-surface/95 border border-chrome-strong shadow-lg focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)] transition-all">
+              <div className="aether-glass-capsule flex items-center gap-2 h-[56px] px-4 rounded-2xl border border-chrome-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)] transition-all">
                 {nexusMode === 'search' ? (
                   <>
                     <select
                       aria-label={t('settings.defaultSearch')}
                       value={activeEngine.id}
                       onChange={(e) => setSelectedEngineId(e.target.value)}
-                      className="h-8 px-2.5 rounded-xl bg-chrome-elevated border border-chrome text-[11.5px] font-semibold text-chrome focus:border-accent cursor-pointer max-w-[128px] truncate shrink-0 outline-none hover:bg-chrome-hover transition-colors"
+                      className="h-8 px-2.5 rounded-xl bg-chrome-surface/80 border border-chrome text-[11.5px] font-semibold text-chrome focus:border-accent cursor-pointer max-w-[128px] truncate shrink-0 outline-none hover:bg-chrome-hover transition-colors"
                     >
                       {allSearchEngines.map((eng) => (
                         <option key={eng.id} value={eng.id}>
@@ -893,7 +892,7 @@ export const NewTabPage: React.FC = () => {
                     type="button"
                     onClick={() => setCommandPaletteOpen(true)}
                     title={`${t('menu.commandPalette')} (${commandPaletteShortcut})`}
-                    className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-chrome-elevated border border-chrome text-[11px] font-mono text-chrome-muted hover:text-chrome hover:border-accent shrink-0"
+                    className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-chrome-surface/80 border border-chrome text-[11px] font-mono text-chrome-muted hover:text-chrome hover:border-accent shrink-0"
                   >
                     {commandPaletteShortcut}
                   </button>
@@ -905,7 +904,7 @@ export const NewTabPage: React.FC = () => {
                 query.trim().length > 0 &&
                 ntpSuggestions.length > 0 && (
                   <OmniboxSuggestions
-                    topClassName="top-[60px]"
+                    topClassName="top-[62px]"
                     suggestions={ntpSuggestions}
                     selectedIndex={safeSelectedIndex}
                     inputValue={query}
@@ -920,7 +919,7 @@ export const NewTabPage: React.FC = () => {
                 )}
 
               {nexusMode === 'tabs' && (
-                <div className="surface-popover mt-2 rounded-2xl bg-chrome-surface border border-chrome p-1.5 space-y-0.5">
+                <div className="aether-glass-popover mt-2 rounded-2xl border border-chrome p-1.5 space-y-0.5">
                   {matchingTabs.length === 0 ? (
                     <div className="py-4 text-center text-[12px] text-chrome-muted">
                       {t('switcher.noMatches')}
@@ -980,7 +979,7 @@ export const NewTabPage: React.FC = () => {
           </div>
 
           {isPrivateMode ? (
-            <div className="max-w-xl mx-auto surface-specular rounded-2xl bg-chrome-surface/95 border border-chrome p-6 space-y-4">
+            <div className="max-w-xl mx-auto aether-glass rounded-2xl border border-chrome p-6 space-y-4">
               <div className="flex items-start gap-3.5">
                 <div className="w-11 h-11 rounded-2xl bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] flex items-center justify-center shrink-0">
                   <Shield className="w-5 h-5" />
@@ -1001,11 +1000,11 @@ export const NewTabPage: React.FC = () => {
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-[11.5px] text-chrome-muted">
-                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-chrome-bg border border-chrome">
+                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-chrome-surface/65 border border-chrome">
                   <Shield className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />
                   <span className="truncate font-medium text-chrome">{t('shield.active')}</span>
                 </div>
-                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-chrome-bg border border-chrome">
+                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-chrome-surface/65 border border-chrome">
                   <Lock className="w-4 h-4 text-[var(--aether-info-fg)] shrink-0" />
                   <span className="truncate font-medium text-chrome">
                     {t('shield.block3pCookies')}
@@ -1014,14 +1013,10 @@ export const NewTabPage: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              {/* Primary Bento Speed Dials */}
+            <div className="space-y-4">
+              {/* Centered Frosted Quick Dials */}
               {widgets.showSpeedDial && (
-                <section
-                  className={`aether-card rounded-2xl p-4 ${
-                    hasRightBentoColumn ? 'lg:col-span-7' : 'lg:col-span-12'
-                  }`}
-                >
+                <section className="aether-glass rounded-2xl border border-chrome p-4">
                   <QuickDialGrid
                     dials={dials}
                     onChangeDials={handleChangeDials}
@@ -1030,19 +1025,24 @@ export const NewTabPage: React.FC = () => {
                 </section>
               )}
 
-              {/* Secondary Bento Stack: Jump Back In + Studio Pulse */}
-              <div
-                className={`space-y-4 ${
-                  widgets.showSpeedDial ? 'lg:col-span-5' : 'lg:col-span-12 grid grid-cols-1 md:grid-cols-2 gap-4 space-y-0'
-                }`}
-              >
-                {/* Continue / Jump Back In */}
-                <section className="aether-card rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-chrome">
-                      <History className="w-3.5 h-3.5 text-accent" />
-                      {t('newtab.jumpBackIn')}
-                    </span>
+              {/* 3-Column Glass Jump Back In Cards */}
+              <section className="aether-glass rounded-2xl border border-chrome p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-chrome">
+                    <History className="w-3.5 h-3.5 text-accent" />
+                    {t('newtab.jumpBackIn')}
+                  </span>
+                  <div className="flex items-center gap-3">
+                    {closedTabs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void api.tabs.reopenClosed()}
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        {t('newtab.reopen')}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openInternalPage('history')}
@@ -1051,149 +1051,117 @@ export const NewTabPage: React.FC = () => {
                       {t('menu.history')}
                     </button>
                   </div>
+                </div>
 
-                  {recentHistory.length === 0 ? (
-                    <p className="text-[11.5px] text-chrome-muted py-2">
-                      {t('newtab.noRecentHistory')}
-                    </p>
-                  ) : (
-                    <div className="space-y-1">
-                      {recentHistory.map((entry) => (
-                        <button
-                          key={entry.id}
-                          type="button"
-                          onClick={() => openUrl(entry.url)}
-                          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-xl bg-chrome-bg/70 hover:bg-chrome-hover border border-transparent hover:border-chrome text-left transition-colors"
-                        >
-                          {isSafeChromeImageSrc(entry.favicon) ? (
-                            <img
-                              src={entry.favicon}
-                              alt=""
-                              className="w-3.5 h-3.5 rounded-sm shrink-0 object-contain"
-                            />
-                          ) : (
-                            <Globe className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
-                          )}
-                          <span className="text-[12px] font-medium text-chrome truncate flex-1">
+                {recentHistory.length === 0 ? (
+                  <p className="text-[11.5px] text-chrome-muted py-1">
+                    {t('newtab.noRecentHistory')}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                    {recentHistory.slice(0, 6).map((entry) => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => openUrl(entry.url)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-chrome-surface/65 hover:bg-chrome-hover border border-chrome text-left transition-all"
+                      >
+                        {isSafeChromeImageSrc(entry.favicon) ? (
+                          <img
+                            src={entry.favicon}
+                            alt=""
+                            className="w-4 h-4 rounded-sm shrink-0 object-contain"
+                          />
+                        ) : (
+                          <Globe className="w-4 h-4 text-chrome-muted shrink-0" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12px] font-medium text-chrome truncate">
                             {entry.title || getHostname(entry.url) || entry.url}
-                          </span>
-                          <span className="text-[10.5px] text-chrome-muted truncate max-w-[110px] shrink-0">
+                          </div>
+                          <div className="text-[10.5px] text-chrome-muted truncate">
                             {getHostname(entry.url)}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {closedTabs.length > 0 && (
-                    <div className="pt-2 border-t border-chrome space-y-1.5">
-                      <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-chrome-muted">
-                        <span>{t('newtab.recentlyClosed')}</span>
-                        <button
-                          type="button"
-                          onClick={() => void api.tabs.reopenClosed()}
-                          className="inline-flex items-center gap-1 text-accent hover:underline normal-case font-medium"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          {t('newtab.reopen')}
-                        </button>
-                      </div>
-                      {closedTabs.map((ct, idx) => (
-                        <button
-                          key={`${ct.url}-${idx}`}
-                          type="button"
-                          onClick={() => openUrl(ct.url)}
-                          className="w-full flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-chrome-hover text-left text-[11.5px] text-chrome-secondary hover:text-chrome transition-colors"
-                        >
-                          <Clock className="w-3 h-3 text-chrome-muted shrink-0" />
-                          <span className="truncate flex-1">{ct.title || ct.url}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                {/* Studio Pulse Telemetry & Quick Controls */}
-                {showTelemetryCard && (
-                  <section className="aether-card rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-chrome">
-                        <Cpu className="w-3.5 h-3.5 text-accent" />
-                        {t('newtab.quickControls')}
-                      </span>
-                      <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-accent-soft text-accent">
-                        {ecoLabel}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <div className="p-2.5 rounded-xl bg-chrome-bg border border-chrome">
-                        <div className="text-[10.5px] text-chrome-muted flex items-center gap-1">
-                          <Shield className="w-3 h-3 text-[var(--aether-success-fg)]" />
-                          <span className="truncate">{t('shield.adsBlocked')}</span>
+                          </div>
                         </div>
-                        <div className="text-[16px] font-bold tabular-nums text-chrome mt-0.5">
-                          {shieldStats.totalBlocked.toLocaleString()}
-                        </div>
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-chrome-bg border border-chrome">
-                        <div className="text-[10.5px] text-chrome-muted flex items-center gap-1">
-                          <Moon className="w-3 h-3 text-[var(--aether-warning-fg)]" />
-                          <span className="truncate">{t('eco.ramSaved')}</span>
-                        </div>
-                        <div className="text-[16px] font-bold tabular-nums text-chrome mt-0.5">
-                          {metrics ? formatMB(metrics.estimatedMemorySavedMB) : '0 MB'}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const count = await api.tabs.hibernateInactive();
-                          showToast(
-                            count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
-                            'success'
-                          );
-                        }}
-                        className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
-                      >
-                        <Moon className="w-3 h-3 text-[var(--aether-warning-fg)]" />
-                        <span>{t('eco.hibernateNow')}</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const res = await api.performance.trimMemory();
-                          showToast(
-                            t('limiter.memoryTrimmed', { mb: Math.round(res?.freedMB ?? 0) }),
-                            'success'
-                          );
-                        }}
-                        className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
-                      >
-                        <Sparkles className="w-3 h-3 text-[var(--aether-success-fg)]" />
-                        <span>{t('limiter.trimMemory')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActivePopover('tunnel')}
-                        className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
-                      >
-                        <GlobeLock className="w-3 h-3 text-accent" />
-                        <span>
-                          {t('tunnel.title')} · {tunnelStatus.mode.toUpperCase()}
-                        </span>
-                      </button>
-                    </div>
-                  </section>
+                    ))}
+                  </div>
                 )}
-              </div>
+              </section>
 
-              {/* Scratchpad Quick Notes Bento Card */}
+              {/* Single-Row Studio Pulse Bar */}
+              {showTelemetryCard && (
+                <section className="aether-glass rounded-2xl border border-chrome px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-4 text-[11.5px]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-chrome">
+                      <Cpu className="w-3.5 h-3.5 text-accent" />
+                      {t('newtab.quickControls')}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-chrome-muted">
+                      <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
+                      <span className="font-semibold tabular-nums text-chrome">
+                        {shieldStats.totalBlocked.toLocaleString()}
+                      </span>
+                      <span>{t('shield.adsBlocked')}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-chrome-muted">
+                      <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
+                      <span className="font-semibold tabular-nums text-chrome">
+                        {metrics ? formatMB(metrics.estimatedMemorySavedMB) : '0 MB'}
+                      </span>
+                      <span>{t('eco.ramSaved')}</span>
+                    </span>
+                    <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-accent-soft text-accent">
+                      {ecoLabel}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const count = await api.tabs.hibernateInactive();
+                        showToast(
+                          count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
+                          'success'
+                        );
+                      }}
+                      className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
+                    >
+                      <Moon className="w-3 h-3 text-[var(--aether-warning-fg)]" />
+                      <span>{t('eco.hibernateNow')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await api.performance.trimMemory();
+                        showToast(
+                          t('limiter.memoryTrimmed', { mb: Math.round(res?.freedMB ?? 0) }),
+                          'success'
+                        );
+                      }}
+                      className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
+                    >
+                      <Sparkles className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                      <span>{t('limiter.trimMemory')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActivePopover('tunnel')}
+                      className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
+                    >
+                      <GlobeLock className="w-3 h-3 text-accent" />
+                      <span>
+                        {t('tunnel.title')} · {tunnelStatus.mode.toUpperCase()}
+                      </span>
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              {/* Scratchpad Quick Notes Frosted Card */}
               {widgets.showNotes && activeNote && (
-                <section className="lg:col-span-12 surface-specular rounded-2xl bg-chrome-surface/95 border border-chrome p-4 space-y-2.5">
+                <section className="aether-glass rounded-2xl border border-chrome p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-[12px]">
                     <span className="font-semibold flex items-center gap-2 text-chrome">
                       <StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />
@@ -1227,7 +1195,7 @@ export const NewTabPage: React.FC = () => {
                     onChange={(e) => handleNoteChange(e.target.value)}
                     onBlur={() => void notesSaverRef.current.flush()}
                     placeholder={t('notes.placeholder')}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-chrome-bg border border-chrome text-[12.5px] leading-relaxed outline-none focus:border-accent resize-y"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-chrome-surface/65 border border-chrome text-[12.5px] leading-relaxed outline-none focus:border-accent resize-y"
                   />
                 </section>
               )}
@@ -1236,9 +1204,9 @@ export const NewTabPage: React.FC = () => {
         </div>
 
         {/* Unified Bottom Dock: Quick Pages + Telemetry + Customizer */}
-        <div className="relative z-10 max-w-5xl w-full mx-auto pt-4 pb-1 flex flex-wrap items-center justify-center gap-2">
+        <div className="relative z-10 max-w-4xl w-full mx-auto pt-4 pb-1 flex flex-wrap items-center justify-center gap-2">
           {!isPrivateMode && (
-            <div className="aether-island-pill inline-flex items-center gap-0.5 px-1.5 h-8">
+            <div className="aether-glass inline-flex items-center gap-0.5 px-1.5 h-8 rounded-full border border-chrome">
               {(
                 [
                   { id: 'bookmarks', label: t('menu.bookmarks'), icon: <Bookmark className="w-3.5 h-3.5" /> },

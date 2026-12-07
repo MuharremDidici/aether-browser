@@ -1,0 +1,568 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BookOpen,
+  ChevronRight,
+  Columns2,
+  Cpu,
+  Globe,
+  GlobeLock,
+  Headphones,
+  KeyRound,
+  Maximize2,
+  Moon,
+  Pause,
+  PictureInPicture2,
+  Play,
+  Shield,
+  SlidersHorizontal,
+  Sun,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { EcoMode, MediaSessionInfo } from '@shared/types';
+import {
+  useMetrics,
+  useOverlay,
+  useSettings,
+  useShieldStats,
+  useTabsCore,
+  useToast,
+  useTunnel,
+} from '../../store/useBrowserStore';
+import { useI18n } from '../../i18n';
+import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
+import { resolveThemePolarity } from '../../utils/theme';
+import { AnchoredPopover } from '../AnchoredPopover';
+import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+
+const ECO_ORDER: EcoMode[] = ['balanced', 'eco', 'ultra-eco', 'performance'];
+
+export const ControlCenterPopover: React.FC = () => {
+  const { api, settings } = useSettings();
+  const { shieldStats } = useShieldStats();
+  const { metrics } = useMetrics();
+  const { tunnelStatus, quickToggleTunnel } = useTunnel();
+  const {
+    tabs,
+    activeTab,
+    splitView,
+    toggleReaderMode,
+    openInternalPage,
+  } = useTabsCore();
+  const {
+    activePopover,
+    setActivePopover,
+    readerContent,
+    zenMode,
+    setZenMode,
+    autofillState,
+    passwordPrompt,
+  } = useOverlay();
+  const { showToast } = useToast();
+  const { t } = useI18n();
+
+  const isOpen = activePopover === 'control-center';
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    ariaLabelButtonSelector(t('controlCenter.title')),
+    '.aether-omnibox',
+  ]);
+
+  const [sessions, setSessions] = useState<MediaSessionInfo[]>([]);
+
+  const loadSessions = useCallback(async () => {
+    try {
+      const remote = await api.media.list();
+      if (remote && remote.length > 0) {
+        setSessions(remote);
+        return;
+      }
+    } catch {
+      // fall back to live tab snapshot
+    }
+    const local: MediaSessionInfo[] = tabs
+      .filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused)
+      .map((tab) => ({
+        tabId: tab.id,
+        title: tab.title || tab.url,
+        url: tab.url,
+        favicon: tab.favicon,
+        isAudible: tab.isAudible,
+        isMuted: tab.isMuted,
+        isPaused: Boolean(tab.mediaPaused),
+        workspaceId: tab.workspaceId,
+      }));
+    setSessions(local);
+  }, [api, tabs]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    void loadSessions();
+    const timer = window.setInterval(() => {
+      void loadSessions();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, loadSessions]);
+
+  const primaryMedia = useMemo(() => {
+    if (sessions.length === 0) return null;
+    return sessions.find((s) => s.isAudible && !s.isPaused) ?? sessions[0] ?? null;
+  }, [sessions]);
+
+  if (!isOpen) return null;
+
+  const shieldEnabled = settings.shield.enabled;
+  const blockedCount = activeTab?.blockedCount ?? shieldStats.totalBlocked;
+  const isInternal = !activeTab || isInternalUrl(activeTab.url);
+  const readerActive = readerContent !== null;
+  const isVerticalLayout = settings.tabLayout === 'vertical';
+  const isDarkPolarity = resolveThemePolarity(settings.theme) === 'dark';
+
+  const tunnelModeLabel =
+    tunnelStatus.mode === 'tor'
+      ? t('tunnel.torShort')
+      : tunnelStatus.mode === 'fast-dpi'
+        ? t('tunnel.fastDpiShort')
+        : tunnelStatus.mode === 'doh'
+          ? t('tunnel.dohShort')
+          : tunnelStatus.mode === 'proxy'
+            ? t('tunnel.proxyShort')
+            : t('tunnel.offShort');
+
+  const ecoModeLabel =
+    settings.eco.mode === 'performance'
+      ? t('eco.performance')
+      : settings.eco.mode === 'eco'
+        ? t('eco.eco')
+        : settings.eco.mode === 'ultra-eco'
+          ? t('eco.ultraEco')
+          : t('eco.balanced');
+
+  const handleToggleShield = async () => {
+    try {
+      await api.security.updateShieldConfig({ enabled: !shieldEnabled });
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleCycleEco = async () => {
+    const idx = ECO_ORDER.indexOf(settings.eco.mode);
+    const next = ECO_ORDER[(idx + 1) % ECO_ORDER.length] ?? 'balanced';
+    try {
+      await api.performance.setEcoMode(next);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleMediaControl = async (
+    tabId: string,
+    action: 'play' | 'pause' | 'mute' | 'unmute' | 'pip'
+  ) => {
+    try {
+      const res = await api.media.control(tabId, action);
+      if (res && res.ok === false) {
+        showToast(t('common.actionFailed'), 'error');
+        return;
+      }
+      await loadSessions();
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const handleSwitchLayout = (mode: 'vertical' | 'horizontal') => {
+    void api.settings
+      .update({
+        tabLayout: mode,
+        chromeStyle: mode === 'vertical' ? 'spatial' : 'island',
+      })
+      .catch(() => showToast(t('common.actionFailed'), 'error'));
+  };
+
+  const handleSwitchTheme = (theme: 'dark' | 'light') => {
+    void api.settings
+      .update({ theme })
+      .catch(() => showToast(t('common.actionFailed'), 'error'));
+  };
+
+  const vaultCount = autofillState?.entries.length ?? 0;
+  const hasVaultAutofill = vaultCount > 0 || passwordPrompt !== null;
+
+  return (
+    <AnchoredPopover
+      isOpen={isOpen}
+      onClose={() => setActivePopover('none')}
+      ariaLabel={t('controlCenter.title')}
+      anchorRect={anchorRect}
+      align="end"
+      widthClassName="w-[364px] max-w-[calc(100vw-16px)]"
+      className="aether-glass-popover"
+      title={t('controlCenter.title')}
+      subtitle={t('controlCenter.subtitle')}
+      closeLabel={t('common.close')}
+      icon={
+        <div className="w-7 h-7 rounded-lg bg-accent-soft text-accent flex items-center justify-center">
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+        </div>
+      }
+      footer={
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-chrome-muted shrink-0">
+              {t('controlCenter.layoutLabel')}
+            </span>
+            <div className="inline-flex items-center p-0.5 rounded-xl bg-chrome-input border border-chrome">
+              <button
+                type="button"
+                aria-pressed={isVerticalLayout}
+                onClick={() => handleSwitchLayout('vertical')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                  isVerticalLayout
+                    ? 'bg-accent text-[var(--aether-accent-fg)]'
+                    : 'text-chrome-secondary hover:text-chrome'
+                }`}
+              >
+                {t('controlCenter.layoutVertical')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={!isVerticalLayout}
+                onClick={() => handleSwitchLayout('horizontal')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                  !isVerticalLayout
+                    ? 'bg-accent text-[var(--aether-accent-fg)]'
+                    : 'text-chrome-secondary hover:text-chrome'
+                }`}
+              >
+                {t('controlCenter.layoutTopGlass')}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-chrome-muted shrink-0">
+              {t('controlCenter.themeLabel')}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex items-center p-0.5 rounded-xl bg-chrome-input border border-chrome">
+                <button
+                  type="button"
+                  aria-pressed={isDarkPolarity}
+                  onClick={() => handleSwitchTheme('dark')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                    isDarkPolarity
+                      ? 'bg-accent text-[var(--aether-accent-fg)]'
+                      : 'text-chrome-secondary hover:text-chrome'
+                  }`}
+                >
+                  <Moon className="w-3 h-3" />
+                  <span>{t('controlCenter.themeDark')}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!isDarkPolarity}
+                  onClick={() => handleSwitchTheme('light')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                    !isDarkPolarity
+                      ? 'bg-accent text-[var(--aether-accent-fg)]'
+                      : 'text-chrome-secondary hover:text-chrome'
+                  }`}
+                >
+                  <Sun className="w-3 h-3" />
+                  <span>{t('controlCenter.themeLight')}</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                aria-pressed={splitView.enabled}
+                onClick={() => {
+                  setActivePopover('none');
+                  if (splitView.enabled) void api.splitView.disable();
+                  else void api.splitView.enable();
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                  splitView.enabled
+                    ? 'bg-accent-soft border-accent text-accent'
+                    : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
+                }`}
+              >
+                <Columns2 className="w-3 h-3" />
+                <span>{t('controlCenter.quickSplit')}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={zenMode}
+                onClick={() => {
+                  setActivePopover('none');
+                  setZenMode(!zenMode);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                  zenMode
+                    ? 'bg-accent-soft border-accent text-accent'
+                    : 'bg-chrome-surface border-chrome text-chrome-secondary hover:text-chrome'
+                }`}
+              >
+                <Maximize2 className="w-3 h-3" />
+                <span>{t('controlCenter.quickZen')}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+    >
+      <div className="p-3 space-y-2.5">
+        {/* 2x2 Quick Toggle Tiles */}
+        <div className="grid grid-cols-2 gap-2">
+          <div
+            className={`relative rounded-xl border transition-colors ${
+              shieldEnabled
+                ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)]'
+                : 'bg-chrome-bg border-chrome hover:border-chrome-strong'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => void handleToggleShield()}
+              className="w-full p-2.5 pr-7 text-left"
+            >
+              <Shield
+                className={`w-4 h-4 mb-1.5 ${
+                  shieldEnabled ? 'text-[var(--aether-success-fg)]' : 'text-chrome-muted'
+                }`}
+              />
+              <div className="text-[12px] font-semibold text-chrome truncate">
+                {t('shield.title')}
+              </div>
+              <div className="text-[10.5px] text-chrome-muted truncate mt-0.5 tabular-nums">
+                {shieldEnabled
+                  ? t('controlCenter.blockedShort', { count: blockedCount })
+                  : t('common.disabled')}
+              </div>
+            </button>
+            <button
+              type="button"
+              aria-label={`${t('shield.title')} - ${t('controlCenter.openDetails')}`}
+              onClick={() => setActivePopover('shield')}
+              className="absolute top-2 right-2 btn-ghost w-6 h-6"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div
+            className={`relative rounded-xl border transition-colors ${
+              tunnelStatus.mode !== 'off'
+                ? 'bg-accent-soft border-accent'
+                : 'bg-chrome-bg border-chrome hover:border-chrome-strong'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => void quickToggleTunnel()}
+              className="w-full p-2.5 pr-7 text-left"
+            >
+              <GlobeLock
+                className={`w-4 h-4 mb-1.5 ${
+                  tunnelStatus.mode !== 'off' ? 'text-accent' : 'text-chrome-muted'
+                }`}
+              />
+              <div className="text-[12px] font-semibold text-chrome truncate">
+                {t('tunnel.title')}
+              </div>
+              <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">
+                {tunnelModeLabel}
+              </div>
+            </button>
+            <button
+              type="button"
+              aria-label={`${t('tunnel.title')} - ${t('controlCenter.openDetails')}`}
+              onClick={() => setActivePopover('tunnel')}
+              className="absolute top-2 right-2 btn-ghost w-6 h-6"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div
+            className={`relative rounded-xl border transition-colors ${
+              settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco'
+                ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)]'
+                : 'bg-chrome-bg border-chrome hover:border-chrome-strong'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => void handleCycleEco()}
+              className="w-full p-2.5 pr-7 text-left"
+            >
+              <Cpu className="w-4 h-4 mb-1.5 text-accent" />
+              <div className="text-[12px] font-semibold text-chrome truncate">
+                {t('eco.title')}
+              </div>
+              <div className="text-[10.5px] text-chrome-muted truncate mt-0.5 tabular-nums">
+                {ecoModeLabel}
+                {metrics ? ` · ${Math.round(metrics.totalMemoryMB)} MB` : ''}
+              </div>
+            </button>
+            <button
+              type="button"
+              aria-label={`${t('eco.title')} - ${t('controlCenter.openDetails')}`}
+              onClick={() => setActivePopover('eco')}
+              className="absolute top-2 right-2 btn-ghost w-6 h-6"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            disabled={isInternal}
+            onClick={() => {
+              setActivePopover('none');
+              void toggleReaderMode();
+            }}
+            className={`rounded-xl border p-2.5 text-left transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+              readerActive
+                ? 'bg-accent-soft border-accent'
+                : 'bg-chrome-bg border-chrome hover:border-chrome-strong'
+            }`}
+          >
+            <BookOpen
+              className={`w-4 h-4 mb-1.5 ${readerActive ? 'text-accent' : 'text-chrome-muted'}`}
+            />
+            <div className="text-[12px] font-semibold text-chrome truncate">
+              {t('reader.title')}
+            </div>
+            <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">
+              {readerActive ? t('common.active') : t('common.disabled')}
+            </div>
+          </button>
+        </div>
+
+        {/* Live Media Strip */}
+        {primaryMedia ? (
+          <div className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
+                {isSafeChromeImageSrc(primaryMedia.favicon) ? (
+                  <img
+                    src={primaryMedia.favicon}
+                    alt=""
+                    className="w-4 h-4 rounded-sm object-contain"
+                  />
+                ) : (
+                  <Globe className="w-4 h-4 text-accent" />
+                )}
+              </span>
+              <div className="min-w-0">
+                <div className="text-[12px] font-semibold text-chrome truncate">
+                  {primaryMedia.title}
+                </div>
+                <div className="text-[10.5px] text-chrome-muted truncate">
+                  {primaryMedia.isPaused
+                    ? t('controlCenter.mediaPaused')
+                    : t('controlCenter.mediaPlaying')}{' '}
+                  · {getHostname(primaryMedia.url)}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                aria-label={primaryMedia.isPaused ? t('media.play') : t('media.pause')}
+                title={primaryMedia.isPaused ? t('media.play') : t('media.pause')}
+                onClick={() =>
+                  void handleMediaControl(
+                    primaryMedia.tabId,
+                    primaryMedia.isPaused ? 'play' : 'pause'
+                  )
+                }
+                className="btn-ghost w-7 h-7 bg-accent-soft text-accent"
+              >
+                {primaryMedia.isPaused ? (
+                  <Play className="w-3.5 h-3.5" />
+                ) : (
+                  <Pause className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label={primaryMedia.isMuted ? t('media.unmute') : t('media.mute')}
+                title={primaryMedia.isMuted ? t('media.unmute') : t('media.mute')}
+                onClick={() =>
+                  void handleMediaControl(
+                    primaryMedia.tabId,
+                    primaryMedia.isMuted ? 'unmute' : 'mute'
+                  )
+                }
+                className="btn-ghost w-7 h-7"
+              >
+                {primaryMedia.isMuted ? (
+                  <VolumeX className="w-3.5 h-3.5 text-[var(--aether-danger-fg)]" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label={t('media.pipEnter')}
+                title={t('media.pipEnter')}
+                onClick={() => void handleMediaControl(primaryMedia.tabId, 'pip')}
+                className="btn-ghost w-7 h-7"
+              >
+                <PictureInPicture2 className="w-3.5 h-3.5" />
+              </button>
+              {sessions.length > 1 && (
+                <button
+                  type="button"
+                  aria-label={t('media.title')}
+                  onClick={() => setActivePopover('media')}
+                  className="aether-badge bg-chrome-surface border border-chrome text-chrome hover:border-accent"
+                >
+                  +{sessions.length - 1}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setActivePopover('media')}
+            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong text-left transition-colors"
+          >
+            <span className="flex items-center gap-2 text-[12px] text-chrome-muted">
+              <Headphones className="w-4 h-4 shrink-0" />
+              <span>{t('controlCenter.mediaIdle')}</span>
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+          </button>
+        )}
+
+        {/* Vault / Autofill Strip */}
+        <button
+          type="button"
+          onClick={() => {
+            if (hasVaultAutofill) {
+              setActivePopover('password');
+            } else {
+              setActivePopover('none');
+              void openInternalPage('vault');
+            }
+          }}
+          className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong text-left transition-colors"
+        >
+          <span className="flex items-center gap-2 min-w-0 text-[12px] font-medium text-chrome">
+            <KeyRound className="w-4 h-4 text-accent shrink-0" />
+            <span className="truncate">
+              {vaultCount > 0
+                ? t('controlCenter.vaultReady', { count: vaultCount })
+                : t('controlCenter.vaultOpen')}
+            </span>
+          </span>
+          <ChevronRight className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
+        </button>
+      </div>
+    </AnchoredPopover>
+  );
+};
