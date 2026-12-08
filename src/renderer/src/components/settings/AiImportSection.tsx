@@ -53,6 +53,10 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
   const [connectionResult, setConnectionResult] = useState<{ ok: boolean; msg: string } | null>(
     null
   );
+  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const modelsReqSeqRef = useRef(0);
 
   const [appName, setAppName] = useState('');
   const [appUrl, setAppUrl] = useState('');
@@ -72,6 +76,47 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
     settings.aiApiKey,
     settings.aiApiKeyConfigured,
   ]);
+
+  const fetchOllamaModels = useCallback(
+    async (endpointOverride?: string) => {
+      const seq = ++modelsReqSeqRef.current;
+      const ep = (endpointOverride ?? aiEndpoint).trim();
+      setLoadingModels(true);
+      setModelsError(null);
+      try {
+        const res = await api.ai.listModels(ep || undefined);
+        if (modelsReqSeqRef.current !== seq) return;
+        if (res.ok) {
+          setOllamaModels(res.models ?? []);
+        } else {
+          setOllamaModels([]);
+          setModelsError(res.error || t('ai.connectionFailed'));
+        }
+      } catch (err) {
+        if (modelsReqSeqRef.current !== seq) return;
+        setOllamaModels([]);
+        setModelsError(err instanceof Error ? err.message : t('ai.connectionFailed'));
+      } finally {
+        if (modelsReqSeqRef.current === seq) {
+          setLoadingModels(false);
+        }
+      }
+    },
+    [api, aiEndpoint, t]
+  );
+
+  useEffect(() => {
+    if (aiProvider === 'ollama') {
+      void fetchOllamaModels(aiEndpoint);
+    } else {
+      modelsReqSeqRef.current++;
+      setOllamaModels([]);
+      setModelsError(null);
+      setLoadingModels(false);
+    }
+    // Only auto-refresh when switching to Ollama or syncing saved endpoint; manual edits use blur/refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiProvider, settings.aiEndpoint]);
 
   const handleProviderChange = (nextProvider: string) => {
     setAiProvider(nextProvider);
@@ -226,19 +271,79 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
               <input
                 value={aiEndpoint}
                 onChange={(e) => setAiEndpoint(e.target.value)}
+                onBlur={() => {
+                  if (aiProvider === 'ollama') {
+                    void fetchOllamaModels(aiEndpoint);
+                  }
+                }}
                 placeholder="http://127.0.0.1:11434"
                 className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
               />
             </label>
-            <label className="block space-y-1">
-              <span className="text-[11px] text-chrome-muted">{t('ai.model')}</span>
-              <input
-                value={aiModel}
-                onChange={(e) => setAiModel(e.target.value)}
-                placeholder="llama3.2"
-                className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
-              />
-            </label>
+            <div className="space-y-1">
+              <label htmlFor="aether-ai-model-input" className="block space-y-1">
+                <span className="text-[11px] text-chrome-muted">{t('ai.model')}</span>
+                <div className="flex gap-1.5">
+                  <input
+                    id="aether-ai-model-input"
+                    value={aiModel}
+                    onChange={(e) => setAiModel(e.target.value)}
+                    placeholder="llama3.2"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                  />
+                  {aiProvider === 'ollama' && (
+                    <button
+                      type="button"
+                      disabled={loadingModels}
+                      aria-label={t('ai.refreshModels')}
+                      title={t('ai.refreshModels')}
+                      onClick={() => void fetchOllamaModels()}
+                      className="p-2 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome shrink-0 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingModels ? 'animate-spin' : ''}`} />
+                    </button>
+                  )}
+                </div>
+              </label>
+              {aiProvider === 'ollama' && (
+                <div className="pt-1 space-y-1">
+                  {ollamaModels.length > 0 ? (
+                    <>
+                      <span className="block text-[10px] text-chrome-muted">
+                        {t('ai.localModels')}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ollamaModels.map((modelName) => {
+                          const isSelected = modelName === aiModel.trim();
+                          return (
+                            <button
+                              key={modelName}
+                              type="button"
+                              onClick={() => setAiModel(modelName)}
+                              className={`px-2 py-0.5 rounded-md border text-[11px] font-mono transition-colors ${
+                                isSelected
+                                  ? 'border-accent bg-accent-soft text-accent'
+                                  : 'border-chrome bg-chrome-bg text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
+                              }`}
+                            >
+                              {modelName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : !loadingModels && modelsError ? (
+                    <span className="block text-[11px] text-[var(--aether-danger-fg)]">
+                      {modelsError}
+                    </span>
+                  ) : !loadingModels ? (
+                    <span className="block text-[11px] text-chrome-muted">
+                      {t('ai.noLocalModels')}
+                    </span>
+                  ) : null}
+                </div>
+              )}
+            </div>
             <label className="block space-y-1">
               <span className="text-[11px] text-chrome-muted">{t('ai.apiKey')}</span>
               <div className="flex gap-1.5">

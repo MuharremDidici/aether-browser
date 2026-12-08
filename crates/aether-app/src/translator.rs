@@ -112,9 +112,35 @@ fn ai_agent() -> &'static ureq::Agent {
         ureq::AgentBuilder::new()
             .redirects(0)
             .timeout_connect(Duration::from_secs(8))
-            .timeout_read(Duration::from_secs(25))
+            .timeout_read(Duration::from_secs(60))
             .timeout_write(Duration::from_secs(8))
-            .timeout(Duration::from_secs(25))
+            .timeout(Duration::from_secs(60))
+            .build()
+    })
+}
+
+fn ai_local_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(115))
+            .timeout_write(Duration::from_secs(10))
+            .timeout(Duration::from_secs(115))
+            .build()
+    })
+}
+
+fn ai_tags_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(3))
+            .timeout_read(Duration::from_secs(5))
+            .timeout_write(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5))
             .build()
     })
 }
@@ -135,10 +161,10 @@ fn active_image_download_agent() -> ureq::Agent {
 
 fn active_ai_agent(is_loopback: bool) -> ureq::Agent {
     if is_loopback {
-        return ai_agent().clone();
+        return ai_local_agent().clone();
     }
     match active_proxy_url() {
-        Some(p) => build_proxy_ureq_agent(Some(&p), 25, 0),
+        Some(p) => build_proxy_ureq_agent(Some(&p), 60, 0),
         None => ai_agent().clone(),
     }
 }
@@ -629,8 +655,250 @@ pub fn download_image_to_dir(
     Ok((target, bytes.len() as u64))
 }
 
+const MAX_AI_ERROR_BODY_BYTES: u64 = 4096;
+
+fn normalize_ollama_base_url(endpoint: &str) -> Result<(String, bool), String> {
+    let mut base = endpoint.trim().trim_end_matches('/');
+    if let Some(stripped) = base
+        .strip_suffix("/api/chat")
+        .or_else(|| base.strip_suffix("/api/tags"))
+    {
+        base = stripped.trim_end_matches('/');
+    }
+    let base = if base.is_empty() {
+        "http://127.0.0.1:11434"
+    } else {
+        base
+    };
+    let parsed = url::Url::parse(base).map_err(|_| "Invalid Ollama endpoint".to_string())?;
+    let is_loopback = is_loopback_url_host(&parsed);
+    if parsed.scheme() == "http" && !is_loopback {
+        return Err(
+            "Ollama http:// endpoints are restricted to loopback hosts; use https:// for remote hosts"
+                .into(),
+        );
+    }
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("Ollama endpoint must use http (loopback) or https".into());
+    }
+    Ok((base.to_string(), is_loopback))
+}
+
+fn read_ureq_status_body(resp: ureq::Response) -> String {
+    let mut body = String::new();
+    let _ = resp
+        .into_reader()
+        .take(MAX_AI_ERROR_BODY_BYTES)
+        .read_to_string(&mut body);
+    body
+}
+
+fn extract_error_detail_from_body(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if let Some(msg) = v
+            .get("error")
+            .and_then(|e| e.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(msg.to_string());
+        }
+        if let Some(msg) = v
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(msg.to_string());
+        }
+        if let Some(msg) = v
+            .get("message")
+            .and_then(|m| m.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(msg.to_string());
+        }
+    }
+    let snippet: String = trimmed.chars().take(240).collect();
+    if snippet.is_empty() {
+        None
+    } else {
+        Some(snippet)
+    }
+}
+
+fn format_http_status_error(url: &str, code: u16, body: &str) -> String {
+    match extract_error_detail_from_body(body) {
+        Some(detail) => format!("AI request to {url} failed (HTTP {code}): {detail}"),
+        None => format!("AI request to {url} failed (HTTP {code})"),
+    }
+}
+
+fn format_ureq_error(url: &str, err: ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(code, resp) => {
+            let body = read_ureq_status_body(resp);
+            format_http_status_error(url, code, &body)
+        }
+        ureq::Error::Transport(t) => format!("AI request to {url} failed: {t}"),
+    }
+}
+
+/// Strips `<think>...</think>` reasoning blocks emitted by reasoning models.
+/// If stripping leaves nothing non-whitespace, returns the trimmed original input.
+fn strip_think_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let Some(start) = lower.find("<think>") else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + "<think>".len()..];
+        let after_open_lower = after_open.to_ascii_lowercase();
+        if let Some(end) = after_open_lower.find("</think>") {
+            rest = &after_open[end + "</think>".len()..];
+        } else {
+            // Unclosed <think> tag: omit the trailing thinking block unless nothing preceded it
+            break;
+        }
+    }
+    let cleaned = out.trim();
+    if !cleaned.is_empty() {
+        cleaned.to_string()
+    } else {
+        input.trim().to_string()
+    }
+}
+
+fn extract_ai_reply_text(parsed: &Value) -> Result<String, String> {
+    if let Some(msg) = parsed.get("message") {
+        if let Some(text) = msg.get("content").and_then(|v| v.as_str()) {
+            let cleaned = strip_think_tags(text);
+            if !cleaned.trim().is_empty() {
+                return Ok(cleaned);
+            }
+        }
+        if let Some(thinking) = msg.get("thinking").and_then(|v| v.as_str()) {
+            let trimmed = thinking.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
+        return Err("AI returned an empty response".into());
+    }
+
+    if let Some(msg) = parsed
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+    {
+        if let Some(text) = msg.get("content").and_then(|v| v.as_str()) {
+            let cleaned = strip_think_tags(text);
+            if !cleaned.trim().is_empty() {
+                return Ok(cleaned);
+            }
+        }
+        if let Some(reasoning) = msg
+            .get("reasoning_content")
+            .or_else(|| msg.get("reasoning"))
+            .and_then(|v| v.as_str())
+        {
+            let trimmed = reasoning.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
+        return Err("AI returned an empty response".into());
+    }
+
+    if let Some(blocks) = parsed.get("content").and_then(|v| v.as_array()) {
+        let mut parts: Vec<String> = Vec::new();
+        for blk in blocks {
+            let blk_type = blk.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if !blk_type.is_empty() && blk_type != "text" {
+                continue;
+            }
+            if let Some(text) = blk.get("text").and_then(|v| v.as_str()) {
+                let cleaned = strip_think_tags(text);
+                if !cleaned.trim().is_empty() {
+                    parts.push(cleaned);
+                }
+            }
+        }
+        if parts.is_empty() {
+            for blk in blocks {
+                if let Some(text) = blk.get("text").and_then(|v| v.as_str()) {
+                    let cleaned = strip_think_tags(text);
+                    if !cleaned.trim().is_empty() {
+                        parts.push(cleaned);
+                    }
+                }
+            }
+        }
+        if !parts.is_empty() {
+            return Ok(parts.join("\n"));
+        }
+        return Err("AI returned an empty response".into());
+    }
+
+    Err("AI response did not contain assistant text".into())
+}
+
+fn parse_ollama_tags_response(raw: &str) -> Result<Vec<String>, String> {
+    let parsed: Value = serde_json::from_str(raw)
+        .map_err(|e| format!("Invalid Ollama tags JSON response: {e}"))?;
+    let mut models = Vec::new();
+    if let Some(arr) = parsed.get("models").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() && !models.iter().any(|existing| existing == trimmed) {
+                    models.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    Ok(models)
+}
+
+/// Discovers installed models from a local/remote Ollama instance (`/api/tags`).
+pub fn list_ollama_models_sync(endpoint: &str) -> Result<Vec<String>, String> {
+    let (base, is_loopback) = normalize_ollama_base_url(endpoint)?;
+    let target = format!("{base}/api/tags");
+    let agent = if is_loopback {
+        ai_tags_agent().clone()
+    } else if let Some(p) = active_proxy_url() {
+        build_proxy_ureq_agent(Some(&p), 5, 0)
+    } else {
+        ai_tags_agent().clone()
+    };
+
+    let response = agent
+        .get(&target)
+        .call()
+        .map_err(|e| format_ureq_error(&target, e))?;
+
+    let mut raw = String::new();
+    response
+        .into_reader()
+        .take(MAX_AI_RESPONSE_BYTES)
+        .read_to_string(&mut raw)
+        .map_err(|e| format!("Failed reading Ollama models response: {e}"))?;
+
+    parse_ollama_tags_response(&raw)
+}
+
 /// Privacy-first AI Assistant proxy supporting local Ollama and BYOK OpenAI-compatible / Anthropic endpoints.
-/// Enforces strict 25s timeout and 1 MB response cap.
+/// Enforces strict 115s local / 60s remote timeout and 1 MB response cap.
 pub fn ai_chat_sync(
     provider: &str,
     endpoint: &str,
@@ -645,39 +913,51 @@ pub fn ai_chat_sync(
     let prov = provider.trim().to_ascii_lowercase();
     let trimmed_ep = endpoint.trim().trim_end_matches('/');
 
-    let (url, req, body) = match prov.as_str() {
+    let response = match prov.as_str() {
         "ollama" => {
-            let base = if trimmed_ep.is_empty() {
-                "http://127.0.0.1:11434"
-            } else {
-                trimmed_ep
-            };
-            let parsed = url::Url::parse(base).map_err(|_| "Invalid Ollama endpoint".to_string())?;
-            let is_loopback = is_loopback_url_host(&parsed);
-            if parsed.scheme() == "http" && !is_loopback {
-                return Err("Ollama http:// endpoints are restricted to loopback hosts; use https:// for remote hosts".into());
-            }
-            if parsed.scheme() != "http" && parsed.scheme() != "https" {
-                return Err("Ollama endpoint must use http (loopback) or https".into());
-            }
-            let target = if base.ends_with("/api/chat") {
-                base.to_string()
-            } else {
-                format!("{base}/api/chat")
-            };
+            let (base, is_loopback) = normalize_ollama_base_url(endpoint)?;
+            let target = format!("{base}/api/chat");
             let msg_json: Vec<Value> = messages
                 .iter()
                 .map(|(r, c)| json!({ "role": r, "content": c }))
                 .collect();
-            let req = active_ai_agent(is_loopback)
-                .post(&target)
-                .set("Content-Type", "application/json");
-            let body = json!({
-                "model": if model.trim().is_empty() { "llama3.2" } else { model.trim() },
+            let model_name = if model.trim().is_empty() {
+                "llama3.2"
+            } else {
+                model.trim()
+            };
+            let agent = active_ai_agent(is_loopback);
+            let body_with_think = json!({
+                "model": model_name,
                 "messages": msg_json,
                 "stream": false,
+                "think": false,
             });
-            (target, req, body)
+            match agent
+                .post(&target)
+                .set("Content-Type", "application/json")
+                .send_json(body_with_think)
+            {
+                Ok(resp) => resp,
+                Err(ureq::Error::Status(400, resp)) => {
+                    let err_body = read_ureq_status_body(resp);
+                    if err_body.to_ascii_lowercase().contains("think") {
+                        let fallback_body = json!({
+                            "model": model_name,
+                            "messages": msg_json,
+                            "stream": false,
+                        });
+                        agent
+                            .post(&target)
+                            .set("Content-Type", "application/json")
+                            .send_json(fallback_body)
+                            .map_err(|e| format_ureq_error(&target, e))?
+                    } else {
+                        return Err(format_http_status_error(&target, 400, &err_body));
+                    }
+                }
+                Err(e) => return Err(format_ureq_error(&target, e)),
+            }
         }
         "anthropic" => {
             let target = if trimmed_ep.is_empty() {
@@ -716,7 +996,8 @@ pub fn ai_chat_sync(
             if !system_parts.is_empty() {
                 body["system"] = json!(system_parts.join("\n"));
             }
-            (target, req, body)
+            req.send_json(body)
+                .map_err(|e| format_ureq_error(&target, e))?
         }
         _ => {
             // OpenAI or custom OpenAI-compatible endpoint
@@ -752,13 +1033,10 @@ pub fn ai_chat_sync(
                 "messages": msg_json,
                 "stream": false,
             });
-            (target, req, body)
+            req.send_json(body)
+                .map_err(|e| format_ureq_error(&target, e))?
         }
     };
-
-    let response = req
-        .send_json(body)
-        .map_err(|e| format!("AI request to {url} failed: {e}"))?;
 
     let mut raw = String::new();
     response
@@ -770,33 +1048,7 @@ pub fn ai_chat_sync(
     let parsed: Value =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid AI response JSON: {e}"))?;
 
-    // Extract assistant reply across Ollama, OpenAI, and Anthropic response formats
-    if let Some(text) = parsed
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(|v| v.as_str())
-    {
-        return Ok(text.to_string());
-    }
-    if let Some(text) = parsed
-        .get("choices")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
-        .and_then(|v| v.as_str())
-    {
-        return Ok(text.to_string());
-    }
-    if let Some(text) = parsed
-        .get("content")
-        .and_then(|arr| arr.get(0))
-        .and_then(|blk| blk.get("text"))
-        .and_then(|v| v.as_str())
-    {
-        return Ok(text.to_string());
-    }
-
-    Err("AI response did not contain assistant text".into())
+    extract_ai_reply_text(&parsed)
 }
 
 #[cfg(test)]
@@ -849,5 +1101,84 @@ mod tests {
         assert!(std::ptr::eq(translate_agent(), translate_agent()));
         assert!(std::ptr::eq(image_download_agent(), image_download_agent()));
         assert!(std::ptr::eq(ai_agent(), ai_agent()));
+        assert!(std::ptr::eq(ai_local_agent(), ai_local_agent()));
+        assert!(std::ptr::eq(ai_tags_agent(), ai_tags_agent()));
+    }
+
+    #[test]
+    fn extracts_ai_reply_text_across_thinking_and_empty_variants() {
+        let normal = json!({ "message": { "role": "assistant", "content": "Merhaba!" } });
+        assert_eq!(extract_ai_reply_text(&normal).unwrap(), "Merhaba!");
+
+        let with_think = json!({
+            "message": { "content": "<think>internal reasoning</think>\nFinal answer." }
+        });
+        assert_eq!(extract_ai_reply_text(&with_think).unwrap(), "Final answer.");
+
+        let thinking_fallback = json!({
+            "message": { "content": "   ", "thinking": "Step 1: consider options." }
+        });
+        assert_eq!(
+            extract_ai_reply_text(&thinking_fallback).unwrap(),
+            "Step 1: consider options."
+        );
+
+        let empty_both = json!({ "message": { "content": "", "thinking": "  " } });
+        assert!(extract_ai_reply_text(&empty_both).is_err());
+
+        let openai_reasoning = json!({
+            "choices": [{ "message": { "content": "", "reasoning_content": "Reasoned reply" } }]
+        });
+        assert_eq!(extract_ai_reply_text(&openai_reasoning).unwrap(), "Reasoned reply");
+
+        let anthropic_blocks = json!({
+            "content": [
+                { "type": "thinking", "thinking": "hidden" },
+                { "type": "text", "text": "Visible Claude text" }
+            ]
+        });
+        assert_eq!(
+            extract_ai_reply_text(&anthropic_blocks).unwrap(),
+            "Visible Claude text"
+        );
+    }
+
+    #[test]
+    fn parses_ollama_tags_and_error_bodies_and_normalizes_endpoint() {
+        let raw_tags = r#"{"models":[{"name":"qwen3.5:9b"},{"name":"moondream:latest"},{"name":"qwen3.5:9b"},{"name":""}]}"#;
+        assert_eq!(
+            parse_ollama_tags_response(raw_tags).unwrap(),
+            vec!["qwen3.5:9b".to_string(), "moondream:latest".to_string()]
+        );
+        assert!(parse_ollama_tags_response(r#"{"models":[]}"#)
+            .unwrap()
+            .is_empty());
+
+        assert_eq!(
+            extract_error_detail_from_body(r#"{"error":"model 'llama3.2' not found"}"#),
+            Some("model 'llama3.2' not found".to_string())
+        );
+        assert_eq!(
+            extract_error_detail_from_body(r#"{"error":{"message":"invalid api key"}}"#),
+            Some("invalid api key".to_string())
+        );
+        assert_eq!(
+            extract_error_detail_from_body("Gateway timeout"),
+            Some("Gateway timeout".to_string())
+        );
+
+        assert_eq!(
+            normalize_ollama_base_url("").unwrap(),
+            ("http://127.0.0.1:11434".to_string(), true)
+        );
+        assert_eq!(
+            normalize_ollama_base_url("http://localhost:11434/api/chat/").unwrap(),
+            ("http://localhost:11434".to_string(), true)
+        );
+        assert_eq!(
+            normalize_ollama_base_url("http://127.0.0.1:11434/api/tags").unwrap(),
+            ("http://127.0.0.1:11434".to_string(), true)
+        );
+        assert!(normalize_ollama_base_url("http://192.168.1.50:11434").is_err());
     }
 }

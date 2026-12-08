@@ -2,6 +2,7 @@ import { IPC_EVENTS, IPC_INVOKE, type AetherAPI, type CreateTabOptions } from '@
 import type {
   AiChatMessage,
   AiChatResponse,
+  AiModelsResponse,
   AppInstallStatus,
   AppUpdateState,
   Bookmark,
@@ -1097,6 +1098,8 @@ export function createNativeRustAPI(
         invoke<AiChatResponse>(IPC_INVOKE.AI_CHAT, { messages, ...(options ?? {}) }),
       summarizeTab: (tabId: string, language?: string) =>
         invoke<AiChatResponse>(IPC_INVOKE.AI_SUMMARIZE_TAB, { tabId, language }),
+      listModels: (endpoint?: string) =>
+        invoke<AiModelsResponse>(IPC_INVOKE.AI_LIST_MODELS, { endpoint }),
     },
     updater: {
       getState: () => invoke<AppUpdateState>(IPC_INVOKE.UPDATER_GET_STATE),

@@ -1,6 +1,7 @@
 import type {
   AiChatMessage,
   AiChatResponse,
+  AiModelsResponse,
   AppInstallStatus,
   AppUpdateState,
   Bookmark,
@@ -273,6 +274,7 @@ export const IPC_INVOKE = {
   // Privacy-First AI Assistant
   AI_CHAT: 'ai:chat',
   AI_SUMMARIZE_TAB: 'ai:summarize-tab',
+  AI_LIST_MODELS: 'ai:list-models',
 
   // Auto-Updater (GitHub Releases)
   UPDATER_GET_STATE: 'updater:get-state',
@@ -611,6 +613,7 @@ export interface AetherAPI {
   ai: {
     chat(messages: AiChatMessage[], options?: { tabId?: string; includePageContext?: boolean }): Promise<AiChatResponse>;
     summarizeTab(tabId: string, language?: string): Promise<AiChatResponse>;
+    listModels(endpoint?: string): Promise<AiModelsResponse>;
   };
   updater: {
     getState(): Promise<AppUpdateState>;

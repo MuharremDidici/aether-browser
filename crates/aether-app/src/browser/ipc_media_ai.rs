@@ -411,6 +411,34 @@ impl BrowserEngine {
                     }),
                 ))
             }
+            "ai:list-models" => {
+                let requested_endpoint = msg
+                    .args
+                    .first()
+                    .and_then(|v| {
+                        v.as_str()
+                            .or_else(|| v.get("endpoint").and_then(|e| e.as_str()))
+                    })
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                let endpoint = requested_endpoint
+                    .unwrap_or_else(|| self.storage_lock().settings().ai_endpoint);
+                let ipc_id = msg.id.clone();
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let payload = match translator::list_ollama_models_sync(&endpoint) {
+                        Ok(models) => json!({ "ok": true, "models": models }),
+                        Err(err) => json!({ "ok": false, "models": [], "error": err }),
+                    };
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
             "media:control" => {
                 let (tab_id, action) = if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
                     (

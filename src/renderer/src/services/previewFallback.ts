@@ -2130,6 +2130,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
           model: settings.aiModel,
         };
       },
+      async listModels() {
+        return { ok: true, models: ['llama3.2', 'qwen3.5:9b'] };
+      },
     },
     updater: {
       async getState(): Promise<AppUpdateState> {

@@ -424,6 +424,12 @@ export interface AiChatResponse {
   error?: string;
 }
 
+export interface AiModelsResponse {
+  ok: boolean;
+  models: string[];
+  error?: string;
+}
+
 export interface BrowserSettings {
   theme: ThemeMode;
   accentId: string;
