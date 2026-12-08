@@ -404,4 +404,41 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     expect(await nativeApi.window.chromeReady()).toBe(true);
     expect(sent.some((m) => m.channel === 'chrome:ready')).toBe(true);
   });
+
+  it('avoids transition-all on shell bars, adapts VerticalTabBar at narrow widths, and defines specular/frame polish across themes', () => {
+    const shellFiles = [
+      '../src/renderer/src/index.css',
+      '../src/renderer/src/components/AuraCaptionBar.tsx',
+      '../src/renderer/src/components/VerticalTabBar.tsx',
+      '../src/renderer/src/components/UnifiedIslandBar.tsx',
+      '../src/renderer/src/components/pages/NewTabPage.tsx',
+      '../src/renderer/src/components/popovers/ControlCenterPopover.tsx',
+    ];
+    for (const relPath of shellFiles) {
+      const content = fs.readFileSync(path.resolve(__dirname, relPath), 'utf8');
+      expect(content, `${relPath} must not use transition-all`).not.toMatch(
+        /\btransition-all\b|transition\s*:\s*all\b/
+      );
+    }
+
+    const css = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/index.css'),
+      'utf8'
+    );
+    expect(css).toContain('.theme-paper .unified-frame');
+    expect(css).toContain('.theme-midnight .unified-frame');
+    expect(css).toContain('.theme-nord .unified-frame');
+    expect(css).toContain('.theme-rose-pine .unified-frame');
+    expect(css).toContain('.theme-forest .unified-frame');
+    expect(css).toContain('.high-contrast .unified-frame');
+    expect(css).toContain('background-clip: padding-box;');
+
+    const verticalSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/components/VerticalTabBar.tsx'),
+      'utf8'
+    );
+    expect(verticalSrc).toContain('isNarrowWidth');
+    expect(verticalSrc).toContain('isCompactQuickRow');
+    expect(verticalSrc).toContain('aria-valuenow={widthPx}');
+  });
 });

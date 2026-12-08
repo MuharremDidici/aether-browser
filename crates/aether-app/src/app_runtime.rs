@@ -52,7 +52,6 @@ pub struct AppRuntime {
     pub effective_proxy_port: Arc<AtomicU16>,
     pub update_op_in_flight: Arc<AtomicBool>,
     pub external_webview2_args: bool,
-    pub chrome_args: String,
     pub tab_args: String,
     pub unclean_shutdown_at_start: bool,
     pub crash_session_tabs_at_start: Vec<aether_core::models::SavedTab>,
@@ -126,11 +125,6 @@ impl AppRuntime {
             browser::write_active_proxy_record(&data_dir, std::process::id(), proxy_port);
         }
 
-        let chrome_args = webview2_hooks::build_chromium_hardening_args(
-            &settings.shield,
-            settings.eco.hardware_acceleration,
-            0,
-        );
         let tab_args = webview2_hooks::build_chromium_hardening_args(
             &settings.shield,
             settings.eco.hardware_acceleration,
@@ -236,7 +230,6 @@ impl AppRuntime {
             effective_proxy_port: Arc::new(AtomicU16::new(proxy_port)),
             update_op_in_flight: Arc::new(AtomicBool::new(false)),
             external_webview2_args,
-            chrome_args,
             tab_args,
             unclean_shutdown_at_start: unclean_shutdown,
             crash_session_tabs_at_start: crash_tabs,
@@ -362,6 +355,7 @@ impl AppRuntime {
         clamped
     }
 
+    #[allow(dead_code)]
     pub fn acquire_private_profile_dir(&self) -> PathBuf {
         let mut guard = self.private_profile.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut existing) = *guard {

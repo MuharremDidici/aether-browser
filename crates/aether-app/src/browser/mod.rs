@@ -59,9 +59,10 @@ use tao::window::WindowId;
 use wry::{WebContext, WebView};
 
 use forgetful::{
-    normalize_domain_host, partition_profile_dir, queue_partition_wipe,
+    normalize_domain_host, queue_partition_wipe,
     safely_remove_unmounted_partition_files, sanitize_partition_dir, PendingPartitionWipe,
 };
+pub use forgetful::partition_profile_dir;
 #[allow(unused_imports)]
 use ipc_data::{parse_limiter_update, parse_site_boost_payload};
 pub use ipc_data::compile_boost_css;

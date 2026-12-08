@@ -15,12 +15,9 @@ use wry::{Rect, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
 impl BrowserEngine {
     pub(super) fn ensure_private_web_context(&mut self) -> &mut WebContext {
-        let runtime = self.runtime.clone();
-        let profile_slot = &mut self.private_profile_dir;
+        let data_dir = self.runtime.data_dir.clone();
         self.private_web_context.get_or_insert_with(|| {
-            let dir = profile_slot
-                .get_or_insert_with(|| runtime.acquire_private_profile_dir())
-                .clone();
+            let dir = partition_profile_dir(&data_dir, "persist:personal");
             let _ = std::fs::create_dir_all(&dir);
             WebContext::new(Some(dir))
         })
@@ -191,6 +188,9 @@ impl BrowserEngine {
                 });
             });
 
+        if is_private {
+            builder = builder.with_incognito(true);
+        }
         if !runtime.external_webview2_args && !runtime.tab_args.is_empty() {
             builder = builder.with_additional_browser_args(&runtime.tab_args);
         }

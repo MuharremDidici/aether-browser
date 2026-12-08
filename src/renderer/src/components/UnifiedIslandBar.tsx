@@ -501,7 +501,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
                 setTabContextMenu(null);
                 setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
               }}
-              className="app-no-drag flex items-center gap-1 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-lg text-[11px] font-semibold shrink-0 shadow-sm transition-opacity hover:opacity-92"
+              className="app-no-drag flex items-center gap-1 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-lg text-[11px] font-semibold shrink-0 shadow-sm transition-[opacity,transform] hover:opacity-90 active:scale-[0.97]"
               style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
               title={`${grp.name} (${count})`}
             >
@@ -875,10 +875,10 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         aria-expanded={Boolean(glassDrawerOpen)}
         title={t('controlCenter.glassDrawer')}
         onClick={() => setGlassDrawerOpen?.(!glassDrawerOpen)}
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold shrink-0 transition-colors ${
+        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold shrink-0 transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
           glassDrawerOpen
-            ? 'bg-accent-soft border-accent text-accent'
-            : 'bg-chrome-surface/80 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
+            ? 'bg-accent-soft border-accent text-accent surface-specular'
+            : 'bg-chrome-surface/80 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong hover:bg-chrome-elevated'
         }`}
       >
         <Layers className="w-3.5 h-3.5 shrink-0" />
@@ -894,9 +894,9 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[12px] font-semibold shrink-0 transition-colors ${
+        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[12px] font-semibold shrink-0 transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
           activePopover === 'workspace'
-            ? 'bg-accent-soft border-accent text-accent'
+            ? 'bg-accent-soft border-accent text-accent surface-specular'
             : 'bg-chrome-surface/80 border-chrome text-chrome hover:bg-chrome-elevated hover:border-chrome-strong'
         }`}
       >
@@ -1143,10 +1143,10 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           onClick={() =>
             setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center')
           }
-          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold shrink-0 transition-colors ${
+          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold shrink-0 transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
             activePopover === 'control-center'
-              ? 'bg-accent-soft border-accent text-accent'
-              : 'bg-chrome-surface/85 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
+              ? 'bg-accent-soft border-accent text-accent surface-specular'
+              : 'bg-chrome-surface/85 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong hover:bg-chrome-elevated'
           }`}
         >
           <span
@@ -1200,7 +1200,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           aria-label={t('titlebar.minimize')}
           title={t('titlebar.minimize')}
           onClick={() => api.window.minimize()}
-          className="flex items-center justify-center w-10 h-full text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors"
+          className="flex items-center justify-center w-10 h-full text-chrome-secondary hover:text-chrome hover:bg-chrome-hover active:bg-chrome-elevated transition-colors"
         >
           <Minus className="w-3.5 h-3.5" />
         </button>
@@ -1209,7 +1209,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           onClick={() => api.window.toggleMaximize()}
-          className="flex items-center justify-center w-10 h-full text-chrome-secondary hover:text-chrome hover:bg-chrome-hover transition-colors"
+          className="flex items-center justify-center w-10 h-full text-chrome-secondary hover:text-chrome hover:bg-chrome-hover active:bg-chrome-elevated transition-colors"
         >
           {windowState.isMaximized ? (
             <Copy className="w-3 h-3" />
@@ -1222,7 +1222,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           aria-label={t('common.close')}
           title={t('common.close')}
           onClick={() => api.window.close()}
-          className="flex items-center justify-center w-10 h-full text-chrome-secondary hover:text-white hover:bg-rose-600 transition-colors"
+          className="flex items-center justify-center w-10 h-full text-chrome-secondary hover:text-white hover:bg-rose-600 active:bg-rose-700 transition-colors"
         >
           <X className="w-3.5 h-3.5" />
         </button>

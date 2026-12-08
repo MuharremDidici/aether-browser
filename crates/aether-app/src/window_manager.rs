@@ -62,7 +62,7 @@ fn theme_background_brush(theme: &str) -> isize {
 }
 
 #[cfg(target_os = "windows")]
-pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
+fn apply_dwm_window_theme_inner(window: &Window, theme: &str, include_backdrop: bool) {
     use core::ffi::c_void;
     use tao::platform::windows::WindowExtWindows;
     use windows::Win32::Foundation::HWND;
@@ -107,6 +107,52 @@ pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
             std::ptr::from_ref(&corner).cast::<c_void>(),
             std::mem::size_of_val(&corner) as u32,
         );
+        if include_backdrop {
+            // Safe on Windows 10 (returns E_INVALIDARG and is ignored); enables Mica on Windows 11.
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                (&backdrop as *const i32).cast::<c_void>(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
+    apply_dwm_window_theme_inner(window, theme, true);
+}
+
+#[cfg(target_os = "windows")]
+fn flush_initial_window_paint(window: &Window) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::UpdateWindow;
+
+    let hwnd = HWND(window.hwnd() as *mut _);
+    if !hwnd.is_invalid() {
+        unsafe {
+            let _ = UpdateWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_dwm_system_backdrop(window: &Window) {
+    use core::ffi::c_void;
+    use tao::platform::windows::WindowExtWindows;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+    };
+
+    let hwnd = HWND(window.hwnd() as *mut _);
+    if hwnd.is_invalid() {
+        return;
+    }
+    let backdrop = DWMSBT_MAINWINDOW.0;
+    unsafe {
         // Safe on Windows 10 (returns E_INVALIDARG and is ignored); enables Mica on Windows 11.
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -118,7 +164,16 @@ pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
 }
 
 #[cfg(not(target_os = "windows"))]
+fn apply_dwm_window_theme_inner(_window: &Window, _theme: &str, _include_backdrop: bool) {}
+
+#[cfg(not(target_os = "windows"))]
 pub fn apply_dwm_window_theme(_window: &Window, _theme: &str) {}
+
+#[cfg(not(target_os = "windows"))]
+fn flush_initial_window_paint(_window: &Window) {}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_dwm_system_backdrop(_window: &Window) {}
 
 pub fn resolve_ipc_in_chrome(
     chrome_webview: &WebView,
@@ -154,8 +209,8 @@ fn build_chrome_webview_for_window(
             .into(),
         });
 
-    if !runtime.external_webview2_args && !runtime.chrome_args.is_empty() {
-        builder = builder.with_additional_browser_args(&runtime.chrome_args);
+    if !runtime.external_webview2_args && !runtime.tab_args.is_empty() {
+        builder = builder.with_additional_browser_args(&runtime.tab_args);
     }
 
     let chrome_webview = builder
@@ -187,10 +242,8 @@ fn build_chrome_webview_for_window(
 
 impl WindowManagerState {
     pub fn new(runtime: Arc<AppRuntime>, proxy: EventLoopProxy<UserEvent>, startup_urls: Vec<String>) -> Self {
-        let chrome_dir = instance_bootstrap::resolve_chrome_webview_data_dir_in(
-            &runtime.data_dir,
-            &runtime.chrome_args,
-        );
+        let chrome_dir = browser::partition_profile_dir(&runtime.data_dir, "persist:personal");
+        let _ = std::fs::create_dir_all(&chrome_dir);
         let prune_data_dir = runtime.data_dir.clone();
         let prune_chrome_dir = chrome_dir.clone();
         std::thread::spawn(move || {
@@ -271,9 +324,11 @@ impl WindowManagerState {
             .lock()
             .map(|s| s.settings_ref().theme.clone())
             .unwrap_or_else(|_| "dark".into());
-        apply_dwm_window_theme(&window, &initial_theme);
+        apply_dwm_window_theme_inner(&window, &initial_theme, false);
         window_subclass::install_frameless_subclasses(&window);
         window.set_visible(true);
+        flush_initial_window_paint(&window);
+        apply_dwm_system_backdrop(&window);
         let initially_visible = window.is_visible();
 
         let window_id = window.id();

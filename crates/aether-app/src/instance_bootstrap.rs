@@ -211,6 +211,7 @@ pub fn start_single_instance_pipe_server(
     _custom_data_dir: Option<&Path>,
 ) {}
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn chrome_args_fingerprint(chrome_args: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"aether-chrome-v2:");
@@ -271,6 +272,7 @@ pub fn is_webview2_user_data_dir_locked(_dir: &Path) -> bool {
     false
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn resolve_chrome_webview_data_dir_in(base_data_dir: &Path, chrome_args: &str) -> PathBuf {
     let suffix = chrome_args_fingerprint(chrome_args);
     let primary = base_data_dir.join(format!("webview-chrome-{suffix}"));

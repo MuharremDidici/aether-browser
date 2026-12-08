@@ -91,13 +91,13 @@
   --aether-hover-rgb: 223 211 188;
   --aether-border: rgba(31, 28, 24, 0.1);
   --aether-border-strong: rgba(31, 28, 24, 0.21);
-  --aether-specular: inset 0 1px 0 rgba(255, 255, 255, 0.88);
-  --aether-glass-bg: rgb(var(--aether-surface-rgb) / 0.82);
+  --aether-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --aether-glass-bg: rgb(var(--aether-surface-rgb) / 0.80);
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.84);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.88);
-  --aether-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.88);
-  --aether-shadow-card: 0 1px 2px rgba(31, 28, 24, 0.06), 0 0 0 1px rgba(31, 28, 24, 0.04);
-  --aether-shadow-popover: 0 16px 38px -8px rgba(31, 28, 24, 0.16), 0 4px 12px rgba(31, 28, 24, 0.07);
+  --aether-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.92), inset 0 0 0 1px rgba(255, 255, 255, 0.36);
+  --aether-shadow-card: 0 2px 8px rgba(31, 28, 24, 0.07), 0 0 0 1px rgba(31, 28, 24, 0.04);
+  --aether-shadow-popover: 0 16px 38px -8px rgba(31, 28, 24, 0.16), 0 4px 12px rgba(31, 28, 24, 0.07), 0 0 0 1px rgba(31, 28, 24, 0.04);
   --aether-text: #1f1c18;
   --aether-text-rgb: 31 28 24;
   --aether-text-secondary: #3f382f;
@@ -201,13 +201,13 @@
   --aether-hover-rgb: 29 34 48;
   --aether-border: rgba(255, 255, 255, 0.085);
   --aether-border-strong: rgba(255, 255, 255, 0.17);
-  --aether-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --aether-specular: inset 0 1px 0 rgba(255, 255, 255, 0.09);
   --aether-glass-bg: rgb(var(--aether-surface-rgb) / 0.78);
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.84);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.88);
-  --aether-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-  --aether-shadow-card: 0 2px 8px rgba(0, 0, 0, 0.6);
-  --aether-shadow-popover: 0 18px 44px -6px rgba(0, 0, 0, 0.88), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --aether-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.15), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --aether-shadow-card: 0 3px 10px rgba(0, 0, 0, 0.64), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --aether-shadow-popover: 0 18px 44px -6px rgba(0, 0, 0, 0.88), 0 4px 14px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(255, 255, 255, 0.07);
   --aether-text: #f8fafc;
   --aether-text-rgb: 248 250 252;
   --aether-text-secondary: #cbd5e1;
@@ -241,13 +241,13 @@
   --aether-hover-rgb: 67 76 94;
   --aether-border: rgba(216, 222, 233, 0.11);
   --aether-border-strong: rgba(216, 222, 233, 0.22);
-  --aether-specular: inset 0 1px 0 rgba(236, 239, 244, 0.06);
+  --aether-specular: inset 0 1px 0 rgba(236, 239, 244, 0.09);
   --aether-glass-bg: rgb(var(--aether-surface-rgb) / 0.78);
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.84);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.88);
-  --aether-glass-specular: inset 0 1px 0 rgba(236, 239, 244, 0.14);
-  --aether-shadow-card: 0 2px 6px rgba(15, 19, 26, 0.32);
-  --aether-shadow-popover: 0 16px 38px -6px rgba(15, 19, 26, 0.62), 0 0 0 1px rgba(216, 222, 233, 0.09);
+  --aether-glass-specular: inset 0 1px 0 rgba(236, 239, 244, 0.16), inset 0 0 0 1px rgba(216, 222, 233, 0.07);
+  --aether-shadow-card: 0 3px 10px rgba(15, 19, 26, 0.34), 0 0 0 1px rgba(216, 222, 233, 0.05);
+  --aether-shadow-popover: 0 16px 38px -6px rgba(15, 19, 26, 0.62), 0 4px 12px rgba(15, 19, 26, 0.34), 0 0 0 1px rgba(216, 222, 233, 0.09);
   --aether-text: #eceff4;
   --aether-text-rgb: 236 239 244;
   --aether-text-secondary: #d8dee9;
@@ -285,13 +285,13 @@
   --aether-hover-rgb: 51 47 76;
   --aether-border: rgba(224, 222, 244, 0.1);
   --aether-border-strong: rgba(224, 222, 244, 0.2);
-  --aether-specular: inset 0 1px 0 rgba(224, 222, 244, 0.06);
+  --aether-specular: inset 0 1px 0 rgba(224, 222, 244, 0.09);
   --aether-glass-bg: rgb(var(--aether-surface-rgb) / 0.78);
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.84);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.88);
-  --aether-glass-specular: inset 0 1px 0 rgba(224, 222, 244, 0.14);
-  --aether-shadow-card: 0 2px 6px rgba(10, 9, 16, 0.34);
-  --aether-shadow-popover: 0 16px 38px -6px rgba(10, 9, 16, 0.64), 0 0 0 1px rgba(224, 222, 244, 0.08);
+  --aether-glass-specular: inset 0 1px 0 rgba(224, 222, 244, 0.16), inset 0 0 0 1px rgba(224, 222, 244, 0.07);
+  --aether-shadow-card: 0 3px 10px rgba(10, 9, 16, 0.36), 0 0 0 1px rgba(224, 222, 244, 0.05);
+  --aether-shadow-popover: 0 16px 38px -6px rgba(10, 9, 16, 0.64), 0 4px 12px rgba(10, 9, 16, 0.36), 0 0 0 1px rgba(224, 222, 244, 0.08);
   --aether-text: #e0def4;
   --aether-text-rgb: 224 222 244;
   --aether-text-secondary: #c9c5e3;
@@ -329,13 +329,13 @@
   --aether-hover-rgb: 35 59 46;
   --aether-border: rgba(209, 250, 229, 0.095);
   --aether-border-strong: rgba(209, 250, 229, 0.19);
-  --aether-specular: inset 0 1px 0 rgba(209, 250, 229, 0.055);
+  --aether-specular: inset 0 1px 0 rgba(209, 250, 229, 0.085);
   --aether-glass-bg: rgb(var(--aether-surface-rgb) / 0.78);
   --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.84);
   --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.88);
-  --aether-glass-specular: inset 0 1px 0 rgba(209, 250, 229, 0.14);
-  --aether-shadow-card: 0 2px 6px rgba(4, 10, 7, 0.38);
-  --aether-shadow-popover: 0 16px 38px -6px rgba(4, 10, 7, 0.66), 0 0 0 1px rgba(209, 250, 229, 0.08);
+  --aether-glass-specular: inset 0 1px 0 rgba(209, 250, 229, 0.15), inset 0 0 0 1px rgba(209, 250, 229, 0.065);
+  --aether-shadow-card: 0 3px 10px rgba(4, 10, 7, 0.38), 0 0 0 1px rgba(209, 250, 229, 0.05);
+  --aether-shadow-popover: 0 16px 38px -6px rgba(4, 10, 7, 0.66), 0 4px 12px rgba(4, 10, 7, 0.38), 0 0 0 1px rgba(209, 250, 229, 0.08);
   --aether-text: #ecfdf5;
   --aether-text-rgb: 236 253 245;
   --aether-text-secondary: #c8e7d9;
@@ -373,10 +373,13 @@
   --aether-hover-rgb: 226 232 240;
   --aether-border: #334155;
   --aether-border-strong: #0f172a;
+  --aether-specular: none;
   --aether-glass-bg: var(--aether-surface);
   --aether-glass-elevated: var(--aether-elevated);
   --aether-glass-popover: var(--aether-surface);
   --aether-glass-specular: none;
+  --aether-shadow-card: none;
+  --aether-shadow-popover: 0 0 0 2px var(--aether-border-strong);
   --aether-text: #000000;
   --aether-text-rgb: 0 0 0;
   --aether-text-secondary: #0f172a;
@@ -418,10 +421,13 @@
   --aether-hover-rgb: 27 31 42;
   --aether-border: rgba(255, 255, 255, 0.42);
   --aether-border-strong: rgba(255, 255, 255, 0.78);
+  --aether-specular: none;
   --aether-glass-bg: var(--aether-surface);
   --aether-glass-elevated: var(--aether-elevated);
   --aether-glass-popover: var(--aether-surface);
   --aether-glass-specular: none;
+  --aether-shadow-card: none;
+  --aether-shadow-popover: 0 0 0 2px var(--aether-border-strong);
   --aether-text: #ffffff;
   --aether-text-rgb: 255 255 255;
   --aether-text-secondary: #f1f5f9;
@@ -515,23 +521,30 @@ body,
   word-spacing: 0.12em;
 }
 
-/* Refined 6px scrollbars */
+/* Refined floating pill scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 
-::-webkit-scrollbar-track {
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--aether-border-strong);
+  background-color: var(--aether-border-strong);
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--aether-text-muted);
+  background-color: var(--aether-text-muted);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--aether-accent);
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -696,9 +709,55 @@ body,
     linear-gradient(180deg, rgba(255, 255, 255, 0.03) 0%, transparent 150px);
 }
 
+.theme-paper .unified-frame {
+  background-color: #efe7d6;
+  background-image:
+    radial-gradient(ellipse 54% 42% at 12% 8%, rgb(var(--aether-accent-rgb) / 0.14), transparent 68%),
+    radial-gradient(ellipse 46% 36% at 88% 6%, rgba(217, 119, 6, 0.10), transparent 66%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0%, transparent 140px);
+}
+
+.theme-midnight .unified-frame {
+  background-color: #020306;
+  background-image:
+    radial-gradient(ellipse 52% 42% at 10% 6%, rgb(var(--aether-accent-rgb) / 0.22), transparent 68%),
+    radial-gradient(ellipse 44% 34% at 88% 4%, rgba(56, 189, 248, 0.10), transparent 65%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, transparent 140px);
+}
+
+.theme-nord .unified-frame {
+  background-color: #1d222b;
+  background-image:
+    radial-gradient(ellipse 54% 42% at 10% 6%, rgba(136, 192, 208, 0.16), transparent 68%),
+    radial-gradient(ellipse 46% 36% at 88% 4%, rgb(var(--aether-accent-rgb) / 0.18), transparent 65%),
+    linear-gradient(180deg, rgba(236, 239, 244, 0.035) 0%, transparent 140px);
+}
+
+.theme-rose-pine .unified-frame {
+  background-color: #12101c;
+  background-image:
+    radial-gradient(ellipse 54% 42% at 10% 6%, rgba(235, 111, 146, 0.15), transparent 68%),
+    radial-gradient(ellipse 46% 36% at 88% 4%, rgba(196, 167, 231, 0.14), transparent 65%),
+    linear-gradient(180deg, rgba(224, 222, 244, 0.03) 0%, transparent 140px);
+}
+
+.theme-forest .unified-frame {
+  background-color: #08100c;
+  background-image:
+    radial-gradient(ellipse 54% 42% at 10% 6%, rgba(16, 185, 129, 0.18), transparent 68%),
+    radial-gradient(ellipse 46% 36% at 88% 4%, rgba(45, 212, 191, 0.12), transparent 65%),
+    linear-gradient(180deg, rgba(209, 250, 229, 0.025) 0%, transparent 140px);
+}
+
+.high-contrast .unified-frame {
+  background-color: var(--aether-bg);
+  background-image: none;
+}
+
 /* Spatial Studio & Liquid Glass Framed Stage + Floating Surface Primitives */
 .aether-glass {
   background-color: var(--aether-glass-bg, var(--aether-surface));
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(26px) saturate(185%);
   backdrop-filter: blur(26px) saturate(185%);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
@@ -706,13 +765,15 @@ body,
 
 .aether-glass-popover {
   background-color: var(--aether-glass-popover, var(--aether-surface));
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(28px) saturate(190%);
   backdrop-filter: blur(28px) saturate(190%);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-popover);
 }
 
 .aether-glass-capsule {
-  background-color: var(--aether-glass-elevated, var(--aether-surface-elevated));
+  background-color: var(--aether-glass-elevated, var(--aether-elevated));
+  background-clip: padding-box;
   -webkit-backdrop-filter: blur(26px) saturate(185%);
   backdrop-filter: blur(26px) saturate(185%);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), 0 8px 26px rgba(15, 23, 42, 0.10);
@@ -740,12 +801,14 @@ body,
 .aether-stage-frame {
   border-radius: 12px;
   border: 1px solid var(--aether-border-strong);
+  background-clip: padding-box;
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
 }
 
 .aether-rail-card {
   border-radius: 14px;
   background-color: var(--aether-glass-bg, var(--aether-surface));
+  background-clip: padding-box;
   border: 1px solid var(--aether-border);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
 }
@@ -753,6 +816,7 @@ body,
 .aether-island-pill {
   border-radius: 9999px;
   background-color: var(--aether-glass-elevated, var(--aether-surface));
+  background-clip: padding-box;
   border: 1px solid var(--aether-border);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
 }
@@ -760,16 +824,20 @@ body,
 .aether-tab-capsule {
   border-radius: 10px;
   background-color: var(--aether-glass-elevated, var(--aether-surface));
+  background-clip: padding-box;
   border: 1px solid var(--aether-border-strong);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
 }
 
-/* Reusable Design-System Component Primitives */
+/* Reusable Design-System Component Primitives (GPU-composited transitions only) */
 .aether-card {
   background-color: rgb(var(--aether-surface-rgb) / 0.92);
   border: 1px solid var(--aether-border);
   box-shadow: var(--aether-specular), var(--aether-shadow-card);
-  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+  transition: border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .aether-card:hover {
@@ -780,7 +848,10 @@ body,
   background-color: rgb(var(--aether-surface-rgb) / 0.92);
   border: 1px solid var(--aether-border);
   box-shadow: var(--aether-specular), var(--aether-shadow-card);
-  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+  transition: border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .aether-card-interactive:hover {

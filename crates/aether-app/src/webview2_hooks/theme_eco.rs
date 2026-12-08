@@ -30,7 +30,7 @@ pub fn build_chromium_hardening_args(
     let mut args: Vec<String> = vec![
         "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
         "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestFeedContentSuggestions,Topics,Fledge,PrivacySandboxAdsAPIsOverride,AttributionReporting,BrowsingTopics,InterestGroupStorage,AdInterestGroupAPI,FencedFrames".to_string(),
-        "--enable-features=PartitionedCookies,StrictOriginIsolation,EncryptedClientHello".to_string(),
+        "--enable-features=PartitionedCookies,StrictOriginIsolation,EncryptedClientHello,RemoveRedirectionBitmap".to_string(),
     ];
 
     if proxy_port > 0 {
@@ -740,6 +740,7 @@ mod tests {
         assert!(!with_proxy.contains("--dns-over-https-mode=secure"));
         assert!(!with_proxy.contains("127.0.0.1;"));
         assert!(with_proxy.contains("EncryptedClientHello"));
+        assert!(with_proxy.contains("RemoveRedirectionBitmap"));
         assert!(with_proxy.contains("msWebOOUI"));
         assert!(with_proxy.contains("msPdfOOUI"));
         assert!(with_proxy.contains("msSmartScreenProtection"));
@@ -750,6 +751,7 @@ mod tests {
         assert!(!without_proxy.contains("--proxy-bypass-list="));
         assert!(!without_proxy.contains("--disable-quic"));
         assert!(without_proxy.contains("EncryptedClientHello"));
+        assert!(without_proxy.contains("RemoveRedirectionBitmap"));
         assert!(without_proxy.contains("msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
         assert!(without_proxy.contains("--disable-gpu"));
 

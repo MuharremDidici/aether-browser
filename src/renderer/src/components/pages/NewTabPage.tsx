@@ -673,7 +673,7 @@ export const NewTabPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setActivePopover('workspace')}
-              className="aether-glass inline-flex items-center gap-2 h-8 px-3 rounded-full border border-chrome text-[11.5px] font-semibold text-chrome hover:border-chrome-strong transition-colors"
+              className="aether-glass inline-flex items-center gap-2 h-8 px-3 rounded-full border border-chrome text-[11.5px] font-semibold text-chrome hover:border-chrome-strong transition-[background-color,border-color,color,transform] active:scale-[0.98]"
             >
               <span
                 className="w-2 h-2 rounded-full shrink-0"
@@ -699,9 +699,9 @@ export const NewTabPage: React.FC = () => {
                     type="button"
                     aria-pressed={active}
                     onClick={() => switchShellLayout(mode.id)}
-                    className={`px-3 py-1 rounded-full font-medium transition-colors ${
+                    className={`px-3 py-1 rounded-full font-medium transition-[background-color,color,transform] active:scale-[0.97] ${
                       active
-                        ? 'bg-accent text-[var(--aether-accent-fg)] font-semibold'
+                        ? 'bg-accent text-[var(--aether-accent-fg)] font-semibold shadow-sm'
                         : 'text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
                     }`}
                   >
@@ -712,7 +712,7 @@ export const NewTabPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setZenMode(true)}
-                className="px-3 py-1 rounded-full font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-colors"
+                className="px-3 py-1 rounded-full font-medium text-chrome-muted hover:text-accent hover:bg-chrome-hover transition-[background-color,color,transform] active:scale-[0.97]"
               >
                 {t('menu.zenShort')}
               </button>
@@ -725,9 +725,9 @@ export const NewTabPage: React.FC = () => {
               <div className="text-6xl sm:text-7xl font-extralight tracking-[-0.04em] tabular-nums leading-none text-chrome">
                 {timeStr}
               </div>
-              <div className="inline-flex items-center justify-center gap-2 text-[13px] text-chrome-muted font-medium tracking-tight">
+              <div className="inline-flex items-center justify-center gap-2 text-[13px] text-chrome-secondary font-medium tracking-tight">
                 <span>{greeting}</span>
-                <span aria-hidden="true" className="opacity-40">
+                <span aria-hidden="true" className="opacity-45">
                   ·
                 </span>
                 <span className="capitalize">{dateStr}</span>
@@ -775,7 +775,7 @@ export const NewTabPage: React.FC = () => {
                         setNexusMode(m.id);
                       }
                     }}
-                    className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
                       active
                         ? 'bg-accent-soft border-accent text-accent font-semibold'
                         : 'aether-glass border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
@@ -789,14 +789,14 @@ export const NewTabPage: React.FC = () => {
             </div>
 
             <form onSubmit={handleSearch} className="relative">
-              <div className="aether-glass-capsule flex items-center gap-2 h-[56px] px-4 rounded-2xl border border-chrome-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)] transition-all">
+              <div className="aether-glass-capsule flex items-center gap-2 h-[56px] px-4 rounded-2xl border border-chrome-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)] transition-[border-color,box-shadow,background-color]">
                 {nexusMode === 'search' ? (
                   <>
                     <select
                       aria-label={t('settings.defaultSearch')}
                       value={activeEngine.id}
                       onChange={(e) => setSelectedEngineId(e.target.value)}
-                      className="h-8 px-2.5 rounded-xl bg-chrome-surface/80 border border-chrome text-[11.5px] font-semibold text-chrome focus:border-accent cursor-pointer max-w-[128px] truncate shrink-0 outline-none hover:bg-chrome-hover transition-colors"
+                      className="h-8 px-2.5 rounded-xl bg-chrome-surface/80 border border-chrome text-[11.5px] font-semibold text-chrome focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)] cursor-pointer max-w-[128px] truncate shrink-0 hover:bg-chrome-hover transition-colors"
                     >
                       {allSearchEngines.map((eng) => (
                         <option key={eng.id} value={eng.id}>
@@ -883,7 +883,7 @@ export const NewTabPage: React.FC = () => {
                     type="submit"
                     aria-label={t('common.go')}
                     title={t('common.go')}
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 shrink-0"
+                    className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0"
                   >
                     <ArrowRight className="w-4 h-4" />
                   </button>
@@ -892,7 +892,7 @@ export const NewTabPage: React.FC = () => {
                     type="button"
                     onClick={() => setCommandPaletteOpen(true)}
                     title={`${t('menu.commandPalette')} (${commandPaletteShortcut})`}
-                    className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-chrome-surface/80 border border-chrome text-[11px] font-mono text-chrome-muted hover:text-chrome hover:border-accent shrink-0"
+                    className="hidden sm:inline-flex items-center px-2 py-1 rounded-lg bg-chrome-surface/80 border border-chrome text-[11px] font-mono text-chrome-muted hover:text-chrome hover:border-accent active:scale-95 transition-[background-color,border-color,color,transform] shrink-0"
                   >
                     {commandPaletteShortcut}
                   </button>
@@ -1016,7 +1016,7 @@ export const NewTabPage: React.FC = () => {
             <div className="space-y-4">
               {/* Centered Frosted Quick Dials */}
               {widgets.showSpeedDial && (
-                <section className="aether-glass rounded-2xl border border-chrome p-4">
+                <section className="aether-glass rounded-2xl border border-chrome p-4 sm:p-5">
                   <QuickDialGrid
                     dials={dials}
                     onChangeDials={handleChangeDials}
@@ -1026,9 +1026,9 @@ export const NewTabPage: React.FC = () => {
               )}
 
               {/* 3-Column Glass Jump Back In Cards */}
-              <section className="aether-glass rounded-2xl border border-chrome p-4 space-y-3">
+              <section className="aether-glass rounded-2xl border border-chrome p-4 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-[12px] font-semibold text-chrome">
+                  <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold tracking-tight text-chrome">
                     <History className="w-3.5 h-3.5 text-accent" />
                     {t('newtab.jumpBackIn')}
                   </span>
@@ -1064,7 +1064,7 @@ export const NewTabPage: React.FC = () => {
                         key={entry.id}
                         type="button"
                         onClick={() => openUrl(entry.url)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-chrome-surface/65 hover:bg-chrome-hover border border-chrome text-left transition-all"
+                        className="surface-specular flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-chrome-surface/70 hover:bg-chrome-hover hover:border-chrome-strong border border-chrome text-left transition-[background-color,border-color,transform] active:scale-[0.985]"
                       >
                         {isSafeChromeImageSrc(entry.favicon) ? (
                           <img
@@ -1161,9 +1161,9 @@ export const NewTabPage: React.FC = () => {
 
               {/* Scratchpad Quick Notes Frosted Card */}
               {widgets.showNotes && activeNote && (
-                <section className="aether-glass rounded-2xl border border-chrome p-4 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 text-[12px]">
-                    <span className="font-semibold flex items-center gap-2 text-chrome">
+                <section className="aether-glass rounded-2xl border border-chrome p-4 sm:p-5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                    <span className="font-semibold tracking-tight flex items-center gap-2 text-chrome">
                       <StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />
                       {t('notes.title')}
                     </span>
@@ -1173,7 +1173,7 @@ export const NewTabPage: React.FC = () => {
                           aria-label={t('notes.title')}
                           value={activeNote.id}
                           onChange={(e) => handleSelectNote(e.target.value)}
-                          className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] text-chrome max-w-[170px] truncate"
+                          className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] text-chrome max-w-[170px] truncate focus-visible:outline-none focus-visible:border-accent"
                         >
                           {notesState.notes.map((note) => (
                             <option key={note.id} value={note.id}>
@@ -1195,7 +1195,7 @@ export const NewTabPage: React.FC = () => {
                     onChange={(e) => handleNoteChange(e.target.value)}
                     onBlur={() => void notesSaverRef.current.flush()}
                     placeholder={t('notes.placeholder')}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-chrome-surface/65 border border-chrome text-[12.5px] leading-relaxed outline-none focus:border-accent resize-y"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-chrome-surface/65 border border-chrome text-[12.5px] leading-relaxed outline-none focus:border-accent focus:bg-chrome-surface/85 focus:ring-2 focus:ring-[var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow] resize-y"
                   />
                 </section>
               )}
