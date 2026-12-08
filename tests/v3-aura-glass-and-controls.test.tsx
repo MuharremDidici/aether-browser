@@ -328,4 +328,41 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     expect(ntpHtml).toContain('aether-ntp-glass-bg');
     expect(ntpHtml).toContain('aether-glass-capsule');
   });
+
+  it('re-attaches viewport ResizeObserver across shell remounts and dispatches aether:sync-insets on vertical sidebar resize', () => {
+    const appSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/App.tsx'),
+      'utf8'
+    );
+    expect(appSrc).toContain('bindViewportRef');
+    expect(appSrc).toContain('setViewportEl(node)');
+    expect(appSrc).toContain("window.addEventListener('aether:sync-insets', onSyncInsets)");
+    expect(appSrc).toContain('[syncInsets, viewportEl]');
+
+    const verticalSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/components/VerticalTabBar.tsx'),
+      'utf8'
+    );
+    expect(verticalSrc).toContain("window.dispatchEvent(new CustomEvent('aether:sync-insets'))");
+  });
+
+  it('bypasses tao WM_NCCALCSIZE rcWork clamping during fullscreen and syncs monitor bounds', () => {
+    const subclassSrc = fs.readFileSync(
+      path.resolve(__dirname, '../crates/aether-app/src/window_subclass.rs'),
+      'utf8'
+    );
+    expect(subclassSrc).toContain('should_bypass_nccalcsize_for_fullscreen');
+    expect(subclassSrc).toContain('WM_NCCALCSIZE');
+    expect(subclassSrc).toContain('sync_borderless_fullscreen_bounds');
+    expect(subclassSrc).toContain('refresh_window_frame_after_fullscreen_exit');
+
+    const fullscreenSrc = fs.readFileSync(
+      path.resolve(__dirname, '../crates/aether-app/src/browser/fullscreen_split.rs'),
+      'utf8'
+    );
+    expect(fullscreenSrc).toContain('set_window_fullscreen_flag(window, true)');
+    expect(fullscreenSrc).toContain('sync_borderless_fullscreen_bounds(window)');
+    expect(fullscreenSrc).toContain('set_window_fullscreen_flag(window, false)');
+    expect(fullscreenSrc).toContain('refresh_window_frame_after_fullscreen_exit(window)');
+  });
 });

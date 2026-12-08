@@ -31,17 +31,21 @@ pub fn resolve_split_fallback_right(
 
 impl BrowserEngine {
     pub(super) fn enter_borderless_fullscreen(&mut self, window: &Window) {
+        crate::window_subclass::set_window_fullscreen_flag(window, true);
         if window.fullscreen().is_none() {
             let mon = window.current_monitor().or_else(|| window.primary_monitor());
             window.set_fullscreen(Some(Fullscreen::Borderless(mon)));
         }
+        crate::window_subclass::sync_borderless_fullscreen_bounds(window);
         self.emit("event:fullscreen-changed", json!({ "fullscreen": true }));
     }
 
     pub(super) fn exit_borderless_fullscreen(&mut self, window: &Window) {
+        crate::window_subclass::set_window_fullscreen_flag(window, false);
         if window.fullscreen().is_some() {
             window.set_fullscreen(None);
         }
+        crate::window_subclass::refresh_window_frame_after_fullscreen_exit(window);
         clamp_window_to_monitor(window);
         self.emit("event:fullscreen-changed", json!({ "fullscreen": false }));
     }

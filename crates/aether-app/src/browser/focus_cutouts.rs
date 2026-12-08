@@ -16,10 +16,10 @@ pub enum FocusOwner {
 
 /// Returns an empty slice when HTML5 fullscreen is active so no floating toast, status pill,
 /// or popover carves a transparent cutout hole over a fullscreen video.
-pub(super) fn effective_cutouts_for_mode<'a>(
+pub(super) fn effective_cutouts_for_mode(
     html_fullscreen: bool,
-    cutouts: &'a [webview2_hooks::OverlayCutoutRect],
-) -> &'a [webview2_hooks::OverlayCutoutRect] {
+    cutouts: &[webview2_hooks::OverlayCutoutRect],
+) -> &[webview2_hooks::OverlayCutoutRect] {
     if html_fullscreen {
         &[]
     } else {

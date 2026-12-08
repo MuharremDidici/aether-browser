@@ -153,6 +153,7 @@ interface OverlayCutoutSyncProps {
   splitViewRatio: number;
   isFullScreen: boolean;
   viewportRef: React.RefObject<HTMLDivElement | null>;
+  viewportEl: HTMLDivElement | null;
   overlayRegionRef: React.RefObject<HTMLDivElement | null>;
   bookmarksRegionRef: React.RefObject<HTMLDivElement | null>;
   toolbarRegionRef: React.RefObject<HTMLDivElement | null>;
@@ -176,6 +177,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     splitViewRatio,
     isFullScreen,
     viewportRef,
+    viewportEl,
     overlayRegionRef,
     bookmarksRegionRef,
     toolbarRegionRef,
@@ -199,8 +201,9 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       const ro =
         typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync()) : null;
 
-      if (ro && viewportRef.current) {
-        ro.observe(viewportRef.current);
+      const targetViewport = viewportEl ?? viewportRef.current;
+      if (ro && targetViewport) {
+        ro.observe(targetViewport);
       }
 
       const collectCutoutNodes = (): HTMLElement[] => {
@@ -250,7 +253,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           kind?: string;
         }> = [];
         let interactive = false;
-        const vpRect = viewportRef.current?.getBoundingClientRect() ?? null;
+        const vpRect = (viewportEl ?? viewportRef.current)?.getBoundingClientRect() ?? null;
 
         for (const el of nodes) {
           const r = el.getBoundingClientRect();
@@ -375,6 +378,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       splitViewRatio,
       isFullScreen,
       viewportRef,
+      viewportEl,
       overlayRegionRef,
       bookmarksRegionRef,
       toolbarRegionRef,
@@ -463,6 +467,11 @@ const BrowserShell: React.FC = () => {
   }, [autofillState, showToast, t]);
 
   const viewportRef = useRef<HTMLDivElement>(null);
+  const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
+  const bindViewportRef = useCallback((node: HTMLDivElement | null) => {
+    viewportRef.current = node;
+    setViewportEl(node);
+  }, []);
   const overlayRegionRef = useRef<HTMLDivElement>(null);
   const toolbarRegionRef = useRef<HTMLDivElement>(null);
   const bookmarksRegionRef = useRef<HTMLDivElement>(null);
@@ -503,18 +512,34 @@ const BrowserShell: React.FC = () => {
   }, [api]);
 
   useEffect(() => {
-    const el = viewportRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => syncInsets());
-    ro.observe(el);
+    const el = viewportEl;
+    if (!el) return;
+    syncInsets();
+    let raf = window.requestAnimationFrame(() => {
+      raf = 0;
+      syncInsets();
+    });
+    const onSyncInsets = () => {
+      syncInsets();
+      if (raf) window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        syncInsets();
+      });
+    };
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncInsets()) : null;
+    ro?.observe(el);
     window.addEventListener('resize', syncInsets);
+    window.addEventListener('aether:sync-insets', onSyncInsets);
     document.addEventListener('visibilitychange', syncInsets);
     return () => {
-      ro.disconnect();
+      if (raf) window.cancelAnimationFrame(raf);
+      ro?.disconnect();
       window.removeEventListener('resize', syncInsets);
+      window.removeEventListener('aether:sync-insets', onSyncInsets);
       document.removeEventListener('visibilitychange', syncInsets);
     };
-  }, [syncInsets]);
+  }, [syncInsets, viewportEl]);
 
   useEffect(() => {
     syncInsets();
@@ -1227,7 +1252,7 @@ const BrowserShell: React.FC = () => {
       }`}
     >
       <div
-        ref={viewportRef}
+        ref={bindViewportRef}
         style={{ '--split-ratio': String(effectiveRatio) } as React.CSSProperties}
         className="relative flex-1 min-w-0 w-full h-full overflow-hidden"
       >
@@ -1398,6 +1423,7 @@ const BrowserShell: React.FC = () => {
         splitViewRatio={effectiveRatio}
         isFullScreen={isFullScreen}
         viewportRef={viewportRef}
+        viewportEl={viewportEl}
         overlayRegionRef={overlayRegionRef}
         bookmarksRegionRef={bookmarksRegionRef}
         toolbarRegionRef={toolbarRegionRef}

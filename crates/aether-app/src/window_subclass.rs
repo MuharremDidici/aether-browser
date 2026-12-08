@@ -4,12 +4,22 @@
 use crate::browser;
 use crate::window_manager::WindowManagerState;
 use std::cell::RefCell;
+#[cfg(target_os = "windows")]
+use std::collections::HashSet;
 use std::rc::Rc;
 use tao::window::Window;
 use wry::WebView;
 
 thread_local! {
     static ACTIVE_WIN_MGR: RefCell<Option<Rc<RefCell<WindowManagerState>>>> = const { RefCell::new(None) };
+    #[cfg(target_os = "windows")]
+    static FULLSCREEN_HWNDS: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
+}
+
+/// Returns `true` when `WM_NCCALCSIZE` (`wparam != 0`) should return `0` directly for a
+/// borderless fullscreen window so `tao`'s maximized `rcWork` clamp cannot shrink the client rect.
+pub fn should_bypass_nccalcsize_for_fullscreen(wparam_nonzero: bool, is_fullscreen: bool) -> bool {
+    wparam_nonzero && is_fullscreen
 }
 
 pub fn register_active_window_manager(mgr: Rc<RefCell<WindowManagerState>>) {
@@ -24,14 +34,18 @@ mod imp {
     use tao::dpi::PhysicalPosition;
     use tao::platform::windows::WindowExtWindows;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindow, IsZoomed, PostMessageW, GW_CHILD, HTBOTTOM, HTBOTTOMLEFT,
-        HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
-        HTTRANSPARENT, WM_EXITSIZEMOVE, WM_MOVING, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+        GetClientRect, GetWindow, IsZoomed, PostMessageW, SetWindowPos, GW_CHILD, HTBOTTOM,
+        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
+        HTTOPRIGHT, HTTRANSPARENT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, WM_EXITSIZEMOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+        WM_NCLBUTTONDOWN,
     };
 
     const PARENT_SUBCLASS_ID: usize = 0xAE74_0001;
@@ -96,7 +110,88 @@ mod imp {
         }
     }
 
+    fn is_hwnd_fullscreen(raw_hwnd: isize) -> bool {
+        FULLSCREEN_HWNDS.with(|set| set.borrow().contains(&raw_hwnd))
+    }
+
+    pub fn set_window_fullscreen_flag(window: &Window, fullscreen: bool) {
+        let raw = window.hwnd();
+        FULLSCREEN_HWNDS.with(|set| {
+            let mut guard = set.borrow_mut();
+            if fullscreen {
+                guard.insert(raw);
+            } else {
+                guard.remove(&raw);
+            }
+        });
+    }
+
+    pub fn sync_borderless_fullscreen_bounds(window: &Window) {
+        unsafe {
+            let hwnd = HWND(window.hwnd() as *mut _);
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let rc = mi.rcMonitor;
+                let w = (rc.right - rc.left).max(1);
+                let h = (rc.bottom - rc.top).max(1);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    rc.left,
+                    rc.top,
+                    w,
+                    h,
+                    SWP_NOZORDER | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+
+    pub fn refresh_window_frame_after_fullscreen_exit(window: &Window) {
+        unsafe {
+            let hwnd = HWND(window.hwnd() as *mut _);
+            if IsZoomed(hwnd).as_bool() {
+                let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                    let rc = mi.rcWork;
+                    let w = (rc.right - rc.left).max(1);
+                    let h = (rc.bottom - rc.top).max(1);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        rc.left,
+                        rc.top,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                    return;
+                }
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+
     fn window_hit_test_flags(raw_hwnd: isize) -> (bool, bool) {
+        if is_hwnd_fullscreen(raw_hwnd) {
+            return (true, false);
+        }
         ACTIVE_WIN_MGR.with(|slot| {
             let Some(ref arc) = *slot.borrow() else {
                 return (false, false);
@@ -130,6 +225,14 @@ mod imp {
         _ref_data: usize,
     ) -> LRESULT {
         match msg {
+            WM_NCCALCSIZE => {
+                if super::should_bypass_nccalcsize_for_fullscreen(
+                    wparam.0 != 0,
+                    is_hwnd_fullscreen(hwnd.0 as isize),
+                ) {
+                    return LRESULT(0);
+                }
+            }
             WM_NCHITTEST => {
                 let (sx, sy) = lparam_screen_pt(lparam);
                 let (fs, allow_max) = window_hit_test_flags(hwnd.0 as isize);
@@ -169,6 +272,9 @@ mod imp {
                 });
             }
             WM_NCDESTROY => {
+                FULLSCREEN_HWNDS.with(|set| {
+                    set.borrow_mut().remove(&(hwnd.0 as isize));
+                });
                 let _ = RemoveWindowSubclass(hwnd, Some(parent_subclass_proc), uid_subclass);
             }
             _ => {}
@@ -185,6 +291,14 @@ mod imp {
         ref_data: usize,
     ) -> LRESULT {
         match msg {
+            WM_NCCALCSIZE => {
+                if super::should_bypass_nccalcsize_for_fullscreen(
+                    wparam.0 != 0,
+                    is_hwnd_fullscreen(hwnd.0 as isize),
+                ) {
+                    return LRESULT(0);
+                }
+            }
             WM_NCHITTEST => {
                 let parent = HWND(ref_data as *mut _);
                 let (sx, sy) = lparam_screen_pt(lparam);
@@ -274,9 +388,29 @@ mod imp {
     use super::*;
     pub fn install_frameless_subclasses(_window: &Window) {}
     pub fn subclass_tab_webview_child(_webview: &WebView, _parent_window: &Window) {}
+    pub fn set_window_fullscreen_flag(_window: &Window, _fullscreen: bool) {}
+    pub fn sync_borderless_fullscreen_bounds(_window: &Window) {}
+    pub fn refresh_window_frame_after_fullscreen_exit(_window: &Window) {}
     pub fn start_native_window_drag(window: &Window) {
         let _ = window.drag_window();
     }
 }
 
-pub use imp::{install_frameless_subclasses, start_native_window_drag, subclass_tab_webview_child};
+pub use imp::{
+    install_frameless_subclasses, refresh_window_frame_after_fullscreen_exit,
+    set_window_fullscreen_flag, start_native_window_drag, subclass_tab_webview_child,
+    sync_borderless_fullscreen_bounds,
+};
+
+#[cfg(test)]
+mod tests {
+    use super::should_bypass_nccalcsize_for_fullscreen;
+
+    #[test]
+    fn bypasses_nccalcsize_only_for_valid_rect_calc_in_fullscreen() {
+        assert!(should_bypass_nccalcsize_for_fullscreen(true, true));
+        assert!(!should_bypass_nccalcsize_for_fullscreen(false, true));
+        assert!(!should_bypass_nccalcsize_for_fullscreen(true, false));
+        assert!(!should_bypass_nccalcsize_for_fullscreen(false, false));
+    }
+}

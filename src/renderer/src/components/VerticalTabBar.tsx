@@ -118,6 +118,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
   const [filter, setFilter] = useState('');
   const [widthPx, setWidthPx] = useState<number>(() => loadSavedVerticalWidth());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent('aether:sync-insets'));
+  }, [widthPx, verticalTabsCollapsed]);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{ tabId: string; rect: DOMRect } | null>(null);
   const [groupContextMenu, setGroupContextMenu] = useState<GroupContextMenuState | null>(null);
@@ -437,6 +442,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       );
       latestWidth = next;
       setWidthPx(next);
+      window.dispatchEvent(new CustomEvent('aether:sync-insets'));
       invalidateCutouts?.();
     };
     const cleanup = () => {
@@ -462,6 +468,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       } catch {
         // ignore
       }
+      window.dispatchEvent(new CustomEvent('aether:sync-insets'));
       invalidateCutouts?.();
     };
     resizeCleanupRef.current = cleanup;
@@ -1317,6 +1324,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             } catch {
               // ignore
             }
+            window.dispatchEvent(new CustomEvent('aether:sync-insets'));
             invalidateCutouts?.();
           }}
           onPointerDown={handleResizePointerDown}
