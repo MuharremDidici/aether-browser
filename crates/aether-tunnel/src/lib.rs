@@ -5,9 +5,10 @@ pub mod security;
 pub mod tor;
 pub mod upstream;
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use tokio::sync::watch;
 
 use crate::doh::{ensure_rustls_ring_provider, DohResolver};
 use crate::proxy::{
-    spawn_standby_port_adoption, start_loopback_proxy_with_preferred_port, ProxySharedState,
+    spawn_listener_accept_loop, spawn_standby_port_adoption, ProxySharedState,
 };
 use crate::tor::{TorEngine, TOR_ENGINE_ID};
 use crate::upstream::{
@@ -258,15 +259,129 @@ fn build_status(
     }
 }
 
+struct TunnelRuntimeSlot {
+    runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    rt_handle: OnceLock<tokio::runtime::Handle>,
+    pending_listener: Mutex<Option<std::net::TcpListener>>,
+    boot_lock: Mutex<()>,
+    state: Arc<ProxySharedState>,
+    shutdown_tx: watch::Sender<bool>,
+    shutdown_called: Arc<AtomicBool>,
+    last_error: Arc<RwLock<Option<String>>>,
+}
+
+impl TunnelRuntimeSlot {
+    /// Lazily builds the 4-worker Tokio runtime and adopts the pre-bound loopback TCP listener.
+    fn ensure_runtime_handle(&self) -> Result<tokio::runtime::Handle, String> {
+        if self.shutdown_called.load(Ordering::Acquire) {
+            return Err("tunnel manager has been shut down".into());
+        }
+        if let Some(handle) = self.rt_handle.get() {
+            return Ok(handle.clone());
+        }
+        let _boot_guard = self.boot_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if self.shutdown_called.load(Ordering::Acquire) {
+            return Err("tunnel manager has been shut down".into());
+        }
+        if let Some(handle) = self.rt_handle.get() {
+            return Ok(handle.clone());
+        }
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .thread_name("aether-tunnel")
+            .enable_all()
+            .build()
+            .map_err(|e| format!("failed to build tunnel async runtime: {e}"))?;
+
+        let handle = runtime.handle().clone();
+        {
+            let _enter = handle.enter();
+            if let Some(std_listener) = self
+                .pending_listener
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                match tokio::net::TcpListener::from_std(std_listener) {
+                    Ok(listener) => {
+                        spawn_listener_accept_loop(
+                            listener,
+                            Arc::clone(&self.state),
+                            self.shutdown_tx.subscribe(),
+                        );
+                    }
+                    Err(err) => {
+                        if let Ok(mut e) = self.last_error.write() {
+                            *e = Some(format!("failed to adopt loopback proxy listener: {err}"));
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = self.rt_handle.set(handle.clone());
+        *self.runtime.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime);
+        Ok(handle)
+    }
+
+    fn shutdown(&self) {
+        let _boot_guard = self.boot_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self
+            .pending_listener
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(rt) = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            rt.shutdown_timeout(Duration::from_millis(300));
+        }
+    }
+}
+
+fn bind_std_loopback_listener(
+    preferred_port: Option<u16>,
+) -> Result<(std::net::TcpListener, u16), String> {
+    let listener = match preferred_port.filter(|p| *p > 0) {
+        Some(port) => {
+            let preferred_addr = SocketAddr::from(([127, 0, 0, 1], port));
+            match std::net::TcpListener::bind(preferred_addr) {
+                Ok(l) => l,
+                Err(_) => {
+                    let ephemeral_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+                    std::net::TcpListener::bind(ephemeral_addr)
+                        .map_err(|e| format!("failed to bind loopback proxy on 127.0.0.1:0: {e}"))?
+                }
+            }
+        }
+        None => {
+            let bind_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+            std::net::TcpListener::bind(bind_addr)
+                .map_err(|e| format!("failed to bind loopback proxy on 127.0.0.1:0: {e}"))?
+        }
+    };
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to set loopback listener non-blocking: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("failed to read proxy local address: {e}"))?
+        .port();
+    Ok((listener, port))
+}
+
 /// Owns the local loopback HTTP/1.1 switchboard proxy runtime, Bootstrapped DoH resolver,
 /// DPI engine, and embedded Arti Tor engine.
 pub struct TunnelManager {
-    runtime: Mutex<Option<tokio::runtime::Runtime>>,
-    rt_handle: tokio::runtime::Handle,
+    slot: Arc<TunnelRuntimeSlot>,
     state: Arc<ProxySharedState>,
     proxy_port: Arc<AtomicU16>,
     shutdown_tx: watch::Sender<bool>,
-    shutdown_called: AtomicBool,
+    shutdown_called: Arc<AtomicBool>,
     on_status_cb: StatusCallback,
     last_error: Arc<RwLock<Option<String>>>,
 }
@@ -295,6 +410,8 @@ impl TunnelManager {
 
     /// Starts the local loopback proxy strictly on `127.0.0.1`, preferring `preferred_port`
     /// when supplied and falling back to an ephemeral port (`0`) if already bound.
+    /// When `initial_mode == TunnelMode::Off`, the local TCP port is reserved synchronously
+    /// while Tokio runtime creation and proxy accept loop startup run off the critical path.
     pub fn start_with_preferred_port(
         data_dir: impl AsRef<Path>,
         initial_mode: TunnelMode,
@@ -311,14 +428,8 @@ impl TunnelManager {
             return Err("tunnel data_dir cannot be empty".into());
         }
 
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .thread_name("aether-tunnel")
-            .enable_all()
-            .build()
-            .map_err(|e| format!("failed to build tunnel async runtime: {e}"))?;
+        let (std_listener, bound_port) = bind_std_loopback_listener(preferred_port)?;
 
-        let rt_handle = runtime.handle().clone();
         let doh_provider_str = doh_provider.into();
         let doh_custom_str = doh_custom_url.into();
         let doh = Arc::new(DohResolver::new(&doh_provider_str, &doh_custom_str));
@@ -339,31 +450,51 @@ impl TunnelManager {
             shutting_down: AtomicBool::new(false),
             mode_epoch: AtomicU64::new(1),
             mode_epoch_tx,
-            local_proxy_port: AtomicU16::new(0),
+            local_proxy_port: AtomicU16::new(bound_port),
         });
 
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let bound_port = runtime.block_on(start_loopback_proxy_with_preferred_port(
-            Arc::clone(&state),
-            shutdown_rx,
-            preferred_port,
-        ))?;
-        state.local_proxy_port.store(bound_port, Ordering::Release);
+        let (shutdown_tx, _) = watch::channel(false);
+        let shutdown_called = Arc::new(AtomicBool::new(false));
+        let last_error = Arc::new(RwLock::new(None));
+        let slot = Arc::new(TunnelRuntimeSlot {
+            runtime: Mutex::new(None),
+            rt_handle: OnceLock::new(),
+            pending_listener: Mutex::new(Some(std_listener)),
+            boot_lock: Mutex::new(()),
+            state: Arc::clone(&state),
+            shutdown_tx: shutdown_tx.clone(),
+            shutdown_called: Arc::clone(&shutdown_called),
+            last_error: Arc::clone(&last_error),
+        });
 
         let manager = Self {
-            runtime: Mutex::new(Some(runtime)),
-            rt_handle,
+            slot: Arc::clone(&slot),
             state,
             proxy_port: Arc::new(AtomicU16::new(bound_port)),
             shutdown_tx,
-            shutdown_called: AtomicBool::new(false),
+            shutdown_called,
             on_status_cb,
-            last_error: Arc::new(RwLock::new(None)),
+            last_error,
         };
 
-        if initial_mode == TunnelMode::Tor {
-            manager.trigger_tor_bootstrap();
+        if initial_mode == TunnelMode::Off {
+            let boot_slot = Arc::clone(&slot);
+            if std::thread::Builder::new()
+                .name("aether-tunnel-boot".into())
+                .spawn(move || {
+                    let _ = boot_slot.ensure_runtime_handle();
+                })
+                .is_err()
+            {
+                slot.ensure_runtime_handle()?;
+            }
+        } else {
+            slot.ensure_runtime_handle()?;
+            if initial_mode == TunnelMode::Tor {
+                manager.trigger_tor_bootstrap();
+            }
         }
+
         manager.emit_status();
         Ok(manager)
     }
@@ -373,11 +504,14 @@ impl TunnelManager {
         if self.shutdown_called.load(Ordering::Acquire) || port == 0 || port == self.proxy_port() {
             return;
         }
+        let Ok(handle) = self.slot.ensure_runtime_handle() else {
+            return;
+        };
         let proxy_port_ref = Arc::clone(&self.proxy_port);
         let state = Arc::clone(&self.state);
         let state_cb = Arc::clone(&self.state);
         let shutdown_rx = self.shutdown_tx.subscribe();
-        let _guard = self.rt_handle.enter();
+        let _guard = handle.enter();
         spawn_standby_port_adoption(
             port,
             state,
@@ -427,8 +561,12 @@ impl TunnelManager {
 
         match mode {
             TunnelMode::Tor => self.trigger_tor_bootstrap(),
-            TunnelMode::Off | TunnelMode::Doh | TunnelMode::FastDpi | TunnelMode::Proxy => {
-                self.state.tor.pause()
+            TunnelMode::Doh | TunnelMode::FastDpi | TunnelMode::Proxy => {
+                self.state.tor.pause();
+                self.slot.ensure_runtime_handle()?;
+            }
+            TunnelMode::Off => {
+                self.state.tor.pause();
             }
         }
 
@@ -495,12 +633,18 @@ impl TunnelManager {
         if prev_mode != target_mode {
             match target_mode {
                 TunnelMode::Tor => self.trigger_tor_bootstrap(),
-                TunnelMode::Off | TunnelMode::Doh | TunnelMode::FastDpi | TunnelMode::Proxy => {
-                    self.state.tor.pause()
+                TunnelMode::Doh | TunnelMode::FastDpi | TunnelMode::Proxy => {
+                    self.state.tor.pause();
+                    self.slot.ensure_runtime_handle()?;
+                }
+                TunnelMode::Off => {
+                    self.state.tor.pause();
                 }
             }
         } else if next_mode == Some(TunnelMode::Tor) && !self.state.tor.is_ready() {
             self.trigger_tor_bootstrap();
+        } else if target_mode != TunnelMode::Off {
+            self.slot.ensure_runtime_handle()?;
         }
 
         let status = self.status();
@@ -581,8 +725,23 @@ impl TunnelManager {
         }
         let port = self.proxy_port();
         let state = Arc::clone(&self.state);
+        let rt_handle = match self.slot.ensure_runtime_handle() {
+            Ok(h) => h,
+            Err(err) => {
+                return TunnelTestResult {
+                    ok: false,
+                    mode,
+                    latency_ms: None,
+                    doh_ok: false,
+                    message: err,
+                    doh_latency_ms: None,
+                    doh_provider,
+                    proxy_reachable: false,
+                };
+            }
+        };
 
-        self.rt_handle.block_on(async move {
+        rt_handle.block_on(async move {
             let started_proxy = Instant::now();
             let proxy_reachable = tokio::time::timeout(
                 Duration::from_secs(2),
@@ -890,17 +1049,16 @@ impl TunnelManager {
             *mode = TunnelMode::Off;
         }
         self.emit_status();
-        if let Ok(mut guard) = self.runtime.lock() {
-            if let Some(rt) = guard.take() {
-                rt.shutdown_timeout(Duration::from_millis(300));
-            }
-        }
+        self.slot.shutdown();
     }
 
     fn trigger_tor_bootstrap(&self) {
         if self.shutdown_called.load(Ordering::Acquire) {
             return;
         }
+        let Ok(rt_handle) = self.slot.ensure_runtime_handle() else {
+            return;
+        };
         let state = Arc::clone(&self.state);
         let cb = Arc::clone(&self.on_status_cb);
         let port_ref = Arc::clone(&self.proxy_port);
@@ -909,7 +1067,7 @@ impl TunnelManager {
             cb(build_status(&state, &port_ref, &last_error));
         });
 
-        self.state.tor.ensure_bootstrap(&self.rt_handle, notify_fn);
+        self.state.tor.ensure_bootstrap(&rt_handle, notify_fn);
     }
 
     fn emit_status(&self) {

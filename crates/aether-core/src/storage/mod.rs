@@ -202,24 +202,34 @@ impl StorageManager {
                 let _ = write_json_atomic(&settings_path, &disk_settings);
             }
         }
-        let bookmarks = read_json(&data_dir.join("bookmarks.json")).unwrap_or_default();
-        let history = read_json(&data_dir.join("history.json")).unwrap_or_default();
-        let mut workspaces: Vec<Workspace> =
-            read_json(&data_dir.join("workspaces.json")).unwrap_or_default();
+        let (
+            (bookmarks, history, reading_list, quick_notes, session_snapshots, downloads),
+            (mut workspaces, tab_groups, session, boosts, permissions),
+        ) = thread::scope(|s| {
+            let dir = &data_dir;
+            let secondary = s.spawn(move || {
+                (
+                    read_json(&dir.join("bookmarks.json")).unwrap_or_default(),
+                    read_json(&dir.join("history.json")).unwrap_or_default(),
+                    read_json(&dir.join("reading-list.json")).unwrap_or_default(),
+                    read_json(&dir.join("notes.json")).unwrap_or_default(),
+                    read_json(&dir.join("session-snapshots.json")).unwrap_or_default(),
+                    read_json(&dir.join("downloads.json")).unwrap_or_default(),
+                )
+            });
+            let ws: Vec<Workspace> = read_json(&dir.join("workspaces.json")).unwrap_or_default();
+            let tg = read_json(&dir.join("groups.json")).unwrap_or_default();
+            let sess: Option<SessionData> = read_json(&dir.join("session.json"));
+            let b = settings_workspaces::read_boosts_compat(&dir.join("boosts.json"));
+            let perms = read_json(&dir.join("permissions.json")).unwrap_or_default();
+            let sec_res = secondary.join().unwrap_or_default();
+            (sec_res, (ws, tg, sess, b, perms))
+        });
         if workspaces.is_empty() {
             workspaces = default_workspaces();
         }
-        let tab_groups = read_json(&data_dir.join("groups.json")).unwrap_or_default();
-        let session: Option<SessionData> = read_json(&data_dir.join("session.json"));
         let unclean_shutdown_detected =
             sentinel_exists || session.as_ref().map(|s| s.unclean_shutdown).unwrap_or(false);
-        let reading_list = read_json(&data_dir.join("reading-list.json")).unwrap_or_default();
-        let quick_notes = read_json(&data_dir.join("notes.json")).unwrap_or_default();
-        let boosts = settings_workspaces::read_boosts_compat(&data_dir.join("boosts.json"));
-        let session_snapshots =
-            read_json(&data_dir.join("session-snapshots.json")).unwrap_or_default();
-        let permissions = read_json(&data_dir.join("permissions.json")).unwrap_or_default();
-        let downloads = read_json(&data_dir.join("downloads.json")).unwrap_or_default();
 
         Self {
             data_dir,

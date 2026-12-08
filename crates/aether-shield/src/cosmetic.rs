@@ -360,20 +360,52 @@ const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
       }, 120);
     };
 
-    var observer = new MutationObserver(onMutate);
-    var start = function() {
+    var observer = null;
+    var observerAttached = false;
+    var attachObserver = function() {
+      if (observerAttached || !document.body) return;
+      observerAttached = true;
+      document.removeEventListener('loadedmetadata', onMediaEvent, true);
+      document.removeEventListener('play', onMediaEvent, true);
+      observer = new MutationObserver(onMutate);
       tickAdState();
-      if (document.body) {
-        observer.observe(document.body, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['class']
-        });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class']
+      });
+    };
+    var onMediaEvent = function(e) {
+      if (e && e.target && e.target.tagName === 'VIDEO') {
+        attachObserver();
+      }
+    };
+    var start = function() {
+      if (document.querySelector('video')) {
+        attachObserver();
+      } else {
+        document.addEventListener('loadedmetadata', onMediaEvent, { capture: true, passive: true });
+        document.addEventListener('play', onMediaEvent, { capture: true, passive: true });
       }
     };
 
-    if (document.body) start();
-    else document.addEventListener('DOMContentLoaded', start, { once: true });
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', start, { once: true });
+    } else {
+      start();
+    }
   } catch (_) {}
 })();"#;
+
+#[cfg(test)]
+mod tests {
+    use super::GENERIC_VIDEO_AD_SKIPPER_JS;
+
+    #[test]
+    fn video_ad_skipper_guards_mutation_observer_behind_video_presence() {
+        assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("document.querySelector('video')"));
+        assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("loadedmetadata"));
+        assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("new MutationObserver(onMutate)"));
+    }
+}

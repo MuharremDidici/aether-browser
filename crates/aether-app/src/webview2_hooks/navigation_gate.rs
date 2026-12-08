@@ -191,6 +191,7 @@ pub(super) unsafe fn attach_navigation_handlers(
             let outcome = shield_nav
                 .lock()
                 .map(|mut g| {
+                    super::resource_filter::set_shield_enabled_hint(g.config().enabled);
                     if !g.is_url_allowed(&uri) {
                         return NavOutcome::Disallow;
                     }
@@ -212,7 +213,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                                     .unwrap_or(true);
                                 if !allow_upgrade {
                                     // Loop breaker triggered: let original http:// load without upgrading back to https://.
-                                    let site_js = g.cosmetic_script(&uri);
+                                    let site_js = g.site_cosmetic_delta_script(&uri);
                                     return NavOutcome::Allow {
                                         is_http: true,
                                         site_js,
@@ -226,7 +227,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                                 return NavOutcome::Redirect(clean);
                             }
                         }
-                        let site_js = g.cosmetic_script(&uri);
+                        let site_js = g.site_cosmetic_delta_script(&uri);
                         return NavOutcome::Allow {
                             is_http: true,
                             site_js,
@@ -434,7 +435,10 @@ pub(super) unsafe fn attach_navigation_handlers(
                     }
                     let site_js = shield_src
                         .lock()
-                        .map(|g| g.site_cosmetic_delta_script(&current_url))
+                        .map(|g| {
+                            super::resource_filter::set_shield_enabled_hint(g.config().enabled);
+                            g.site_cosmetic_delta_script(&current_url)
+                        })
                         .unwrap_or_default();
                     if !site_js.is_empty() {
                         let _ = sender.ExecuteScript(&HSTRING::from(site_js), None);
@@ -460,6 +464,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                 let current_url = take_pwstr(src_raw);
                 if !current_url.is_empty() {
                     if let Ok(guard) = shield_dom.lock() {
+                        super::resource_filter::set_shield_enabled_hint(guard.config().enabled);
                         let site_js = guard.site_cosmetic_delta_script(&current_url);
                         if !site_js.is_empty() {
                             let _ = sender.ExecuteScript(&HSTRING::from(site_js), None);

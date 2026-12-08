@@ -26,6 +26,8 @@ tao = "0.32"
 wry = "0.50"
 
 [profile.release]
-strip = true
-lto = "thin"
+opt-level = "z"
+lto = "fat"
+panic = "abort"
+strip = "symbols"
 codegen-units = 1

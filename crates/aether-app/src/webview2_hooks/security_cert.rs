@@ -4,6 +4,7 @@ use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tao::event_loop::EventLoopProxy;
 
@@ -193,7 +194,7 @@ pub(super) unsafe fn attach_certificate_handlers(
         COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
     };
     use webview2_com::{
-        take_pwstr, DevToolsProtocolEventReceivedEventHandler,
+        take_pwstr, DevToolsProtocolEventReceivedEventHandler, NavigationCompletedEventHandler,
         ServerCertificateErrorDetectedEventHandler,
     };
     use windows::core::{w, Interface, PWSTR};
@@ -284,25 +285,50 @@ pub(super) unsafe fn attach_certificate_handlers(
     if let Ok(receiver) =
         core.GetDevToolsProtocolEventReceiver(w!("Security.visibleSecurityStateChanged"))
     {
+        let sec_enabled = Arc::new(AtomicBool::new(false));
+        let last_cert_origin: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
         let tab_id_sec = tab_id.to_string();
         let proxy_sec = proxy;
-        let top_url_sec = current_top_url;
+        let top_url_sec = current_top_url.clone();
+        let sec_enabled_ev = sec_enabled.clone();
+        let last_origin_ev = last_cert_origin.clone();
         let sec_handler =
-            DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_sender, args| {
+            DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else {
                     return Ok(());
                 };
                 let mut json_raw = PWSTR::null();
                 if args.ParameterObjectAsJson(&mut json_raw).is_ok() {
                     let raw = take_pwstr(json_raw);
-                    if let Some(summary) = parse_cdp_visible_security_state(&raw) {
-                        let cur_url = top_url_sec.lock().map(|g| g.clone()).unwrap_or_default();
-                        if cur_url.starts_with("https://") {
+                    let cur_url = top_url_sec.lock().map(|g| g.clone()).unwrap_or_default();
+                    if cur_url.starts_with("https://") {
+                        if let Some(summary) = parse_cdp_visible_security_state(&raw) {
+                            if let Ok(mut last) = last_origin_ev.lock() {
+                                *last = canonical_cert_origin(&cur_url);
+                            }
                             let _ = proxy_sec.send_event(UserEvent::TabCertificateUpdated {
                                 tab_id: tab_id_sec.clone(),
                                 url: cur_url,
                                 certificate: summary,
                             });
+                            if sec_enabled_ev.swap(false, Ordering::AcqRel) {
+                                if let Some(core_ref) = sender.as_ref() {
+                                    let _ = core_ref.CallDevToolsProtocolMethod(
+                                        w!("Security.disable"),
+                                        w!("{}"),
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                    } else if sec_enabled_ev.swap(false, Ordering::AcqRel) {
+                        if let Some(core_ref) = sender.as_ref() {
+                            let _ = core_ref.CallDevToolsProtocolMethod(
+                                w!("Security.disable"),
+                                w!("{}"),
+                                None,
+                            );
                         }
                     }
                 }
@@ -313,7 +339,53 @@ pub(super) unsafe fn attach_certificate_handlers(
             .add_DevToolsProtocolEventReceived(&sec_handler, &mut token)
             .is_ok()
         {
-            let _ = core.CallDevToolsProtocolMethod(w!("Security.enable"), w!("{}"), None);
+            // Defer Security.enable until NavigationCompleted on a new HTTPS origin, and disable
+            // immediately after capturing visibleSecurityStateChanged so CDP imposes 0 runtime drag.
+            let nav_handler = NavigationCompletedEventHandler::create(Box::new(move |sender, args| {
+                let (Some(sender), Some(args)) = (sender, args) else {
+                    return Ok(());
+                };
+                let mut is_success = windows::core::BOOL(0);
+                let _ = args.IsSuccess(&mut is_success);
+                if !is_success.as_bool() {
+                    return Ok(());
+                }
+                let mut src_raw = PWSTR::null();
+                let cur_url = if sender.Source(&mut src_raw).is_ok() {
+                    take_pwstr(src_raw)
+                } else {
+                    current_top_url.lock().map(|g| g.clone()).unwrap_or_default()
+                };
+                if cur_url.starts_with("https://") {
+                    let origin = canonical_cert_origin(&cur_url);
+                    let already_fetched = origin.is_some()
+                        && last_cert_origin
+                            .lock()
+                            .map(|g| *g == origin)
+                            .unwrap_or(false);
+                    if !already_fetched && !sec_enabled.swap(true, Ordering::AcqRel) {
+                        let _ = sender.CallDevToolsProtocolMethod(
+                            w!("Security.enable"),
+                            w!("{}"),
+                            None,
+                        );
+                    }
+                } else {
+                    if let Ok(mut last) = last_cert_origin.lock() {
+                        *last = None;
+                    }
+                    if sec_enabled.swap(false, Ordering::AcqRel) {
+                        let _ = sender.CallDevToolsProtocolMethod(
+                            w!("Security.disable"),
+                            w!("{}"),
+                            None,
+                        );
+                    }
+                }
+                Ok(())
+            }));
+            let mut nav_token = 0i64;
+            let _ = core.add_NavigationCompleted(&nav_handler, &mut nav_token);
         }
     }
 }

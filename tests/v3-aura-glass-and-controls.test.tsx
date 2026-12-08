@@ -14,6 +14,9 @@ import {
 } from '../src/renderer/src/store/useBrowserStore';
 import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
 import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { IPC_INVOKE } from '../src/shared/ipc';
+import { createNativeRustAPI } from '../src/renderer/src/services/nativeTransport';
+import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 import { ControlCenterPopover } from '../src/renderer/src/components/popovers/ControlCenterPopover';
 import { UnifiedIslandBar } from '../src/renderer/src/components/UnifiedIslandBar';
@@ -364,5 +367,41 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     expect(fullscreenSrc).toContain('sync_borderless_fullscreen_bounds(window)');
     expect(fullscreenSrc).toContain('set_window_fullscreen_flag(window, false)');
     expect(fullscreenSrc).toContain('refresh_window_frame_after_fullscreen_exit(window)');
+  });
+
+  it('keeps unified <main> stage mounted, wires chrome:ready IPC, and defers eager getMetrics from startup bootstrap', async () => {
+    const appSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/App.tsx'),
+      'utf8'
+    );
+    expect(appSrc.match(/\{stageMainContent\}/g)).toHaveLength(1);
+    expect(appSrc.match(/^\s*<main\b/gm)).toHaveLength(1);
+    expect(appSrc).toContain('api.window.chromeReady?.()');
+
+    const storeSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/store/useBrowserStore.tsx'),
+      'utf8'
+    );
+    expect(storeSrc).not.toContain('api.performance.getMetrics()');
+
+    expect(IPC_INVOKE.CHROME_READY).toBe('chrome:ready');
+
+    const previewApi = createPreviewFallbackAPI();
+    expect(await previewApi.window.chromeReady()).toBe(true);
+
+    const sent: Array<{ id: string; channel: string }> = [];
+    const win: { __aetherResolve?: (id: string, ok: boolean, payload: unknown) => void } = {};
+    const nativeApi = createNativeRustAPI(
+      {
+        postMessage(raw: string) {
+          const parsed = JSON.parse(raw) as { id: string; channel: string };
+          sent.push(parsed);
+          queueMicrotask(() => win.__aetherResolve?.(parsed.id, true, true));
+        },
+      },
+      win
+    );
+    expect(await nativeApi.window.chromeReady()).toBe(true);
+    expect(sent.some((m) => m.channel === 'chrome:ready')).toBe(true);
   });
 });

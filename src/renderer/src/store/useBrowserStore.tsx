@@ -379,7 +379,6 @@ const TelemetryProvider: React.FC<{
   toastsRef.current = toasts;
   const toastSeqRef = useRef(0);
   const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
-  const metricsPushedSeqRef = useRef(0);
   const shieldStatsPushedSeqRef = useRef(0);
 
   const dismissToast = useCallback((id: number) => {
@@ -432,7 +431,6 @@ const TelemetryProvider: React.FC<{
   useEffect(() => {
     const unsubs = [
       api.on.metricsUpdated((m) => {
-        metricsPushedSeqRef.current += 1;
         setMetrics(m);
       }),
       api.on.shieldStatsUpdated((s) => {
@@ -489,10 +487,8 @@ const TelemetryProvider: React.FC<{
       setShieldStats,
       setStatusBarText,
       showToast,
-      metricsPushedSeqRef,
       shieldStatsPushedSeqRef,
     } as TelemetryInternalDispatch & {
-      metricsPushedSeqRef: React.MutableRefObject<number>;
       shieldStatsPushedSeqRef: React.MutableRefObject<number>;
     }),
     [showToast]
@@ -679,12 +675,6 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
         settingsPushedSeqRef?: React.MutableRefObject<number>;
       }
     ).settingsPushedSeqRef;
-    const metricsSeqRef = (
-      telemetryDispatch as TelemetryInternalDispatch & {
-        metricsPushedSeqRef?: React.MutableRefObject<number>;
-        shieldStatsPushedSeqRef?: React.MutableRefObject<number>;
-      }
-    ).metricsPushedSeqRef;
     const shieldStatsSeqRef = (
       telemetryDispatch as TelemetryInternalDispatch & {
         shieldStatsPushedSeqRef?: React.MutableRefObject<number>;
@@ -701,11 +691,11 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
       const startBookmarksEpoch = bookmarksEpochRef.current;
       const startSecSeq = secReqSeqRef.current;
       const startSettingsEpoch = settingsSeqRef?.current ?? 0;
-      const startMetricsEpoch = metricsSeqRef?.current ?? 0;
       const startShieldEpoch = shieldStatsSeqRef?.current ?? 0;
 
       try {
-        const [snapshot, bms, dls, met] = await Promise.all([
+        // Defer sysinfo/GetProcessExtendedInfos metrics to lazy telemetry (perf:set-telemetry-active)
+        const [snapshot, bms, dls] = await Promise.all([
           fetchSnapshotWithRetry(),
           api.bookmarks.list().catch((err) => {
             console.warn('[useBrowserStore] Failed to load bookmarks:', err);
@@ -714,10 +704,6 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
           api.downloads.list().catch((err) => {
             console.warn('[useBrowserStore] Failed to load downloads:', err);
             return [] as DownloadItem[];
-          }),
-          api.performance.getMetrics().catch((err) => {
-            console.warn('[useBrowserStore] Failed to load initial metrics:', err);
-            return null;
           }),
         ]);
         if (!mounted) return;
@@ -764,9 +750,6 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
         }
         if (!shieldStatsSeqRef || shieldStatsSeqRef.current === startShieldEpoch) {
           telemetryDispatch.setShieldStats(snapshot.shieldStats);
-        }
-        if (met && (!metricsSeqRef || metricsSeqRef.current === startMetricsEpoch)) {
-          telemetryDispatch.setMetrics(met);
         }
         api.boosts
           .list()

@@ -20,10 +20,12 @@ mod window_subclass;
 use aether_core::storage::StorageManager;
 use events::UserEvent;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tao::event::Event;
 use tao::event_loop::EventLoopBuilder;
 
 fn main() {
@@ -38,9 +40,6 @@ fn main() {
     ) {
         return;
     }
-
-    updater::cleanup_stale_update_artifacts();
-    limiter::sweep_orphan_private_profiles();
 
     let external_webview2_args = std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -70,6 +69,13 @@ fn main() {
     window_manager::register_active_window_manager(Rc::clone(&mgr_rc));
 
     let _ = proxy.send_event(UserEvent::StartupInit);
+
+    // Defer update artifact & orphan private profile process-table sweeps off the startup path.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(3));
+        updater::cleanup_stale_update_artifacts();
+        limiter::sweep_orphan_private_profiles();
+    });
 
     // Single background ticker for coalesced UI/session flushes, telemetry, and hibernation sweeps.
     let tick_proxy = proxy.clone();
@@ -103,9 +109,24 @@ fn main() {
         }
     });
 
+    let pending_user_events: RefCell<VecDeque<UserEvent>> = RefCell::new(VecDeque::new());
     event_loop.run(move |event, target, control_flow| {
         if let Ok(mut state) = mgr_rc.try_borrow_mut() {
             event_dispatch::handle_event(event, target, control_flow, &mut state);
+            loop {
+                let next = pending_user_events.borrow_mut().pop_front();
+                let Some(queued) = next else {
+                    break;
+                };
+                event_dispatch::handle_event(
+                    Event::UserEvent(queued),
+                    target,
+                    control_flow,
+                    &mut state,
+                );
+            }
+        } else if let Event::UserEvent(user_event) = event {
+            pending_user_events.borrow_mut().push_back(user_event);
         }
     });
 }

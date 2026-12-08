@@ -139,9 +139,9 @@ impl AppRuntime {
 
         let filters_dir = data_dir.join("filters");
         let snapshot_path = filters_dir.join(SHIELD_SNAPSHOT_FILE);
-        let mut shield_engine = ShieldEngine::new(settings.shield.clone());
         let snapshot_fresh =
             crate::instance_bootstrap::is_shield_snapshot_fresh(&snapshot_path, &filters_dir);
+        let mut shield_engine = ShieldEngine::new_empty(settings.shield.clone());
         let cached_rules =
             if snapshot_fresh && shield_engine.load_snapshot_from_disk(&snapshot_path).is_ok() {
                 shield_engine.filter_lists_status().0

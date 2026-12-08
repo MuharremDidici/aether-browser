@@ -417,6 +417,7 @@ export function createNativeRustAPI(
       openDefaultApps: () => invoke<boolean>(IPC_INVOKE.APP_OPEN_DEFAULT_APPS),
     },
     window: {
+      chromeReady: () => invoke<boolean>(IPC_INVOKE.CHROME_READY),
       newWindow: async (options?: { url?: string; isPrivate?: boolean; workspaceId?: string }) =>
         normalizeOkResult(await invoke<unknown>(IPC_INVOKE.WINDOW_NEW, options ?? {})),
       startDrag: (tabId?: string) => {

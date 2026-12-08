@@ -117,11 +117,6 @@ pub struct ShieldEngine {
 
 impl ShieldEngine {
     pub fn new(config: ShieldConfig) -> Self {
-        let whitelist = build_whitelist(&config.custom_whitelist);
-        let site_overrides = build_site_overrides(&config.site_overrides);
-        let generic_ad_selectors = extract_generic_selectors(COSMETIC_RULES);
-        let generic_annoyance_selectors = extract_generic_selectors(ANNOYANCES_COOKIES);
-
         let compiled = compile_categorized_engines(&config, &[]);
 
         let mut filter_statuses = vec![FilterListStatus {
@@ -145,13 +140,76 @@ impl ShieldEngine {
             });
         }
 
-        let mut engine = Self {
+        let mut engine = Self::build_with_engines(
+            config,
+            compiled.ad_engine,
+            compiled.tracker_engine,
+            compiled.malware_engine,
+            compiled.annoyance_engine,
+            filter_statuses,
+            compiled.total_rules,
+        );
+        engine.rebuild_script_caches();
+        engine
+    }
+
+    /// Creates an empty `ShieldEngine` without compiling embedded rulesets, intended for
+    /// fast startup paths that immediately populate engines via `load_snapshot_from_disk`
+    /// or `load_cached_lists`.
+    pub fn new_empty(config: ShieldConfig) -> Self {
+        let mut filter_statuses = vec![FilterListStatus {
+            id: "aether-embedded".to_string(),
+            name: "Aether Built-in Core (Ads, Trackers, Malware, Cookies)".to_string(),
+            rule_count: 0,
+            last_updated: 0,
+            enabled: true,
+            etag: None,
+            last_modified: None,
+        }];
+        for spec in COMMUNITY_FILTER_LISTS {
+            filter_statuses.push(FilterListStatus {
+                id: spec.id.to_string(),
+                name: spec.name.to_string(),
+                rule_count: 0,
+                last_updated: 0,
+                enabled: true,
+                etag: None,
+                last_modified: None,
+            });
+        }
+
+        Self::build_with_engines(
+            config,
+            Engine::default(),
+            Engine::default(),
+            Engine::default(),
+            Engine::default(),
+            filter_statuses,
+            0,
+        )
+    }
+
+    fn build_with_engines(
+        config: ShieldConfig,
+        ad_engine: Engine,
+        tracker_engine: Engine,
+        malware_engine: Engine,
+        annoyance_engine: Engine,
+        filter_statuses: Vec<FilterListStatus>,
+        total_rule_count: usize,
+    ) -> Self {
+        let whitelist = build_whitelist(&config.custom_whitelist);
+        let site_overrides = build_site_overrides(&config.site_overrides);
+        let generic_ad_selectors = extract_generic_selectors(COSMETIC_RULES);
+        let generic_annoyance_selectors = extract_generic_selectors(ANNOYANCES_COOKIES);
+
+        Self {
             config,
             stats: ShieldStats::default(),
-            ad_engine: compiled.ad_engine,
-            tracker_engine: compiled.tracker_engine,
-            malware_engine: compiled.malware_engine,
-            annoyance_engine: compiled.annoyance_engine,
+            ad_engine,
+            tracker_engine,
+            malware_engine,
+            annoyance_engine,
             whitelist,
             site_overrides,
             generic_ad_selectors,
@@ -160,13 +218,11 @@ impl ShieldEngine {
             origin_block_seq: 0,
             cached_lists: Vec::new(),
             filter_statuses,
-            total_rule_count: compiled.total_rules,
+            total_rule_count,
             session_seed: generate_session_seed(),
             cached_anti_fp_script: String::new(),
             cached_wildcard_cosmetic_script: String::new(),
-        };
-        engine.rebuild_script_caches();
-        engine
+        }
     }
 
     pub fn session_seed(&self) -> u64 {
@@ -1684,5 +1740,32 @@ mod tests {
             false,
         );
         assert!(!allowed.blocked);
+    }
+
+    #[test]
+    fn new_empty_restores_snapshot_without_precompile() {
+        let source = ShieldEngine::new(ShieldConfig::default());
+        let expected_rules = source.filter_lists_status().0;
+        let snapshot_bytes = source.serialize_engine_snapshot();
+
+        let mut restored = ShieldEngine::new_empty(ShieldConfig::default());
+        assert_eq!(restored.filter_lists_status().0, 0);
+        restored
+            .load_engine_snapshot(&snapshot_bytes)
+            .expect("snapshot loads into new_empty engine");
+
+        assert_eq!(restored.filter_lists_status().0, expected_rules);
+        assert!(
+            restored
+                .check_request_with_frame(
+                    "https://doubleclick.net/ad.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+        assert!(restored.cosmetic_script("*").contains("__aetherAntiFpV2"));
     }
 }

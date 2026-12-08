@@ -77,6 +77,7 @@ import type {
 export const IPC_INVOKE = {
   // Bootstrap & Window
   APP_GET_SNAPSHOT: 'app:get-snapshot',
+  CHROME_READY: 'chrome:ready',
   WINDOW_NEW: 'window:new',
   WINDOW_START_DRAG: 'window:start-drag',
   WINDOW_MINIMIZE: 'window:minimize',
@@ -338,6 +339,7 @@ export interface AetherAPI {
     openDefaultApps(): Promise<boolean>;
   };
   window: {
+    chromeReady(): Promise<boolean>;
     newWindow(options?: { url?: string; isPrivate?: boolean; workspaceId?: string }): Promise<{ ok: boolean }>;
     startDrag(tabId?: string): void;
     minimize(): Promise<void>;

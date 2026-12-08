@@ -148,6 +148,8 @@ interface OverlayCutoutSyncProps {
   sidebarPanel: string;
   verticalTabsCollapsed: boolean;
   tabLayout: string;
+  chromeStyle: string;
+  zenMode: boolean;
   cutoutCacheVersion: number;
   splitViewEnabled: boolean;
   splitViewRatio: number;
@@ -172,6 +174,8 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     sidebarPanel,
     verticalTabsCollapsed,
     tabLayout,
+    chromeStyle,
+    zenMode,
     cutoutCacheVersion,
     splitViewEnabled,
     splitViewRatio,
@@ -373,6 +377,8 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       sidebarPanel,
       verticalTabsCollapsed,
       tabLayout,
+      chromeStyle,
+      zenMode,
       cutoutCacheVersion,
       splitViewEnabled,
       splitViewRatio,
@@ -562,6 +568,13 @@ const BrowserShell: React.FC = () => {
     uncleanShutdown,
     windowState.isFullScreen,
   ]);
+
+  const chromeReadySentRef = useRef(false);
+  useEffect(() => {
+    if (chromeReadySentRef.current) return;
+    chromeReadySentRef.current = true;
+    api.window.chromeReady?.().catch(() => {});
+  }, [api]);
 
   const hasStaticOverlay =
     activePopover !== 'none' ||
@@ -1418,6 +1431,8 @@ const BrowserShell: React.FC = () => {
         sidebarPanel={sidebarPanel}
         verticalTabsCollapsed={verticalTabsCollapsed}
         tabLayout={settings.tabLayout}
+        chromeStyle={effectiveChromeStyle}
+        zenMode={zenMode}
         cutoutCacheVersion={cutoutCacheVersion}
         splitViewEnabled={isSplitActive}
         splitViewRatio={effectiveRatio}
@@ -1429,38 +1444,27 @@ const BrowserShell: React.FC = () => {
         toolbarRegionRef={toolbarRegionRef}
         radiusCacheRef={radiusCacheRef}
       />
-      {useVerticalAura ? (
-        /* True Full-Height 1. Dikey (Aura) Shell: Full-height left sidebar + right AuraCaptionBar & Stage */
-        <div
-          className={`flex flex-1 min-h-0 overflow-hidden ${
-            useFramedCanvas ? 'p-2 gap-2' : ''
-          }`}
-        >
+      {/* Unified shell tree: <main> / viewportRef stay mounted across layout, fullscreen, and Zen transitions */}
+      <div
+        className={`flex flex-1 min-h-0 overflow-hidden ${
+          useVerticalAura && useFramedCanvas ? 'p-2 gap-2' : ''
+        }`}
+      >
+        {useVerticalAura && (
           <div ref={toolbarRegionRef} className="contents">
             <VerticalTabBar />
           </div>
-          <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden gap-1.5">
-            <AuraCaptionBar />
-            {settings.showBookmarksBar && (
-              <div ref={bookmarksRegionRef} className="contents">
-                <BookmarksBar />
-              </div>
-            )}
-            <SplitViewBar />
-            <Suspense fallback={null}>{findBarOpen && <FindBar />}</Suspense>
-            {crashRecoveryBanner}
-            <div className="flex flex-1 min-h-0 overflow-hidden gap-2">
-              {stageMainContent}
-              <Sidebar />
-            </div>
-          </div>
-        </div>
-      ) : (
-        <>
-          {/* True Edge-to-Edge Fullscreen & Zen Mode 2.0 hide ALL static chrome; Normal shows Island or Classic chrome */}
+        )}
+        <div
+          className={`flex-1 min-w-0 h-full flex flex-col overflow-hidden ${
+            useVerticalAura ? 'gap-1.5' : ''
+          }`}
+        >
           {!hideChrome && !zenMode && (
             <>
-              {useIslandHeader ? (
+              {useVerticalAura ? (
+                <AuraCaptionBar />
+              ) : useIslandHeader ? (
                 <div ref={toolbarRegionRef} className="contents">
                   <UnifiedIslandBar />
                 </div>
@@ -1484,19 +1488,27 @@ const BrowserShell: React.FC = () => {
 
           {crashRecoveryBanner}
 
-          {/* Main Content Area: Toggleable Glass Drawer / Classic Vertical Rail + Framed Rounded Stage + Companion Sidebar */}
+          {/* Main Content Area: Toggleable Glass Drawer / Vertical Rail + Framed Rounded Stage + Companion Sidebar */}
           <div
             className={`flex flex-1 min-h-0 overflow-hidden ${
-              useFramedCanvas ? 'px-2 pb-2 pt-1 gap-2' : ''
+              useVerticalAura
+                ? 'gap-2'
+                : useFramedCanvas
+                  ? 'px-2 pb-2 pt-1 gap-2'
+                  : ''
             }`}
           >
-            {!edgeToEdge && useIslandHeader && glassDrawerOpen && <GlassDrawer />}
-            {!edgeToEdge && settings.tabLayout === 'vertical' && <VerticalTabBar />}
+            {!edgeToEdge && !useVerticalAura && useIslandHeader && glassDrawerOpen && (
+              <GlassDrawer />
+            )}
+            {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
+              <VerticalTabBar />
+            )}
             {stageMainContent}
             {!edgeToEdge && <Sidebar />}
           </div>
-        </>
-      )}
+        </div>
+      </div>
 
       {/* Conditionally Mounted & Lazy-Loaded Overlays, Popovers & Modals (Zero wasted mounts!) */}
       <div ref={overlayRegionRef} className="contents">

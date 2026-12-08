@@ -575,6 +575,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
     },
     window: {
+      async chromeReady() {
+        return true;
+      },
       async newWindow() {
         return { ok: true };
       },

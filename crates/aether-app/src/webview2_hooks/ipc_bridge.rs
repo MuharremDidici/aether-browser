@@ -346,30 +346,47 @@ mod imp {
     return r.width > 4 && r.height > 4;
   }};
 
-  const collectInputs = (root) => {{
+  const collectInputs = (root, extraRoot) => {{
     const res = [];
-    const walk = (node) => {{
+    const seen = new Set();
+    const addFrom = (node) => {{
       if (!node || !node.querySelectorAll) return;
       const direct = node.querySelectorAll('input');
-      for (let i = 0; i < direct.length; i++) res.push(direct[i]);
-      const all = node.querySelectorAll('*');
-      for (let i = 0; i < all.length; i++) {{
-        if (all[i].shadowRoot) walk(all[i].shadowRoot);
+      for (let i = 0; i < direct.length; i++) {{
+        if (!seen.has(direct[i])) {{
+          seen.add(direct[i]);
+          res.push(direct[i]);
+        }}
       }}
     }};
-    walk(root || document);
+    addFrom(root || document);
+    if (extraRoot && extraRoot !== root) addFrom(extraRoot);
     return res;
   }};
 
   const trackedPasswordInputs = new WeakSet();
+  let lastPassEl = null;
   const isPasswordInput = (el) => {{
     if (!el || el.tagName !== 'INPUT') return false;
     const t = (el.type || '').toLowerCase();
     if (t === 'password') {{
       trackedPasswordInputs.add(el);
+      lastPassEl = el;
       return true;
     }}
     return trackedPasswordInputs.has(el);
+  }};
+
+  const hasVisiblePasswordInput = (root) => {{
+    const scope = (root && root.querySelectorAll) ? root : document;
+    if (!scope || !scope.querySelectorAll) return false;
+    const list = scope.querySelectorAll('input[type="password"]');
+    for (let i = 0; i < list.length; i++) {{
+      trackedPasswordInputs.add(list[i]);
+      lastPassEl = list[i];
+      if (isVisible(list[i])) return true;
+    }}
+    return false;
   }};
 
   const isUsernameLike = (el) => {{
@@ -435,15 +452,21 @@ mod imp {
   }};
 
   const extractCredentials = (rootEl) => {{
-    const inputs = collectInputs(rootEl || document);
-    const allDocInputs = rootEl ? collectInputs(document) : inputs;
-    const passEl = inputs.find((el) => isPasswordInput(el) && el.value) ||
+    const extraRoot = (lastPassEl && lastPassEl.isConnected && lastPassEl.getRootNode)
+      ? lastPassEl.getRootNode()
+      : null;
+    const inputs = collectInputs(rootEl || document, extraRoot);
+    const allDocInputs = rootEl ? collectInputs(document, extraRoot) : inputs;
+    let passEl = inputs.find((el) => isPasswordInput(el) && el.value) ||
       allDocInputs.find((el) => isPasswordInput(el) && el.value);
+    if (!passEl && lastPassEl && lastPassEl.isConnected && isPasswordInput(lastPassEl) && lastPassEl.value) {{
+      passEl = lastPassEl;
+    }}
     const password = (passEl && passEl.value) ? passEl.value : (passEditedByUser ? lastPass : '');
     let username = '';
     if (passEl) {{
       const pool = passEl.form
-        ? collectInputs(passEl.form)
+        ? collectInputs(passEl.form, extraRoot)
         : allDocInputs;
       const userEl = pool.find((el) => isUsernameLike(el) && el.value && el.value.trim());
       if (userEl) {{
@@ -479,7 +502,7 @@ mod imp {
   }};
 
   document.addEventListener('input', (e) => {{
-    const el = e.target;
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
     if (!el || el.tagName !== 'INPUT') return;
     if (isPasswordInput(el)) {{
       if (e.isTrusted) {{
@@ -492,7 +515,7 @@ mod imp {
   }}, true);
 
   document.addEventListener('change', (e) => {{
-    const el = e.target;
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
     if (!el || el.tagName !== 'INPUT') return;
     if (isPasswordInput(el)) {{
       if (e.isTrusted && el.value) {{
@@ -511,8 +534,9 @@ mod imp {
   }}, true);
 
   document.addEventListener('keydown', (e) => {{
-    if (e.key === 'Enter' && isPasswordInput(e.target) && e.target.value) {{
-      const {{ username, password }} = extractCredentials(e.target.form || document);
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    if (e.key === 'Enter' && isPasswordInput(el) && el.value) {{
+      const {{ username, password }} = extractCredentials(el.form || document);
       if (password) sendSubmitted(username, password);
     }}
   }}, true);
@@ -536,25 +560,37 @@ mod imp {
   }}, true);
 
   document.addEventListener('focusin', (e) => {{
-    const el = e.target;
-    if (!e.isTrusted || !el || el.tagName !== 'INPUT' || !isVisible(el)) return;
-    const hasPassOnPage = collectInputs(document).some((inp) => isPasswordInput(inp) && isVisible(inp));
-    if (!hasPassOnPage) return;
+    if (!e.isTrusted) return;
+    const el = (e.composedPath && e.composedPath()[0]) || e.target;
+    if (!el || el.tagName !== 'INPUT' || !isVisible(el)) return;
+    const passFocused = isPasswordInput(el);
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
     const t = (el.type || 'text').toLowerCase();
-    if (isPasswordInput(el) || t === 'email' || ac.includes('username') || isUsernameLike(el)) {{
-      const now = Date.now();
-      if (now - lastFocusNotifyAt > 1200) {{
-        lastFocusNotifyAt = now;
-        sendSimple('field-focused');
-      }}
+    const userLike = !passFocused && (t === 'email' || ac.includes('username') || isUsernameLike(el));
+    if (!passFocused && !userLike) return;
+    const rootNode = el.getRootNode ? el.getRootNode() : document;
+    const hasPassOnPage = passFocused
+      || (el.form && hasVisiblePasswordInput(el.form))
+      || hasVisiblePasswordInput(rootNode)
+      || (rootNode !== document && hasVisiblePasswordInput(document))
+      || Boolean(lastPassEl && lastPassEl.isConnected && isPasswordInput(lastPassEl) && isVisible(lastPassEl));
+    if (!hasPassOnPage) return;
+    if (location.protocol === 'http:' || location.protocol === 'https:') {{
+      lastDetectedHref = location.href;
+      lastFormPresent = true;
+    }}
+    const now = Date.now();
+    if (now - lastFocusNotifyAt > 1200) {{
+      lastFocusNotifyAt = now;
+      sendSimple('field-focused');
     }}
   }}, true);
 
   const scanForPasswordForm = () => {{
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
     const href = location.href;
-    const hasPass = collectInputs(document).some((el) => isPasswordInput(el) && isVisible(el));
+    const hasPass = hasVisiblePasswordInput(document)
+      || Boolean(lastPassEl && lastPassEl.isConnected && isPasswordInput(lastPassEl) && isVisible(lastPassEl));
     if (!hasPass) {{
       lastFormPresent = false;
       return;
@@ -602,20 +638,6 @@ mod imp {
   }} else {{
     scanForPasswordForm();
   }}
-  window.addEventListener('load', scanForPasswordForm);
-
-  let mutTimer = null;
-  const startObserver = () => {{
-    const root = document.documentElement || document.body;
-    if (!root || typeof MutationObserver === 'undefined') return;
-    const mo = new MutationObserver(() => {{
-      if (mutTimer) clearTimeout(mutTimer);
-      mutTimer = setTimeout(scanForPasswordForm, 380);
-    }});
-    mo.observe(root, {{ childList: true, subtree: true }});
-  }};
-  if (document.documentElement) startObserver();
-  else document.addEventListener('DOMContentLoaded', startObserver, {{ once: true }});
 }})()"#
         )
     }

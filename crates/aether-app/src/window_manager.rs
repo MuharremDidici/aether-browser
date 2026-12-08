@@ -43,13 +43,37 @@ pub struct WindowManagerState {
 pub use window_subclass::{register_active_window_manager, start_native_window_drag};
 
 #[cfg(target_os = "windows")]
+fn theme_background_brush(theme: &str) -> isize {
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::Graphics::Gdi::CreateSolidBrush;
+
+    static DARK_BRUSH: OnceLock<isize> = OnceLock::new();
+    static LIGHT_BRUSH: OnceLock<isize> = OnceLock::new();
+    static PAPER_BRUSH: OnceLock<isize> = OnceLock::new();
+
+    if theme.trim().eq_ignore_ascii_case("paper") {
+        *PAPER_BRUSH.get_or_init(|| unsafe { CreateSolidBrush(COLORREF(0x00E0_EDF3)).0 as isize })
+    } else if webview2_hooks::map_theme_to_color_scheme_name(theme) == "light" {
+        *LIGHT_BRUSH.get_or_init(|| unsafe { CreateSolidBrush(COLORREF(0x00F5_EFEC)).0 as isize })
+    } else {
+        *DARK_BRUSH.get_or_init(|| unsafe { CreateSolidBrush(COLORREF(0x0016_100E)).0 as isize })
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
     use core::ffi::c_void;
     use tao::platform::windows::WindowExtWindows;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+        DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWINDOWATTRIBUTE,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_ROUND,
+    };
+    use windows::Win32::Graphics::Gdi::InvalidateRect;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindowVisible, SetClassLongPtrW, GCLP_HBRBACKGROUND,
     };
 
     let hwnd = HWND(window.hwnd() as *mut _);
@@ -62,7 +86,15 @@ pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
         0
     };
     let corner = DWMWCP_ROUND;
+    let backdrop = DWMSBT_MAINWINDOW.0;
+    let brush = theme_background_brush(theme);
     unsafe {
+        if brush != 0 {
+            SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush);
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = InvalidateRect(Some(hwnd), None, true);
+            }
+        }
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -74,6 +106,13 @@ pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
             DWMWINDOWATTRIBUTE(DWMWA_WINDOW_CORNER_PREFERENCE.0),
             std::ptr::from_ref(&corner).cast::<c_void>(),
             std::mem::size_of_val(&corner) as u32,
+        );
+        // Safe on Windows 10 (returns E_INVALIDARG and is ignored); enables Mica on Windows 11.
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&backdrop as *const i32).cast::<c_void>(),
+            std::mem::size_of::<i32>() as u32,
         );
     }
 }
@@ -152,10 +191,15 @@ impl WindowManagerState {
             &runtime.data_dir,
             &runtime.chrome_args,
         );
-        let _ = instance_bootstrap::prune_stale_chrome_webview_dirs_for(
-            &runtime.data_dir,
-            &chrome_dir,
-        );
+        let prune_data_dir = runtime.data_dir.clone();
+        let prune_chrome_dir = chrome_dir.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = instance_bootstrap::prune_stale_chrome_webview_dirs_for(
+                &prune_data_dir,
+                &prune_chrome_dir,
+            );
+        });
         Self {
             runtime,
             proxy,
@@ -228,6 +272,9 @@ impl WindowManagerState {
             .map(|s| s.settings_ref().theme.clone())
             .unwrap_or_else(|_| "dark".into());
         apply_dwm_window_theme(&window, &initial_theme);
+        window_subclass::install_frameless_subclasses(&window);
+        window.set_visible(true);
+        let initially_visible = window.is_visible();
 
         let window_id = window.id();
         let chrome_wv = match build_chrome_webview_for_window(
@@ -246,8 +293,6 @@ impl WindowManagerState {
             }
         };
 
-        window_subclass::install_frameless_subclasses(&window);
-
         let mut engine = BrowserEngine::new_with_runtime(
             self.runtime.clone(),
             self.proxy.clone(),
@@ -262,6 +307,7 @@ impl WindowManagerState {
         } else if let Some(p) = payload {
             engine.init_detached_window_tab(p, &window);
         }
+        engine.on_window_focused();
 
         let phys = window.inner_size();
         self.window_z_order.push(window_id);
@@ -274,15 +320,16 @@ impl WindowManagerState {
                 engine,
                 last_chrome_phys: (phys.width, phys.height),
                 was_minimized: false,
-                initial_shown: false,
+                initial_shown: initially_visible,
             },
         );
-
-        let fallback_proxy = self.proxy.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
-            let _ = fallback_proxy.send_event(UserEvent::ShowWindowFallback(window_id));
-        });
+        if !initially_visible {
+            let fallback_proxy = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                let _ = fallback_proxy.send_event(UserEvent::ShowWindowFallback(window_id));
+            });
+        }
 
         Some(window_id)
     }
