@@ -798,6 +798,36 @@ body,
     radial-gradient(ellipse 48% 42% at 50% 82%, rgba(168, 85, 247, 0.12), transparent 70%);
 }
 
+/* Static New Tab cards & search capsule: crisp specular surface without offscreen backdrop-filter render targets */
+.aether-ntp-surface {
+  background-color: rgb(var(--aether-surface-rgb) / 0.88);
+  background-image: linear-gradient(
+    180deg,
+    rgb(var(--aether-surface-rgb) / 0.94) 0%,
+    rgb(var(--aether-elevated-rgb) / 0.82) 100%
+  );
+  background-clip: padding-box;
+  box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
+}
+
+.aether-ntp-stage .aether-glass-capsule {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: rgb(var(--aether-surface-rgb) / 0.92);
+  background-image: linear-gradient(
+    180deg,
+    rgb(var(--aether-surface-rgb) / 0.96) 0%,
+    rgb(var(--aether-elevated-rgb) / 0.88) 100%
+  );
+}
+
+.high-contrast .aether-ntp-surface,
+.high-contrast .aether-ntp-stage .aether-glass-capsule {
+  background-color: var(--aether-surface);
+  background-image: none;
+  box-shadow: none;
+}
+
 .aether-stage-frame {
   border-radius: 12px;
   border: 1px solid var(--aether-border-strong);

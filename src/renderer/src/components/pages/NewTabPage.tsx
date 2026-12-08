@@ -638,7 +638,7 @@ export const NewTabPage: React.FC = () => {
 
   return (
     <div
-      className={`relative h-full overflow-hidden bg-chrome-bg ${
+      className={`aether-ntp-stage relative h-full overflow-hidden bg-chrome-bg ${
         safeWallpaperUrl || activeBackdrop.backgroundImage
           ? ''
           : activeBackdrop.id === 'aurora' || activeBackdrop.id === 'accent-sync'
@@ -673,7 +673,7 @@ export const NewTabPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setActivePopover('workspace')}
-              className="aether-glass inline-flex items-center gap-2 h-8 px-3 rounded-full border border-chrome text-[11.5px] font-semibold text-chrome hover:border-chrome-strong transition-[background-color,border-color,color,transform] active:scale-[0.98]"
+              className="aether-ntp-surface inline-flex items-center gap-2 h-8 px-3 rounded-full border border-chrome text-[11.5px] font-semibold text-chrome hover:border-chrome-strong transition-[background-color,border-color,color,transform] active:scale-[0.98]"
             >
               <span
                 className="w-2 h-2 rounded-full shrink-0"
@@ -685,7 +685,7 @@ export const NewTabPage: React.FC = () => {
               </span>
             </button>
 
-            <div className="aether-glass hidden sm:inline-flex items-center p-0.5 gap-0.5 rounded-full border border-chrome text-[11px]">
+            <div className="aether-ntp-surface hidden sm:inline-flex items-center p-0.5 gap-0.5 rounded-full border border-chrome text-[11px]">
               {(
                 [
                   { id: 'island', label: t('controlCenter.layoutTopGlass') },
@@ -778,7 +778,7 @@ export const NewTabPage: React.FC = () => {
                     className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
                       active
                         ? 'bg-accent-soft border-accent text-accent font-semibold'
-                        : 'aether-glass border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
+                        : 'aether-ntp-surface border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong'
                     }`}
                   >
                     {m.icon}
@@ -979,7 +979,7 @@ export const NewTabPage: React.FC = () => {
           </div>
 
           {isPrivateMode ? (
-            <div className="max-w-xl mx-auto aether-glass rounded-2xl border border-chrome p-6 space-y-4">
+            <div className="max-w-xl mx-auto aether-ntp-surface rounded-2xl border border-chrome p-6 space-y-4">
               <div className="flex items-start gap-3.5">
                 <div className="w-11 h-11 rounded-2xl bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] flex items-center justify-center shrink-0">
                   <Shield className="w-5 h-5" />
@@ -1014,9 +1014,9 @@ export const NewTabPage: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Centered Frosted Quick Dials */}
+              {/* Centered Quick Dials */}
               {widgets.showSpeedDial && (
-                <section className="aether-glass rounded-2xl border border-chrome p-4 sm:p-5">
+                <section className="aether-ntp-surface rounded-2xl border border-chrome p-4 sm:p-5">
                   <QuickDialGrid
                     dials={dials}
                     onChangeDials={handleChangeDials}
@@ -1025,8 +1025,8 @@ export const NewTabPage: React.FC = () => {
                 </section>
               )}
 
-              {/* 3-Column Glass Jump Back In Cards */}
-              <section className="aether-glass rounded-2xl border border-chrome p-4 sm:p-5 space-y-3">
+              {/* 3-Column Jump Back In Cards */}
+              <section className="aether-ntp-surface rounded-2xl border border-chrome p-4 sm:p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold tracking-tight text-chrome">
                     <History className="w-3.5 h-3.5 text-accent" />
@@ -1091,7 +1091,7 @@ export const NewTabPage: React.FC = () => {
 
               {/* Single-Row Studio Pulse Bar */}
               {showTelemetryCard && (
-                <section className="aether-glass rounded-2xl border border-chrome px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+                <section className="aether-ntp-surface rounded-2xl border border-chrome px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-4 text-[11.5px]">
                     <span className="inline-flex items-center gap-1.5 font-semibold text-chrome">
                       <Cpu className="w-3.5 h-3.5 text-accent" />
@@ -1159,9 +1159,9 @@ export const NewTabPage: React.FC = () => {
                 </section>
               )}
 
-              {/* Scratchpad Quick Notes Frosted Card */}
+              {/* Scratchpad Quick Notes Card */}
               {widgets.showNotes && activeNote && (
-                <section className="aether-glass rounded-2xl border border-chrome p-4 sm:p-5 space-y-2.5">
+                <section className="aether-ntp-surface rounded-2xl border border-chrome p-4 sm:p-5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2 text-[12.5px]">
                     <span className="font-semibold tracking-tight flex items-center gap-2 text-chrome">
                       <StickyNote className="w-4 h-4 text-[var(--aether-warning-fg)]" />
@@ -1206,7 +1206,7 @@ export const NewTabPage: React.FC = () => {
         {/* Unified Bottom Dock: Quick Pages + Telemetry + Customizer */}
         <div className="relative z-10 max-w-4xl w-full mx-auto pt-4 pb-1 flex flex-wrap items-center justify-center gap-2">
           {!isPrivateMode && (
-            <div className="aether-glass inline-flex items-center gap-0.5 px-1.5 h-8 rounded-full border border-chrome">
+            <div className="aether-ntp-surface inline-flex items-center gap-0.5 px-1.5 h-8 rounded-full border border-chrome">
               {(
                 [
                   { id: 'bookmarks', label: t('menu.bookmarks'), icon: <Bookmark className="w-3.5 h-3.5" /> },

@@ -3,6 +3,7 @@
 
 use crate::app_runtime::AppRuntime;
 use crate::browser::{self, BrowserEngine, DetachedLiveTab, DetachedWindowPayload};
+use crate::compositor;
 use crate::events::UserEvent;
 use crate::instance_bootstrap;
 use crate::webview2_hooks;
@@ -40,140 +41,8 @@ pub struct WindowManagerState {
     pub exit_armed: bool,
 }
 
+pub use crate::compositor::apply_dwm_window_theme;
 pub use window_subclass::{register_active_window_manager, start_native_window_drag};
-
-#[cfg(target_os = "windows")]
-fn theme_background_brush(theme: &str) -> isize {
-    use std::sync::OnceLock;
-    use windows::Win32::Foundation::COLORREF;
-    use windows::Win32::Graphics::Gdi::CreateSolidBrush;
-
-    static DARK_BRUSH: OnceLock<isize> = OnceLock::new();
-    static LIGHT_BRUSH: OnceLock<isize> = OnceLock::new();
-    static PAPER_BRUSH: OnceLock<isize> = OnceLock::new();
-
-    if theme.trim().eq_ignore_ascii_case("paper") {
-        *PAPER_BRUSH.get_or_init(|| unsafe { CreateSolidBrush(COLORREF(0x00E0_EDF3)).0 as isize })
-    } else if webview2_hooks::map_theme_to_color_scheme_name(theme) == "light" {
-        *LIGHT_BRUSH.get_or_init(|| unsafe { CreateSolidBrush(COLORREF(0x00F5_EFEC)).0 as isize })
-    } else {
-        *DARK_BRUSH.get_or_init(|| unsafe { CreateSolidBrush(COLORREF(0x0016_100E)).0 as isize })
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn apply_dwm_window_theme_inner(window: &Window, theme: &str, include_backdrop: bool) {
-    use core::ffi::c_void;
-    use tao::platform::windows::WindowExtWindows;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWINDOWATTRIBUTE,
-        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-        DWMWCP_ROUND,
-    };
-    use windows::Win32::Graphics::Gdi::InvalidateRect;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IsWindowVisible, SetClassLongPtrW, GCLP_HBRBACKGROUND,
-    };
-
-    let hwnd = HWND(window.hwnd() as *mut _);
-    if hwnd.is_invalid() {
-        return;
-    }
-    let use_dark: i32 = if webview2_hooks::map_theme_to_color_scheme_name(theme) != "light" {
-        1
-    } else {
-        0
-    };
-    let corner = DWMWCP_ROUND;
-    let backdrop = DWMSBT_MAINWINDOW.0;
-    let brush = theme_background_brush(theme);
-    unsafe {
-        if brush != 0 {
-            SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush);
-            if IsWindowVisible(hwnd).as_bool() {
-                let _ = InvalidateRect(Some(hwnd), None, true);
-            }
-        }
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&use_dark as *const i32).cast::<c_void>(),
-            std::mem::size_of::<i32>() as u32,
-        );
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWINDOWATTRIBUTE(DWMWA_WINDOW_CORNER_PREFERENCE.0),
-            std::ptr::from_ref(&corner).cast::<c_void>(),
-            std::mem::size_of_val(&corner) as u32,
-        );
-        if include_backdrop {
-            // Safe on Windows 10 (returns E_INVALIDARG and is ignored); enables Mica on Windows 11.
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                (&backdrop as *const i32).cast::<c_void>(),
-                std::mem::size_of::<i32>() as u32,
-            );
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub fn apply_dwm_window_theme(window: &Window, theme: &str) {
-    apply_dwm_window_theme_inner(window, theme, true);
-}
-
-#[cfg(target_os = "windows")]
-fn flush_initial_window_paint(window: &Window) {
-    use tao::platform::windows::WindowExtWindows;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::UpdateWindow;
-
-    let hwnd = HWND(window.hwnd() as *mut _);
-    if !hwnd.is_invalid() {
-        unsafe {
-            let _ = UpdateWindow(hwnd);
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn apply_dwm_system_backdrop(window: &Window) {
-    use core::ffi::c_void;
-    use tao::platform::windows::WindowExtWindows;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-    };
-
-    let hwnd = HWND(window.hwnd() as *mut _);
-    if hwnd.is_invalid() {
-        return;
-    }
-    let backdrop = DWMSBT_MAINWINDOW.0;
-    unsafe {
-        // Safe on Windows 10 (returns E_INVALIDARG and is ignored); enables Mica on Windows 11.
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE,
-            (&backdrop as *const i32).cast::<c_void>(),
-            std::mem::size_of::<i32>() as u32,
-        );
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn apply_dwm_window_theme_inner(_window: &Window, _theme: &str, _include_backdrop: bool) {}
-
-#[cfg(not(target_os = "windows"))]
-pub fn apply_dwm_window_theme(_window: &Window, _theme: &str) {}
-
-#[cfg(not(target_os = "windows"))]
-fn flush_initial_window_paint(_window: &Window) {}
-
-#[cfg(not(target_os = "windows"))]
-fn apply_dwm_system_backdrop(_window: &Window) {}
 
 pub fn resolve_ipc_in_chrome(
     chrome_webview: &WebView,
@@ -324,11 +193,11 @@ impl WindowManagerState {
             .lock()
             .map(|s| s.settings_ref().theme.clone())
             .unwrap_or_else(|_| "dark".into());
-        apply_dwm_window_theme_inner(&window, &initial_theme, false);
+        compositor::apply_dwm_window_theme_inner(&window, &initial_theme, false);
         window_subclass::install_frameless_subclasses(&window);
         window.set_visible(true);
-        flush_initial_window_paint(&window);
-        apply_dwm_system_backdrop(&window);
+        compositor::flush_initial_window_paint(&window);
+        compositor::apply_dwm_system_backdrop(&window);
         let initially_visible = window.is_visible();
 
         let window_id = window.id();

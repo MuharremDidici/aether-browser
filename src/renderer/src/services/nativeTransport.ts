@@ -131,6 +131,84 @@ export const BOOSTS_STORAGE_KEY = 'aether.siteBoosts';
 export const SESSIONS_STORAGE_KEY = 'aether.savedSessions';
 export const READING_LIST_KEY = 'aether.readingList';
 export const NOTES_KEY = 'aether.quickNotes';
+export const AETHER_CHROME_STORAGE_PREFIX = 'aether.';
+
+export type StorageSnapshotReader = Pick<Storage, 'length' | 'key' | 'getItem'>;
+export type StorageSnapshotWriter = Pick<Storage, 'setItem'>;
+export type StorageSnapshotTarget = StorageSnapshotReader & StorageSnapshotWriter;
+
+function getDefaultLocalStorage(): StorageSnapshotTarget | undefined {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function isAetherChromeStorageKey(key: string): boolean {
+  return key.startsWith(AETHER_CHROME_STORAGE_PREFIX);
+}
+
+/**
+ * Snapshots all `aether.*` Chrome UI keys from localStorage before a WebView2 profile wipe.
+ */
+export function snapshotAetherChromeLocalStorage(
+  storage: StorageSnapshotReader | undefined = getDefaultLocalStorage()
+): Record<string, string> {
+  const snapshot: Record<string, string> = {};
+  if (!storage) return snapshot;
+  try {
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (typeof key === 'string' && isAetherChromeStorageKey(key)) {
+        const value = storage.getItem(key);
+        if (value !== null) {
+          snapshot[key] = value;
+        }
+      }
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return snapshot;
+}
+
+/**
+ * Restores previously snapshotted `aether.*` Chrome UI keys back into localStorage.
+ */
+export function restoreAetherChromeLocalStorage(
+  snapshot: Record<string, string>,
+  storage: StorageSnapshotWriter | undefined = getDefaultLocalStorage()
+): number {
+  if (!storage) return 0;
+  let restored = 0;
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (!isAetherChromeStorageKey(key)) continue;
+    try {
+      storage.setItem(key, value);
+      restored += 1;
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return restored;
+}
+
+/**
+ * Wraps an async storage-clearing operation so Chrome UI `aether.*` localStorage
+ * preferences survive a shared WebView2Profile `privacy:clear-browsing-data` wipe.
+ */
+export async function preserveAetherChromeLocalStorage<T>(
+  run: () => Promise<T>,
+  storage: StorageSnapshotTarget | undefined = getDefaultLocalStorage()
+): Promise<T> {
+  const snapshot = snapshotAetherChromeLocalStorage(storage);
+  try {
+    return await run();
+  } finally {
+    restoreAetherChromeLocalStorage(snapshot, storage);
+  }
+}
 
 export function rangeToMs(range?: 'hour' | 'day' | 'week' | 'all'): number | null {
   switch (range) {
@@ -805,6 +883,13 @@ export function createNativeRustAPI(
           localStorage: options.localStorage ?? options.storage ?? false,
           rangeMs: options.rangeMs !== undefined ? options.rangeMs : rangeToMs(options.range),
         };
+        const clearsLocalStorage = Boolean(normalized.localStorage || normalized.storage);
+        if (clearsLocalStorage) {
+          await preserveAetherChromeLocalStorage(() =>
+            invoke<unknown>(IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA, normalized)
+          );
+          return;
+        }
         await invoke<unknown>(IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA, normalized);
       },
       clearSiteData: async (origin: string, partition?: string) => {

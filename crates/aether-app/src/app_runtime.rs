@@ -131,30 +131,7 @@ impl AppRuntime {
             proxy_port,
         );
 
-        let filters_dir = data_dir.join("filters");
-        let snapshot_path = filters_dir.join(SHIELD_SNAPSHOT_FILE);
-        let snapshot_fresh =
-            crate::instance_bootstrap::is_shield_snapshot_fresh(&snapshot_path, &filters_dir);
-        let mut shield_engine = ShieldEngine::new_empty(settings.shield.clone());
-        let cached_rules =
-            if snapshot_fresh && shield_engine.load_snapshot_from_disk(&snapshot_path).is_ok() {
-                shield_engine.filter_lists_status().0
-            } else {
-                let count = shield_engine.load_cached_lists(&filters_dir);
-                if count > 0 {
-                    let bytes = shield_engine.serialize_engine_snapshot();
-                    let snap_target = snapshot_path.clone();
-                    std::thread::spawn(move || {
-                        if let Some(parent) = snap_target.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        let _ = aether_core::storage::write_bytes_atomic(&snap_target, &bytes);
-                    });
-                }
-                count
-            };
-        #[allow(clippy::arc_with_non_send_sync)]
-        let shield = Arc::new(Mutex::new(shield_engine));
+        let shield = Arc::new(Mutex::new(ShieldEngine::new_empty(settings.shield.clone())));
 
         let mut vault_inst = PasswordVault::new(data_dir.join("vault.enc.json"));
         vault_inst.set_auto_lock_minutes(settings.vault_auto_lock_minutes);
@@ -237,22 +214,35 @@ impl AppRuntime {
         });
         runtime.sync_translator_proxy();
 
-        // Background community filter list refresh (respecting Tor readiness & active proxy)
-        let needs_refresh = cached_rules < 5000
-            || crate::instance_bootstrap::are_cached_filters_stale(&filters_dir);
-        if needs_refresh {
-            let bg_data_dir = runtime.data_dir.clone();
-            let bg_tunnel = runtime.tunnel.clone();
-            let bg_port = Arc::clone(&runtime.effective_proxy_port);
-            let bg_proxy = proxy.clone();
-            std::thread::spawn(move || {
+        // Load ShieldEngine snapshot/cached lists asynchronously while WebView2 initializes,
+        // then run community filter refresh if needed (respecting Tor readiness & active proxy).
+        let bg_shield = Arc::clone(&runtime.shield);
+        let bg_shield_cfg = settings.shield.clone();
+        let bg_filters_dir = runtime.data_dir.join("filters");
+        let bg_tunnel = runtime.tunnel.clone();
+        let bg_port = Arc::clone(&runtime.effective_proxy_port);
+        let bg_proxy = proxy.clone();
+        std::thread::spawn(move || {
+            let (mut loaded_shield, cached_rules) =
+                load_shield_engine_from_disk(bg_shield_cfg.clone(), &bg_filters_dir);
+            if let Ok(mut guard) = bg_shield.lock() {
+                let current_cfg = guard.config().clone();
+                if current_cfg != bg_shield_cfg {
+                    loaded_shield.update_config(current_cfg);
+                }
+                *guard = loaded_shield;
+            }
+
+            let needs_refresh = cached_rules < 5000
+                || crate::instance_bootstrap::are_cached_filters_stale(&bg_filters_dir);
+            if needs_refresh {
                 std::thread::sleep(Duration::from_secs(2));
                 if !should_auto_check_remote_for(&bg_tunnel) {
                     return;
                 }
                 let proxy_str = active_http_proxy_url_for(&bg_tunnel, &bg_port);
                 let res = aether_shield::update_filter_lists_with_proxy_sync(
-                    &bg_data_dir.join("filters"),
+                    &bg_filters_dir,
                     proxy_str.as_deref(),
                 );
                 if res.any_changed && !res.extra_rules.is_empty() {
@@ -263,8 +253,8 @@ impl AppRuntime {
                         ipc_id: None,
                     });
                 }
-            });
-        }
+            }
+        });
 
         // Background auto-update check (respecting Tor readiness & active proxy)
         if settings.auto_check_updates {
@@ -420,4 +410,64 @@ fn should_auto_check_remote_for(tunnel: &Option<Arc<TunnelManager>>) -> bool {
     };
     let status = mgr.status();
     !(status.mode == TunnelMode::Tor && status.state != TunnelConnectionState::Connected)
+}
+
+fn load_shield_engine_from_disk(
+    config: aether_core::models::ShieldConfig,
+    filters_dir: &Path,
+) -> (ShieldEngine, usize) {
+    let snapshot_path = filters_dir.join(SHIELD_SNAPSHOT_FILE);
+    let snapshot_fresh =
+        crate::instance_bootstrap::is_shield_snapshot_fresh(&snapshot_path, filters_dir);
+    let mut shield_engine = ShieldEngine::new_empty(config);
+    let cached_rules =
+        if snapshot_fresh && shield_engine.load_snapshot_from_disk(&snapshot_path).is_ok() {
+            shield_engine.filter_lists_status().0
+        } else {
+            let count = shield_engine.load_cached_lists(filters_dir);
+            if count > 0 {
+                let bytes = shield_engine.serialize_engine_snapshot();
+                if let Some(parent) = snapshot_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = aether_core::storage::write_bytes_atomic(&snapshot_path, &bytes);
+            }
+            count
+        };
+    (shield_engine, cached_rules)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_shield_engine_from_disk;
+    use crate::browser::SHIELD_SNAPSHOT_FILE;
+    use aether_core::models::ShieldConfig;
+    use aether_shield::ShieldEngine;
+
+    #[test]
+    fn shield_engine_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ShieldEngine>();
+    }
+
+    #[test]
+    fn async_shield_loader_builds_and_reuses_disk_snapshot() {
+        let dir = std::env::temp_dir().join(format!("aether-shield-bg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let empty = ShieldEngine::new_empty(ShieldConfig::default());
+        assert_eq!(empty.filter_lists_status().0, 0);
+
+        let (compiled, count_first) = load_shield_engine_from_disk(ShieldConfig::default(), &dir);
+        assert!(count_first > 0);
+        assert_eq!(compiled.filter_lists_status().0, count_first);
+        assert!(dir.join(SHIELD_SNAPSHOT_FILE).exists());
+
+        let (from_snap, count_second) = load_shield_engine_from_disk(ShieldConfig::default(), &dir);
+        assert_eq!(count_second, count_first);
+        assert_eq!(from_snap.filter_lists_status().0, count_first);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

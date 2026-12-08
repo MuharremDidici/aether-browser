@@ -1,3 +1,8 @@
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::{LazyLock, Mutex};
+
 /// Rectangle (logical CSS pixels) representing a floating UI overlay cutout on top of a tab WebView2.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct OverlayCutoutRect {
@@ -39,6 +44,128 @@ pub fn is_full_viewport_cutout(
     phys_w > 0 && phys_h > 0 && l <= 0 && t <= 0 && r >= phys_w && b >= phys_h
 }
 
+#[inline]
+fn canonical_f64_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+pub(crate) fn hash_cutouts(cutouts: &[OverlayCutoutRect]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let mut active_count = 0usize;
+    for rect in cutouts {
+        if rect.width <= 0.0
+            || rect.height <= 0.0
+            || !rect.x.is_finite()
+            || !rect.y.is_finite()
+            || !rect.width.is_finite()
+            || !rect.height.is_finite()
+        {
+            continue;
+        }
+        active_count += 1;
+        canonical_f64_bits(rect.x).hash(&mut hasher);
+        canonical_f64_bits(rect.y).hash(&mut hasher);
+        canonical_f64_bits(rect.width).hash(&mut hasher);
+        canonical_f64_bits(rect.height).hash(&mut hasher);
+        let rad = if rect.radius.is_finite() && rect.radius > 0.0 {
+            rect.radius
+        } else {
+            0.0
+        };
+        canonical_f64_bits(rad).hash(&mut hasher);
+    }
+    active_count.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Geometry + cutout signature used to skip redundant GDI `CreateRoundRectRgn` / `CombineRgn` / `SetWindowRgn`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RegionSignature {
+    pub phys_x: i32,
+    pub phys_y: i32,
+    pub phys_w: i32,
+    pub phys_h: i32,
+    pub corner_radius: i32,
+    pub scale_bits: u64,
+    pub cutouts_hash: u64,
+}
+
+impl RegionSignature {
+    pub(crate) fn new(
+        phys_x: i32,
+        phys_y: i32,
+        phys_w: i32,
+        phys_h: i32,
+        corner_radius: i32,
+        scale_factor: f64,
+        cutouts: &[OverlayCutoutRect],
+    ) -> Option<Self> {
+        if phys_w <= 0 || phys_h <= 0 || !scale_factor.is_finite() || scale_factor <= 0.0 {
+            return None;
+        }
+        Some(Self {
+            phys_x,
+            phys_y,
+            phys_w,
+            phys_h,
+            corner_radius: corner_radius.max(0),
+            scale_bits: canonical_f64_bits(scale_factor),
+            cutouts_hash: hash_cutouts(cutouts),
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct RegionSignatureCache {
+    entries: HashMap<isize, RegionSignature>,
+}
+
+impl RegionSignatureCache {
+    pub(crate) fn matches(&self, hwnd_key: isize, sig: &RegionSignature) -> bool {
+        self.entries.get(&hwnd_key) == Some(sig)
+    }
+
+    pub(crate) fn record(&mut self, hwnd_key: isize, sig: RegionSignature) {
+        if self.entries.len() >= 512 && !self.entries.contains_key(&hwnd_key) {
+            self.entries.clear();
+        }
+        self.entries.insert(hwnd_key, sig);
+    }
+
+    pub(crate) fn invalidate(&mut self, hwnd_key: isize) -> bool {
+        self.entries.remove(&hwnd_key).is_some()
+    }
+}
+
+static REGION_CACHE: LazyLock<Mutex<RegionSignatureCache>> =
+    LazyLock::new(|| Mutex::new(RegionSignatureCache::default()));
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn region_cache_matches(hwnd_key: isize, sig: &RegionSignature) -> bool {
+    REGION_CACHE
+        .lock()
+        .map(|c| c.matches(hwnd_key, sig))
+        .unwrap_or(false)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn region_cache_record(hwnd_key: isize, sig: RegionSignature) {
+    if let Ok(mut c) = REGION_CACHE.lock() {
+        c.record(hwnd_key, sig);
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn invalidate_hwnd_region_cache(hwnd_key: isize) {
+    if let Ok(mut c) = REGION_CACHE.lock() {
+        c.invalidate(hwnd_key);
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::{clamp_cutout_radius, OverlayCutoutRect};
@@ -77,8 +204,8 @@ mod imp {
                 let _ = SetWindowPos(hwnd, None, phys_x, phys_y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
                 apply_rgn_to_hwnd(
                     hwnd,
-                    phys_x as f64,
-                    phys_y as f64,
+                    phys_x,
+                    phys_y,
                     w,
                     h,
                     scale_factor,
@@ -99,8 +226,8 @@ mod imp {
     #[allow(clippy::too_many_arguments)]
     unsafe fn apply_rgn_to_hwnd(
         hwnd: windows::Win32::Foundation::HWND,
-        child_phys_x: f64,
-        child_phys_y: f64,
+        child_phys_x: i32,
+        child_phys_y: i32,
         phys_w: i32,
         phys_h: i32,
         scale_factor: f64,
@@ -108,13 +235,29 @@ mod imp {
         redraw: bool,
         corner_radius: i32,
     ) {
-        if phys_w <= 0 || phys_h <= 0 || !scale_factor.is_finite() || scale_factor <= 0.0 {
+        let hwnd_key = hwnd.0 as isize;
+        let Some(sig) = super::RegionSignature::new(
+            child_phys_x,
+            child_phys_y,
+            phys_w,
+            phys_h,
+            corner_radius,
+            scale_factor,
+            cutouts,
+        ) else {
+            super::invalidate_hwnd_region_cache(hwnd_key);
             let _ = SetWindowRgn(hwnd, None, redraw);
             return;
+        };
+
+        if super::region_cache_matches(hwnd_key, &sig) {
+            return;
         }
+
         let outer_rad = clamp_cutout_radius(corner_radius.max(0) as f64, scale_factor, phys_w, phys_h);
         if cutouts.is_empty() && outer_rad == 0 {
             let _ = SetWindowRgn(hwnd, None, redraw);
+            super::region_cache_record(hwnd_key, sig);
             return;
         }
 
@@ -124,16 +267,18 @@ mod imp {
             CreateRectRgn(0, 0, phys_w, phys_h)
         };
         let mut carved_any = false;
+        let child_x_f = child_phys_x as f64;
+        let child_y_f = child_phys_y as f64;
 
         for rect in cutouts {
             if rect.width <= 0.0 || rect.height <= 0.0 {
                 continue;
             }
-            let l = (((rect.x * scale_factor) - child_phys_x).floor() as i32 - 1).clamp(0, phys_w);
-            let t = (((rect.y * scale_factor) - child_phys_y).floor() as i32 - 1).clamp(0, phys_h);
-            let r = ((((rect.x + rect.width) * scale_factor) - child_phys_x).ceil() as i32 + 1)
+            let l = (((rect.x * scale_factor) - child_x_f).floor() as i32 - 1).clamp(0, phys_w);
+            let t = (((rect.y * scale_factor) - child_y_f).floor() as i32 - 1).clamp(0, phys_h);
+            let r = ((((rect.x + rect.width) * scale_factor) - child_x_f).ceil() as i32 + 1)
                 .clamp(0, phys_w);
-            let b = ((((rect.y + rect.height) * scale_factor) - child_phys_y).ceil() as i32 + 1)
+            let b = ((((rect.y + rect.height) * scale_factor) - child_y_f).ceil() as i32 + 1)
                 .clamp(0, phys_h);
 
             if r <= l || b <= t {
@@ -157,10 +302,14 @@ mod imp {
         if !carved_any && outer_rad == 0 {
             let _ = DeleteObject(full_rgn.into());
             let _ = SetWindowRgn(hwnd, None, redraw);
+            super::region_cache_record(hwnd_key, sig);
         } else {
             let res = SetWindowRgn(hwnd, Some(full_rgn), redraw);
             if res == 0 {
                 let _ = DeleteObject(full_rgn.into());
+                super::invalidate_hwnd_region_cache(hwnd_key);
+            } else {
+                super::region_cache_record(hwnd_key, sig);
             }
         }
     }
@@ -189,11 +338,12 @@ mod imp {
                 || !scale_factor.is_finite()
                 || scale_factor <= 0.0
             {
+                super::invalidate_hwnd_region_cache(hwnd.0 as isize);
                 let _ = SetWindowRgn(hwnd, None, true);
                 return;
             }
-            let phys_x = (child_logical_x * scale_factor).round();
-            let phys_y = (child_logical_y * scale_factor).round();
+            let phys_x = (child_logical_x * scale_factor).round() as i32;
+            let phys_y = (child_logical_y * scale_factor).round() as i32;
             let phys_w = (child_logical_w * scale_factor).round().max(1.0) as i32;
             let phys_h = (child_logical_h * scale_factor).round().max(1.0) as i32;
             apply_rgn_to_hwnd(
@@ -282,6 +432,7 @@ mod imp {
             SetParent(child_hwnd, Some(new_parent_hwnd))
                 .map_err(|e| format!("SetParent failed: {e}"))?;
             let _ = controller.SetParentWindow(child_hwnd);
+            super::invalidate_hwnd_region_cache(child_hwnd.0 as isize);
             let _ = SetWindowRgn(child_hwnd, None, false);
             let _ = SetWindowPos(
                 child_hwnd,
@@ -349,7 +500,22 @@ pub use imp::{
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_cutout_radius, is_full_viewport_cutout};
+    use super::{
+        clamp_cutout_radius, is_full_viewport_cutout, OverlayCutoutRect, RegionSignature,
+        RegionSignatureCache,
+    };
+
+    fn sample_cutout(x: f64, y: f64, w: f64, h: f64, radius: f64) -> OverlayCutoutRect {
+        OverlayCutoutRect {
+            x,
+            y,
+            width: w,
+            height: h,
+            radius,
+            persistent: false,
+            kind: None,
+        }
+    }
 
     #[test]
     fn clamp_cutout_radius_caps_rounded_full_to_half_min_dimension() {
@@ -370,5 +536,78 @@ mod tests {
         assert!(!is_full_viewport_cutout(1080, 12, 1428, 520, 1440, 816));
         assert!(!is_full_viewport_cutout(420, 90, 1020, 560, 1440, 816));
         assert!(!is_full_viewport_cutout(0, 0, 0, 0, 0, 0));
+    }
+
+    #[test]
+    fn region_signature_equality_and_geometry_sensitivity() {
+        let cutouts_a = vec![sample_cutout(100.0, 20.0, 320.0, 48.0, 12.0)];
+        let cutouts_b = vec![
+            sample_cutout(100.0, 20.0, 320.0, 48.0, 12.0),
+            sample_cutout(0.0, 0.0, 0.0, 10.0, 0.0), // zero-width ignored
+        ];
+        let sig_a = RegionSignature::new(56, 42, 1200, 800, 12, 1.25, &cutouts_a).unwrap();
+        let sig_b = RegionSignature::new(56, 42, 1200, 800, 12, 1.25, &cutouts_b).unwrap();
+        assert_eq!(sig_a, sig_b);
+
+        // Any geometry, corner radius, DPI scale, or cutout change invalidates equality
+        assert_ne!(
+            sig_a,
+            RegionSignature::new(57, 42, 1200, 800, 12, 1.25, &cutouts_a).unwrap()
+        );
+        assert_ne!(
+            sig_a,
+            RegionSignature::new(56, 43, 1200, 800, 12, 1.25, &cutouts_a).unwrap()
+        );
+        assert_ne!(
+            sig_a,
+            RegionSignature::new(56, 42, 1201, 800, 12, 1.25, &cutouts_a).unwrap()
+        );
+        assert_ne!(
+            sig_a,
+            RegionSignature::new(56, 42, 1200, 801, 12, 1.25, &cutouts_a).unwrap()
+        );
+        assert_ne!(
+            sig_a,
+            RegionSignature::new(56, 42, 1200, 800, 8, 1.25, &cutouts_a).unwrap()
+        );
+        assert_ne!(
+            sig_a,
+            RegionSignature::new(56, 42, 1200, 800, 12, 1.5, &cutouts_a).unwrap()
+        );
+        let cutouts_c = vec![sample_cutout(101.0, 20.0, 320.0, 48.0, 12.0)];
+        assert_ne!(
+            sig_a,
+            RegionSignature::new(56, 42, 1200, 800, 12, 1.25, &cutouts_c).unwrap()
+        );
+
+        // Zero / invalid bounds return None
+        assert!(RegionSignature::new(0, 0, 0, 800, 12, 1.0, &cutouts_a).is_none());
+        assert!(RegionSignature::new(0, 0, 800, 0, 12, 1.0, &cutouts_a).is_none());
+        assert!(RegionSignature::new(0, 0, 800, 600, 12, f64::NAN, &cutouts_a).is_none());
+        assert!(RegionSignature::new(0, 0, 800, 600, 12, 0.0, &cutouts_a).is_none());
+    }
+
+    #[test]
+    fn region_signature_cache_hits_updates_and_invalidates() {
+        let mut cache = RegionSignatureCache::default();
+        let hwnd: isize = 0x1234_5678;
+        let cutouts = vec![sample_cutout(10.0, 10.0, 200.0, 40.0, 8.0)];
+        let sig1 = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &cutouts).unwrap();
+
+        assert!(!cache.matches(hwnd, &sig1));
+        cache.record(hwnd, sig1);
+        assert!(cache.matches(hwnd, &sig1));
+
+        // Updating signature replaces previous entry
+        let sig2 = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &[]).unwrap();
+        assert!(!cache.matches(hwnd, &sig2));
+        cache.record(hwnd, sig2);
+        assert!(cache.matches(hwnd, &sig2));
+        assert!(!cache.matches(hwnd, &sig1));
+
+        // Invalidation clears entry (e.g., on reparent or zero/invalid bounds)
+        assert!(cache.invalidate(hwnd));
+        assert!(!cache.matches(hwnd, &sig2));
+        assert!(!cache.invalidate(hwnd));
     }
 }

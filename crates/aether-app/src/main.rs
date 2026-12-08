@@ -3,6 +3,7 @@
 mod app_runtime;
 mod assets;
 mod browser;
+mod compositor;
 mod event_dispatch;
 mod events;
 mod installer;
@@ -89,11 +90,7 @@ fn main() {
             if tick_dirty.load(Ordering::Acquire) && tick_proxy.send_event(UserEvent::FlushCoalesced).is_err() {
                 break;
             }
-            let telem_interval = if tick_telem.load(Ordering::Acquire) {
-                Duration::from_secs(2)
-            } else {
-                Duration::from_secs(6)
-            };
+            let telem_interval = telemetry_tick_interval(tick_telem.load(Ordering::Acquire));
             if last_telemetry.elapsed() >= telem_interval {
                 last_telemetry = Instant::now();
                 if tick_proxy.send_event(UserEvent::TickTelemetry).is_err() {
@@ -129,4 +126,24 @@ fn main() {
             pending_user_events.borrow_mut().push_back(user_event);
         }
     });
+}
+
+fn telemetry_tick_interval(active: bool) -> Duration {
+    if active {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(15)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::telemetry_tick_interval;
+    use std::time::Duration;
+
+    #[test]
+    fn telemetry_tick_interval_throttles_idle_polling_to_15s() {
+        assert_eq!(telemetry_tick_interval(true), Duration::from_secs(2));
+        assert_eq!(telemetry_tick_interval(false), Duration::from_secs(15));
+    }
 }

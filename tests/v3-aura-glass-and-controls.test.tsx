@@ -15,7 +15,10 @@ import {
 import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
 import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
 import { IPC_INVOKE } from '../src/shared/ipc';
-import { createNativeRustAPI } from '../src/renderer/src/services/nativeTransport';
+import {
+  createNativeRustAPI,
+  preserveAetherChromeLocalStorage,
+} from '../src/renderer/src/services/nativeTransport';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 import { ControlCenterPopover } from '../src/renderer/src/components/popovers/ControlCenterPopover';
@@ -440,5 +443,138 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     expect(verticalSrc).toContain('isNarrowWidth');
     expect(verticalSrc).toContain('isCompactQuickRow');
     expect(verticalSrc).toContain('aria-valuenow={widthPx}');
+  });
+
+  it('preserves aether.* Chrome UI localStorage preferences across privacy.clearData localStorage/storage wipes', async () => {
+    function createMockStorage(initial: Record<string, string>) {
+      const store = new Map<string, string>(Object.entries(initial));
+      return {
+        store,
+        get length() {
+          return store.size;
+        },
+        key(index: number) {
+          return Array.from(store.keys())[index] ?? null;
+        },
+        getItem(key: string) {
+          return store.get(key) ?? null;
+        },
+        setItem(key: string, value: string) {
+          store.set(key, value);
+        },
+        removeItem(key: string) {
+          store.delete(key);
+        },
+        clear() {
+          store.clear();
+        },
+      };
+    }
+
+    const chromePrefs: Record<string, string> = {
+      'aether.verticalTabsWidth': '260',
+      'aether.sidebarWidth': '380',
+      'aether.accent': 'emerald',
+      'aether.customAccent': '#10b981',
+      'aether.ungroupedIslands': '["github.com"]',
+      'aether.readerPrefs': '{"fontSize":18}',
+      'aether.pomodoro.state': '{"remaining":1500}',
+      'aether.sidebar.pinned': 'true',
+    };
+
+    const helperStorage = createMockStorage({
+      ...chromePrefs,
+      'site.sessionToken': 'drop-me',
+    });
+
+    await preserveAetherChromeLocalStorage(async () => {
+      helperStorage.clear();
+    }, helperStorage);
+
+    for (const [key, value] of Object.entries(chromePrefs)) {
+      expect(helperStorage.getItem(key)).toBe(value);
+    }
+    expect(helperStorage.getItem('site.sessionToken')).toBeNull();
+
+    // Also restores cleanly via finally when native clear fails after wiping
+    helperStorage.setItem('site.temp', 'temp');
+    await expect(
+      preserveAetherChromeLocalStorage(async () => {
+        helperStorage.clear();
+        throw new Error('wipe failed');
+      }, helperStorage)
+    ).rejects.toThrow('wipe failed');
+    for (const [key, value] of Object.entries(chromePrefs)) {
+      expect(helperStorage.getItem(key)).toBe(value);
+    }
+    expect(helperStorage.getItem('site.temp')).toBeNull();
+
+    // End-to-end via createNativeRustAPI().security.clearBrowsingData
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const globalMock = createMockStorage({
+      ...chromePrefs,
+      'external.trackerId': 'wipe-on-clear',
+    });
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: globalMock,
+      configurable: true,
+    });
+
+    try {
+      const win: { __aetherResolve?: (id: string, ok: boolean, payload: unknown) => void } = {};
+      const nativeApi = createNativeRustAPI(
+        {
+          postMessage(raw: string) {
+            const parsed = JSON.parse(raw) as {
+              id: string;
+              channel: string;
+              args: Array<{ localStorage?: boolean; storage?: boolean }>;
+            };
+            if (
+              parsed.channel === IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA &&
+              (parsed.args[0]?.localStorage || parsed.args[0]?.storage)
+            ) {
+              globalMock.clear();
+            }
+            queueMicrotask(() => win.__aetherResolve?.(parsed.id, true, true));
+          },
+        },
+        win
+      );
+
+      await nativeApi.security.clearBrowsingData({ storage: true, range: 'all' });
+      for (const [key, value] of Object.entries(chromePrefs)) {
+        expect(globalMock.getItem(key)).toBe(value);
+      }
+      expect(globalMock.getItem('external.trackerId')).toBeNull();
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis, 'localStorage', origDesc);
+      } else {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
+    }
+  });
+
+  it('avoids stacked backdrop-filter blur targets on static NewTabPage cards while keeping floating glass contracts', () => {
+    const ntpHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(I18nProvider, null, React.createElement(NewTabPage))
+      )
+    );
+    expect(ntpHtml).toContain('aether-ntp-stage');
+    expect(ntpHtml).toContain('aether-ntp-glass-bg');
+    expect(ntpHtml).toContain('aether-glass-capsule');
+    expect(ntpHtml).toContain('aether-ntp-surface');
+    expect(ntpHtml).not.toMatch(/class="[^"]*\baether-glass\b(?![-_])/);
+
+    const css = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/index.css'),
+      'utf8'
+    );
+    expect(css).toContain('.aether-ntp-surface');
+    expect(css).toMatch(/\.aether-ntp-stage\s+\.aether-glass-capsule[\s\S]*backdrop-filter:\s*none/);
   });
 });
