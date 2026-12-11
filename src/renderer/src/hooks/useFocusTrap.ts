@@ -13,15 +13,17 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   return nodes.filter((el) => {
     if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') return false;
-    if (el === document.activeElement) return true;
-    if (el.offsetParent !== null) return true;
     if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
       const style = window.getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden') return false;
+      if (el === document.activeElement) return true;
+      if (el.offsetParent !== null) return true;
       if (style.position === 'fixed') return true;
       if (typeof el.getClientRects === 'function' && el.getClientRects().length > 0) return true;
+      return false;
     }
-    return false;
+    if (el === document.activeElement) return true;
+    return el.offsetParent !== null;
   });
 }
 
@@ -45,11 +47,17 @@ export function useFocusTrap(
 ): void {
   const { initialFocusRef, onEscape, autoFocus = true } = options;
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const restoreRafIdRef = useRef<number>(0);
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
 
   useEffect(() => {
     if (!isOpen) return;
+
+    if (restoreRafIdRef.current) {
+      window.cancelAnimationFrame(restoreRafIdRef.current);
+      restoreRafIdRef.current = 0;
+    }
 
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -78,6 +86,7 @@ export function useFocusTrap(
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       const container = containerRef.current;
       if (!container) return;
 
@@ -125,7 +134,8 @@ export function useFocusTrap(
       previousFocusRef.current = null;
       const trappedContainer = containerRef.current;
       if (prev && prev.isConnected) {
-        window.requestAnimationFrame(() => {
+        restoreRafIdRef.current = window.requestAnimationFrame(() => {
+          restoreRafIdRef.current = 0;
           if (!prev.isConnected) return;
           const active = document.activeElement;
           // Do not yank focus back if focus intentionally moved into a newly opened overlay/input

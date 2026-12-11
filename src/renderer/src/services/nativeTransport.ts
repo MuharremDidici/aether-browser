@@ -71,6 +71,7 @@ import type {
   VaultPasswordPromptPayload,
   VaultStatus,
 } from '@shared/security-types';
+import { hasUnsafeUrlScheme } from '../utils/format';
 import { normalizeBoostConfig } from './boostUtils';
 
 const RPC_TIMEOUT_DEFAULT_MS = 30_000;
@@ -274,26 +275,40 @@ export function normalizeScreenshotResult(
 }
 
 export function stripTrackingParamsLocal(rawUrl: string): string {
+  if (hasUnsafeUrlScheme(rawUrl)) return '';
   try {
     const u = new URL(rawUrl);
-    const stripKeys = [
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+      return rawUrl;
+    }
+    const stripKeys = new Set([
       'utm_source',
       'utm_medium',
       'utm_campaign',
       'utm_term',
       'utm_content',
+      'utm_id',
       'fbclid',
       'gclid',
       'dclid',
       'msclkid',
+      'yclid',
       'mc_cid',
       'mc_eid',
       'igshid',
       'si',
       'ref_src',
       'ref_url',
-    ];
-    for (const k of stripKeys) u.searchParams.delete(k);
+      '_hsenc',
+      '_hsmi',
+      'mkt_tok',
+      'vero_id',
+    ]);
+    for (const key of Array.from(u.searchParams.keys())) {
+      if (stripKeys.has(key) || key.startsWith('utm_')) {
+        u.searchParams.delete(key);
+      }
+    }
     return u.toString();
   } catch {
     return rawUrl;
@@ -322,11 +337,21 @@ export function writeStorageJson(key: string, value: unknown): void {
 let nativeInvokeRef: (<T>(channel: string, ...args: unknown[]) => Promise<T>) | null = null;
 let nativeSubscribeRef: (<T>(channel: string, cb: (payload: T) => void) => () => void) | null = null;
 
-// Track attached WebView2 message listeners per window so re-initializing never leaks listeners.
+// Track attached WebView2 message listeners and pending cleanup handlers per window so re-initializing never leaks.
 const attachedWebViewListeners = new WeakMap<
   object,
   { webview: WebViewHostBridge; listener: (event: WebViewMessageListenerEvent) => void }
 >();
+const activeTransportCleanups = new WeakMap<object, () => void>();
+
+function generateClientNonce(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint32Array(2);
+    crypto.getRandomValues(bytes);
+    return `${(bytes[0] ?? 0).toString(36)}${(bytes[1] ?? 0).toString(36)}`.slice(0, 10);
+  }
+  return Math.random().toString(36).slice(2, 10);
+}
 
 export function getNativeInvokeRef():
   | (<T>(channel: string, ...args: unknown[]) => Promise<T>)
@@ -364,8 +389,12 @@ export function createNativeRustAPI(
   ipc: { postMessage: (message: string) => void },
   targetWindow: NativeIpcWindow = window as unknown as NativeIpcWindow
 ): AetherAPI {
+  if (targetWindow && typeof targetWindow === 'object') {
+    activeTransportCleanups.get(targetWindow as object)?.();
+  }
+
   let reqSeq = 0;
-  const clientNonce = Math.random().toString(36).slice(2, 8);
+  const clientNonce = generateClientNonce();
   const pending = new Map<
     string,
     {
@@ -375,6 +404,19 @@ export function createNativeRustAPI(
     }
   >();
   const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
+
+  const disposePending = () => {
+    for (const [id, entry] of pending.entries()) {
+      pending.delete(id);
+      if (entry.timer !== undefined) {
+        clearTimeout(entry.timer);
+      }
+      entry.reject(new Error('IPC transport replaced'));
+    }
+  };
+  if (targetWindow && typeof targetWindow === 'object') {
+    activeTransportCleanups.set(targetWindow as object, disposePending);
+  }
 
   const resolveResponse = (id: string, ok: boolean, payload: unknown) => {
     const entry = pending.get(id);
@@ -386,12 +428,18 @@ export function createNativeRustAPI(
     if (ok) {
       entry.resolve(payload);
     } else {
-      const msg =
-        typeof payload === 'string'
-          ? payload
-          : payload && typeof payload === 'object' && 'message' in payload
-            ? String((payload as { message: unknown }).message)
-            : JSON.stringify(payload);
+      let msg = '';
+      if (typeof payload === 'string') {
+        msg = payload;
+      } else if (payload && typeof payload === 'object' && 'message' in payload) {
+        msg = String((payload as { message: unknown }).message);
+      } else if (payload !== undefined) {
+        try {
+          msg = JSON.stringify(payload) ?? '';
+        } catch {
+          msg = 'Native IPC error';
+        }
+      }
       entry.reject(new Error(msg || 'Native IPC error'));
     }
   };
@@ -399,7 +447,7 @@ export function createNativeRustAPI(
   const emitEvent = (channel: string, payload: unknown) => {
     const set = eventListeners.get(channel);
     if (!set || set.size === 0) return;
-    for (const cb of set) {
+    for (const cb of Array.from(set)) {
       try {
         cb(payload);
       } catch (err) {
@@ -427,7 +475,7 @@ export function createNativeRustAPI(
           return;
         }
       }
-      if (!rawData || typeof rawData !== 'object') return;
+      if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return;
       const msg = rawData as WebViewPostMessageEnvelope;
       if (msg.t === 'res' && typeof msg.id === 'string') {
         resolveResponse(msg.id, Boolean(msg.ok), msg.p);
@@ -480,7 +528,12 @@ export function createNativeRustAPI(
     const wrapped = cb as (payload: unknown) => void;
     set.add(wrapped);
     return () => {
-      set?.delete(wrapped);
+      const currentSet = eventListeners.get(channel);
+      if (!currentSet) return;
+      currentSet.delete(wrapped);
+      if (currentSet.size === 0) {
+        eventListeners.delete(channel);
+      }
     };
   }
 
@@ -669,13 +722,15 @@ export function createNativeRustAPI(
             IPC_INVOKE.TAB_COPY_CLEAN_URL,
             { tabId }
           );
-          if (typeof res === 'string' && res) return res;
-          if (res && typeof res === 'object' && res.url) return res.url;
+          if (typeof res === 'string' && res && !hasUnsafeUrlScheme(res)) return res;
+          if (res && typeof res === 'object' && res.url && !hasUnsafeUrlScheme(res.url)) {
+            return res.url;
+          }
         } catch {
           // fallback below
         }
         const clean = stripTrackingParamsLocal(fallbackUrl);
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        if (clean && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(clean).catch(() => {});
         }
         return clean;

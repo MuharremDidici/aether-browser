@@ -101,6 +101,7 @@ export interface SettingsInternalDispatch {
     workspaceColor?: TabGroupColor
   ) => void;
   langRef: React.RefObject<LanguageCode>;
+  settingsPushedSeqRef?: React.MutableRefObject<number>;
 }
 
 // ---------------------------------------------------------------------------
@@ -149,6 +150,7 @@ export interface TelemetryInternalDispatch {
   setShieldStats: React.Dispatch<React.SetStateAction<ShieldStats>>;
   setStatusBarText: React.Dispatch<React.SetStateAction<string>>;
   showToast: (msg: string, tone?: ToastTone) => void;
+  shieldStatsPushedSeqRef?: React.MutableRefObject<number>;
 }
 
 // ---------------------------------------------------------------------------

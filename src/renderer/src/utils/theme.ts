@@ -396,6 +396,7 @@ export function applyThemeToDocument(
   highContrast = false,
   workspaceTintHex?: string
 ): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
   const root = document.documentElement;
   const polarity = resolveThemePolarity(theme);
   const effective: Exclude<ThemeMode, 'system'> =

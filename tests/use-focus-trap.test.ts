@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 interface MockElement {
   tagName: string;
   attributes: Record<string, string>;
+  computedStyle: { display: string; visibility: string; position: string };
   offsetParent: object | null;
   isConnected: boolean;
   children: MockElement[];
@@ -20,6 +21,8 @@ function createMockElement(
   opts: {
     attrs?: Record<string, string>;
     visible?: boolean;
+    computedVisibility?: 'visible' | 'hidden';
+    computedDisplay?: string;
     connected?: boolean;
     children?: MockElement[];
     onFocus?: (el: MockElement) => void;
@@ -30,6 +33,11 @@ function createMockElement(
   const el: MockElement = {
     tagName: tagName.toUpperCase(),
     attributes,
+    computedStyle: {
+      display: opts.computedDisplay ?? 'block',
+      visibility: opts.computedVisibility ?? 'visible',
+      position: 'static',
+    },
     offsetParent: opts.visible === false ? null : {},
     isConnected: opts.connected ?? true,
     children,
@@ -85,6 +93,7 @@ interface HarnessEnv {
   dispatchKeyDown: (init: {
     key: string;
     shiftKey?: boolean;
+    isComposing?: boolean;
   }) => { defaultPrevented: boolean; propagationStopped: boolean };
   keydownListenerCount: () => number;
   cleanupEnv: () => void;
@@ -123,6 +132,9 @@ function setupDomHarness(): HarnessEnv {
     removeEventListener(type: string, listener: (e: KeyboardEvent) => void) {
       if (type === 'keydown') keydownListeners.delete(listener);
     },
+    getComputedStyle(el: MockElement) {
+      return el.computedStyle ?? { display: 'block', visibility: 'visible', position: 'static' };
+    },
   };
 
   Object.defineProperty(globalThis, 'HTMLElement', { value: FakeHTMLElement, configurable: true });
@@ -150,6 +162,7 @@ function setupDomHarness(): HarnessEnv {
       const evt = {
         key: init.key,
         shiftKey: Boolean(init.shiftKey),
+        isComposing: Boolean(init.isComposing),
         preventDefault() {
           defaultPrevented = true;
         },
@@ -361,5 +374,36 @@ describe('useFocusTrap', () => {
     runCleanup();
     harness.flushRaf();
     expect(prevEl.focusCount).toBe(0);
+  });
+
+  it('skips visibility:hidden elements even with offsetParent and ignores IME composing keys', async () => {
+    harness = setupDomHarness();
+    const onEscape = vi.fn();
+    const hiddenVisBtn = createMockElement('button', {
+      visible: true,
+      computedVisibility: 'hidden',
+      onFocus: (el) => harness!.setActiveElement(el),
+    });
+    const visibleBtn = createMockElement('button', {
+      visible: true,
+      onFocus: (el) => harness!.setActiveElement(el),
+    });
+    const container = createMockElement('div', { children: [hiddenVisBtn, visibleBtn] });
+
+    const { useFocusTrap, runEffect, runCleanup } = await loadHookWithMockReact();
+    useFocusTrap(true, { current: container as unknown as HTMLElement }, { onEscape });
+    runEffect();
+    harness.flushRaf();
+
+    expect(hiddenVisBtn.focusCount).toBe(0);
+    expect(visibleBtn.focusCount).toBe(1);
+    expect(harness.activeElement).toBe(visibleBtn);
+
+    // Escape during IME composition must not trigger onEscape
+    const imeEsc = harness.dispatchKeyDown({ key: 'Escape', isComposing: true });
+    expect(imeEsc.defaultPrevented).toBe(false);
+    expect(onEscape).not.toHaveBeenCalled();
+
+    runCleanup();
   });
 });

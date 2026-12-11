@@ -873,7 +873,7 @@ const es: TranslationDictionary = {
   "tunnel.testFailed": "Error de conexión",
   "tunnel.testDohOk": "DoH OK",
   "tunnel.testDohFail": "Error DoH",
-  "tunnel.trustLoopback": "127.0.0.1 Local",
+  "tunnel.trustLoopback": "Solo local (127.0.0.1)",
   "tunnel.trustNoAdmin": "Sin permisos admin",
   "tunnel.trustFailClosed": "Tor Fail-Closed",
   "tunnel.activeConns": "{count} activo(s)",

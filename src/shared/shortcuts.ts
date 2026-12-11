@@ -224,16 +224,67 @@ function fallbackMainKeyFromCode(code?: string): string {
   if (!code) return '';
   if (/^Key([A-Z])$/.test(code)) return code.slice(3);
   if (/^Digit([0-9])$/.test(code)) return code.slice(5);
-  if (/^F([1-9]|1[0-2])$/.test(code)) return code;
-  if (code === 'Comma') return ',';
-  if (code === 'Period') return '.';
-  if (code === 'Minus') return '-';
-  if (code === 'Equal') return '=';
-  if (code === 'Backslash') return '\\';
-  if (code === 'Slash') return '/';
-  if (code === 'BracketLeft') return '[';
-  if (code === 'BracketRight') return ']';
-  return '';
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  switch (code) {
+    case 'Space':
+      return 'Space';
+    case 'Tab':
+      return 'Tab';
+    case 'Enter':
+    case 'NumpadEnter':
+      return 'Enter';
+    case 'Backspace':
+      return 'Backspace';
+    case 'Delete':
+      return 'Delete';
+    case 'Escape':
+      return 'Escape';
+    case 'Insert':
+      return 'Insert';
+    case 'Home':
+      return 'Home';
+    case 'End':
+      return 'End';
+    case 'PageUp':
+      return 'PageUp';
+    case 'PageDown':
+      return 'PageDown';
+    case 'ArrowLeft':
+      return 'Left';
+    case 'ArrowRight':
+      return 'Right';
+    case 'ArrowUp':
+      return 'Up';
+    case 'ArrowDown':
+      return 'Down';
+    case 'Comma':
+      return ',';
+    case 'Period':
+      return '.';
+    case 'Minus':
+    case 'NumpadSubtract':
+      return '-';
+    case 'Equal':
+    case 'NumpadEqual':
+      return '=';
+    case 'Backslash':
+      return '\\';
+    case 'Slash':
+    case 'NumpadDivide':
+      return '/';
+    case 'BracketLeft':
+      return '[';
+    case 'BracketRight':
+      return ']';
+    case 'Semicolon':
+      return ';';
+    case 'Quote':
+      return "'";
+    case 'Backquote':
+      return '`';
+    default:
+      return '';
+  }
 }
 
 export function eventToKeyCombo(
@@ -242,8 +293,9 @@ export function eventToKeyCombo(
   }
 ): string | null {
   let mainKey = normalizeMainKey(event.key);
+  const hasModifier = event.ctrlKey || event.metaKey || event.altKey;
   const isNonAsciiSingleChar = mainKey.length === 1 && !/^[\x20-\x7E]$/.test(mainKey);
-  if (!mainKey || (event.altKey && isNonAsciiSingleChar)) {
+  if (!mainKey || (hasModifier && isNonAsciiSingleChar)) {
     const rawLow = (event.key ?? '').trim().toLowerCase();
     const isModifierOnly =
       rawLow === 'control' ||

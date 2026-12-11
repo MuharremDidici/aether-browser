@@ -51,6 +51,7 @@ export function formatDate(
   options?: Intl.DateTimeFormatOptions
 ): string {
   const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleDateString(resolveIntlLocale(locale), options);
 }
 
@@ -60,6 +61,7 @@ export function formatTime(
   options: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' }
 ): string {
   const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleTimeString(resolveIntlLocale(locale), options);
 }
 
@@ -69,10 +71,12 @@ export function formatDateTime(
   options?: Intl.DateTimeFormatOptions
 ): string {
   const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return '';
   return date.toLocaleString(resolveIntlLocale(locale), options);
 }
 
 export function formatNumber(value: number, locale?: string): string {
+  if (!Number.isFinite(value)) return '0';
   return value.toLocaleString(resolveIntlLocale(locale));
 }
 
@@ -87,6 +91,7 @@ export function formatRelativeTime(
   labels?: RelativeTimeLabels,
   locale?: string
 ): string {
+  if (!Number.isFinite(timestamp)) return '';
   const diff = Date.now() - timestamp;
   if (diff < 60_000) return labels?.justNow ?? 'Just now';
   if (diff < 3_600_000) {
@@ -102,24 +107,83 @@ export function formatRelativeTime(
 
 export function getHostname(url: string): string {
   if (!url) return '';
-  if (url.startsWith('aether://')) return url;
+  const trimmed = url.trim();
+  if (/^aether:\/\//i.test(trimmed)) return trimmed;
   try {
-    return new URL(url).hostname;
+    return new URL(trimmed).hostname;
   } catch {
     return url;
   }
 }
 
 export function isInternalUrl(url: string): boolean {
-  return typeof url === 'string' && url.startsWith('aether://');
+  return typeof url === 'string' && /^aether:\/\//i.test(url.trim());
+}
+
+/**
+ * Strips ASCII control characters & whitespace before inspecting a URL's scheme
+ * so obfuscated payloads like `java\tscript:alert(1)` are still detected.
+ */
+function normalizeUrlForSchemeCheck(rawUrl: string): string {
+  return rawUrl.replace(/[\u0000-\u0020\u007f]+/g, '');
+}
+
+const UNSAFE_NAVIGATION_SCHEME_RE =
+  /^(javascript|vbscript|jscript|livescript|mocha|tcl|feed|data|file|blob|filesystem):/i;
+
+/**
+ * Returns true if the URL explicitly uses an unsafe/executable scheme
+ * (including obfuscated control-char/whitespace variants).
+ */
+export function hasUnsafeUrlScheme(rawUrl?: string | null): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const compact = normalizeUrlForSchemeCheck(rawUrl);
+  if (!compact) return false;
+  if (UNSAFE_NAVIGATION_SCHEME_RE.test(compact)) return true;
+  if (/^view-source:/i.test(compact)) {
+    const inner = compact.slice('view-source:'.length);
+    return !/^https?:/i.test(inner);
+  }
+  return false;
+}
+
+/**
+ * Returns true only for safe navigable browser URLs (`http:`, `https:`, `aether:`,
+ * `about:blank`, or `view-source:http(s)://...`). Rejects `javascript:`, `vbscript:`,
+ * `data:`, `file:`, `blob:`, and control characters.
+ */
+export function isSafeNavigationUrl(rawUrl?: string | null): rawUrl is string {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  if (hasUnsafeUrlScheme(trimmed)) return false;
+  if (/^about:blank$/i.test(trimmed)) return true;
+  if (/^aether:\/\/[a-z0-9-]+(?:[/?#].*)?$/i.test(trimmed)) return true;
+  if (/^view-source:(https?:\/\/.+)$/i.test(trimmed)) {
+    try {
+      const inner = new URL(trimmed.slice('view-source:'.length));
+      return inner.protocol === 'http:' || inner.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Only render chrome UI images with schemes permitted by CHROME_CSP (`self`, `data:`, `blob:`, `aether:`).
+ * Rejects protocol-relative URLs (`//...`) and control characters.
  */
 export function isSafeChromeImageSrc(src?: string | null): src is string {
   if (typeof src !== 'string') return false;
-  return /^(data:image\/|blob:|aether:|\/)/i.test(src.trim());
+  const trimmed = src.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  return /^(data:image\/|blob:|aether:\/\/|\/(?![/\\]))/i.test(trimmed);
 }
 
 const INTERNAL_PAGE_TITLE_KEYS: Record<string, string> = {

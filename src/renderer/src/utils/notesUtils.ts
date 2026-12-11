@@ -25,6 +25,8 @@ export function createEmptyNote(id?: string): QuickNoteItem {
   };
 }
 
+const FORBIDDEN_NOTE_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function parseNotesPayload(raw: string): NotesStateV2 {
   const safeRaw = typeof raw === 'string' ? raw : '';
   const trimmed = safeRaw.trim();
@@ -32,17 +34,30 @@ export function parseNotesPayload(raw: string): NotesStateV2 {
     try {
       const parsed = JSON.parse(trimmed) as Partial<NotesEnvelope>;
       if (parsed && parsed.__aetherNotesV2 === true && Array.isArray(parsed.notes)) {
-        const valid = parsed.notes
-          .filter(
-            (n): n is QuickNoteItem =>
-              Boolean(n) && typeof n.id === 'string' && typeof n.content === 'string'
-          )
-          .map((n) => ({
+        const seenIds = new Set<string>();
+        const valid: QuickNoteItem[] = [];
+        for (const n of parsed.notes) {
+          if (
+            !n ||
+            typeof n.id !== 'string' ||
+            n.id.length === 0 ||
+            FORBIDDEN_NOTE_IDS.has(n.id) ||
+            seenIds.has(n.id) ||
+            typeof n.content !== 'string'
+          ) {
+            continue;
+          }
+          seenIds.add(n.id);
+          valid.push({
             id: n.id,
             title: typeof n.title === 'string' ? n.title : '',
             content: n.content,
-            updatedAt: typeof n.updatedAt === 'number' ? n.updatedAt : Date.now(),
-          }));
+            updatedAt:
+              typeof n.updatedAt === 'number' && Number.isFinite(n.updatedAt)
+                ? n.updatedAt
+                : Date.now(),
+          });
+        }
         if (valid.length > 0) {
           const activeId =
             typeof parsed.activeId === 'string' && valid.some((n) => n.id === parsed.activeId)

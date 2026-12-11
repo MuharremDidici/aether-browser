@@ -11,6 +11,25 @@ export const DEFAULT_BOOST_CONFIG: SiteBoostConfig = {
   customCss: '',
 };
 
+const MIN_BOOST_FONT_SCALE = 50;
+const MAX_BOOST_FONT_SCALE = 300;
+
+function clampFontScale(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return DEFAULT_BOOST_CONFIG.fontScale;
+  }
+  const pct = raw <= 4 ? Math.round(raw * 100) : Math.round(raw);
+  return Math.min(MAX_BOOST_FONT_SCALE, Math.max(MIN_BOOST_FONT_SCALE, pct));
+}
+
+function sanitizeBoostCustomCss(raw: string): string {
+  return raw
+    .trim()
+    .replace(/<\/?style\b[^>]*>/gi, '')
+    .replace(/expression\s*\(/gi, '/* blocked */(')
+    .replace(/javascript\s*:/gi, '/* blocked */:');
+}
+
 /** Compiles a `SiteBoostConfig` into an injected CSS stylesheet string. */
 export function compileBoostCss(cfg: SiteBoostConfig): string {
   if (cfg.enabled === false) return '';
@@ -27,8 +46,8 @@ export function compileBoostCss(cfg: SiteBoostConfig): string {
       `img, video, picture, canvas, svg, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }`
     );
   }
-  if (cfg.fontScale && cfg.fontScale !== 100 && cfg.fontScale !== 1) {
-    const pct = cfg.fontScale <= 4 ? Math.round(cfg.fontScale * 100) : cfg.fontScale;
+  if (typeof cfg.fontScale === 'number' && Number.isFinite(cfg.fontScale) && cfg.fontScale > 0 && cfg.fontScale !== 100 && cfg.fontScale !== 1) {
+    const pct = clampFontScale(cfg.fontScale);
     if (pct !== 100) {
       rules.push(`html { font-size: ${pct}% !important; }`);
     }
@@ -37,7 +56,10 @@ export function compileBoostCss(cfg: SiteBoostConfig): string {
     rules.push(`img, picture, svg, video { opacity: 0.04 !important; }`);
   }
   if (cfg.customCss && cfg.customCss.trim()) {
-    rules.push(cfg.customCss.trim());
+    const cleanCss = sanitizeBoostCustomCss(cfg.customCss);
+    if (cleanCss) {
+      rules.push(cleanCss);
+    }
   }
   return rules.join('\n');
 }
@@ -71,10 +93,7 @@ export function normalizeBoostConfig(
   const grayscale = Boolean(rest.grayscale ?? rest.readerTint === 'grayscale');
   const readerTint =
     rest.readerTint ?? (sepiaTint ? 'sepia' : grayscale ? 'grayscale' : 'none');
-  const rawScale = typeof rest.fontScale === 'number' && Number.isFinite(rest.fontScale) && rest.fontScale > 0
-    ? rest.fontScale
-    : DEFAULT_BOOST_CONFIG.fontScale;
-  const fontScale = rawScale <= 4 ? Math.round(rawScale * 100) : Math.round(rawScale);
+  const fontScale = clampFontScale(rest.fontScale);
 
   return {
     ...DEFAULT_BOOST_CONFIG,

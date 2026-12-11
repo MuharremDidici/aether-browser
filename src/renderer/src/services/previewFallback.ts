@@ -66,7 +66,7 @@ import type {
   VaultHealthReport,
   VaultStatus,
 } from '@shared/security-types';
-import { getHostname } from '../utils/format';
+import { getHostname, hasUnsafeUrlScheme, isSafeNavigationUrl } from '../utils/format';
 import { normalizeBoostConfig } from './boostUtils';
 import {
   BOOSTS_STORAGE_KEY,
@@ -93,7 +93,10 @@ function normalizeForgetfulDomain(input: string): string {
 function resolveNavigationTarget(input: string, settings: BrowserSettings): string {
   const trimmed = input.trim();
   if (!trimmed) return INTERNAL_NEW_TAB_URL;
-  if (/^(https?|aether|about|view-source|file|data):/i.test(trimmed)) {
+  if (hasUnsafeUrlScheme(trimmed)) {
+    return INTERNAL_NEW_TAB_URL;
+  }
+  if (isSafeNavigationUrl(trimmed)) {
     return trimmed;
   }
   if (
@@ -945,7 +948,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async viewSource(tabId: string) {
         const t = tabs.find((x) => x.id === tabId);
-        if (!t || t.url.startsWith('aether://') || t.url.startsWith('view-source:')) return;
+        if (!t || !/^https?:\/\//i.test(t.url)) return;
         await this.create({ url: `view-source:${t.url}`, workspaceId: t.workspaceId, activate: true });
       },
     },
@@ -1130,6 +1133,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return [...bookmarks];
       },
       async add(b) {
+        if (hasUnsafeUrlScheme(b.url)) {
+          throw new Error('Unsafe bookmark URL scheme');
+        }
         const entry: Bookmark = { ...b, id: nextId('bm'), createdAt: Date.now() };
         bookmarks = [entry, ...bookmarks];
         return entry;
@@ -1139,6 +1145,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return true;
       },
       async update(id: string, patch) {
+        if (patch.url !== undefined && hasUnsafeUrlScheme(patch.url)) {
+          throw new Error('Unsafe bookmark URL scheme');
+        }
         bookmarks = bookmarks.map((b) => (b.id === id ? { ...b, ...patch } : b));
         return bookmarks.find((b) => b.id === id) ?? null;
       },
@@ -1170,8 +1179,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return bookmarks.some((b) => b.url === url);
       },
       async exportHtml() {
+        const escapeHtml = (s: string) =>
+          s
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
         return `<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>${bookmarks
-          .map((b) => `<DT><A HREF="${b.url}">${b.title}</A>`)
+          .filter((b) => isSafeNavigationUrl(b.url))
+          .map((b) => `<DT><A HREF="${escapeHtml(b.url)}">${escapeHtml(b.title)}</A>`)
           .join('\n')}</DL><p>`;
       },
       async importHtml() {
@@ -1663,7 +1680,10 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return true;
       },
       async unlock(masterPassword: string) {
-        if (vaultMasterPassword && masterPassword !== vaultMasterPassword) {
+        if (!vaultInitialized || !vaultMasterPassword) {
+          return false;
+        }
+        if (masterPassword !== vaultMasterPassword) {
           return false;
         }
         vaultUnlocked = true;
@@ -1703,15 +1723,20 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return { ok: true };
       },
       async list(): Promise<VaultEntrySummary[]> {
+        if (!vaultUnlocked) return [];
         return vaultEntries.map(({ password: _p, totpSecret, ...rest }) => ({
           ...rest,
           hasTotp: Boolean(totpSecret),
         }));
       },
       async get(id: string) {
+        if (!vaultUnlocked) return null;
         return vaultEntries.find((e) => e.id === id) ?? null;
       },
       async save(entry) {
+        if (!vaultUnlocked) {
+          throw new Error('Vault is locked');
+        }
         const now = Date.now();
         if (entry.id) {
           vaultEntries = vaultEntries.map((e) =>
@@ -1733,6 +1758,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return { ...summary, hasTotp: Boolean(totpSecret) };
       },
       async delete(id: string) {
+        if (!vaultUnlocked) return false;
         vaultEntries = vaultEntries.filter((e) => e.id !== id);
         return true;
       },
@@ -1881,6 +1907,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return [...readingList];
       },
       async add(item) {
+        if (hasUnsafeUrlScheme(item.url)) {
+          throw new Error('Unsafe reading list URL scheme');
+        }
         const created: ReadingListItem = {
           id: nextId('rl'),
           url: item.url,
@@ -1938,11 +1967,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
         const found = sessions.find((s) => s.id === id);
         if (!found) return;
         for (const t of found.tabs) {
+          const safeUrl = isSafeNavigationUrl(t.url) ? t.url : INTERNAL_NEW_TAB_URL;
           tabs = [
             ...tabs,
             {
               id: nextId('tab'),
-              url: t.url,
+              url: safeUrl,
               title: t.title,
               favicon: '',
               isLoading: false,
@@ -2008,7 +2038,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
               const origin = urlOrUser.includes('://') ? urlOrUser : nameOrUrl;
               const username = urlOrUser.includes('://') ? userOrPass : urlOrUser;
               const password = urlOrUser.includes('://') ? maybePass : userOrPass;
-              if (origin && password) {
+              if (origin && password && !hasUnsafeUrlScheme(origin)) {
                 vaultEntries = [
                   {
                     id: nextId('v'),

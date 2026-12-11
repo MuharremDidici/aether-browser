@@ -81,11 +81,9 @@ export function translateCached(
   vars?: Record<string, string | number>
 ): string {
   const dict = localeCache[lang] ?? en;
-  let text = dict[key] ?? en[key] ?? key;
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      text = text.replaceAll(`{${k}}`, String(v));
-    }
-  }
-  return text;
+  const text = dict[key] ?? en[key] ?? key;
+  if (!vars) return text;
+  return text.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, k: string) =>
+    Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : match
+  );
 }

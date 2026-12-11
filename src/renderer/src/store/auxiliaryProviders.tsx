@@ -102,6 +102,8 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
 
   const readerContentRef = useRef<ReaderModeContent | null>(readerContent);
   readerContentRef.current = readerContent;
+  const findBarOpenRef = useRef<boolean>(findBarOpen);
+  findBarOpenRef.current = findBarOpen;
   const dismissHandlersRef = useRef<Set<() => void>>(new Set());
   const [cutoutCacheVersion, setCutoutCacheVersion] = useState(0);
 
@@ -148,12 +150,11 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
       setVisualSwitcherOpen(false);
       setQrModalOpen(false);
       setRegionCaptureOpen(false);
-      setFindBarOpen((wasOpen) => {
-        if (wasOpen && activeTabId) {
-          api.tabs.stopFind(activeTabId).catch(() => {});
-        }
-        return false;
-      });
+      if (findBarOpenRef.current && activeTabId) {
+        api.tabs.stopFind(activeTabId).catch(() => {});
+      }
+      findBarOpenRef.current = false;
+      setFindBarOpen(false);
       runRegisteredDismissHandlers();
     },
     [api, omniboxDispatch, runRegisteredDismissHandlers]
@@ -522,22 +523,25 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
   const [tunnelTesting, setTunnelTesting] = useState(false);
   const [lastTestResult, setLastTestResult] = useState<TunnelTestResult | null>(null);
   const lastNonOffModeRef = useRef<Exclude<TunnelMode, 'off'>>('fast-dpi');
+  const tunnelModeRef = useRef<TunnelMode>(tunnelStatus.mode);
+  tunnelModeRef.current = tunnelStatus.mode;
   const prevStateRef = useRef<TunnelStatus['state']>('off');
   const statusEpochRef = useRef(0);
 
+  const settingsTunnelCfg = settingsCtx?.settings.tunnel;
+  const fallbackTunnelMode = settingsTunnelCfg ? undefined : tunnelStatus.mode;
   const tunnelConfig = useMemo<TunnelConfig>(() => {
-    const cfg = settingsCtx?.settings.tunnel;
-    if (!cfg) {
+    if (!settingsTunnelCfg) {
       return {
         ...DEFAULT_TUNNEL_CONFIG,
-        mode: tunnelStatus.mode,
+        mode: fallbackTunnelMode ?? 'off',
       };
     }
     return {
       ...DEFAULT_TUNNEL_CONFIG,
-      ...cfg,
+      ...settingsTunnelCfg,
     };
-  }, [settingsCtx?.settings.tunnel, tunnelStatus.mode]);
+  }, [settingsTunnelCfg, fallbackTunnelMode]);
 
   useEffect(() => {
     if (tunnelStatus.mode !== 'off') {
@@ -651,9 +655,9 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
 
   const quickToggleTunnel = useCallback(async (): Promise<TunnelStatus | null> => {
     const targetMode: TunnelMode =
-      tunnelStatus.mode === 'off' ? lastNonOffModeRef.current || 'fast-dpi' : 'off';
+      tunnelModeRef.current === 'off' ? lastNonOffModeRef.current || 'fast-dpi' : 'off';
     return setTunnelMode(targetMode);
-  }, [setTunnelMode, tunnelStatus.mode]);
+  }, [setTunnelMode]);
 
   const updateTunnelConfig = useCallback(
     async (patch: Partial<TunnelConfig>): Promise<TunnelStatus | null> => {

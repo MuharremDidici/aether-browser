@@ -190,14 +190,32 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
     return () => clearInterval(id);
   }, [settings.themeScheduleEnabled]);
 
+  const {
+    theme: settingTheme,
+    themeScheduleEnabled: settingScheduleEnabled,
+    themeScheduleLightStart: settingLightStart,
+    themeScheduleDarkStart: settingDarkStart,
+    themeScheduleLightTheme: settingLightTheme,
+    themeScheduleDarkTheme: settingDarkTheme,
+    highContrast: settingHighContrast,
+  } = settings;
+  const settingEcoMode = settings.eco.mode;
+
   useEffect(() => {
     if (typeof document === 'undefined') return;
     void scheduleTick;
-    const ecoReduced = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
-    const highContrast = Boolean(settings.highContrast);
+    const ecoReduced = settingEcoMode === 'eco' || settingEcoMode === 'ultra-eco';
+    const highContrast = Boolean(settingHighContrast);
     const { effectiveTheme, effectiveAccentId, effectiveCustomHex } =
       resolveEffectiveThemeAndAccent(
-        settings,
+        {
+          theme: settingTheme,
+          themeScheduleEnabled: settingScheduleEnabled,
+          themeScheduleLightStart: settingLightStart,
+          themeScheduleDarkStart: settingDarkStart,
+          themeScheduleLightTheme: settingLightTheme,
+          themeScheduleDarkTheme: settingDarkTheme,
+        } as BrowserSettings,
         accentId,
         customAccentHex,
         workspaceThemeOverride
@@ -243,7 +261,14 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
     mql.addListener?.(onSystemThemeChange);
     return () => mql.removeListener?.(onSystemThemeChange);
   }, [
-    settings,
+    settingTheme,
+    settingScheduleEnabled,
+    settingLightStart,
+    settingDarkStart,
+    settingLightTheme,
+    settingDarkTheme,
+    settingHighContrast,
+    settingEcoMode,
     accentId,
     customAccentHex,
     workspaceThemeOverride,
@@ -321,7 +346,7 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
       setWorkspaceThemeOverride,
       langRef,
       settingsPushedSeqRef,
-    } as SettingsInternalDispatch & { settingsPushedSeqRef: React.MutableRefObject<number> }),
+    }),
     [syncAccentFromSettings, setWorkspaceThemeOverride]
   );
 
@@ -446,20 +471,27 @@ const TelemetryProvider: React.FC<{
   }, [api]);
 
   // Focus timer tick (ONLY runs when active — 0% CPU when paused/idle)
+  const wasFocusRunningRef = useRef(false);
   useEffect(() => {
     if (!focusTimer.running) return;
     const id = setInterval(() => {
       setFocusTimer((prev) => {
         if (!prev.running) return prev;
         if (prev.secondsLeft <= 1) {
-          showToast(translateCached(langRef.current, 'timer.done'), 'success');
           return { ...prev, running: false, secondsLeft: 0 };
         }
         return { ...prev, secondsLeft: prev.secondsLeft - 1 };
       });
     }, 1000);
     return () => clearInterval(id);
-  }, [focusTimer.running, showToast]);
+  }, [focusTimer.running]);
+
+  useEffect(() => {
+    if (wasFocusRunningRef.current && !focusTimer.running && focusTimer.secondsLeft === 0) {
+      showToast(translateCached(langRef.current, 'timer.done'), 'success');
+    }
+    wasFocusRunningRef.current = focusTimer.running;
+  }, [focusTimer.running, focusTimer.secondsLeft, showToast]);
 
   const toggleFocusTimer = useCallback(() => {
     setFocusTimer((prev) => ({
@@ -488,8 +520,6 @@ const TelemetryProvider: React.FC<{
       setStatusBarText,
       showToast,
       shieldStatsPushedSeqRef,
-    } as TelemetryInternalDispatch & {
-      shieldStatsPushedSeqRef: React.MutableRefObject<number>;
     }),
     [showToast]
   );
@@ -618,6 +648,13 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   const activeTabUrlForSec = activeTab?.url ?? null;
   const secReqSeqRef = useRef(0);
   const autofillReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const tabsEpochRef = useRef(0);
   const groupsEpochRef = useRef(0);
   const workspacesEpochRef = useRef(0);
@@ -641,7 +678,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     }
     try {
       const info = await api.security.getSiteInfo(activeTabUrlForSec, activeTabIdForSec);
-      if (secReqSeqRef.current === seq) {
+      if (mountedRef.current && secReqSeqRef.current === seq) {
         setActiveSiteSecurity(info);
       }
     } catch {
@@ -652,6 +689,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   // Initial bootstrap & IPC subscriptions for core browser state
   useEffect(() => {
     let mounted = true;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     async function fetchSnapshotWithRetry(): Promise<Awaited<ReturnType<typeof api.app.getSnapshot>>> {
       const delays = [200, 500];
@@ -664,22 +702,22 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
           if (!mounted || attempt >= delays.length) {
             throw err;
           }
-          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+          await new Promise<void>((resolve) => {
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              resolve();
+            }, delays[attempt]);
+          });
+          if (!mounted) {
+            throw err;
+          }
         }
       }
       throw lastErr;
     }
 
-    const settingsSeqRef = (
-      settingsDispatch as SettingsInternalDispatch & {
-        settingsPushedSeqRef?: React.MutableRefObject<number>;
-      }
-    ).settingsPushedSeqRef;
-    const shieldStatsSeqRef = (
-      telemetryDispatch as TelemetryInternalDispatch & {
-        shieldStatsPushedSeqRef?: React.MutableRefObject<number>;
-      }
-    ).shieldStatsPushedSeqRef;
+    const settingsSeqRef = settingsDispatch.settingsPushedSeqRef;
+    const shieldStatsSeqRef = telemetryDispatch.shieldStatsPushedSeqRef;
 
     async function bootstrap() {
       const startTabsEpoch = tabsEpochRef.current;
@@ -875,6 +913,10 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
 
     return () => {
       mounted = false;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       bootstrapRunRef.current = null;
       unsubs.forEach((u) => u());
     };
@@ -907,6 +949,7 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
 
   // Refresh site security info and vault autofill state when active tab ID or URL changes
   useEffect(() => {
+    let active = true;
     refreshSiteSecurity();
     const seq = ++autofillReqSeqRef.current;
     if (!activeTabIdForSec) {
@@ -916,11 +959,14 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     api.vault
       .getAutofillState(activeTabIdForSec)
       .then((st) => {
-        if (autofillReqSeqRef.current === seq) {
+        if (active && autofillReqSeqRef.current === seq) {
           overlayDispatch.setAutofillState(st);
         }
       })
       .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [activeTabIdForSec, activeTabUrlForSec, refreshSiteSecurity, api, overlayDispatch]);
 
   const toggleReaderMode = useCallback(async () => {

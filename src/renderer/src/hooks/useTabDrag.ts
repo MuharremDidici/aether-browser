@@ -321,7 +321,6 @@ export function useTabDrag({
       let lastClientY = startY;
       let pendingEv: PointerEvent | null = null;
       let lastHoverSent = false;
-      let lastHoverSentAt = 0;
 
       const getElementTransformOffset = (el: HTMLElement): { tx: number; ty: number } => {
         if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
@@ -418,7 +417,10 @@ export function useTabDrag({
         window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
       };
 
-      const onCancel = () => {
+      const onCancel = (ev?: Event) => {
+        if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) {
+          return;
+        }
         cleanup();
       };
 
@@ -474,16 +476,13 @@ export function useTabDrag({
           return;
         }
 
-        const now = Date.now();
         if (isDetaching) {
-          if (!lastHoverSent || now - lastHoverSentAt >= 40) {
+          if (!lastHoverSent) {
             lastHoverSent = true;
-            lastHoverSentAt = now;
             onDragHoverChangeRef.current?.(true);
           }
         } else if (lastHoverSent) {
           lastHoverSent = false;
-          lastHoverSentAt = now;
           onDragHoverChangeRef.current?.(false);
         }
 
@@ -599,6 +598,7 @@ export function useTabDrag({
       };
 
       const onPointerMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
         pendingEv = ev;
         if (!active) {
           processPointerMove(ev);
@@ -618,6 +618,8 @@ export function useTabDrag({
       };
 
       const onPointerUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        if (ev.button !== 0 && (ev.buttons & 1) === 1) return;
         if (pendingEv) {
           processPointerMove(pendingEv);
           pendingEv = null;

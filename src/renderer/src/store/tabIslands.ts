@@ -1,6 +1,6 @@
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import type { Tab } from '@shared/types';
-import { getHostname } from '../utils/format';
+import { isInternalUrl } from '../utils/format';
 
 const UNGROUPED_ISLANDS_STORAGE_KEY = 'aether.ungroupedIslands';
 const ISLAND_PALETTE = ['#6366f1', '#10b981', '#06b6d4', '#f59e0b', '#ec4899', '#8b5cf6'];
@@ -98,13 +98,16 @@ export function useTabIslands() {
     getTabIslandsSnapshot,
     getTabIslandsSnapshot
   );
-  return {
-    ungroupedDomains: snapshot.ungroupedDomains,
-    collapsedDomains: snapshot.collapsedDomains,
-    ungroupIslandDomain,
-    regroupAllIslands,
-    toggleIslandCollapsed,
-  };
+  return useMemo(
+    () => ({
+      ungroupedDomains: snapshot.ungroupedDomains,
+      collapsedDomains: snapshot.collapsedDomains,
+      ungroupIslandDomain,
+      regroupAllIslands,
+      toggleIslandCollapsed,
+    }),
+    [snapshot]
+  );
 }
 
 export function getIslandColor(key: string): string {
@@ -118,8 +121,18 @@ export function getTabIslandKey(
   autoTabIslands: boolean,
   ungroupedSet: ReadonlySet<string>
 ): string {
-  if (!autoTabIslands || tab.url.startsWith('aether://')) return '';
-  const key = tab.islandId || getHostname(tab.url).replace(/^www\./i, '');
+  if (!autoTabIslands || isInternalUrl(tab.url)) return '';
+  let key = tab.islandId?.trim() ?? '';
+  if (!key) {
+    try {
+      const parsed = new URL(tab.url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        key = parsed.hostname.replace(/^www\./i, '');
+      }
+    } catch {
+      key = '';
+    }
+  }
   if (!key || ungroupedSet.has(key)) return '';
   return key;
 }
