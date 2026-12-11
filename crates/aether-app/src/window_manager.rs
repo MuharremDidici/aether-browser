@@ -44,6 +44,21 @@ pub struct WindowManagerState {
 pub use crate::compositor::apply_dwm_window_theme;
 pub use window_subclass::{register_active_window_manager, start_native_window_drag};
 
+pub(crate) fn resolve_initial_window_theme(
+    settings: &aether_core::models::BrowserSettings,
+    detached_live: Option<&DetachedLiveTab>,
+) -> String {
+    if let Some(live) = detached_live {
+        browser::resolve_effective_theme_for_workspace(
+            &live.workspaces,
+            settings,
+            &live.tab.workspace_id,
+        )
+    } else {
+        aether_core::models::effective_global_theme(settings)
+    }
+}
+
 pub fn resolve_ipc_in_chrome(
     chrome_webview: &WebView,
     id: &str,
@@ -191,7 +206,7 @@ impl WindowManagerState {
             .runtime
             .storage
             .lock()
-            .map(|s| s.settings_ref().theme.clone())
+            .map(|s| resolve_initial_window_theme(s.settings_ref(), detached_live.as_ref()))
             .unwrap_or_else(|_| "dark".into());
         compositor::apply_dwm_window_theme_inner(&window, &initial_theme, false);
         window_subclass::install_frameless_subclasses(&window);
@@ -216,6 +231,7 @@ impl WindowManagerState {
                 return None;
             }
         };
+        window_subclass::subclass_tab_webview_child(&chrome_wv, &window);
 
         let mut engine = BrowserEngine::new_with_runtime(
             self.runtime.clone(),
@@ -342,6 +358,17 @@ impl WindowManagerState {
         };
         self.ipc_owners.retain(|_, (wid, _)| *wid != window_id);
         self.window_z_order.retain(|&id| id != window_id);
+        if self.active_drop_preview_window == Some(window_id) {
+            self.active_drop_preview_window = None;
+        }
+        if self
+            .active_single_tab_drag
+            .as_ref()
+            .is_some_and(|(wid, _)| *wid == window_id)
+        {
+            self.active_single_tab_drag = None;
+            self.update_drop_preview(None);
+        }
         if self.focused_window_id == Some(window_id) {
             self.focused_window_id = self
                 .window_z_order
@@ -352,6 +379,7 @@ impl WindowManagerState {
         let is_last_window = self.windows.is_empty();
         if is_last_window {
             self.exit_armed = true;
+            webview2_hooks::cancel_all_downloads();
             bw.engine.shutdown_cleanly();
         } else {
             let any_other_private = self.windows.values().any(|w| w.engine.has_private_tabs());
@@ -465,5 +493,68 @@ impl WindowManagerState {
         if should_close_source {
             self.close_browser_window(source_wid);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_initial_window_theme;
+    use crate::browser::DetachedLiveTab;
+    use aether_core::models::{
+        default_workspaces, BrowserSettings, ChromeLayoutInsets, Tab, Workspace,
+    };
+
+    #[test]
+    fn initial_window_theme_prefers_detached_workspace_override_then_global() {
+        let settings = BrowserSettings {
+            theme: "dark".into(),
+            theme_schedule_enabled: false,
+            ..Default::default()
+        };
+
+        assert_eq!(resolve_initial_window_theme(&settings, None), "dark");
+
+        let base_ws = default_workspaces().into_iter().next().unwrap();
+        let ws = Workspace {
+            id: "ws-work".into(),
+            theme_override: Some("paper".into()),
+            ..base_ws
+        };
+        let live = DetachedLiveTab {
+            tab: Tab {
+                id: "t1".into(),
+                url: "https://example.com".into(),
+                title: "Example".into(),
+                favicon: String::new(),
+                is_loading: false,
+                can_go_back: false,
+                can_go_forward: false,
+                is_pinned: false,
+                is_muted: false,
+                is_audible: false,
+                is_hibernated: false,
+                is_suspended: false,
+                group_id: None,
+                workspace_id: "ws-work".into(),
+                memory_kb: 0,
+                cpu_percent: 0.0,
+                last_active_at: 0,
+                is_private: false,
+                zoom_factor: 1.0,
+                scroll_y: None,
+                blocked_count: Some(0),
+                parent_tab_id: None,
+                island_id: None,
+                media_paused: false,
+                is_pip: false,
+            },
+            webview: None,
+            certificate: None,
+            media_state: None,
+            has_password_form: false,
+            workspaces: vec![ws],
+            insets: ChromeLayoutInsets::default(),
+        };
+        assert_eq!(resolve_initial_window_theme(&settings, Some(&live)), "paper");
     }
 }

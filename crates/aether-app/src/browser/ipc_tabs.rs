@@ -23,6 +23,12 @@ thread_local! {
     static PENDING_HISTORY_TABS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
 
+pub(super) fn clear_pending_history_tab(tab_id: &str) {
+    PENDING_HISTORY_TABS.with(|cell| {
+        cell.borrow_mut().remove(tab_id);
+    });
+}
+
 /// Parses `(tab_id, mode, clip)` for `tab:capture-screenshot` and `screenshot:capture` across all IPC arg shapes.
 pub(crate) fn parse_screenshot_request(
     args: &[Value],
@@ -1964,5 +1970,17 @@ mod tests {
             normalize_zoom_origin("https://example.com:8443/path").unwrap(),
             "https://example.com:8443"
         );
+    }
+
+    #[test]
+    fn clear_pending_history_tab_removes_stale_entry_on_close() {
+        super::PENDING_HISTORY_TABS.with(|cell| {
+            let mut map = cell.borrow_mut();
+            map.insert("tab-leak-test".into(), "https://example.com".into());
+        });
+        super::clear_pending_history_tab("tab-leak-test");
+        super::PENDING_HISTORY_TABS.with(|cell| {
+            assert!(!cell.borrow().contains_key("tab-leak-test"));
+        });
     }
 }

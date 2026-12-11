@@ -29,9 +29,9 @@ pub use cdp::{
 };
 #[allow(unused_imports)]
 pub use cutouts::{
-    apply_webview_cutouts, notify_parent_position_changed, reparent_tab_webview,
-    send_webview_to_bottom, set_tab_webview_bounds_and_cutouts_sync, sync_webview_to_client_rect,
-    OverlayCutoutRect,
+    apply_webview_cutouts, invalidate_webview_region_cache, notify_parent_position_changed,
+    reparent_tab_webview, send_webview_to_bottom, set_tab_webview_bounds_and_cutouts_sync,
+    sync_webview_to_client_rect, OverlayCutoutRect,
 };
 #[allow(unused_imports)]
 pub use downloads::{

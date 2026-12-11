@@ -173,19 +173,23 @@ pub(super) unsafe fn attach_navigation_handlers(
             }
 
             // Allow one initial user-initiated safe local file:// URL without opening web-initiated file://
-            if uri.starts_with("file://") {
+            if uri.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) {
                 let allowed_local = local_file_slot
                     .lock()
                     .ok()
                     .and_then(|mut g| g.take())
-                    .map(|expected| expected == uri && aether_shield::is_safe_local_file_url(&uri))
+                    .map(|expected| {
+                        expected.eq_ignore_ascii_case(&uri)
+                            && aether_shield::is_safe_local_file_url(&uri)
+                    })
                     .unwrap_or(false);
                 if allowed_local {
                     return Ok(());
                 }
             }
 
-            let is_http = uri.starts_with("http://") || uri.starts_with("https://");
+            let is_http = uri.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                || uri.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
             let is_oauth = is_http && is_trusted_oauth_popup_url(&uri);
 
             let outcome = shield_nav
@@ -204,8 +208,12 @@ pub(super) unsafe fn attach_navigation_handlers(
                         }
                         if !is_oauth && g.config().enabled {
                             let (clean, stripped) = g.sanitize_url_with_count(&uri);
-                            let upgraded_https =
-                                uri.starts_with("http://") && clean.starts_with("https://");
+                            let upgraded_https = uri
+                                .get(..7)
+                                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                                && clean
+                                    .get(..8)
+                                    .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
                             if upgraded_https {
                                 let allow_upgrade = https_guard
                                     .lock()
@@ -416,7 +424,9 @@ pub(super) unsafe fn attach_navigation_handlers(
             let mut src_raw = PWSTR::null();
             if sender.Source(&mut src_raw).is_ok() {
                 let current_url = take_pwstr(src_raw);
-                if current_url.starts_with("http://") || current_url.starts_with("https://") {
+                if current_url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                    || current_url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+                {
                     let changed = if let Ok(mut top) = top_url_src.lock() {
                         if *top != current_url {
                             *top = current_url.clone();

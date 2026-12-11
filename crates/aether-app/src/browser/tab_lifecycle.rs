@@ -295,7 +295,8 @@ impl BrowserEngine {
             self.emit("event:split-view-updated", json!(self.split_view));
         }
 
-        if self.active_tab_id.as_deref() == Some(tab_id) {
+        let was_active = self.active_tab_id.as_deref() == Some(tab_id);
+        if was_active {
             if let Some(next_id) =
                 select_next_tab_in_workspace(&self.tabs, idx, &closing_tab.workspace_id)
             {
@@ -315,12 +316,14 @@ impl BrowserEngine {
             }
         }
         self.wipe_private_context_if_empty();
-        self.layout_webviews(window);
-        self.apply_eco_throttle_all();
-        self.sync_window_title(window);
-        self.sync_telemetry_active();
-        self.emit_tabs_now();
-        self.persist_session();
+        if !was_active {
+            self.layout_webviews(window);
+            self.apply_eco_throttle_all();
+            self.sync_window_title(window);
+            self.sync_telemetry_active();
+            self.emit_tabs_now();
+            self.persist_session();
+        }
     }
 
     pub fn close_tabs_to_right(&mut self, anchor_tab_id: &str, window: &Window) -> usize {

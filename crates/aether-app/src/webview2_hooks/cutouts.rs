@@ -266,6 +266,10 @@ mod imp {
         } else {
             CreateRectRgn(0, 0, phys_w, phys_h)
         };
+        if full_rgn.is_invalid() {
+            super::invalidate_hwnd_region_cache(hwnd_key);
+            return;
+        }
         let mut carved_any = false;
         let child_x_f = child_phys_x as f64;
         let child_y_f = child_phys_y as f64;
@@ -294,6 +298,9 @@ mod imp {
             } else {
                 CreateRectRgn(l, t, r, b)
             };
+            if hole.is_invalid() {
+                continue;
+            }
             CombineRgn(Some(full_rgn), Some(full_rgn), Some(hole), RGN_DIFF);
             let _ = DeleteObject(hole.into());
             carved_any = true;
@@ -447,6 +454,15 @@ mod imp {
         }
         Ok(())
     }
+
+    pub fn invalidate_webview_region_cache(webview: &WebView) {
+        unsafe {
+            let mut hwnd = windows::Win32::Foundation::HWND::default();
+            if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+                super::invalidate_hwnd_region_cache(hwnd.0 as isize);
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -491,11 +507,14 @@ mod imp {
     }
 
     pub fn send_webview_to_bottom(_webview: &WebView) {}
+
+    pub fn invalidate_webview_region_cache(_webview: &WebView) {}
 }
 
 pub use imp::{
-    apply_webview_cutouts, notify_parent_position_changed, reparent_tab_webview,
-    send_webview_to_bottom, set_tab_webview_bounds_and_cutouts_sync, sync_webview_to_client_rect,
+    apply_webview_cutouts, invalidate_webview_region_cache, notify_parent_position_changed,
+    reparent_tab_webview, send_webview_to_bottom, set_tab_webview_bounds_and_cutouts_sync,
+    sync_webview_to_client_rect,
 };
 
 #[cfg(test)]
@@ -609,5 +628,18 @@ mod tests {
         assert!(cache.invalidate(hwnd));
         assert!(!cache.matches(hwnd, &sig2));
         assert!(!cache.invalidate(hwnd));
+    }
+
+    #[test]
+    fn global_hwnd_region_cache_invalidates_on_webview_teardown() {
+        let hwnd: isize = 0x7FFF_1234;
+        let cutouts = vec![sample_cutout(10.0, 20.0, 100.0, 50.0, 6.0)];
+        let sig = RegionSignature::new(0, 40, 800, 600, 12, 1.0, &cutouts).unwrap();
+
+        super::region_cache_record(hwnd, sig);
+        assert!(super::region_cache_matches(hwnd, &sig));
+
+        super::invalidate_hwnd_region_cache(hwnd);
+        assert!(!super::region_cache_matches(hwnd, &sig));
     }
 }

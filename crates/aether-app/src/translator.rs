@@ -86,6 +86,7 @@ fn translate_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .redirects(0)
             .timeout_connect(Duration::from_secs(6))
             .timeout_read(Duration::from_secs(12))
             .timeout_write(Duration::from_secs(6))
@@ -451,6 +452,9 @@ fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
     if scheme != "http" && scheme != "https" {
         return Err(format!("Blocked non-HTTP(S) URL scheme: {scheme}"));
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL credentials are not allowed".into());
+    }
     let host = parsed
         .host_str()
         .ok_or_else(|| "URL missing host".to_string())?;
@@ -658,19 +662,18 @@ pub fn download_image_to_dir(
 const MAX_AI_ERROR_BODY_BYTES: u64 = 4096;
 
 fn normalize_ollama_base_url(endpoint: &str) -> Result<(String, bool), String> {
-    let mut base = endpoint.trim().trim_end_matches('/');
-    if let Some(stripped) = base
-        .strip_suffix("/api/chat")
-        .or_else(|| base.strip_suffix("/api/tags"))
-    {
-        base = stripped.trim_end_matches('/');
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Ok(("http://127.0.0.1:11434".to_string(), true));
     }
-    let base = if base.is_empty() {
-        "http://127.0.0.1:11434"
-    } else {
-        base
-    };
-    let parsed = url::Url::parse(base).map_err(|_| "Invalid Ollama endpoint".to_string())?;
+    let mut parsed =
+        url::Url::parse(trimmed).map_err(|_| "Invalid Ollama endpoint".to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Ollama endpoint must not include credentials".into());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Ollama endpoint must not include query parameters or fragments".into());
+    }
     let is_loopback = is_loopback_url_host(&parsed);
     if parsed.scheme() == "http" && !is_loopback {
         return Err(
@@ -681,7 +684,77 @@ fn normalize_ollama_base_url(endpoint: &str) -> Result<(String, bool), String> {
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err("Ollama endpoint must use http (loopback) or https".into());
     }
-    Ok((base.to_string(), is_loopback))
+    let trimmed_path = parsed.path().trim_end_matches('/');
+    let base_path = trimmed_path
+        .strip_suffix("/api/chat")
+        .or_else(|| trimmed_path.strip_suffix("/api/tags"))
+        .unwrap_or(trimmed_path)
+        .trim_end_matches('/')
+        .to_string();
+    parsed.set_path(&base_path);
+    let normalized = parsed.as_str().trim_end_matches('/').to_string();
+    if !is_loopback {
+        let _ = validate_public_http_url(&normalized)?;
+    }
+    Ok((normalized, is_loopback))
+}
+
+fn normalize_ai_chat_endpoint(
+    provider: &str,
+    endpoint: &str,
+) -> Result<(String, bool), String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return match provider {
+            "anthropic" => Ok(("https://api.anthropic.com/v1/messages".to_string(), false)),
+            _ => Ok(("https://api.openai.com/v1/chat/completions".to_string(), false)),
+        };
+    }
+    let err_label = if provider == "anthropic" {
+        "Invalid Anthropic endpoint"
+    } else {
+        "Invalid AI endpoint"
+    };
+    let mut parsed = url::Url::parse(trimmed).map_err(|_| err_label.to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!("{err_label}: credentials are not allowed"));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!(
+            "{err_label}: query parameters and fragments are not allowed"
+        ));
+    }
+    let is_local = is_loopback_url_host(&parsed);
+    if provider == "anthropic" {
+        if parsed.scheme() != "https" {
+            return Err("Anthropic endpoint must use https://".into());
+        }
+        let path = parsed.path().trim_end_matches('/');
+        let new_path = if path.ends_with("/v1/messages") {
+            path.to_string()
+        } else {
+            format!("{path}/v1/messages")
+        };
+        parsed.set_path(&new_path);
+    } else {
+        if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_local) {
+            return Err("Remote AI endpoints must use https://".into());
+        }
+        let path = parsed.path().trim_end_matches('/');
+        let new_path = if path.ends_with("/chat/completions") {
+            path.to_string()
+        } else if path.ends_with("/v1") {
+            format!("{path}/chat/completions")
+        } else {
+            format!("{path}/v1/chat/completions")
+        };
+        parsed.set_path(&new_path);
+    }
+    let target = parsed.to_string();
+    if !is_local {
+        let _ = validate_public_http_url(&target)?;
+    }
+    Ok((target, is_local))
 }
 
 fn read_ureq_status_body(resp: ureq::Response) -> String {
@@ -960,17 +1033,7 @@ pub fn ai_chat_sync(
             }
         }
         "anthropic" => {
-            let target = if trimmed_ep.is_empty() {
-                "https://api.anthropic.com/v1/messages".to_string()
-            } else if trimmed_ep.ends_with("/v1/messages") {
-                trimmed_ep.to_string()
-            } else {
-                format!("{trimmed_ep}/v1/messages")
-            };
-            let parsed = url::Url::parse(&target).map_err(|_| "Invalid Anthropic endpoint".to_string())?;
-            if parsed.scheme() != "https" {
-                return Err("Anthropic endpoint must use https://".into());
-            }
+            let (target, is_local) = normalize_ai_chat_endpoint("anthropic", trimmed_ep)?;
             if api_key.trim().is_empty() {
                 return Err("Anthropic API key is required".into());
             }
@@ -983,7 +1046,7 @@ pub fn ai_chat_sync(
                     conv_msgs.push(json!({ "role": r, "content": c }));
                 }
             }
-            let req = active_ai_agent(is_loopback_url_host(&parsed))
+            let req = active_ai_agent(is_local)
                 .post(&target)
                 .set("Content-Type", "application/json")
                 .set("x-api-key", api_key.trim())
@@ -1001,23 +1064,7 @@ pub fn ai_chat_sync(
         }
         _ => {
             // OpenAI or custom OpenAI-compatible endpoint
-            let target = if trimmed_ep.is_empty() {
-                "https://api.openai.com/v1/chat/completions".to_string()
-            } else if trimmed_ep.ends_with("/chat/completions") {
-                trimmed_ep.to_string()
-            } else if trimmed_ep.ends_with("/v1") {
-                format!("{trimmed_ep}/chat/completions")
-            } else {
-                format!("{trimmed_ep}/v1/chat/completions")
-            };
-            let parsed = url::Url::parse(&target).map_err(|_| "Invalid AI endpoint".to_string())?;
-            let is_local = is_loopback_url_host(&parsed);
-            if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_local) {
-                return Err("Remote AI endpoints must use https://".into());
-            }
-            if !is_local {
-                let _ = validate_public_http_url(&target)?;
-            }
+            let (target, is_local) = normalize_ai_chat_endpoint("openai", trimmed_ep)?;
             let mut req = active_ai_agent(is_local)
                 .post(&target)
                 .set("Content-Type", "application/json");
@@ -1180,5 +1227,37 @@ mod tests {
             ("http://127.0.0.1:11434".to_string(), true)
         );
         assert!(normalize_ollama_base_url("http://192.168.1.50:11434").is_err());
+    }
+
+    #[test]
+    fn ai_endpoints_and_public_validator_reject_ssrf_userinfo_and_query_smuggling() {
+        assert!(validate_public_http_url("https://user:pass@8.8.8.8/image.png").is_err());
+        assert!(validate_public_http_url("https://user@8.8.8.8/image.png").is_err());
+
+        assert!(normalize_ollama_base_url("https://10.0.0.1:11434").is_err());
+        assert!(normalize_ollama_base_url("https://169.254.169.254/latest").is_err());
+        assert!(normalize_ollama_base_url("https://metadata.internal").is_err());
+        assert!(normalize_ollama_base_url("http://localhost:11434?x=1").is_err());
+        assert!(normalize_ollama_base_url("http://user@localhost:11434").is_err());
+
+        assert!(normalize_ai_chat_endpoint("anthropic", "http://api.anthropic.com").is_err());
+        assert!(normalize_ai_chat_endpoint("anthropic", "https://169.254.169.254").is_err());
+        assert!(normalize_ai_chat_endpoint("anthropic", "https://127.0.0.1:8443/v1?x=1").is_err());
+        assert!(normalize_ai_chat_endpoint("anthropic", "https://user@8.8.8.8").is_err());
+        assert_eq!(
+            normalize_ai_chat_endpoint("anthropic", "").unwrap(),
+            ("https://api.anthropic.com/v1/messages".to_string(), false)
+        );
+        assert_eq!(
+            normalize_ai_chat_endpoint("anthropic", "https://127.0.0.1:8443/proxy").unwrap(),
+            ("https://127.0.0.1:8443/proxy/v1/messages".to_string(), true)
+        );
+
+        assert!(normalize_ai_chat_endpoint("openai", "https://192.168.1.10/v1").is_err());
+        assert!(normalize_ai_chat_endpoint("openai", "http://127.0.0.1:8080/#frag").is_err());
+        assert_eq!(
+            normalize_ai_chat_endpoint("openai", "http://127.0.0.1:1234/v1").unwrap(),
+            ("http://127.0.0.1:1234/v1/chat/completions".to_string(), true)
+        );
     }
 }

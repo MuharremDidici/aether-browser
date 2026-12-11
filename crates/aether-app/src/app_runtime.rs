@@ -345,39 +345,46 @@ impl AppRuntime {
         clamped
     }
 
-    #[allow(dead_code)]
     pub fn acquire_private_profile_dir(&self) -> PathBuf {
-        let mut guard = self.private_profile.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref mut existing) = *guard {
-            existing.ref_count += 1;
-            return existing.dir.clone();
-        }
-        let name = limiter::format_private_profile_dir_name(std::process::id(), Uuid::new_v4());
-        let dir = std::env::temp_dir().join(name);
-        let _ = std::fs::create_dir_all(&dir);
-        *guard = Some(SharedPrivateProfile {
-            dir: dir.clone(),
-            ref_count: 1,
-        });
-        dir
+        acquire_shared_private_profile_in(&self.private_profile)
     }
 
     pub fn release_private_profile_dir(&self, dir: &Path) {
-        let mut to_delete: Option<PathBuf> = None;
-        {
-            let mut guard = self.private_profile.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref mut existing) = *guard {
-                if existing.dir == dir {
-                    existing.ref_count = existing.ref_count.saturating_sub(1);
-                    if existing.ref_count == 0 {
-                        to_delete = guard.take().map(|s| s.dir);
-                    }
+        release_shared_private_profile_in(&self.private_profile, dir);
+    }
+}
+
+fn acquire_shared_private_profile_in(slot: &Mutex<Option<SharedPrivateProfile>>) -> PathBuf {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut existing) = *guard {
+        existing.ref_count += 1;
+        return existing.dir.clone();
+    }
+    let name = limiter::format_private_profile_dir_name(std::process::id(), Uuid::new_v4());
+    let dir = std::env::temp_dir().join(name);
+    let _ = std::fs::create_dir_all(&dir);
+    *guard = Some(SharedPrivateProfile {
+        dir: dir.clone(),
+        ref_count: 1,
+    });
+    dir
+}
+
+fn release_shared_private_profile_in(slot: &Mutex<Option<SharedPrivateProfile>>, dir: &Path) {
+    let mut to_delete: Option<PathBuf> = None;
+    {
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut existing) = *guard {
+            if existing.dir == dir {
+                existing.ref_count = existing.ref_count.saturating_sub(1);
+                if existing.ref_count == 0 {
+                    to_delete = guard.take().map(|s| s.dir);
                 }
             }
         }
-        if let Some(stale) = to_delete {
-            remove_dir_with_retry(stale);
-        }
+    }
+    if let Some(stale) = to_delete {
+        remove_dir_with_retry(stale);
     }
 }
 
@@ -469,5 +476,20 @@ mod tests {
         assert_eq!(from_snap.filter_lists_status().0, count_first);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_profile_dir_is_refcounted_and_cleaned_up_on_last_release() {
+        let slot = std::sync::Mutex::new(None);
+        let p1 = super::acquire_shared_private_profile_in(&slot);
+        let p2 = super::acquire_shared_private_profile_in(&slot);
+        assert_eq!(p1, p2);
+        assert!(p1.exists());
+
+        super::release_shared_private_profile_in(&slot, &p1);
+        assert!(p1.exists(), "must stay alive while ref_count == 1");
+
+        super::release_shared_private_profile_in(&slot, &p2);
+        assert!(!p1.exists(), "must be deleted once ref_count reaches 0");
     }
 }

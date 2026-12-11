@@ -160,6 +160,18 @@ mod imp {
                 }
             }
         });
+        PENDING_SAVE_AS.with(|map| {
+            let pending: Vec<PendingSaveAsDownload> =
+                map.borrow_mut().drain().map(|(_, p)| p).collect();
+            for p in pending {
+                unsafe {
+                    let _ = p.args.SetCancel(true);
+                    if let Some(def) = p.deferral {
+                        let _ = def.Complete();
+                    }
+                }
+            }
+        });
     }
 
     /// Opens a native Win32 folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).

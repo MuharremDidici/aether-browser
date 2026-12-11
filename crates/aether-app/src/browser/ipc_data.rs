@@ -63,6 +63,16 @@ pub(crate) fn validate_http_https_url(raw: &str) -> Result<String, String> {
     }
 }
 
+/// Returns `true` when `canon_file` is strictly inside at least one canonicalized directory in `roots`.
+pub(crate) fn is_canonical_file_within_roots(canon_file: &Path, roots: &[PathBuf]) -> bool {
+    roots.iter().any(|root| {
+        let Ok(canon_root) = root.canonicalize() else {
+            return false;
+        };
+        canon_file != canon_root && canon_file.starts_with(&canon_root)
+    })
+}
+
 /// Compiles a typed `SiteBoostConfig` into live CSS matching `aetherClient.ts::compileBoostCss`.
 pub fn compile_boost_css(cfg: &SiteBoostConfig, raw_extra: Option<&Value>) -> String {
     if !cfg.enabled {
@@ -886,22 +896,19 @@ impl BrowserEngine {
                     if canon.is_file() {
                         let screenshots_dir =
                             self.storage_lock().data_dir().join("screenshots");
-                        let allowed_roots = [
+                        let cdp_screenshots_dir = dirs::picture_dir()
+                            .or_else(dirs::download_dir)
+                            .map(|p| p.join("AetherBrowser"));
+                        let allowed_roots: Vec<PathBuf> = [
                             Some(self.resolve_download_dir()),
                             Some(screenshots_dir),
+                            cdp_screenshots_dir,
                             dirs::picture_dir(),
-                        ];
-                        let is_allowed = allowed_roots.into_iter().flatten().any(|root| {
-                            let Ok(canon_root) = root.canonicalize() else {
-                                return false;
-                            };
-                            let mut prefix = canon_root.to_string_lossy().into_owned();
-                            if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
-                                prefix.push(std::path::MAIN_SEPARATOR);
-                            }
-                            canon.to_string_lossy().starts_with(&prefix)
-                        });
-                        if is_allowed {
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                        if is_canonical_file_within_roots(&canon, &allowed_roots) {
                             limiter::reveal_in_explorer(&canon).is_ok()
                         } else {
                             false
@@ -1815,7 +1822,8 @@ pub(crate) fn theme_or_schedule_changed(prev: &BrowserSettings, next: &BrowserSe
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_bookmark_url, validate_http_https_url};
+    use super::{is_canonical_file_within_roots, validate_bookmark_url, validate_http_https_url};
+    use std::path::PathBuf;
 
     #[test]
     fn validate_bookmark_url_allows_http_https_aether_and_rejects_xss_schemes() {
@@ -1842,5 +1850,36 @@ mod tests {
         assert!(validate_http_https_url("https://example.com").is_ok());
         assert!(validate_http_https_url("aether://settings").is_err());
         assert!(validate_http_https_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn canonical_file_containment_rejects_sibling_prefix_and_outside_files() {
+        let base = std::env::temp_dir().join(format!(
+            "aether-root-contain-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let root_ok = base.join("downloads");
+        let root_sibling = base.join("downloads_evil");
+        std::fs::create_dir_all(&root_ok).unwrap();
+        std::fs::create_dir_all(&root_sibling).unwrap();
+
+        let good_file = root_ok.join("report.pdf");
+        let sibling_file = root_sibling.join("secret.txt");
+        std::fs::write(&good_file, b"ok").unwrap();
+        std::fs::write(&sibling_file, b"nope").unwrap();
+
+        let canon_good = good_file.canonicalize().unwrap();
+        let canon_sibling = sibling_file.canonicalize().unwrap();
+        let roots: Vec<PathBuf> = vec![root_ok.clone()];
+
+        assert!(is_canonical_file_within_roots(&canon_good, &roots));
+        assert!(!is_canonical_file_within_roots(&canon_sibling, &roots));
+        assert!(!is_canonical_file_within_roots(
+            &root_ok.canonicalize().unwrap(),
+            &roots
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -4,6 +4,58 @@ use std::sync::{Arc, Mutex};
 /// Shared per-origin permission store keyed by `(origin, permission_kind)` -> `"allow" | "deny" | "ask"`.
 pub type PermissionsStore = Arc<Mutex<HashMap<(String, String), String>>>;
 
+/// Extracts a canonical `http://` or `https://` origin for permission storage and lookup.
+/// Rejects opaque `"null"`, `data:`, `file:`, `about:`, and malformed origins so sandboxed
+/// iframes or local/data documents cannot match persisted `"null"` grants.
+pub(crate) fn canonical_permission_origin(raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    let origin = parsed.origin().ascii_serialization();
+    if origin.is_empty() || origin == "null" {
+        return None;
+    }
+    let inner = if parsed.scheme().eq_ignore_ascii_case("blob") {
+        url::Url::parse(parsed.path()).ok()?
+    } else {
+        parsed
+    };
+    if !matches!(inner.scheme(), "http" | "https") {
+        return None;
+    }
+    if inner.host_str().map(str::is_empty).unwrap_or(true) {
+        return None;
+    }
+    Some(origin)
+}
+
+/// Rejects external protocol URIs that expose local script execution, arbitrary file open,
+/// or known Windows OS handler abuse paths.
+pub(crate) fn is_blocked_external_scheme(raw_uri: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_uri.trim()) else {
+        return true;
+    };
+    matches!(
+        parsed.scheme().to_ascii_lowercase().as_str(),
+        "javascript"
+            | "vbscript"
+            | "jscript"
+            | "data"
+            | "file"
+            | "blob"
+            | "about"
+            | "aether"
+            | "ms-msdt"
+            | "search-ms"
+            | "ms-appinstaller"
+            | "ms-cxh"
+            | "shell"
+            | "smb"
+    )
+}
+
 /// Resolves an immediate permission decision for `(origin, perm_name)`.
 /// Private tabs auto-deny sensitive capabilities and never inherit persistent `"allow"` entries.
 pub(crate) fn resolve_permission_decision(
@@ -13,6 +65,9 @@ pub(crate) fn resolve_permission_decision(
     sensitive_in_private: bool,
     is_private: bool,
 ) -> Option<String> {
+    let Some(canonical_origin) = canonical_permission_origin(origin) else {
+        return Some("deny".to_string());
+    };
     if is_private {
         return if sensitive_in_private {
             Some("deny".to_string())
@@ -20,9 +75,8 @@ pub(crate) fn resolve_permission_decision(
             None
         };
     }
-    let origin_key = origin.to_string();
     permissions
-        .get(&(origin_key.clone(), perm_name.to_string()))
+        .get(&(canonical_origin.clone(), perm_name.to_string()))
         .cloned()
         .or_else(|| {
             let legacy = match perm_name {
@@ -30,7 +84,7 @@ pub(crate) fn resolve_permission_decision(
                 "media" => Some("autoplay"),
                 _ => None,
             }?;
-            permissions.get(&(origin_key, legacy.to_string())).cloned()
+            permissions.get(&(canonical_origin, legacy.to_string())).cloned()
         })
 }
 
@@ -220,10 +274,10 @@ mod imp {
                     let _ = args.PermissionKind(&mut kind);
                     let (perm_name, sensitive_in_private) = permission_kind_to_str(kind);
 
-                    let origin = url::Url::parse(&uri)
-                        .ok()
-                        .map(|u| u.origin().ascii_serialization())
-                        .unwrap_or_else(|| uri.clone());
+                    let Some(origin) = super::canonical_permission_origin(&uri) else {
+                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                        return Ok(());
+                    };
 
                     let decision = if is_private {
                         super::resolve_permission_decision(
@@ -314,22 +368,26 @@ mod imp {
                         } else {
                             String::new()
                         };
-                        let origin_src = if !initiating.is_empty() {
-                            initiating
-                        } else {
-                            uri
-                        };
-                        let origin = url::Url::parse(&origin_src)
-                            .ok()
-                            .map(|u| u.origin().ascii_serialization())
-                            .unwrap_or(origin_src);
-
-                        if is_private {
+                        if is_private || super::is_blocked_external_scheme(&uri) {
                             let _ = args.SetCancel(true);
                             return Ok(());
                         }
-                        let decision = perms_ext.lock().ok().and_then(|map| {
-                            map.get(&(origin, "openExternal".to_string())).cloned()
+                        let origin = if !initiating.trim().is_empty() {
+                            match super::canonical_permission_origin(&initiating) {
+                                Some(o) => Some(o),
+                                None => {
+                                    let _ = args.SetCancel(true);
+                                    return Ok(());
+                                }
+                            }
+                        } else {
+                            super::canonical_permission_origin(&uri)
+                        };
+                        let decision = origin.and_then(|o| {
+                            perms_ext
+                                .lock()
+                                .ok()
+                                .and_then(|map| map.get(&(o, "openExternal".to_string())).cloned())
                         });
                         match decision.as_deref() {
                             Some("allow") => {
@@ -379,7 +437,9 @@ pub use imp::{
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_permission_decision;
+    use super::{
+        canonical_permission_origin, is_blocked_external_scheme, resolve_permission_decision,
+    };
     use std::collections::HashMap;
 
     #[test]
@@ -423,5 +483,41 @@ mod tests {
             resolve_permission_decision(&store, "https://example.com", "media", false, false).as_deref(),
             Some("allow")
         );
+    }
+
+    #[test]
+    fn canonical_origin_and_external_scheme_block_opaque_null_and_dangerous_uris() {
+        assert_eq!(
+            canonical_permission_origin("https://Example.COM:8443/path"),
+            Some("https://example.com:8443".to_string())
+        );
+        assert_eq!(
+            canonical_permission_origin("blob:https://example.com/1234"),
+            Some("https://example.com".to_string())
+        );
+        assert_eq!(canonical_permission_origin("null"), None);
+        assert_eq!(canonical_permission_origin("data:text/html,hi"), None);
+        assert_eq!(canonical_permission_origin("file:///C:/Windows/win.ini"), None);
+        assert_eq!(canonical_permission_origin("about:blank"), None);
+
+        let mut store = HashMap::new();
+        store.insert(("null".into(), "camera".into()), "allow".into());
+        assert_eq!(
+            resolve_permission_decision(&store, "null", "camera", true, false).as_deref(),
+            Some("deny")
+        );
+        assert_eq!(
+            resolve_permission_decision(&store, "data:text/html,x", "notifications", false, false)
+                .as_deref(),
+            Some("deny")
+        );
+
+        assert!(is_blocked_external_scheme("ms-msdt:/id"));
+        assert!(is_blocked_external_scheme("search-ms:query=foo"));
+        assert!(is_blocked_external_scheme("javascript:alert(1)"));
+        assert!(is_blocked_external_scheme("file:///C:/Windows/notepad.exe"));
+        assert!(is_blocked_external_scheme("aether://settings"));
+        assert!(!is_blocked_external_scheme("mailto:user@example.com"));
+        assert!(!is_blocked_external_scheme("zoommtg://zoom.us/join?confno=123"));
     }
 }

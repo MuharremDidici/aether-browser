@@ -74,6 +74,7 @@ use ipc_security::parse_shield_config_update;
 #[allow(unused_imports)]
 use ipc_tabs::{reorder_tab_in_list, toggle_pin_and_reposition};
 pub use ipc_vault::extract_origin_strict;
+pub(crate) use ipc_workspaces::resolve_effective_theme_for_workspace;
 #[allow(unused_imports)]
 use ipc_vault::{classify_password_prompt, should_auto_show_autofill_picker};
 pub use focus_cutouts::FocusOwner;

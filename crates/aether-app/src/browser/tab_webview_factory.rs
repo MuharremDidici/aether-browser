@@ -15,15 +15,21 @@ use wry::{Rect, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
 impl BrowserEngine {
     pub(super) fn ensure_private_web_context(&mut self) -> &mut WebContext {
-        let data_dir = self.runtime.data_dir.clone();
-        self.private_web_context.get_or_insert_with(|| {
-            let dir = partition_profile_dir(&data_dir, "persist:personal");
+        if self.private_web_context.is_none() {
+            let dir = self
+                .private_profile_dir
+                .get_or_insert_with(|| self.runtime.acquire_private_profile_dir())
+                .clone();
             let _ = std::fs::create_dir_all(&dir);
-            WebContext::new(Some(dir))
-        })
+            self.private_web_context = Some(WebContext::new(Some(dir)));
+        }
+        self.private_web_context
+            .as_mut()
+            .expect("private_web_context initialized above")
     }
 
     pub(super) fn cleanup_tab_metadata_and_hooks(&mut self, tab_id: &str) {
+        super::ipc_tabs::clear_pending_history_tab(tab_id);
         self.pending_suspend_tabs.remove(tab_id);
         self.password_form_tabs.remove(tab_id);
         self.tab_certificates.remove(tab_id);
@@ -64,6 +70,7 @@ impl BrowserEngine {
         self.cleanup_tab_metadata_and_hooks(tab_id);
         let removed_wv = self.tab_webviews.remove(tab_id);
         if let Some(wv) = removed_wv {
+            webview2_hooks::invalidate_webview_region_cache(&wv);
             let env_key = webview2_hooks::get_webview_env_key(&wv);
             drop(wv);
             if let Some(key) = env_key {
