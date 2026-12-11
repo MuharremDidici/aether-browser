@@ -43,7 +43,6 @@ import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
-import { Omnibox } from './Omnibox';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
   clearTabSelection,
@@ -622,10 +621,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         </div>
       </div>
 
-      {/* Embedded Aura Omnibox & Workspace Pill */}
+      {/* Workspace Pill & Tab Filter */}
       {!verticalTabsCollapsed && (
         <div className={`${isNarrowWidth ? 'px-2' : 'px-2.5'} pt-2 space-y-2 relative z-30`}>
-          <Omnibox sidebarEmbedded />
           <div className="flex items-center gap-1.5">
             <button
               type="button"

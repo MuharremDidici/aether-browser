@@ -37,9 +37,14 @@ import {
   splitUrlForDisplay,
 } from './omnibox/omniboxUtils';
 
-export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: boolean }> = ({
+export const Omnibox: React.FC<{
+  compactIsland?: boolean;
+  sidebarEmbedded?: boolean;
+  captionInline?: boolean;
+}> = ({
   compactIsland = false,
   sidebarEmbedded = false,
+  captionInline = false,
 }) => {
   const { api, settings, boosts } = useSettings();
   const {
@@ -724,31 +729,58 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
 
   const displayedInputValue = !activeTab && !isEditing ? '' : isEditing ? inlineDisplayValue : inputValue;
   const displayParts = !isEditing ? splitUrlForDisplay(displayedInputValue) : null;
+  const isCaptionPopoverOpen =
+    activePopover === 'site-info' ||
+    activePopover === 'shield' ||
+    activePopover === 'translate' ||
+    activePopover === 'boost' ||
+    activePopover === 'password';
+  const isCaptionActive =
+    !captionInline ||
+    isEditing ||
+    omniboxDropdownOpen ||
+    bookmarkPopoverOpen ||
+    isCaptionPopoverOpen;
+  const captionIdleText = !isInternalTab
+    ? displayParts?.host || displayedInputValue
+    : !activeTab?.url || activeTab.url === 'aether://newtab'
+      ? t('omnibox.placeholder')
+      : activeTab.url;
 
   return (
     <div
       className={
-        sidebarEmbedded
-          ? 'relative w-full min-w-0'
-          : compactIsland
-            ? `relative min-w-0 shrink transition-[width] duration-150 ${
-                isEditing || omniboxDropdownOpen
-                  ? 'w-[clamp(170px,34vw,330px)] md:w-[clamp(240px,38vw,420px)] lg:w-[480px]'
-                  : 'w-[clamp(130px,20vw,210px)] md:w-[clamp(180px,24vw,250px)] lg:w-[300px]'
-              }`
-            : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
+        captionInline
+          ? `relative min-w-0 shrink transition-[width] duration-150 ${
+              isCaptionActive
+                ? 'w-[clamp(240px,46vw,560px)] max-w-full'
+                : 'max-w-[clamp(160px,30vw,340px)]'
+            }`
+          : sidebarEmbedded
+            ? 'relative w-full min-w-0'
+            : compactIsland
+              ? `relative min-w-0 shrink transition-[width] duration-150 ${
+                  isEditing || omniboxDropdownOpen
+                    ? 'w-[clamp(170px,34vw,330px)] md:w-[clamp(240px,38vw,420px)] lg:w-[480px]'
+                    : 'w-[clamp(130px,20vw,210px)] md:w-[clamp(180px,24vw,250px)] lg:w-[300px]'
+                }`
+              : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
       }
     >
       <form
         onSubmit={handleSubmit}
-        className={`aether-omnibox flex items-center rounded-full border px-2.5 gap-1.5 transition-[background-color,border-color,box-shadow] duration-150 ${
-          sidebarEmbedded ? 'h-[36px] aether-glass-capsule' : 'h-[34px]'
-        } ${
-          omniboxDropdownOpen || isEditing
-            ? 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring)] bg-chrome-surface'
-            : sidebarEmbedded
-              ? 'border-chrome hover:border-chrome-strong'
-              : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
+        className={`aether-omnibox flex items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-150 ${
+          captionInline
+            ? isCaptionActive
+              ? 'h-[28px] px-2.5 gap-1.5 border-accent bg-chrome-surface shadow-[0_0_0_2px_var(--aether-accent-ring)]'
+              : 'group h-[26px] px-2 gap-1.5 border-transparent bg-transparent hover:bg-chrome-hover/70'
+            : `${sidebarEmbedded ? 'h-[36px] aether-glass-capsule' : 'h-[34px]'} px-2.5 gap-1.5 ${
+                omniboxDropdownOpen || isEditing
+                  ? 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring)] bg-chrome-surface'
+                  : sidebarEmbedded
+                    ? 'border-chrome hover:border-chrome-strong'
+                    : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
+              }`
         }`}
       >
         <button
@@ -756,7 +788,9 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
           aria-label={t('omnibox.siteSecurity')}
           title={t('siteInfo.permissions')}
           onClick={() => setActivePopover(activePopover === 'site-info' ? 'none' : 'site-info')}
-          className={`flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${
+          className={`flex items-center justify-center rounded-full transition-colors shrink-0 ${
+            captionInline ? 'w-5 h-5' : 'w-6 h-6'
+          } ${
             activePopover === 'site-info'
               ? 'bg-accent-soft'
               : secState === 'insecure' || secState === 'warning'
@@ -780,15 +814,28 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
             inputRef.current?.focus();
           }}
         >
-          {displayParts && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 flex items-center text-[13px] truncate select-none"
+          {captionInline && !isCaptionActive ? (
+            <span
+              title={activeTab?.url || undefined}
+              className={`text-[12px] truncate select-none leading-none ${
+                !isInternalTab
+                  ? 'font-medium text-chrome-secondary group-hover:text-chrome'
+                  : 'text-chrome-muted'
+              }`}
             >
-              <span className="text-chrome-muted/65">{displayParts.protocol}</span>
-              <span className="font-medium text-chrome">{displayParts.host}</span>
-              <span className="text-chrome-muted truncate">{displayParts.rest}</span>
-            </div>
+              {captionIdleText}
+            </span>
+          ) : (
+            displayParts && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 flex items-center text-[13px] truncate select-none"
+              >
+                <span className="text-chrome-muted/65">{displayParts.protocol}</span>
+                <span className="font-medium text-chrome">{displayParts.host}</span>
+                <span className="text-chrome-muted truncate">{displayParts.rest}</span>
+              </div>
+            )
           )}
           <input
             ref={inputRef}
@@ -870,9 +917,13 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
             }}
             onKeyDown={handleKeyDown}
             placeholder={t('omnibox.placeholder')}
-            className={`w-full bg-transparent text-[13px] font-normal outline-none placeholder:text-chrome-muted ${
-              displayParts ? 'text-transparent caret-transparent' : 'text-chrome'
-            }`}
+            className={
+              captionInline && !isCaptionActive
+                ? 'absolute inset-0 w-full h-full opacity-0 cursor-text outline-none'
+                : `w-full bg-transparent text-[13px] font-normal outline-none placeholder:text-chrome-muted ${
+                    displayParts ? 'text-transparent caret-transparent' : 'text-chrome'
+                  }`
+            }
             spellCheck={false}
             autoComplete="off"
           />
@@ -917,18 +968,20 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
           )}
         </div>
 
-        <OmniboxActions
-          activeTab={activeTab}
-          activeWorkspace={activeWorkspace}
-          hideWorkspaceBadge={compactIsland || sidebarEmbedded}
-          isWebPage={isWebPage}
-          isBookmarked={isBookmarked}
-          isTranslated={isTranslated}
-          hasActiveBoost={hasActiveBoost}
-          bookmarkPopoverOpen={bookmarkPopoverOpen}
-          onOpenBookmarkPopover={handleOpenBookmarkPopover}
-          onToggleReaderMode={toggleReaderMode}
-        />
+        {(!captionInline || isCaptionActive) && (
+          <OmniboxActions
+            activeTab={activeTab}
+            activeWorkspace={activeWorkspace}
+            hideWorkspaceBadge={compactIsland || sidebarEmbedded || captionInline}
+            isWebPage={isWebPage}
+            isBookmarked={isBookmarked}
+            isTranslated={isTranslated}
+            hasActiveBoost={hasActiveBoost}
+            bookmarkPopoverOpen={bookmarkPopoverOpen}
+            onOpenBookmarkPopover={handleOpenBookmarkPopover}
+            onToggleReaderMode={toggleReaderMode}
+          />
+        )}
       </form>
 
       <BookmarkEditPopover
@@ -951,7 +1004,13 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
           inputValue={inputValue}
           activeWorkspaceId={activeWorkspaceId}
           workspaceMap={workspaceMap}
-          panelClassName={sidebarEmbedded ? 'left-0 w-[440px] max-w-[82vw]' : 'left-0 right-0'}
+          panelClassName={
+            sidebarEmbedded
+              ? 'left-0 w-[440px] max-w-[82vw]'
+              : captionInline
+                ? 'left-0 right-0 min-w-[320px] max-w-[calc(100vw-24px)]'
+                : 'left-0 right-0'
+          }
           onSelect={executeSuggestion}
           onHover={(idx) => {
             hasManualSelectionRef.current = true;

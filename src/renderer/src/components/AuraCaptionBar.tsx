@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Copy, Globe, Minus, SlidersHorizontal, Square, X } from 'lucide-react';
+import { Copy, Minus, SlidersHorizontal, Square, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { startWindowDrag } from '../services/aetherClient';
 import {
@@ -10,12 +10,12 @@ import {
   useWindowState,
 } from '../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from './TabItem';
+import { Omnibox } from './Omnibox';
 import {
   DownloadsBadgeButton,
   FocusTimerPill,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
-import { getHostname, isInternalUrl } from '../utils/format';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
 export const AuraCaptionBar: React.FC = () => {
@@ -23,8 +23,8 @@ export const AuraCaptionBar: React.FC = () => {
   const { api, settings } = useSettings();
   const { windowState } = useWindowState();
   const { tunnelStatus } = useTunnel();
-  const { activeTab, activeTabId, activeWorkspace } = useTabsCore();
-  const { activePopover, setActivePopover, focusOmnibox } = useOverlay();
+  const { activeTabId, activeWorkspace } = useTabsCore();
+  const { activePopover, setActivePopover } = useOverlay();
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -85,8 +85,6 @@ export const AuraCaptionBar: React.FC = () => {
   const wsColor = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
     : '#6366f1';
-  const showHost = activeTab && !isInternalUrl(activeTab.url);
-  const hostLabel = showHost ? getHostname(activeTab.url) : '';
   const isControlOpen = activePopover === 'control-center';
   const isWorkspaceOpen = activePopover === 'workspace';
   const controlDotClass =
@@ -110,9 +108,9 @@ export const AuraCaptionBar: React.FC = () => {
         if (target?.closest('button, [data-no-drag="true"]')) return;
         void api.window.toggleMaximize();
       }}
-      className="h-[32px] shrink-0 px-2.5 flex items-center justify-between gap-2 select-none"
+      className="relative z-30 h-[32px] shrink-0 px-2.5 flex items-center justify-between gap-2 select-none"
     >
-      <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex items-center gap-1.5 min-w-0 flex-1">
         {activeWorkspace && (
           <button
             type="button"
@@ -136,17 +134,9 @@ export const AuraCaptionBar: React.FC = () => {
             </span>
           </button>
         )}
-        {hostLabel && (
-          <button
-            type="button"
-            title={hostLabel}
-            onClick={() => focusOmnibox()}
-            className="inline-flex items-center gap-1 h-6 px-2 rounded-full text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-[background-color,color] truncate max-w-[170px] sm:max-w-[240px] leading-none"
-          >
-            <Globe className="w-3 h-3 shrink-0" />
-            <span className="truncate">{hostLabel}</span>
-          </button>
-        )}
+        <div data-no-drag="true" className="min-w-0 flex items-center">
+          <Omnibox captionInline />
+        </div>
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">

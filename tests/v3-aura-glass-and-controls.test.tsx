@@ -301,9 +301,12 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     );
     expect(captionHtml).toContain(TRANSLATIONS.tr['controlCenter.title']);
     expect(captionHtml).toContain(TRANSLATIONS.tr['titlebar.minimize']);
+    expect(captionHtml).toContain('aether-omnibox');
+    expect(captionHtml).toContain('role="combobox"');
+    expect(captionHtml).toContain('data-no-drag="true"');
   });
 
-  it('embeds Omnibox and Top Glass switch in VerticalTabBar, Glass Drawer and Theme toggles in UnifiedIslandBar, and Liquid Glass classes in NewTabPage', () => {
+  it('hosts captionInline Omnibox in AuraCaptionBar with cutout ref, keeps Top Glass switch in VerticalTabBar, and renders Glass/Theme toggles', () => {
     const verticalHtml = renderToStaticMarkup(
       React.createElement(
         BrowserProvider,
@@ -311,8 +314,19 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
         React.createElement(I18nProvider, null, React.createElement(VerticalTabBar))
       )
     );
-    expect(verticalHtml).toContain('aether-omnibox');
+    expect(verticalHtml).not.toContain('aether-omnibox');
     expect(verticalHtml).toContain(TRANSLATIONS.tr['controlCenter.switchToTopGlass']);
+
+    const appSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/renderer/src/App.tsx'),
+      'utf8'
+    );
+    expect(appSrc).toMatch(
+      /useVerticalAura[\s\S]*ref=\{verticalRegionRef\}[\s\S]*<VerticalTabBar \/>/
+    );
+    expect(appSrc).toMatch(
+      /useVerticalAura\s*\?[\s\S]*ref=\{toolbarRegionRef\}[\s\S]*<AuraCaptionBar \/>/
+    );
 
     const islandHtml = renderToStaticMarkup(
       React.createElement(

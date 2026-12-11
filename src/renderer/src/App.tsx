@@ -1542,7 +1542,7 @@ const BrowserShell: React.FC = () => {
         }`}
       >
         {useVerticalAura && (
-          <div ref={toolbarRegionRef} className="contents">
+          <div ref={verticalRegionRef} className="contents">
             <VerticalTabBar />
           </div>
         )}
@@ -1554,7 +1554,9 @@ const BrowserShell: React.FC = () => {
           {!hideChrome && !zenMode && (
             <>
               {useVerticalAura ? (
-                <AuraCaptionBar />
+                <div ref={toolbarRegionRef} className="contents">
+                  <AuraCaptionBar />
+                </div>
               ) : useIslandHeader ? (
                 <div ref={toolbarRegionRef} className="contents">
                   <UnifiedIslandBar />
