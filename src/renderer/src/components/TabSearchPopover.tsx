@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Moon, RotateCcw, Search, Sparkles, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import type { ClosedTabEntry } from '@shared/types';
-import { useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
 import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { formatRelativeTime, fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
-import { AnchoredPopover, type AnchorRectLike } from './AnchoredPopover';
+import { AnchoredPopover } from './AnchoredPopover';
+import { ariaLabelButtonSelector, usePopoverAnchorRect } from './popovers/usePopoverAnchor';
 
 const TabSearchFavicon: React.FC<{
   src?: string;
@@ -35,38 +36,29 @@ const TabSearchFavicon: React.FC<{
 
 export const TabSearchPopover: React.FC = () => {
   const { api } = useSettings();
-  const { tabs, activeTabId, workspaces } = useTabsCore();
+  const { tabs, activeTabId, workspaces, activeWorkspaceId } = useTabsCore();
   const { activePopover, setActivePopover } = useOverlay();
+  const { showToast } = useToast();
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [closedTabs, setClosedTabs] = useState<ClosedTabEntry[]>([]);
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [anchorRect, setAnchorRect] = useState<AnchorRectLike | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<(HTMLElement | null)[]>([]);
 
   const isOpen = activePopover === 'tab-search';
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    '[data-tab-search-trigger="true"]',
+    ariaLabelButtonSelector(t('tabs.searchTabs')),
+    ariaLabelButtonSelector(t('toolbar.moreTools')),
+    ariaLabelButtonSelector(t('controlCenter.title')),
+  ]);
 
   useEffect(() => {
     if (!isOpen) {
       setQuery('');
       setSelectedIdx(0);
-      setAnchorRect(null);
       return;
-    }
-    const trigger = document.querySelector<HTMLElement>('[data-tab-search-trigger="true"]');
-    if (trigger) {
-      const r = trigger.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) {
-        setAnchorRect({
-          left: r.left,
-          top: r.top,
-          right: r.right,
-          bottom: r.bottom,
-          width: r.width,
-          height: r.height,
-        });
-      }
     }
     setSelectedIdx(0);
     aetherExtras
@@ -119,18 +111,29 @@ export const TabSearchPopover: React.FC = () => {
     itemRefs.current[selectedIdx]?.scrollIntoView({ block: 'nearest' });
   }, [isOpen, selectedIdx]);
 
-  const activateSelected = (idx: number) => {
+  const activateSelected = async (idx: number) => {
     if (idx < filteredOpen.length) {
       const openTab = filteredOpen[idx];
       if (!openTab) return;
-      void api.tabs.activate(openTab.id);
       setActivePopover('none');
+      try {
+        if (openTab.workspaceId && openTab.workspaceId !== activeWorkspaceId) {
+          await api.workspaces.switch(openTab.workspaceId);
+        }
+        await api.tabs.activate(openTab.id);
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
       return;
     }
     const closedEntry = filteredClosed[idx - filteredOpen.length];
     if (!closedEntry) return;
-    void api.tabs.create({ url: closedEntry.url, activate: true });
     setActivePopover('none');
+    try {
+      await api.tabs.create({ url: closedEntry.url, activate: true });
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   return (
@@ -173,7 +176,7 @@ export const TabSearchPopover: React.FC = () => {
                 }
               } else if (e.key === 'Enter' && totalCount > 0) {
                 e.preventDefault();
-                activateSelected(selectedIdx);
+                void activateSelected(selectedIdx);
               }
             }}
             placeholder={`${t('tabs.searchTabs')} (Ctrl+Shift+A)...`}
@@ -215,11 +218,11 @@ export const TabSearchPopover: React.FC = () => {
                     tabIndex={isSelected ? 0 : -1}
                     onFocus={() => setSelectedIdx(idx)}
                     onMouseEnter={() => setSelectedIdx(idx)}
-                    onClick={() => activateSelected(idx)}
+                    onClick={() => void activateSelected(idx)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        activateSelected(idx);
+                        void activateSelected(idx);
                       } else if (e.key === 'ArrowDown' && totalCount > 0) {
                         e.preventDefault();
                         setSelectedIdx((i) => (i + 1) % totalCount);
@@ -261,7 +264,9 @@ export const TabSearchPopover: React.FC = () => {
                         title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void api.tabs.toggleMute(tab.id);
+                          void api.tabs.toggleMute(tab.id).catch(() =>
+                            showToast(t('common.actionFailed'), 'error')
+                          );
                         }}
                         className={`p-1 rounded hover:bg-chrome-bg shrink-0 transition-opacity ${
                           tab.isAudible || tab.isMuted
@@ -288,11 +293,10 @@ export const TabSearchPopover: React.FC = () => {
                         title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (tab.isHibernated) {
-                            void api.tabs.wake(tab.id);
-                          } else {
-                            void api.tabs.hibernate(tab.id);
-                          }
+                          const op = tab.isHibernated
+                            ? api.tabs.wake(tab.id)
+                            : api.tabs.hibernate(tab.id);
+                          void op.catch(() => showToast(t('common.actionFailed'), 'error'));
                         }}
                         className={`p-1 rounded hover:bg-chrome-bg shrink-0 transition-opacity ${
                           tab.isHibernated
@@ -314,7 +318,9 @@ export const TabSearchPopover: React.FC = () => {
                           title={t('tabs.closeTab')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void api.tabs.close(tab.id);
+                            void api.tabs.close(tab.id).catch(() =>
+                              showToast(t('common.actionFailed'), 'error')
+                            );
                           }}
                           className="p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-chrome-bg text-chrome-muted hover:text-chrome shrink-0"
                         >
@@ -354,7 +360,7 @@ export const TabSearchPopover: React.FC = () => {
                     tabIndex={isSelected ? 0 : -1}
                     onFocus={() => setSelectedIdx(flatIdx)}
                     onMouseEnter={() => setSelectedIdx(flatIdx)}
-                    onClick={() => activateSelected(flatIdx)}
+                    onClick={() => void activateSelected(flatIdx)}
                     className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left transition-colors ${
                       isSelected ? 'bg-accent-soft ring-1 ring-[var(--aether-accent)]' : 'hover:bg-chrome-hover'
                     }`}

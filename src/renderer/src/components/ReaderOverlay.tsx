@@ -10,7 +10,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useOverlay, useSettings } from '../store/useBrowserStore';
+import { useOverlay, useSettings, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { resolveScheduledTheme, resolveThemePolarity } from '../utils/theme';
@@ -308,6 +308,7 @@ function parseSafeReaderBlocks(contentHtml?: string, textContent?: string): Read
 export const ReaderOverlay: React.FC = () => {
   const { api, settings } = useSettings();
   const { readerContent, setReaderContent } = useOverlay();
+  const { showToast } = useToast();
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDivElement>(null);
   const articleRef = useRef<HTMLElement>(null);
@@ -411,7 +412,7 @@ export const ReaderOverlay: React.FC = () => {
   if (!readerContent) return null;
 
   const speakFromIndex = (startIdx: number, rate: number) => {
-    if (!ttsSupported) return;
+    if (!ttsSupported || typeof SpeechSynthesisUtterance === 'undefined') return;
     const synth = window.speechSynthesis;
     const queue = [readerContent.title, ...blocks.map((b) => b.plainText).filter(Boolean)];
     ttsQueueRef.current = queue;
@@ -544,7 +545,9 @@ export const ReaderOverlay: React.FC = () => {
   };
 
   const openArticleLink = (href: string) => {
-    void api.tabs.create({ url: href, activate: true });
+    void api.tabs
+      .create({ url: href, activate: true })
+      .catch(() => showToast(t('common.actionFailed'), 'error'));
   };
 
   return (

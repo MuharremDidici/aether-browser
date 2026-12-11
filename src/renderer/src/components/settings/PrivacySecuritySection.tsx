@@ -27,7 +27,7 @@ import {
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatDate, isValidCustomProxyUrl } from '../../utils/format';
+import { formatDate, formatNumber, isValidCustomProxyUrl } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
 
@@ -137,6 +137,8 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
     setSwitchingMode(true);
     try {
       await setTunnelMode(mode);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setSwitchingMode(false);
     }
@@ -151,6 +153,8 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
       } else {
         await newTorCircuit();
       }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setRotatingCircuit(false);
     }
@@ -163,7 +167,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
       const fresh = await api.security.getFilterLists();
       setFilterStatus(fresh);
       const total = res.totalRules ?? fresh.totalRules;
-      showToast(t('filters.updated', { count: total.toLocaleString() }), 'shield');
+      showToast(t('filters.updated', { count: formatNumber(total, lang) }), 'shield');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('filters.title'), 'error');
     } finally {
@@ -983,7 +987,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
         <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
           <span className="text-[12px] font-medium text-[var(--aether-success-fg)] tabular-nums">
             {filterStatus
-              ? t('filters.rulesActive', { count: filterStatus.totalRules.toLocaleString() })
+              ? t('filters.rulesActive', { count: formatNumber(filterStatus.totalRules, lang) })
               : '—'}
           </span>
           <button
@@ -1011,7 +1015,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                       {fl.name}
                     </div>
                     <div className="text-[11px] font-mono text-chrome-muted tabular-nums">
-                      {fl.ruleCount > 0 ? fl.ruleCount.toLocaleString() : t('common.active')}
+                      {fl.ruleCount > 0 ? formatNumber(fl.ruleCount, lang) : t('common.active')}
                       {updatedMs > 0 ? ` · ${formatDate(updatedMs, lang)}` : ''}
                     </div>
                   </div>

@@ -26,10 +26,13 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatDate, formatNumber, getHostname } from '../../utils/format';
+import { formatDate, formatNumber, getHostname, isInternalUrl } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+
+const normalizeCertTimestampMs = (ts: number): number =>
+  ts > 1_000_000_000_000 ? ts : ts * 1000;
 
 const PRIMARY_PERMISSION_TYPES: ReadonlySet<PermissionType> = new Set([
   'camera',
@@ -60,7 +63,7 @@ export const SiteInfoPopover: React.FC = () => {
     '.aether-omnibox',
   ]);
 
-  const isInternal = !activeTab || activeTab.url.startsWith('aether://');
+  const isInternal = !activeTab || isInternalUrl(activeTab.url);
   const origin = activeSiteSecurity?.origin || activeTab?.url || '';
   const displayOrigin = isInternal
     ? activeTab?.url || 'aether://newtab'
@@ -331,8 +334,8 @@ export const SiteInfoPopover: React.FC = () => {
                   <div className="text-chrome-muted truncate tabular-nums">
                     <span className="text-chrome-secondary font-medium">{t('siteInfo.certValidity')}</span>{' '}
                     {cert.validStart > 0 && cert.validExpiry > 0
-                      ? `${formatDate(cert.validStart * 1000, lang)} – ${formatDate(cert.validExpiry * 1000, lang)}`
-                      : formatDate(cert.validExpiry * 1000, lang)}
+                      ? `${formatDate(normalizeCertTimestampMs(cert.validStart), lang)} – ${formatDate(normalizeCertTimestampMs(cert.validExpiry), lang)}`
+                      : formatDate(normalizeCertTimestampMs(cert.validExpiry), lang)}
                   </div>
                 )}
               </>

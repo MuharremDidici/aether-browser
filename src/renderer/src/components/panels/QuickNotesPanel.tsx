@@ -430,7 +430,11 @@ export const QuickNotesPanel: React.FC = () => {
               content={activeNote?.content ?? ''}
               emptyPlaceholder={t('notes.placeholder')}
               copyLabel={t('common.copy')}
-              onOpenLink={(url) => void api.tabs.create({ url, activate: true })}
+              onOpenLink={(url) =>
+                void api.tabs
+                  .create({ url, activate: true })
+                  .catch(() => showToast(t('common.actionFailed'), 'error'))
+              }
             />
           </div>
         ) : (

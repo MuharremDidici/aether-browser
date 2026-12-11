@@ -97,8 +97,15 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
 
   return (
     <div
+      tabIndex={onSelect ? 0 : undefined}
       onClick={onSelect}
-      className={`aether-card p-3.5 rounded-2xl space-y-2.5 transition-[background-color,border-color,box-shadow] ${
+      onKeyDown={(e) => {
+        if (onSelect && (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
+      className={`aether-card p-3.5 rounded-2xl space-y-2.5 transition-[background-color,border-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)] ${
         onSelect ? 'cursor-pointer' : ''
       } ${selected ? 'border-accent bg-accent-soft/40' : ''}`}
     >

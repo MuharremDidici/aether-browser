@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AppWindow,
@@ -66,6 +66,10 @@ export const BrowserMenuPopover: React.FC = () => {
   const isOpen = activePopover === 'menu';
   const menuLabel = t('toolbar.menu');
   const anchorRect = usePopoverAnchorRect(isOpen, [ariaLabelButtonSelector(menuLabel)]);
+
+  useEffect(() => {
+    if (!isOpen) setMoreToolsOpen(false);
+  }, [isOpen]);
 
   const shortcuts = useMemo(
     () => resolveEffectiveShortcuts(settings.shortcutOverrides),
@@ -494,10 +498,11 @@ export const BrowserMenuPopover: React.FC = () => {
                   if (!activeTabId) return;
                   try {
                     const res = await api.tabs.printToPdf(activeTabId);
-                    showToast(
-                      res.path ? `PDF: ${res.path}` : t('menu.savePdf'),
-                      res.ok ? 'success' : 'error'
-                    );
+                    if (res.ok) {
+                      showToast(res.path ? `PDF: ${res.path}` : t('menu.savePdf'), 'success');
+                    } else {
+                      showToast(t('common.actionFailed'), 'error');
+                    }
                   } catch {
                     showToast(t('common.actionFailed'), 'error');
                   }
@@ -583,6 +588,7 @@ const QuickTile: React.FC<{
   <button
     type="button"
     disabled={disabled}
+    aria-pressed={active}
     title={title ?? label}
     onClick={onClick}
     className={`flex flex-col items-center justify-center gap-1 px-1.5 py-2 rounded-xl border text-center transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${

@@ -44,6 +44,8 @@ export const ScreenshotPopover: React.FC = () => {
   const isOpen = activePopover === 'screenshot';
   const anchorRect = usePopoverAnchorRect(isOpen, [
     ariaLabelButtonSelector(t('screenshot.title')),
+    ariaLabelButtonSelector(t('toolbar.moreTools')),
+    ariaLabelButtonSelector(t('toolbar.menu')),
   ]);
 
   useEffect(() => {

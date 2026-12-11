@@ -126,7 +126,9 @@ export const AiAssistantPanel: React.FC = () => {
       ? t('ai.providerOpenAi')
       : provider === 'anthropic'
         ? t('ai.providerAnthropic')
-        : t('ai.providerOllama');
+        : provider === 'custom'
+          ? t('doh.custom')
+          : t('ai.providerOllama');
 
   const runChatRequest = useCallback(
     async (historyToSend: AiChatMessage[]) => {
@@ -441,7 +443,11 @@ export const AiAssistantPanel: React.FC = () => {
                     <SafeMarkdownPreview
                       content={m.content}
                       copyLabel={t('common.copy')}
-                      onOpenLink={(url) => void api.tabs.create({ url, activate: true })}
+                      onOpenLink={(url) =>
+                        void api.tabs
+                          .create({ url, activate: true })
+                          .catch(() => showToast(t('common.actionFailed'), 'error'))
+                      }
                     />
                     <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-chrome">
                       <button

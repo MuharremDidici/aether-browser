@@ -86,6 +86,8 @@ export const TunnelPopover: React.FC = () => {
   const isOpen = activePopover === 'tunnel';
   const anchorRect = usePopoverAnchorRect(isOpen, [
     ariaLabelButtonSelector(t('tunnel.title')),
+    ariaLabelButtonSelector(t('controlCenter.title')),
+    ariaLabelButtonSelector(t('toolbar.moreTools')),
   ]);
 
   useEffect(() => {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
   BookOpen,
@@ -55,6 +55,14 @@ export const ReadingListPanel: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<ReadingFilter>('all');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const counts = useMemo(() => {
     const unread = items.filter((item) => !item.isRead).length;
@@ -144,17 +152,24 @@ export const ReadingListPanel: React.FC = () => {
         return;
       }
       const created = await api.tabs.create({ url, activate: true });
+      if (!created?.id) return;
       for (let attempt = 0; attempt < 8; attempt++) {
         await new Promise((resolve) => window.setTimeout(resolve, 450));
+        if (!mountedRef.current) return;
         const content = await api.tabs.getReaderContent(created.id).catch(() => null);
+        if (!mountedRef.current) return;
         if (content) {
           setReaderContent(content);
           return;
         }
       }
-      showToast(t('reader.unavailable'), 'info');
+      if (mountedRef.current) {
+        showToast(t('reader.unavailable'), 'info');
+      }
     } catch {
-      showToast(t('reader.unavailable'), 'error');
+      if (mountedRef.current) {
+        showToast(t('reader.unavailable'), 'error');
+      }
     }
   };
 

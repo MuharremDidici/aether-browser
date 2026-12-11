@@ -24,7 +24,7 @@ import type {
   VaultHealthReport,
   VaultStatus,
 } from '@shared/security-types';
-import { useSettings, useToast } from '../../store/useBrowserStore';
+import { useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { clipboardAutoClear } from '../../utils/clipboard';
 import { VaultUnlockScreen } from '../vault/VaultUnlockScreen';
@@ -68,6 +68,7 @@ type VaultView = 'entries' | 'health';
 
 export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api, settings } = useSettings();
+  const { activeTab } = useTabsCore();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -117,9 +118,13 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const entriesRef = useRef<VaultEntrySummary[]>(entries);
   entriesRef.current = entries;
   const wasUnlockedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const handledActionUrlRef = useRef<string | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (detailCopyTimerRef.current !== null) {
         window.clearTimeout(detailCopyTimerRef.current);
       }
@@ -179,7 +184,9 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       for (const [id, code] of results) {
         if (code) next[id] = code;
       }
-      setTotpMap(next);
+      if (mountedRef.current) {
+        setTotpMap(next);
+      }
     },
     [api]
   );
@@ -374,7 +381,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     [api, genLength, genUpper, genLower, genNumbers, genSymbols, t]
   );
 
-  const openNewForm = () => {
+  const openNewForm = useCallback(() => {
     setActionError('');
     setEditId(undefined);
     setTitle('');
@@ -386,7 +393,20 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     setTotpSecret('');
     setShowForm(true);
     setView('entries');
-  };
+  }, []);
+
+  useEffect(() => {
+    if (compact || !status?.unlocked || !activeTab?.url) return;
+    const url = activeTab.url;
+    if (!url.toLowerCase().startsWith('aether://vault')) return;
+    const qIdx = url.indexOf('?');
+    if (qIdx === -1) return;
+    const params = new URLSearchParams(url.slice(qIdx + 1).split('#')[0]);
+    if (params.get('action') === 'new' && handledActionUrlRef.current !== url) {
+      handledActionUrlRef.current = url;
+      openNewForm();
+    }
+  }, [compact, status?.unlocked, activeTab?.url, openNewForm]);
 
   const openEditForm = async (entryId: string) => {
     setActionError('');
@@ -613,19 +633,21 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                   aria-label={t('vault.autoLock')}
                   value={autoLockMinutes}
                   onChange={async (e) => {
+                    const prev = autoLockMinutes;
                     const next = Number(e.target.value);
                     setAutoLockMinutes(next);
-                    try {
-                      localStorage.setItem(AUTO_LOCK_STORAGE_KEY, String(next));
-                    } catch {
-                      // ignore
-                    }
                     try {
                       const updated = await api.vault.setAutoLock(next);
                       setStatus(updated);
                       await api.settings.update({ vaultAutoLockMinutes: next });
+                      try {
+                        localStorage.setItem(AUTO_LOCK_STORAGE_KEY, String(next));
+                      } catch {
+                        // ignore
+                      }
                       showToast(`${t('vault.autoLock')}: ${next} ${t('common.min')}`, 'info');
                     } catch {
+                      setAutoLockMinutes(prev);
                       showToast(t('common.actionFailed'), 'error');
                     }
                   }}

@@ -539,9 +539,11 @@ export const BrowserImporterSection: React.FC = () => {
   }, [detectBrowsers, refreshVaultStatus]);
 
   useEffect(() => {
-    if (importPasswordsCsv) {
-      void refreshVaultStatus();
-    }
+    if (!importPasswordsCsv) return;
+    void refreshVaultStatus();
+    const onFocus = () => void refreshVaultStatus();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [importPasswordsCsv, refreshVaultStatus]);
 
   const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ExternalLink,
   Globe,
@@ -19,6 +19,7 @@ import {
 import { useI18n } from '../../i18n';
 import { getHostname, isSafeChromeImageSrc } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
+import { buildLocalMediaSessions } from './mediaUtils';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 const MediaFavicon: React.FC<{ favicon?: string }> = ({ favicon }) => {
@@ -49,34 +50,27 @@ export const MediaHubPopover: React.FC = () => {
   const { t } = useI18n();
 
   const isOpen = activePopover === 'media';
-  const anchorRect = usePopoverAnchorRect(isOpen, [ariaLabelButtonSelector(t('media.title'))]);
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    ariaLabelButtonSelector(t('media.title')),
+    ariaLabelButtonSelector(t('controlCenter.title')),
+  ]);
 
-  const [sessions, setSessions] = useState<MediaSessionInfo[]>([]);
+  const [sessions, setSessions] = useState<MediaSessionInfo[]>(() => buildLocalMediaSessions(tabs));
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
 
   const loadSessions = useCallback(async () => {
     try {
       const remote = await api.media.list();
-      if (remote && remote.length > 0) {
+      if (Array.isArray(remote)) {
         setSessions(remote);
         return;
       }
     } catch {
       // fallback to tabs snapshot
     }
-    const local: MediaSessionInfo[] = tabs
-      .filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused)
-      .map((tab) => ({
-        tabId: tab.id,
-        title: tab.title || tab.url,
-        url: tab.url,
-        favicon: tab.favicon,
-        isAudible: tab.isAudible,
-        isMuted: tab.isMuted,
-        isPaused: Boolean(tab.mediaPaused),
-        workspaceId: tab.workspaceId,
-      }));
-    setSessions(local);
-  }, [api, tabs]);
+    setSessions(buildLocalMediaSessions(tabsRef.current));
+  }, [api]);
 
   useEffect(() => {
     if (!isOpen) return;

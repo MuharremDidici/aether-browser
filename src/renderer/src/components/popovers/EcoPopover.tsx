@@ -78,7 +78,11 @@ export const EcoPopover: React.FC = () => {
   const ramTimerRef = useRef<number | null>(null);
 
   const isOpen = activePopover === 'eco';
-  const anchorRect = usePopoverAnchorRect(isOpen, [ariaLabelButtonSelector(t('eco.title'))]);
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    ariaLabelButtonSelector(t('eco.title')),
+    ariaLabelButtonSelector(t('controlCenter.title')),
+    ariaLabelButtonSelector(t('toolbar.moreTools')),
+  ]);
 
   useEffect(() => {
     setCpuDraft(limiter.cpuLimitPercent);

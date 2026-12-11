@@ -259,10 +259,19 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
     try {
-      await Promise.all(ids.map((id) => api.bookmarks.remove(id)));
-      setSelectedIds(new Set());
+      const results = await Promise.allSettled(ids.map((id) => api.bookmarks.remove(id)));
+      const failedIds = new Set<string>();
+      results.forEach((res, idx) => {
+        if (res.status === 'rejected' && ids[idx]) {
+          failedIds.add(ids[idx]);
+        }
+      });
+      setSelectedIds(failedIds);
       setConfirmBulkDelete(false);
       await refreshBookmarks();
+      if (failedIds.size > 0) {
+        showToast(t('common.actionFailed'), 'error');
+      }
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -277,7 +286,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       a.href = url;
       a.download = 'aether-bookmarks.html';
       a.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast(t('bookmarks.exportHtml'), 'success');
     } catch {
       showToast(t('common.actionFailed'), 'error');

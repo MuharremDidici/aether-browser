@@ -547,7 +547,7 @@ export const SettingsPage: React.FC<{
                   <div className="text-[12px] text-chrome-muted">{t('limiter.subtitle')}</div>
                   <button
                     type="button"
-                    onClick={() => openInternalPage('performance')}
+                    onClick={() => void openInternalPage('performance')}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
                   >
                     <Activity className="w-3.5 h-3.5" />

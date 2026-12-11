@@ -557,6 +557,7 @@ export const PasswordPopover: React.FC = () => {
                         {entry.hasTotp && (
                           <button
                             type="button"
+                            aria-label={`${t('vault.copy2fa')}: ${entry.username || entry.title || entry.origin}`}
                             title={t('vault.copy2fa')}
                             onClick={() => void handleCopyTotp(entry.id)}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome hover:border-accent text-[11px] font-semibold text-accent transition-colors"

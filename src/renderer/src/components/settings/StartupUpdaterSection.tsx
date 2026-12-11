@@ -694,7 +694,11 @@ export const UpdaterAboutSection: React.FC = () => {
           <div className="max-h-60 overflow-y-auto pr-1">
             <SafeMarkdownPreview
               content={updateState.releaseNotes}
-              onOpenLink={(url) => void api.tabs.create({ url, activate: true })}
+              onOpenLink={(url) =>
+                void api.tabs
+                  .create({ url, activate: true })
+                  .catch(() => showToast(t('common.actionFailed'), 'error'))
+              }
             />
           </div>
         </SettingCard>

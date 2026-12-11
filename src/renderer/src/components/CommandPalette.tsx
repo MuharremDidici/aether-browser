@@ -45,7 +45,7 @@ import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
-import { resolveThemePolarity, THEME_DEFINITIONS } from '../utils/theme';
+import { resolveScheduledTheme, resolveThemePolarity, THEME_DEFINITIONS } from '../utils/theme';
 
 interface PaletteAction {
   id: string;
@@ -81,8 +81,15 @@ const PaletteFavicon: React.FC<{ src?: string; fallback: React.ReactNode }> = ({
 
 export const CommandPalette: React.FC = () => {
   const { api, settings } = useSettings();
-  const { tabs, activeTab, activeTabId, splitView, toggleReaderMode, openInternalPage } =
-    useTabsCore();
+  const {
+    tabs,
+    activeTab,
+    activeTabId,
+    activeWorkspaceId,
+    splitView,
+    toggleReaderMode,
+    openInternalPage,
+  } = useTabsCore();
   const { bookmarks } = useBookmarks();
   const {
     commandPaletteOpen,
@@ -124,7 +131,10 @@ export const CommandPalette: React.FC = () => {
       .catch(() => setHistoryItems([]));
   }, [commandPaletteOpen, api]);
 
-  const isDarkPolarity = resolveThemePolarity(settings.theme) === 'dark';
+  const effectiveTheme = settings.themeScheduleEnabled
+    ? resolveScheduledTheme(settings)
+    : settings.theme;
+  const isDarkPolarity = resolveThemePolarity(effectiveTheme) === 'dark';
 
   const actions = useMemo<PaletteAction[]>(() => {
     const cmdCat = t('menu.commandPalette');
@@ -148,7 +158,11 @@ export const CommandPalette: React.FC = () => {
         ) : (
           <Moon className="w-4 h-4 text-accent" />
         ),
-        run: () => api.settings.update({ theme: isDarkPolarity ? 'light' : 'dark' }),
+        run: () =>
+          api.settings.update({
+            theme: isDarkPolarity ? 'light' : 'dark',
+            themeScheduleEnabled: false,
+          }),
       },
       {
         id: 'cmd-new-tab',
@@ -411,39 +425,58 @@ export const CommandPalette: React.FC = () => {
         icon: <Search className="w-4 h-4 text-accent" />,
         run: () => setActivePopover('tab-search'),
       },
-      {
-        id: 'cmd-pip',
-        label: t('menu.pip'),
-        category: cmdCat,
-        icon: <PictureInPicture2 className="w-4 h-4" />,
-        run: async () => {
-          if (!activeTabId) return;
-          const res = await api.tabs.togglePip(activeTabId);
-          showToast(t('menu.pip'), res.ok ? 'info' : 'error');
-        },
-      },
-      {
-        id: 'cmd-save-pdf',
-        label: t('menu.savePdf'),
-        category: cmdCat,
-        icon: <FileDown className="w-4 h-4" />,
-        run: async () => {
-          if (!activeTabId) return;
-          const res = await api.tabs.printToPdf(activeTabId);
-          showToast(res.path ? `PDF: ${res.path}` : t('menu.savePdf'), res.ok ? 'success' : 'error');
-        },
-      },
-      {
-        id: 'cmd-translate',
-        label: `${t('menu.translatePage')} (${lang.toUpperCase()})`,
-        category: cmdCat,
-        icon: <Languages className="w-4 h-4" />,
-        run: async () => {
-          if (!activeTabId) return;
-          const res = await api.tabs.translateInPlace(activeTabId, lang);
-          showToast(`${t('menu.translatePage')} (${lang.toUpperCase()})`, res.ok ? 'success' : 'error');
-        },
-      },
+      ...(activeTab && !isInternalUrl(activeTab.url)
+        ? [
+            {
+              id: 'cmd-pip',
+              label: t('menu.pip'),
+              category: cmdCat,
+              icon: <PictureInPicture2 className="w-4 h-4" />,
+              run: async () => {
+                if (!activeTabId) return;
+                const res = await api.tabs.togglePip(activeTabId);
+                showToast(
+                  res.ok ? t('menu.pip') : res.error || t('common.actionFailed'),
+                  res.ok ? 'info' : 'error'
+                );
+              },
+            },
+            {
+              id: 'cmd-save-pdf',
+              label: t('menu.savePdf'),
+              category: cmdCat,
+              icon: <FileDown className="w-4 h-4" />,
+              run: async () => {
+                if (!activeTabId) return;
+                const res = await api.tabs.printToPdf(activeTabId);
+                showToast(
+                  res.ok
+                    ? res.path
+                      ? `PDF: ${res.path}`
+                      : t('menu.savePdf')
+                    : t('common.actionFailed'),
+                  res.ok ? 'success' : 'error'
+                );
+              },
+            },
+            {
+              id: 'cmd-translate',
+              label: `${t('menu.translatePage')} (${lang.toUpperCase()})`,
+              category: cmdCat,
+              icon: <Languages className="w-4 h-4" />,
+              run: async () => {
+                if (!activeTabId) return;
+                const res = await api.tabs.translateInPlace(activeTabId, lang);
+                showToast(
+                  res.ok
+                    ? `${t('menu.translatePage')} (${lang.toUpperCase()})`
+                    : t('common.actionFailed'),
+                  res.ok ? 'success' : 'error'
+                );
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-save-reading',
         label: t('toolbar.saveReadingList'),
@@ -548,7 +581,16 @@ export const CommandPalette: React.FC = () => {
           }
         />
       ),
-      run: () => api.tabs.activate(tab.id),
+      run: async () => {
+        try {
+          if (tab.workspaceId && tab.workspaceId !== activeWorkspaceId) {
+            await api.workspaces.switch(tab.workspaceId);
+          }
+          await api.tabs.activate(tab.id);
+        } catch {
+          showToast(t('common.actionFailed'), 'error');
+        }
+      },
     }));
 
     const bmActions: PaletteAction[] = bookmarks.slice(0, 30).map((b) => ({
@@ -605,6 +647,7 @@ export const CommandPalette: React.FC = () => {
     tabs,
     activeTab,
     activeTabId,
+    activeWorkspaceId,
     bookmarks,
     historyItems,
     settings.tabLayout,

@@ -48,6 +48,7 @@ import { useI18n } from '../../i18n';
 import {
   formatDate,
   formatMB,
+  formatNumber,
   formatTime,
   fuzzyMatch,
   getHostname,
@@ -428,8 +429,10 @@ export const NewTabPage: React.FC = () => {
   };
 
   const openUrl = (url: string) => {
-    if (activeTabId) api.tabs.navigate(activeTabId, url);
-    else api.tabs.create({ url, activate: true });
+    const op = activeTabId
+      ? api.tabs.navigate(activeTabId, url)
+      : api.tabs.create({ url, activate: true });
+    void op.catch(() => showToast(t('common.actionFailed'), 'error'));
   };
 
   const executeNtpSuggestion = async (item: OmniboxSuggestion) => {
@@ -444,7 +447,15 @@ export const NewTabPage: React.FC = () => {
       return;
     }
     if (item.type === 'tab' && item.tabId) {
-      await api.tabs.activate(item.tabId);
+      try {
+        const targetTab = tabs.find((tab) => tab.id === item.tabId);
+        if (targetTab && targetTab.workspaceId !== activeWorkspaceId) {
+          await api.workspaces.switch(targetTab.workspaceId);
+        }
+        await api.tabs.activate(item.tabId);
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
       return;
     }
     openUrl(item.url);
@@ -478,10 +489,14 @@ export const NewTabPage: React.FC = () => {
     if (nexusMode === 'tabs') {
       const target = matchingTabs[safeSelectedIndex] ?? matchingTabs[0];
       if (target) {
-        if (target.workspaceId !== activeWorkspaceId) {
-          await api.workspaces.switch(target.workspaceId);
+        try {
+          if (target.workspaceId !== activeWorkspaceId) {
+            await api.workspaces.switch(target.workspaceId);
+          }
+          await api.tabs.activate(target.id);
+        } catch {
+          showToast(t('common.actionFailed'), 'error');
         }
-        await api.tabs.activate(target.id);
       }
       return;
     }
@@ -934,10 +949,14 @@ export const NewTabPage: React.FC = () => {
                           key={tab.id}
                           type="button"
                           onClick={async () => {
-                            if (tab.workspaceId !== activeWorkspaceId) {
-                              await api.workspaces.switch(tab.workspaceId);
+                            try {
+                              if (tab.workspaceId !== activeWorkspaceId) {
+                                await api.workspaces.switch(tab.workspaceId);
+                              }
+                              await api.tabs.activate(tab.id);
+                            } catch {
+                              showToast(t('common.actionFailed'), 'error');
                             }
-                            await api.tabs.activate(tab.id);
                           }}
                           className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left transition-colors ${
                             selected ? 'bg-accent-soft text-chrome' : 'hover:bg-chrome-hover'
@@ -1036,7 +1055,11 @@ export const NewTabPage: React.FC = () => {
                     {closedTabs.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => void api.tabs.reopenClosed()}
+                        onClick={() =>
+                          void api.tabs
+                            .reopenClosed()
+                            .catch(() => showToast(t('common.actionFailed'), 'error'))
+                        }
                         className="inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
                       >
                         <RotateCcw className="w-3 h-3" />
@@ -1100,7 +1123,7 @@ export const NewTabPage: React.FC = () => {
                     <span className="inline-flex items-center gap-1.5 text-chrome-muted">
                       <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
                       <span className="font-semibold tabular-nums text-chrome">
-                        {shieldStats.totalBlocked.toLocaleString()}
+                        {formatNumber(shieldStats.totalBlocked, lang)}
                       </span>
                       <span>{t('shield.adsBlocked')}</span>
                     </span>
@@ -1120,11 +1143,15 @@ export const NewTabPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={async () => {
-                        const count = await api.tabs.hibernateInactive();
-                        showToast(
-                          count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
-                          'success'
-                        );
+                        try {
+                          const count = await api.tabs.hibernateInactive();
+                          showToast(
+                            count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
+                            'success'
+                          );
+                        } catch {
+                          showToast(t('common.actionFailed'), 'error');
+                        }
                       }}
                       className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
                     >
@@ -1134,11 +1161,15 @@ export const NewTabPage: React.FC = () => {
                     <button
                       type="button"
                       onClick={async () => {
-                        const res = await api.performance.trimMemory();
-                        showToast(
-                          t('limiter.memoryTrimmed', { mb: Math.round(res?.freedMB ?? 0) }),
-                          'success'
-                        );
+                        try {
+                          const res = await api.performance.trimMemory();
+                          showToast(
+                            t('limiter.memoryTrimmed', { mb: Math.round(res?.freedMB ?? 0) }),
+                            'success'
+                          );
+                        } catch {
+                          showToast(t('common.actionFailed'), 'error');
+                        }
                       }}
                       className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
                     >

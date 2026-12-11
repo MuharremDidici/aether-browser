@@ -1,0 +1,489 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '../src/shared/constants';
+import type { BrowserSettings, Tab } from '../src/shared/types';
+import {
+  BrowserProvider,
+  DEFAULT_SHIELD_STATS,
+  OverlayContext,
+  SettingsContext,
+  ShieldStatsContext,
+  TabsCoreContext,
+  type OverlayContextValue,
+  type SettingsContextValue,
+  type TabsCoreContextValue,
+} from '../src/renderer/src/store/useBrowserStore';
+import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
+import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
+import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
+import { ControlCenterPopover } from '../src/renderer/src/components/popovers/ControlCenterPopover';
+import { ShieldPopover } from '../src/renderer/src/components/popovers/ShieldPopover';
+import { SiteInfoPopover } from '../src/renderer/src/components/popovers/SiteInfoPopover';
+import { ariaLabelButtonSelector } from '../src/renderer/src/components/popovers/usePopoverAnchor';
+import { VaultEntryCard } from '../src/renderer/src/components/vault/VaultEntryCard';
+import { AiAssistantPanel } from '../src/renderer/src/components/panels/AiAssistantPanel';
+import { CommandPalette } from '../src/renderer/src/components/CommandPalette';
+
+const ROOT = process.cwd();
+
+function readComponent(relPath: string): string {
+  return fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'src', 'components', relPath), 'utf8');
+}
+
+function makeOverlayValue(overrides: Partial<OverlayContextValue> = {}): OverlayContextValue {
+  return {
+    sidebarPanel: 'none',
+    setSidebarPanel: () => {},
+    toggleSidebarPanel: () => {},
+    verticalTabsCollapsed: false,
+    setVerticalTabsCollapsed: () => {},
+    activePopover: 'none',
+    setActivePopover: () => {},
+    focusOmnibox: () => {},
+    commandPaletteOpen: false,
+    setCommandPaletteOpen: () => {},
+    findBarOpen: false,
+    setFindBarOpen: () => {},
+    clearDataModalOpen: false,
+    setClearDataModalOpen: () => {},
+    zenMode: false,
+    setZenMode: () => {},
+    visualSwitcherOpen: false,
+    setVisualSwitcherOpen: () => {},
+    qrModalOpen: false,
+    setQrModalOpen: () => {},
+    regionCaptureOpen: false,
+    setRegionCaptureOpen: () => {},
+    lastScreenshot: null,
+    setLastScreenshot: () => {},
+    readerContent: null,
+    setReaderContent: () => {},
+    tabContextMenu: null,
+    setTabContextMenu: () => {},
+    hasOverlay: false,
+    passwordPrompt: null,
+    setPasswordPrompt: () => {},
+    autofillState: null,
+    setAutofillState: () => {},
+    closeAllOverlays: () => {},
+    registerDismissHandler: () => () => {},
+    cutoutCacheVersion: 0,
+    invalidateCutouts: () => {},
+    ...overrides,
+  };
+}
+
+function makeTab(overrides: Partial<Tab> = {}): Tab {
+  return {
+    id: 'tab-1',
+    url: 'https://example.com/article',
+    title: 'Example Article',
+    favicon: '',
+    isLoading: false,
+    canGoBack: false,
+    canGoForward: false,
+    isPinned: false,
+    isMuted: false,
+    isAudible: false,
+    isHibernated: false,
+    groupId: null,
+    workspaceId: 'ws-personal',
+    memoryKB: 42000,
+    cpuPercent: 0.4,
+    lastActiveAt: Date.now(),
+    isPrivate: false,
+    zoomFactor: 1.0,
+    mediaPaused: false,
+    blockedCount: 0,
+    ...overrides,
+  };
+}
+
+function makeTabsCoreValue(tabs: Tab[]): TabsCoreContextValue {
+  const ws = DEFAULT_WORKSPACES[0]!;
+  return {
+    ready: true,
+    tabs,
+    workspaceTabs: tabs,
+    activeTabId: tabs[0]?.id ?? null,
+    activeTab: tabs[0] ?? null,
+    tabGroups: [],
+    workspaces: DEFAULT_WORKSPACES,
+    activeWorkspaceId: ws.id,
+    activeWorkspace: ws,
+    splitView: {
+      enabled: false,
+      leftTabId: null,
+      rightTabId: null,
+      activePane: 'left',
+      ratio: 0.5,
+    },
+    uncleanShutdown: false,
+    dismissCrashBanner: () => {},
+    openInternalPage: async () => {},
+    toggleReaderMode: async () => {},
+    closeTabsToRight: async () => 0,
+  };
+}
+
+function makeSettingsValue(
+  settingsOverrides: Partial<BrowserSettings> = {}
+): SettingsContextValue {
+  return {
+    api: createPreviewFallbackAPI(),
+    settings: {
+      ...DEFAULT_SETTINGS,
+      ...settingsOverrides,
+    },
+    accentId: 'cyan',
+    setAccentId: () => {},
+    customAccentHex: '#22d3ee',
+    setCustomAccentHex: () => {},
+    boosts: {},
+    updateSiteBoost: async () => {},
+    resetSiteBoost: async () => {},
+  };
+}
+
+describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
+  afterEach(() => {
+    resetLocaleCache();
+    resetAetherAPICache();
+  });
+
+  it('renders live media controls and PiP active-state bindings on ControlCenterPopover', () => {
+    const audibleTab = makeTab({
+      id: 'tab-audio',
+      url: 'https://www.youtube.com/watch?v=xyz',
+      title: 'Live Music',
+      isAudible: true,
+    });
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            TabsCoreContext.Provider,
+            { value: makeTabsCoreValue([audibleTab]) },
+            React.createElement(
+              OverlayContext.Provider,
+              { value: makeOverlayValue({ activePopover: 'control-center' }) },
+              React.createElement(ControlCenterPopover)
+            )
+          )
+        )
+      )
+    );
+    expect(html).toContain('Live Music');
+    expect(html).toContain(`aria-label="${TRANSLATIONS.tr['media.pipEnter']}"`);
+    expect(html).toContain(`aria-pressed="false"`);
+
+    const ccSrc = readComponent(path.join('popovers', 'ControlCenterPopover.tsx'));
+    expect(ccSrc).toContain('aria-pressed={Boolean(primaryMedia.isPip)}');
+    expect(ccSrc).toContain("primaryMedia.isPip ? t('media.pipExit') : t('media.pipEnter')");
+    expect(ccSrc).toMatch(/primaryMedia\.isPip\s*\?\s*'bg-accent/);
+  });
+
+  it('shows per-tab blockedCount on web tabs and totalBlocked on internal pages in ControlCenterPopover', () => {
+    const webTab = makeTab({
+      url: 'https://news.ycombinator.com/',
+      blockedCount: 3,
+    });
+    const internalTab = makeTab({
+      url: 'AETHER://newtab',
+      blockedCount: 0,
+    });
+    const shieldStatsValue = {
+      shieldStats: {
+        ...DEFAULT_SHIELD_STATS,
+        totalBlocked: 42,
+      },
+      recentBlocked: [],
+    };
+
+    const webHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            ShieldStatsContext.Provider,
+            { value: shieldStatsValue },
+            React.createElement(
+              TabsCoreContext.Provider,
+              { value: makeTabsCoreValue([webTab]) },
+              React.createElement(
+                OverlayContext.Provider,
+                { value: makeOverlayValue({ activePopover: 'control-center' }) },
+                React.createElement(ControlCenterPopover)
+              )
+            )
+          )
+        )
+      )
+    );
+    expect(webHtml).toContain(TRANSLATIONS.tr['controlCenter.blockedShort'].replace('{count}', '3'));
+    expect(webHtml).not.toContain(
+      TRANSLATIONS.tr['controlCenter.blockedShort'].replace('{count}', '42')
+    );
+
+    const internalHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            ShieldStatsContext.Provider,
+            { value: shieldStatsValue },
+            React.createElement(
+              TabsCoreContext.Provider,
+              { value: makeTabsCoreValue([internalTab]) },
+              React.createElement(
+                OverlayContext.Provider,
+                { value: makeOverlayValue({ activePopover: 'control-center' }) },
+                React.createElement(ControlCenterPopover)
+              )
+            )
+          )
+        )
+      )
+    );
+    expect(internalHtml).toContain(
+      TRANSLATIONS.tr['controlCenter.blockedShort'].replace('{count}', '42')
+    );
+  });
+
+  it('treats case-insensitive AETHER:// internal URLs consistently in ShieldPopover and SiteInfoPopover', () => {
+    const internalTab = makeTab({
+      url: 'AETHER://settings',
+      title: 'Settings',
+    });
+
+    const shieldHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            TabsCoreContext.Provider,
+            { value: makeTabsCoreValue([internalTab]) },
+            React.createElement(
+              OverlayContext.Provider,
+              { value: makeOverlayValue({ activePopover: 'shield' }) },
+              React.createElement(ShieldPopover)
+            )
+          )
+        )
+      )
+    );
+    expect(shieldHtml).not.toContain(TRANSLATIONS.tr['shield.blockedThisSite']);
+    expect(shieldHtml).not.toContain('aether://settings');
+
+    const siteHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            TabsCoreContext.Provider,
+            { value: makeTabsCoreValue([internalTab]) },
+            React.createElement(
+              OverlayContext.Provider,
+              { value: makeOverlayValue({ activePopover: 'site-info' }) },
+              React.createElement(SiteInfoPopover)
+            )
+          )
+        )
+      )
+    );
+    expect(siteHtml).toContain(TRANSLATIONS.tr['siteInfo.internal']);
+    expect(siteHtml).not.toContain(TRANSLATIONS.tr['siteInfo.certVerified']);
+  });
+
+  it('adds keyboard accessibility (tabIndex=0) only when VaultEntryCard is selectable', () => {
+    const entry = {
+      id: 'v-1',
+      origin: 'https://github.com',
+      title: 'GitHub',
+      username: 'ada@example.com',
+      createdAt: 1000,
+      updatedAt: 2000,
+      tags: [],
+    };
+
+    const selectableHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(VaultEntryCard, {
+            entry,
+            onSelect: () => {},
+            onCopyUsername: () => {},
+            onCopyPassword: () => {},
+            onEdit: () => {},
+            onDelete: () => {},
+          })
+        )
+      )
+    );
+    expect(selectableHtml).toContain('tabindex="0"');
+
+    const staticHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(VaultEntryCard, {
+            entry,
+            onCopyUsername: () => {},
+            onCopyPassword: () => {},
+            onEdit: () => {},
+            onDelete: () => {},
+          })
+        )
+      )
+    );
+    expect(staticHtml).not.toContain('tabindex="0"');
+  });
+
+  it('renders the custom provider label instead of Ollama in AiAssistantPanel', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            SettingsContext.Provider,
+            { value: makeSettingsValue({ aiProvider: 'custom', aiEnabled: true }) },
+            React.createElement(
+              OverlayContext.Provider,
+              { value: makeOverlayValue({ sidebarPanel: 'ai' }) },
+              React.createElement(AiAssistantPanel)
+            )
+          )
+        )
+      )
+    );
+    expect(html).toContain(TRANSLATIONS.tr['doh.custom']);
+    expect(html).not.toContain(TRANSLATIONS.tr['ai.providerOllama']);
+  });
+
+  it('renders CommandPalette cleanly and guards page-only commands (PiP/PDF/Translate) on internal pages', () => {
+    const internalTab = makeTab({ url: 'aether://newtab', title: 'New Tab' });
+    const internalHtml = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            TabsCoreContext.Provider,
+            { value: makeTabsCoreValue([internalTab]) },
+            React.createElement(
+              OverlayContext.Provider,
+              { value: makeOverlayValue({ commandPaletteOpen: true }) },
+              React.createElement(CommandPalette)
+            )
+          )
+        )
+      )
+    );
+    expect(internalHtml).toContain(`aria-label="${TRANSLATIONS.tr['menu.commandPalette']}"`);
+    expect(internalHtml).not.toContain(TRANSLATIONS.tr['menu.savePdf']);
+    expect(internalHtml).not.toContain(TRANSLATIONS.tr['menu.pip']);
+
+    const paletteSrc = readComponent('CommandPalette.tsx');
+    expect(paletteSrc).toContain('activeTab && !isInternalUrl(activeTab.url)');
+    expect(paletteSrc).toContain('themeScheduleEnabled: false');
+    expect(paletteSrc).toContain('tab.workspaceId && tab.workspaceId !== activeWorkspaceId');
+  });
+
+  it('escapes special characters cleanly in ariaLabelButtonSelector', () => {
+    expect(ariaLabelButtonSelector('Control Center')).toBe('button[aria-label="Control Center"]');
+    expect(ariaLabelButtonSelector('Quote "Test"')).toBe('button[aria-label="Quote \\"Test\\""]');
+  });
+
+  it('maintains interval stability, [] media response handling, and cross-layout anchors in popovers', () => {
+    const ccSrc = readComponent(path.join('popovers', 'ControlCenterPopover.tsx'));
+    expect(ccSrc).toContain('tabsRef.current = tabs;');
+    expect(ccSrc).toContain('if (Array.isArray(remote))');
+    expect(ccSrc).toContain('themeScheduleEnabled: false');
+
+    const mhSrc = readComponent(path.join('popovers', 'MediaHubPopover.tsx'));
+    expect(mhSrc).toContain('tabsRef.current = tabs;');
+    expect(mhSrc).toContain('if (Array.isArray(remote))');
+    expect(mhSrc).toContain("t('controlCenter.title')");
+
+    const tabSearchSrc = readComponent('TabSearchPopover.tsx');
+    expect(tabSearchSrc).toContain('usePopoverAnchorRect');
+    expect(tabSearchSrc).toContain('api.workspaces.switch(openTab.workspaceId)');
+
+    for (const rel of [
+      path.join('popovers', 'DownloadsPopover.tsx'),
+      path.join('popovers', 'TunnelPopover.tsx'),
+      path.join('popovers', 'EcoPopover.tsx'),
+      'FocusTimerPopover.tsx',
+    ]) {
+      const src = readComponent(rel);
+      expect(src).toContain('controlCenter.title');
+    }
+    const screenshotSrc = readComponent(path.join('popovers', 'ScreenshotPopover.tsx'));
+    expect(screenshotSrc).toContain('toolbar.moreTools');
+    expect(screenshotSrc).toContain('toolbar.menu');
+
+    const pwdSrc = readComponent(path.join('popovers', 'PasswordPopover.tsx'));
+    expect(pwdSrc).toContain("aria-label={`${t('vault.copy2fa')}:");
+
+    const siteSrc = readComponent(path.join('popovers', 'SiteInfoPopover.tsx'));
+    expect(siteSrc).toContain('normalizeCertTimestampMs');
+  });
+
+  it('preserves workspace-switching, error handling, TTS guards, and async unmount safety across owned pages/panels/modals', () => {
+    const readerSrc = readComponent('ReaderOverlay.tsx');
+    expect(readerSrc).toContain("typeof SpeechSynthesisUtterance === 'undefined'");
+
+    const switcherSrc = readComponent('VisualTabSwitcher.tsx');
+    expect(switcherSrc).toContain('workspaceId !== activeWorkspaceId');
+    expect(switcherSrc).toContain("showToast(t('common.actionFailed'), 'error')");
+
+    const vaultSrc = readComponent(path.join('pages', 'VaultPage.tsx'));
+    expect(vaultSrc).toContain("params.get('action') === 'new'");
+    expect(vaultSrc).toContain('mountedRef');
+    expect(vaultSrc).toContain('setAutoLockMinutes(prev)');
+
+    const bookmarksSrc = readComponent(path.join('pages', 'BookmarksPage.tsx'));
+    expect(bookmarksSrc).toContain('Promise.allSettled');
+    expect(bookmarksSrc).toContain('setTimeout(() => URL.revokeObjectURL(url), 1000)');
+
+    const readingListSrc = readComponent(path.join('panels', 'ReadingListPanel.tsx'));
+    expect(readingListSrc).toContain('mountedRef');
+    expect(readingListSrc).toContain('created?.id');
+
+    const aiImportSrc = readComponent(path.join('settings', 'AiImportSection.tsx'));
+    expect(aiImportSrc).toContain("window.addEventListener('focus'");
+  });
+});

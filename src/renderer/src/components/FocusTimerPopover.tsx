@@ -80,7 +80,11 @@ export const FocusTimerPopover: React.FC = () => {
   const prevSecondsRef = useRef(focusTimer.secondsLeft);
 
   const isOpen = activePopover === 'focus-timer';
-  const anchorRect = usePopoverAnchorRect(isOpen, [ariaLabelButtonSelector(t('timer.title'))]);
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    ariaLabelButtonSelector(t('timer.title')),
+    ariaLabelButtonSelector(t('toolbar.menu')),
+    ariaLabelButtonSelector(t('controlCenter.title')),
+  ]);
 
   useEffect(() => {
     setCustomMinutes(String(focusTimer.presetMinutes || 25));

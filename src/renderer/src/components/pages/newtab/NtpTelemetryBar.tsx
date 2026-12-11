@@ -4,7 +4,7 @@ import type { SystemMetrics } from '@shared/types';
 import type { ShieldStats } from '@shared/security-types';
 import { useI18n } from '../../../i18n';
 import { useOverlay, useSettings, useTunnel } from '../../../store/useBrowserStore';
-import { formatMB } from '../../../utils/format';
+import { formatMB, formatNumber } from '../../../utils/format';
 
 interface NtpTelemetryBarProps {
   shieldStats: ShieldStats;
@@ -26,7 +26,7 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
   const { api } = useSettings();
   const { tunnelStatus } = useTunnel();
   const { setActivePopover } = useOverlay();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const [polledMetrics, setPolledMetrics] = useState<SystemMetrics | null>(null);
 
   useEffect(() => {
@@ -56,7 +56,7 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
       ? polledMetrics
       : metrics;
 
-  const blockedDisplay = shieldStats.totalBlocked.toLocaleString();
+  const blockedDisplay = formatNumber(shieldStats.totalBlocked, lang);
   const ramSavedDisplay = effectiveMetrics
     ? formatMB(effectiveMetrics.estimatedMemorySavedMB)
     : '0 MB';

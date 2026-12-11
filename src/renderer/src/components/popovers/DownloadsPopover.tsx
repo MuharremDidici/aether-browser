@@ -69,6 +69,9 @@ export const DownloadsPopover: React.FC = () => {
   const isOpen = activePopover === 'downloads';
   const anchorRect = usePopoverAnchorRect(isOpen, [
     ariaLabelButtonSelector(t('toolbar.downloads')),
+    ariaLabelButtonSelector(t('menu.downloads')),
+    ariaLabelButtonSelector(t('toolbar.moreTools')),
+    ariaLabelButtonSelector(t('controlCenter.title')),
   ]);
 
   useEffect(() => {

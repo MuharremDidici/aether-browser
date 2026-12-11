@@ -30,7 +30,7 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatBytes, formatNumber, getHostname } from '../../utils/format';
+import { formatBytes, formatNumber, getHostname, isInternalUrl } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { Checkbox } from '../Checkbox';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -82,7 +82,7 @@ export const ShieldPopover: React.FC = () => {
   if (!isOpen) return null;
 
   const shield = settings.shield;
-  const isInternal = !activeTab || activeTab.url.startsWith('aether://');
+  const isInternal = !activeTab || isInternalUrl(activeTab.url);
   const origin = activeSiteSecurity?.origin || activeTab?.url || '';
   const host = isInternal ? '' : getHostname(origin || activeTab?.url || '');
   const isWhitelisted = activeSiteSecurity?.isWhitelisted ?? false;

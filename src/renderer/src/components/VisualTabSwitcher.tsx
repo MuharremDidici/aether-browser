@@ -64,7 +64,7 @@ const SwitcherCardIcon: React.FC<{
 
 export const VisualTabSwitcher: React.FC = () => {
   const { api } = useSettings();
-  const { tabs, activeTabId, workspaces } = useTabsCore();
+  const { tabs, activeTabId, activeWorkspaceId, workspaces } = useTabsCore();
   const { visualSwitcherOpen, setVisualSwitcherOpen } = useOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -152,13 +152,17 @@ export const VisualTabSwitcher: React.FC = () => {
 
   const activateTabById = useCallback(
     async (tabId: string, workspaceId?: string) => {
-      if (workspaceId) {
-        await api.workspaces.switch(workspaceId);
+      try {
+        if (workspaceId && workspaceId !== activeWorkspaceId) {
+          await api.workspaces.switch(workspaceId);
+        }
+        await api.tabs.activate(tabId);
+        setVisualSwitcherOpen(false);
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
       }
-      await api.tabs.activate(tabId);
-      setVisualSwitcherOpen(false);
     },
-    [api, setVisualSwitcherOpen]
+    [activeWorkspaceId, api, setVisualSwitcherOpen, showToast, t]
   );
 
   useEffect(() => {
@@ -251,11 +255,15 @@ export const VisualTabSwitcher: React.FC = () => {
             <button
               type="button"
               onClick={async () => {
-                const count = await api.tabs.hibernateInactive();
-                showToast(
-                  count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
-                  'success'
-                );
+                try {
+                  const count = await api.tabs.hibernateInactive();
+                  showToast(
+                    count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
+                    'success'
+                  );
+                } catch {
+                  showToast(t('common.actionFailed'), 'error');
+                }
               }}
               className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-bg border border-chrome hover:border-accent text-[11px] font-medium text-chrome-secondary hover:text-chrome transition-colors"
             >
@@ -445,7 +453,9 @@ export const VisualTabSwitcher: React.FC = () => {
                           title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            void api.tabs.toggleMute(tab.id);
+                            void api.tabs
+                              .toggleMute(tab.id)
+                              .catch(() => showToast(t('common.actionFailed'), 'error'));
                           }}
                           className="p-1 rounded hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
                         >
@@ -462,8 +472,10 @@ export const VisualTabSwitcher: React.FC = () => {
                           title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (tab.isHibernated) void api.tabs.wake(tab.id);
-                            else void api.tabs.hibernate(tab.id);
+                            const op = tab.isHibernated
+                              ? api.tabs.wake(tab.id)
+                              : api.tabs.hibernate(tab.id);
+                            void op.catch(() => showToast(t('common.actionFailed'), 'error'));
                           }}
                           className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
                         >
@@ -474,10 +486,14 @@ export const VisualTabSwitcher: React.FC = () => {
                           tabIndex={-1}
                           aria-label={t('tabs.openSplit')}
                           title={t('tabs.openSplit')}
-                          onClick={(e) => {
+                          onClick={async (e) => {
                             e.stopPropagation();
-                            void api.splitView.enable(undefined, tab.id);
-                            setVisualSwitcherOpen(false);
+                            try {
+                              await api.splitView.enable(undefined, tab.id);
+                              setVisualSwitcherOpen(false);
+                            } catch {
+                              showToast(t('common.actionFailed'), 'error');
+                            }
                           }}
                           className="p-1 rounded hover:bg-chrome-surface text-accent"
                         >
@@ -491,7 +507,9 @@ export const VisualTabSwitcher: React.FC = () => {
                             title={t('tabs.closeTab')}
                             onClick={(e) => {
                               e.stopPropagation();
-                              void api.tabs.close(tab.id);
+                              void api.tabs
+                                .close(tab.id)
+                                .catch(() => showToast(t('common.actionFailed'), 'error'));
                             }}
                             className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
                           >

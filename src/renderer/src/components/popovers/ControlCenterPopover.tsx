@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   ChevronRight,
@@ -31,8 +31,9 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
-import { resolveThemePolarity } from '../../utils/theme';
+import { resolveScheduledTheme, resolveThemePolarity } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
+import { buildLocalMediaSessions } from './mediaUtils';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 const ECO_ORDER: EcoMode[] = ['balanced', 'eco', 'ultra-eco', 'performance'];
@@ -67,32 +68,22 @@ export const ControlCenterPopover: React.FC = () => {
     '.aether-omnibox',
   ]);
 
-  const [sessions, setSessions] = useState<MediaSessionInfo[]>([]);
+  const [sessions, setSessions] = useState<MediaSessionInfo[]>(() => buildLocalMediaSessions(tabs));
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
 
   const loadSessions = useCallback(async () => {
     try {
       const remote = await api.media.list();
-      if (remote && remote.length > 0) {
+      if (Array.isArray(remote)) {
         setSessions(remote);
         return;
       }
     } catch {
       // fall back to live tab snapshot
     }
-    const local: MediaSessionInfo[] = tabs
-      .filter((tab) => tab.isAudible || tab.isMuted || tab.mediaPaused)
-      .map((tab) => ({
-        tabId: tab.id,
-        title: tab.title || tab.url,
-        url: tab.url,
-        favicon: tab.favicon,
-        isAudible: tab.isAudible,
-        isMuted: tab.isMuted,
-        isPaused: Boolean(tab.mediaPaused),
-        workspaceId: tab.workspaceId,
-      }));
-    setSessions(local);
-  }, [api, tabs]);
+    setSessions(buildLocalMediaSessions(tabsRef.current));
+  }, [api]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -111,11 +102,14 @@ export const ControlCenterPopover: React.FC = () => {
   if (!isOpen) return null;
 
   const shieldEnabled = settings.shield.enabled;
-  const blockedCount = activeTab?.blockedCount ?? shieldStats.totalBlocked;
   const isInternal = !activeTab || isInternalUrl(activeTab.url);
+  const blockedCount = isInternal ? shieldStats.totalBlocked : (activeTab?.blockedCount ?? 0);
   const readerActive = readerContent !== null;
   const isVerticalLayout = settings.tabLayout === 'vertical';
-  const isDarkPolarity = resolveThemePolarity(settings.theme) === 'dark';
+  const effectiveTheme = settings.themeScheduleEnabled
+    ? resolveScheduledTheme(settings)
+    : settings.theme;
+  const isDarkPolarity = resolveThemePolarity(effectiveTheme) === 'dark';
 
   const tunnelModeLabel =
     tunnelStatus.mode === 'tor'
@@ -157,17 +151,26 @@ export const ControlCenterPopover: React.FC = () => {
 
   const handleMediaControl = async (
     tabId: string,
-    action: 'play' | 'pause' | 'mute' | 'unmute' | 'pip'
+    action: 'play' | 'pause' | 'mute' | 'unmute' | 'pip',
+    wasPip?: boolean
   ) => {
     try {
-      const res = await api.media.control(tabId, action);
+      const res = (await api.media.control(tabId, action)) as
+        | { ok?: boolean; error?: string }
+        | undefined;
       if (res && res.ok === false) {
-        showToast(t('common.actionFailed'), 'error');
+        showToast(res.error || t('common.actionFailed'), 'error');
         return;
       }
+      if (action === 'pip') {
+        showToast(wasPip ? t('media.pipExit') : t('media.pipEnter'), 'info');
+      }
       await loadSessions();
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
+    } catch (err) {
+      showToast(
+        err instanceof Error && err.message ? err.message : t('common.actionFailed'),
+        'error'
+      );
     }
   };
 
@@ -182,7 +185,10 @@ export const ControlCenterPopover: React.FC = () => {
 
   const handleSwitchTheme = (theme: 'dark' | 'light') => {
     void api.settings
-      .update({ theme })
+      .update({
+        theme,
+        ...(settings.themeScheduleEnabled ? { themeScheduleEnabled: false } : {}),
+      })
       .catch(() => showToast(t('common.actionFailed'), 'error'));
   };
 
@@ -278,8 +284,10 @@ export const ControlCenterPopover: React.FC = () => {
                 aria-pressed={splitView.enabled}
                 onClick={() => {
                   setActivePopover('none');
-                  if (splitView.enabled) void api.splitView.disable();
-                  else void api.splitView.enable();
+                  const op = splitView.enabled
+                    ? api.splitView.disable()
+                    : api.splitView.enable();
+                  void op.catch(() => showToast(t('common.actionFailed'), 'error'));
                 }}
                 className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
                   splitView.enabled
@@ -509,10 +517,17 @@ export const ControlCenterPopover: React.FC = () => {
               </button>
               <button
                 type="button"
-                aria-label={t('media.pipEnter')}
-                title={t('media.pipEnter')}
-                onClick={() => void handleMediaControl(primaryMedia.tabId, 'pip')}
-                className="btn-ghost w-7 h-7"
+                aria-label={primaryMedia.isPip ? t('media.pipExit') : t('media.pipEnter')}
+                aria-pressed={Boolean(primaryMedia.isPip)}
+                title={primaryMedia.isPip ? t('media.pipExit') : t('media.pipEnter')}
+                onClick={() =>
+                  void handleMediaControl(primaryMedia.tabId, 'pip', Boolean(primaryMedia.isPip))
+                }
+                className={`w-7 h-7 rounded-lg inline-flex items-center justify-center transition-colors ${
+                  primaryMedia.isPip
+                    ? 'bg-accent text-[var(--aether-accent-fg)] shadow-sm'
+                    : 'btn-ghost'
+                }`}
               >
                 <PictureInPicture2 className="w-3.5 h-3.5" />
               </button>
