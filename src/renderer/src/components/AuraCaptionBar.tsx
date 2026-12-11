@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Copy, Globe, Minus, SlidersHorizontal, Square, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { startWindowDrag } from '../services/aetherClient';
@@ -20,14 +20,21 @@ import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
 export const AuraCaptionBar: React.FC = () => {
   const { t } = useI18n();
-  const { api } = useSettings();
+  const { api, settings } = useSettings();
   const { windowState } = useWindowState();
   const { tunnelStatus } = useTunnel();
   const { activeTab, activeTabId, activeWorkspace } = useTabsCore();
   const { activePopover, setActivePopover, focusOmnibox } = useOverlay();
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
 
   const handleBarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0 || e.detail >= 2) return;
+    if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (
       target?.closest(
@@ -36,7 +43,43 @@ export const AuraCaptionBar: React.FC = () => {
     ) {
       return;
     }
-    startWindowDrag(activeTabId ?? undefined);
+
+    if (e.detail === 2) {
+      e.preventDefault();
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+      void api.window.toggleMaximize();
+      return;
+    }
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    dragCleanupRef.current?.();
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('blur', cleanup);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onMouseMove = (ev: MouseEvent) => {
+      if ((ev.buttons & 1) !== 1) {
+        cleanup();
+        return;
+      }
+      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+        cleanup();
+        startWindowDrag(activeTabId ?? undefined);
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('blur', cleanup);
   };
 
   const wsColor = activeWorkspace
@@ -45,6 +88,19 @@ export const AuraCaptionBar: React.FC = () => {
   const showHost = activeTab && !isInternalUrl(activeTab.url);
   const hostLabel = showHost ? getHostname(activeTab.url) : '';
   const isControlOpen = activePopover === 'control-center';
+  const isWorkspaceOpen = activePopover === 'workspace';
+  const controlDotClass =
+    tunnelStatus.state === 'error'
+      ? 'bg-[var(--aether-danger-fg)]'
+      : !settings.shield.enabled
+        ? 'bg-[var(--aether-warning-fg)]'
+        : tunnelStatus.mode !== 'off'
+          ? tunnelStatus.state === 'connecting'
+            ? 'bg-[var(--aether-warning-fg)] animate-pulse'
+            : 'bg-[var(--aether-info-fg)]'
+          : settings.eco.mode === 'ultra-eco'
+            ? 'bg-[var(--aether-warning-fg)]'
+            : 'bg-[var(--aether-success-fg)]';
 
   return (
     <header
@@ -58,7 +114,19 @@ export const AuraCaptionBar: React.FC = () => {
     >
       <div className="flex items-center gap-1.5 min-w-0">
         {activeWorkspace && (
-          <span className="surface-specular inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full bg-chrome-surface/75 border border-chrome text-[11px] font-medium text-chrome shrink-0 leading-none">
+          <button
+            type="button"
+            aria-label={t('workspace.title')}
+            title={t('workspace.title')}
+            aria-expanded={isWorkspaceOpen}
+            data-popover-trigger="workspace"
+            onClick={() => setActivePopover(isWorkspaceOpen ? 'none' : 'workspace')}
+            className={`surface-specular inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border text-[11px] font-medium shrink-0 leading-none transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
+              isWorkspaceOpen
+                ? 'bg-accent-soft border-accent text-accent'
+                : 'bg-chrome-surface/75 border-chrome text-chrome hover:bg-chrome-elevated hover:border-chrome-strong'
+            }`}
+          >
             <span
               className="w-2 h-2 rounded-full shrink-0"
               style={{ backgroundColor: wsColor }}
@@ -66,7 +134,7 @@ export const AuraCaptionBar: React.FC = () => {
             <span className="truncate max-w-[116px]">
               {getLocalizedWorkspaceName(activeWorkspace, t)}
             </span>
-          </span>
+          </button>
         )}
         {hostLabel && (
           <button
@@ -100,7 +168,7 @@ export const AuraCaptionBar: React.FC = () => {
               : 'aether-glass border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong'
           }`}
         >
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+          <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full shrink-0 ${controlDotClass}`} />
           <SlidersHorizontal className="w-3 h-3 shrink-0" />
           <span className="hidden sm:inline">{t('controlCenter.title')}</span>
         </button>
@@ -117,6 +185,7 @@ export const AuraCaptionBar: React.FC = () => {
           </button>
           <button
             type="button"
+            data-aether-max-button="true"
             onClick={() => void api.window.toggleMaximize()}
             aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
             title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}

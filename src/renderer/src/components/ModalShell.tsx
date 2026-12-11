@@ -63,7 +63,9 @@ export const ModalShell: React.FC<ModalShellProps> = ({
       className={`fixed inset-0 z-50 flex items-center justify-center p-4 ${
         scrim ? 'bg-black/50' : ''
       }`}
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
         ref={dialogRef}

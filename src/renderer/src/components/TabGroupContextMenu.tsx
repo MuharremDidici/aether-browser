@@ -112,7 +112,9 @@ export const TabGroupContextMenu: React.FC<{
   return renderInFloatingLayer(
     <div
       className="fixed inset-0 z-50"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         onClose();

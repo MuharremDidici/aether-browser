@@ -47,7 +47,7 @@ import {
 import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
-import { getContrastTextColor, getGroupColorHex, resolveThemePolarity } from '../utils/theme';
+import { getContrastTextColor, getGroupColorHex, normalizeHexColor, resolveThemePolarity } from '../utils/theme';
 import { isSafeChromeImageSrc } from '../utils/format';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
@@ -161,6 +161,17 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   );
 
   useEffect(() => {
+    if (!overflowMenuOpen) return;
+    const onResize = () => {
+      if (window.innerWidth >= 1080) {
+        setOverflowMenuOpen(false);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [overflowMenuOpen]);
+
+  useEffect(() => {
     if (!registerDismissHandler) return;
     return registerDismissHandler(() => {
       setNavHistoryMenu(null);
@@ -191,7 +202,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   } = useTabIslands();
 
   const workspaceColorHex = activeWorkspace
-    ? getGroupColorHex(activeWorkspace.color)
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
     : '#6366f1';
 
   const handleReorder = useCallback(
@@ -414,8 +425,12 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
     const strip = tabStripRef.current;
     if (!strip || !activeTabId) return;
     const activeEl = strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    activeEl?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
-  }, [activeTabId, workspaceTabs.length]);
+    activeEl?.scrollIntoView({
+      behavior: ecoReducedMotion ? 'auto' : 'smooth',
+      inline: 'nearest',
+      block: 'nearest',
+    });
+  }, [activeTabId, workspaceTabs.length, ecoReducedMotion]);
 
   const handleClose = useCallback((id: string) => api.tabs.close(id), [api]);
   const handleToggleMute = useCallback((id: string) => api.tabs.toggleMute(id), [api]);
@@ -932,7 +947,12 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             type="button"
             aria-label={t('tabs.scrollLeft')}
             title={t('tabs.scrollLeft')}
-            onClick={() => tabStripRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
+            onClick={() =>
+              tabStripRef.current?.scrollBy({
+                left: -220,
+                behavior: ecoReducedMotion ? 'auto' : 'smooth',
+              })
+            }
             className="app-no-drag btn-ghost w-6 h-7 shrink-0"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
@@ -1062,7 +1082,12 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             type="button"
             aria-label={t('tabs.scrollRight')}
             title={t('tabs.scrollRight')}
-            onClick={() => tabStripRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
+            onClick={() =>
+              tabStripRef.current?.scrollBy({
+                left: 220,
+                behavior: ecoReducedMotion ? 'auto' : 'smooth',
+              })
+            }
             className="app-no-drag btn-ghost w-6 h-7 shrink-0"
           >
             <ChevronRight className="w-3.5 h-3.5" />
@@ -1097,7 +1122,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         {tunnelStatus.mode !== 'off' && (
           <TunnelStatusButton compactLabelBreakpoint="2xl" />
         )}
-        <DownloadsBadgeButton />
+        <DownloadsBadgeButton className="hidden md:inline-flex" />
 
         <span className="hidden min-[1080px]:inline-flex items-center gap-0.5">
           <NavButton
@@ -1161,6 +1186,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
         <NavButton
           label={t('controlCenter.switchToVertical')}
+          className="hidden sm:inline-flex"
           onClick={() =>
             void api.settings.update({
               tabLayout: 'vertical',
@@ -1173,6 +1199,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
         <NavButton
           label={t('controlCenter.toggleTheme')}
+          className="hidden sm:inline-flex"
           onClick={() =>
             void api.settings.update({
               theme: isDarkTheme ? 'light' : 'dark',
@@ -1206,6 +1233,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         </button>
         <button
           type="button"
+          data-aether-max-button="true"
           aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           onClick={() => api.window.toggleMaximize()}
@@ -1375,6 +1403,27 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             onClick={() => {
               setOverflowMenuOpen(false);
               setActivePopover('screenshot');
+            }}
+          />
+          <OverflowItem
+            icon={<PanelLeft className="w-4 h-4" />}
+            label={t('controlCenter.switchToVertical')}
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              void api.settings.update({
+                tabLayout: 'vertical',
+                chromeStyle: 'spatial',
+              });
+            }}
+          />
+          <OverflowItem
+            icon={isDarkTheme ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            label={t('controlCenter.toggleTheme')}
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              void api.settings.update({
+                theme: isDarkTheme ? 'light' : 'dark',
+              });
             }}
           />
         </div>

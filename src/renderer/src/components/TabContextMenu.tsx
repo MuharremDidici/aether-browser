@@ -254,7 +254,9 @@ export const TabContextMenu: React.FC = () => {
   return renderInFloatingLayer(
     <div
       className="fixed inset-0 z-50"
-      onClick={close}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) close();
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         close();
@@ -431,12 +433,16 @@ export const TabContextMenu: React.FC = () => {
                     <button
                       type="button"
                       onClick={async () => {
-                        await Promise.all(
-                          targetTabs.map((item) => api.tabs.moveToWorkspace(item.id, ws.id))
-                        );
-                        clearTabSelection();
-                        showToast(wsLabel, 'info');
-                        close();
+                        try {
+                          await Promise.all(
+                            targetTabs.map((item) => api.tabs.moveToWorkspace(item.id, ws.id))
+                          );
+                          clearTabSelection();
+                          showToast(wsLabel, 'info');
+                          close();
+                        } catch {
+                          showToast(t('common.actionFailed'), 'error');
+                        }
                       }}
                       className="flex items-center gap-2 flex-1 min-w-0 text-left"
                     >
@@ -452,14 +458,18 @@ export const TabContextMenu: React.FC = () => {
                         aria-label={`${t('common.open')} → ${wsLabel}`}
                         title={`${t('common.open')} → ${wsLabel}`}
                         onClick={async () => {
-                          const created = await api.tabs.create({
-                            url: tab.url,
-                            workspaceId: ws.id,
-                            isPrivate: ws.isPrivate,
-                            activate: true,
-                          });
-                          await api.workspaces.switch(ws.id, created.id);
-                          close();
+                          try {
+                            const created = await api.tabs.create({
+                              url: tab.url,
+                              workspaceId: ws.id,
+                              isPrivate: ws.isPrivate,
+                              activate: true,
+                            });
+                            await api.workspaces.switch(ws.id, created.id);
+                            close();
+                          } catch {
+                            showToast(t('common.actionFailed'), 'error');
+                          }
                         }}
                         className="p-1 rounded text-chrome-muted hover:text-accent shrink-0"
                       >
@@ -612,13 +622,17 @@ export const TabContextMenu: React.FC = () => {
                 : t('tabs.closeTab')
             }
             onClick={async () => {
-              if (closableSelectedIds.length === 1) {
-                await api.tabs.close(closableSelectedIds[0]!);
-              } else {
-                await api.tabs.closeMany(closableSelectedIds);
+              try {
+                if (closableSelectedIds.length === 1) {
+                  await api.tabs.close(closableSelectedIds[0]!);
+                } else {
+                  await api.tabs.closeMany(closableSelectedIds);
+                }
+                clearTabSelection();
+                close();
+              } catch {
+                showToast(t('common.actionFailed'), 'error');
               }
-              clearTabSelection();
-              close();
             }}
           />
         )}

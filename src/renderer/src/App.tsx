@@ -7,6 +7,7 @@ import {
   type ShortcutActionId,
 } from '@shared/shortcuts';
 import type { AetherAPI } from '@shared/ipc';
+import type { ChromeLayoutInsets } from '@shared/types';
 import {
   BrowserProvider,
   useAppUpdate,
@@ -194,6 +195,13 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     const hasActiveFloatingUi = hasStaticFloatingUi || omniboxDropdownOpen;
 
     useEffect(() => {
+      if (isFullScreen) {
+        if (lastCutoutSigRef.current !== 'empty-fs') {
+          lastCutoutSigRef.current = 'empty-fs';
+          api.window.setOverlayCutouts([], false).catch(() => {});
+        }
+        return;
+      }
       if (!hasVisibleWebTab || hasReaderContent || hasRegionCapture) {
         if (lastCutoutSigRef.current !== 'empty') {
           lastCutoutSigRef.current = 'empty';
@@ -501,6 +509,8 @@ const BrowserShell: React.FC = () => {
   }>({ active: false, startX: 0, startY: 0, seq: '', suppressContext: false });
 
   const isFullScreen = windowState.isFullScreen;
+  const isFullScreenRef = useRef(isFullScreen);
+  isFullScreenRef.current = isFullScreen;
   const hideChrome = isFullScreen;
   const edgeToEdge = isFullScreen || zenMode;
   const effectiveChromeStyle = settings.chromeStyle ?? 'island';
@@ -513,6 +523,21 @@ const BrowserShell: React.FC = () => {
 
   // Sync exact native WebView2 insets whenever chrome geometry changes
   const syncInsets = useCallback(() => {
+    type ChromeLayoutInsetsWithMaxButton = ChromeLayoutInsets & {
+      maxButtonRect?: { x: number; y: number; width: number; height: number } | null;
+    };
+    if (isFullScreenRef.current) {
+      const fsPayload: ChromeLayoutInsetsWithMaxButton = {
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        cornerRadius: 0,
+        maxButtonRect: null,
+      };
+      api.window.setInsets(fsPayload).catch(() => {});
+      return;
+    }
     if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
     const el = viewportRef.current;
     if (!el) return;
@@ -523,7 +548,29 @@ const BrowserShell: React.FC = () => {
     const right = Math.max(0, Math.round(window.innerWidth - rect.right));
     const bottom = Math.max(0, Math.round(window.innerHeight - rect.bottom));
     const cornerRadius = useFramedCanvasRef.current ? 12 : 0;
-    api.window.setInsets({ top, left, right, bottom, cornerRadius }).catch(() => {});
+    let maxButtonRect: { x: number; y: number; width: number; height: number } | null = null;
+    const maxButtons = document.querySelectorAll<HTMLElement>('[data-aether-max-button="true"]');
+    for (const btn of Array.from(maxButtons)) {
+      const r = btn.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        maxButtonRect = {
+          x: Math.round(r.left),
+          y: Math.round(r.top),
+          width: Math.round(r.width),
+          height: Math.round(r.height),
+        };
+        break;
+      }
+    }
+    const payload: ChromeLayoutInsetsWithMaxButton = {
+      top,
+      left,
+      right,
+      bottom,
+      cornerRadius,
+      maxButtonRect,
+    };
+    api.window.setInsets(payload).catch(() => {});
   }, [api]);
 
   useEffect(() => {
@@ -1192,7 +1239,8 @@ const BrowserShell: React.FC = () => {
     Boolean(activeTab?.url?.toLowerCase().startsWith('aether://performance')) ||
     activePopover === 'eco' ||
     activePopover === 'control-center' ||
-    sidebarPanel === 'performance';
+    sidebarPanel === 'performance' ||
+    (glassDrawerOpen && !isFullScreen);
 
   useEffect(() => {
     api.perf.setTelemetryActive(isPerfOpen).catch(() => {});
@@ -1347,7 +1395,7 @@ const BrowserShell: React.FC = () => {
           <div className="relative w-full h-full bg-chrome-bg overflow-hidden" />
         )}
 
-        {isSplitActive && !edgeToEdge && (
+        {isSplitActive && !isFullScreen && (
           <div
             role="separator"
             tabIndex={0}
@@ -1580,15 +1628,15 @@ const BrowserShell: React.FC = () => {
           {clearDataModalOpen && <ClearDataModal />}
           {commandPaletteOpen && <CommandPalette />}
           {tabContextMenu && <TabContextMenu />}
-          {currentPrompt && <PermissionPromptBanner />}
-          {showUpdateBanner && <UpdateBanner />}
+          {!isFullScreen && currentPrompt && <PermissionPromptBanner />}
+          {!isFullScreen && showUpdateBanner && <UpdateBanner />}
         </Suspense>
 
         {/* Zen Mode 2.0 Floating Hover Command Island */}
-        {!hideChrome && zenMode && <ZenCommandIsland />}
+        {!isFullScreen && zenMode && <ZenCommandIsland />}
 
         {/* Mouse Gesture HUD */}
-        {gestureHud && (
+        {!isFullScreen && gestureHud && (
           <div
             data-aether-cutout="true"
             className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none"
@@ -1598,10 +1646,10 @@ const BrowserShell: React.FC = () => {
         )}
 
         {/* Isolated Bottom-Left Link Hover Status Pill */}
-        <StatusBarPill />
+        {!isFullScreen && <StatusBarPill />}
 
         {/* Lightweight Bottom-Right Toast Stack */}
-        <ToastContainer />
+        {!isFullScreen && <ToastContainer />}
       </div>
     </div>
   );

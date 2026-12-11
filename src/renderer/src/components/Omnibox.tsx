@@ -624,18 +624,22 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
       setBookmarkPopoverOpen(true);
       return;
     }
-    const defaultTitle = activeTab.title || activeTab.url;
-    await api.bookmarks.add({
-      title: defaultTitle,
-      url: activeTab.url,
-      favicon: activeTab.favicon,
-      folder: 'Bookmarks Bar',
-    });
-    await refreshBookmarks();
-    setBmTitle(defaultTitle);
-    setBmFolder('Bookmarks Bar');
-    setBookmarkPopoverOpen(true);
-    showToast(t('toolbar.bookmarkPage'), 'success');
+    try {
+      const defaultTitle = activeTab.title || activeTab.url;
+      await api.bookmarks.add({
+        title: defaultTitle,
+        url: activeTab.url,
+        favicon: activeTab.favicon,
+        folder: 'Bookmarks Bar',
+      });
+      await refreshBookmarks();
+      setBmTitle(defaultTitle);
+      setBmFolder('Bookmarks Bar');
+      setBookmarkPopoverOpen(true);
+      showToast(t('toolbar.bookmarkPage'), 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   }, [activeTab, isWebPage, existingBookmark, api, refreshBookmarks, showToast, t]);
 
   useEffect(() => {
@@ -673,21 +677,29 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
       return;
     }
     const targetFolder = (folderOverride ?? bmFolder).trim() || 'Bookmarks Bar';
-    await api.bookmarks.update(existingBookmark.id, {
-      title: bmTitle.trim() || existingBookmark.title,
-      folder: targetFolder,
-    });
-    await refreshBookmarks();
-    setBookmarkPopoverOpen(false);
-    showToast(t('bookmarks.savedToast'), 'success');
+    try {
+      await api.bookmarks.update(existingBookmark.id, {
+        title: bmTitle.trim() || existingBookmark.title,
+        folder: targetFolder,
+      });
+      await refreshBookmarks();
+      setBookmarkPopoverOpen(false);
+      showToast(t('bookmarks.savedToast'), 'success');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const handleRemoveBookmarkPopover = async () => {
     if (!existingBookmark) return;
-    await api.bookmarks.remove(existingBookmark.id);
-    await refreshBookmarks();
-    setBookmarkPopoverOpen(false);
-    showToast(t('toolbar.removeBookmark'), 'info');
+    try {
+      await api.bookmarks.remove(existingBookmark.id);
+      await refreshBookmarks();
+      setBookmarkPopoverOpen(false);
+      showToast(t('toolbar.removeBookmark'), 'info');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
   };
 
   const isInternalTab =
@@ -719,10 +731,10 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
         sidebarEmbedded
           ? 'relative w-full min-w-0'
           : compactIsland
-            ? `relative shrink-0 transition-[width] duration-150 ${
+            ? `relative min-w-0 shrink transition-[width] duration-150 ${
                 isEditing || omniboxDropdownOpen
-                  ? 'w-[330px] md:w-[420px] lg:w-[480px]'
-                  : 'w-[210px] md:w-[250px] lg:w-[300px]'
+                  ? 'w-[clamp(170px,34vw,330px)] md:w-[clamp(240px,38vw,420px)] lg:w-[480px]'
+                  : 'w-[clamp(130px,20vw,210px)] md:w-[clamp(180px,24vw,250px)] lg:w-[300px]'
               }`
             : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
       }

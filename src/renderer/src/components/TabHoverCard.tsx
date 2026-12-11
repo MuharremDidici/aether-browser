@@ -36,7 +36,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
 
-  const cardWidth = 264;
+  const cardWidth = 268;
   let left = anchorRect.left;
   let top = anchorRect.bottom + 8;
 
@@ -79,7 +79,14 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
           {tab.url.startsWith('aether://') ? (
             <Sparkles className="w-3.5 h-3.5 text-accent" />
           ) : isSafeChromeImageSrc(tab.favicon) ? (
-            <img src={tab.favicon} alt="" className="w-3.5 h-3.5 rounded-sm object-contain" />
+            <img
+              src={tab.favicon}
+              alt=""
+              className="w-3.5 h-3.5 rounded-sm object-contain"
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+              }}
+            />
           ) : (
             <Globe className="w-3.5 h-3.5 text-accent" />
           )}
@@ -187,7 +194,14 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
           {tab.url.startsWith('aether://') ? (
             <Sparkles className="w-3 h-3 text-accent" />
           ) : isSafeChromeImageSrc(tab.favicon) ? (
-            <img src={tab.favicon} alt="" className="w-3 h-3 rounded-sm object-contain" />
+            <img
+              src={tab.favicon}
+              alt=""
+              className="w-3 h-3 rounded-sm object-contain"
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+              }}
+            />
           ) : (
             <Globe className="w-3 h-3 text-accent" />
           )}

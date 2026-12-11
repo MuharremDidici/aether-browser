@@ -142,7 +142,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
     if (barWidth <= 0) return;
 
     const rightWidth = allBookmarksRef.current?.offsetWidth ?? 110;
-    const foldersReserve = folderNames.length * 100;
+    const foldersReserve = folderNames.length * 120;
     const horizontalChrome = 28; // px-2.5 + gap buffers
     const moreBtnReserve = 52;
     const availWithoutMore = Math.max(0, barWidth - horizontalChrome - rightWidth - foldersReserve);
@@ -259,7 +259,9 @@ export const BookmarksBar: React.FC = React.memo(() => {
     const menuNode = (
       <div
         className="fixed inset-0 z-50"
-        onClick={() => setCtxMenu(null)}
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) setCtxMenu(null);
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
           setCtxMenu(null);
@@ -446,11 +448,13 @@ export const BookmarksBar: React.FC = React.memo(() => {
       <div ref={allBookmarksRef} className="ml-auto shrink-0">
         <button
           type="button"
+          aria-label={t('bookmarks.allBookmarks')}
+          title={t('bookmarks.allBookmarks')}
           onClick={() => openInternalPage('bookmarks')}
           className="flex items-center gap-1 h-6 px-2 rounded-md text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
         >
-          <FolderOpen className="w-3 h-3" />
-          {t('bookmarks.allBookmarks')}
+          <FolderOpen className="w-3 h-3 shrink-0" />
+          <span className="hidden sm:inline">{t('bookmarks.allBookmarks')}</span>
         </button>
       </div>
 

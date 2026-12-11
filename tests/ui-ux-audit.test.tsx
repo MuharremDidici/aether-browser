@@ -3,8 +3,15 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_WORKSPACES } from '../src/shared/constants';
+import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { Tab } from '../src/shared/types';
+import {
+  DEFAULT_TUNNEL_CONFIG,
+  DEFAULT_TUNNEL_STATUS,
+  SettingsContext,
+  TunnelContext,
+  type SettingsContextValue,
+} from '../src/renderer/src/store/contexts';
 import {
   BrowserProvider,
   OverlayContext,
@@ -12,8 +19,13 @@ import {
   type OverlayContextValue,
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
+import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import { I18nProvider } from '../src/renderer/src/i18n';
+import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
+import { AuraCaptionBar } from '../src/renderer/src/components/AuraCaptionBar';
 import { validateBookmarkUrl } from '../src/renderer/src/components/BookmarksBar';
+import { ModalShell } from '../src/renderer/src/components/ModalShell';
+import { SplitViewBar } from '../src/renderer/src/components/SplitViewBar';
 import { renderWorkspaceIcon } from '../src/renderer/src/components/chrome/ToolbarPrimitives';
 import { SafeMarkdownPreview } from '../src/renderer/src/components/panels/SafeMarkdownPreview';
 import { GlassDrawer } from '../src/renderer/src/components/GlassDrawer';
@@ -323,5 +335,247 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     expect(block).toContain('.aether-pop-in');
     expect(block).toContain('.aether-loading-bar');
     expect(block).toContain('.download-pulse');
+  });
+
+  it('eliminates fullscreen bottom bars, clears cutouts, resets insets, and exposes maxButtonRect', () => {
+    const appSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/App.tsx'), 'utf8');
+    expect(appSrc).toContain('{!isFullScreen && currentPrompt && <PermissionPromptBanner />}');
+    expect(appSrc).toContain('{!isFullScreen && showUpdateBanner && <UpdateBanner />}');
+    expect(appSrc).toContain('{!isFullScreen && zenMode && <ZenCommandIsland />}');
+    expect(appSrc).toContain('{!isFullScreen && <StatusBarPill />}');
+    expect(appSrc).toContain('{!isFullScreen && <ToastContainer />}');
+
+    // OverlayCutoutSync clears cutouts and returns early in fullscreen
+    expect(appSrc).toMatch(/if\s*\(isFullScreen\)\s*\{[\s\S]*?setOverlayCutouts\(\[\],\s*false\)/);
+    // syncInsets sends zeroed insets unconditionally in fullscreen and queries maxButtonRect otherwise
+    expect(appSrc).toMatch(
+      /if\s*\(isFullScreenRef\.current\)\s*\{[\s\S]*?top:\s*0,\s*left:\s*0,\s*right:\s*0,\s*bottom:\s*0,\s*cornerRadius:\s*0,\s*maxButtonRect:\s*null/
+    );
+    expect(appSrc).toContain('[data-aether-max-button="true"]');
+    // Split divider stays usable in Zen mode (when not fullscreen)
+    expect(appSrc).toContain('{isSplitActive && !isFullScreen && (');
+    // GlassDrawer enables live performance telemetry
+    expect(appSrc).toMatch(/const isPerfOpen =[\s\S]*glassDrawerOpen/);
+
+    for (const rel of [
+      'src/renderer/src/components/Titlebar.tsx',
+      'src/renderer/src/components/UnifiedIslandBar.tsx',
+      'src/renderer/src/components/AuraCaptionBar.tsx',
+      'src/renderer/src/components/Toolbar.tsx',
+    ]) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      expect(src, `${rel} must tag maximize button`).toContain('data-aether-max-button="true"');
+    }
+  });
+
+  it('fixes GlassDrawer internal tab titles, framed card styling, shield indicator, and reading-list refresh', () => {
+    const settingsTab = makeTab({
+      id: 'tab-settings',
+      url: 'aether://settings',
+      title: '',
+    });
+    const newTab = makeTab({
+      id: 'tab-newtab',
+      url: 'aether://newtab',
+      title: '',
+    });
+    const webTab = makeTab({
+      id: 'tab-web',
+      url: 'https://aether.dev/docs',
+      title: 'Aether Docs',
+    });
+
+    const tabsValue: TabsCoreContextValue = {
+      tabs: [settingsTab, newTab, webTab],
+      workspaceTabs: [settingsTab, newTab, webTab],
+      activeTab: settingsTab,
+      activeTabId: settingsTab.id,
+      tabGroups: [],
+      workspaces: DEFAULT_WORKSPACES,
+      activeWorkspaceId: DEFAULT_WORKSPACES[0].id,
+      activeWorkspace: DEFAULT_WORKSPACES[0],
+      splitView: { enabled: false, leftTabId: null, rightTabId: null, ratio: 0.5 },
+      openInternalPage: async () => {},
+      scrollToActiveTab: () => {},
+    };
+
+    const settingsValue: SettingsContextValue = {
+      api: createPreviewFallbackAPI(),
+      settings: {
+        ...DEFAULT_SETTINGS,
+        language: 'tr',
+        framedCanvas: true,
+        shield: { ...DEFAULT_SETTINGS.shield, enabled: false },
+      },
+      accentId: 'indigo',
+      setAccentId: () => {},
+      customAccentHex: '',
+      setCustomAccentHex: () => {},
+      boosts: {},
+      updateSiteBoost: async () => {},
+      resetSiteBoost: async () => {},
+    };
+
+    const html = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider value={settingsValue}>
+          <I18nProvider>
+            <TabsCoreContext.Provider value={tabsValue}>
+              <OverlayContext.Provider value={makeOverlayValue({ glassDrawerOpen: true })}>
+                <GlassDrawer />
+              </OverlayContext.Provider>
+            </TabsCoreContext.Provider>
+          </I18nProvider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+
+    expect(html).toContain(TRANSLATIONS.tr['settings.title']);
+    expect(html).not.toContain(`>${TRANSLATIONS.tr['tabs.newTab']}</span><span class="block text-[10px] text-chrome-muted truncate">aether://settings`);
+    expect(html).toContain('rounded-[14px]');
+    expect(html).toContain('var(--aether-danger-fg)');
+
+    const drawerSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/GlassDrawer.tsx'),
+      'utf8'
+    );
+    expect(drawerSrc).toContain("window.addEventListener('aether:reading-list-updated'");
+    expect(drawerSrc).toContain('getDisplayTabTitle(tab, t)');
+  });
+
+  it('makes AuraCaptionBar workspace pill interactive, reflects shield/tunnel/eco state in status dot, and enforces 4px drag threshold', () => {
+    const baseSettings: SettingsContextValue = {
+      api: createPreviewFallbackAPI(),
+      settings: {
+        ...DEFAULT_SETTINGS,
+        shield: { ...DEFAULT_SETTINGS.shield, enabled: false },
+      },
+      accentId: 'indigo',
+      setAccentId: () => {},
+      customAccentHex: '',
+      setCustomAccentHex: () => {},
+      boosts: {},
+      updateSiteBoost: async () => {},
+      resetSiteBoost: async () => {},
+    };
+
+    const shieldOffHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider value={baseSettings}>
+          <TunnelContext.Provider
+            value={{
+              tunnelStatus: DEFAULT_TUNNEL_STATUS,
+              tunnelConfig: DEFAULT_TUNNEL_CONFIG,
+              setTunnelMode: async () => {},
+              updateTunnelConfig: async () => {},
+              newTorCircuit: async () => false,
+              testTunnelConnection: async () => ({ ok: false, message: '' }),
+            }}
+          >
+            <I18nProvider>
+              <AuraCaptionBar />
+            </I18nProvider>
+          </TunnelContext.Provider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+
+    expect(shieldOffHtml).not.toContain('bg-emerald-500');
+    expect(shieldOffHtml).toContain('data-popover-trigger="workspace"');
+    expect(shieldOffHtml).toContain('bg-[var(--aether-warning-fg)]');
+
+    const tunnelErrorHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider
+          value={{
+            ...baseSettings,
+            settings: { ...DEFAULT_SETTINGS, shield: { ...DEFAULT_SETTINGS.shield, enabled: true } },
+          }}
+        >
+          <TunnelContext.Provider
+            value={{
+              tunnelStatus: { ...DEFAULT_TUNNEL_STATUS, mode: 'tor', state: 'error' },
+              tunnelConfig: DEFAULT_TUNNEL_CONFIG,
+              setTunnelMode: async () => {},
+              updateTunnelConfig: async () => {},
+              newTorCircuit: async () => false,
+              testTunnelConnection: async () => ({ ok: false, message: '' }),
+            }}
+          >
+            <I18nProvider>
+              <AuraCaptionBar />
+            </I18nProvider>
+          </TunnelContext.Provider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+    expect(tunnelErrorHtml).toContain('bg-[var(--aether-danger-fg)]');
+
+    const auraSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/AuraCaptionBar.tsx'),
+      'utf8'
+    );
+    expect(auraSrc).toContain('Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4');
+    const verticalSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/VerticalTabBar.tsx'),
+      'utf8'
+    );
+    expect(verticalSrc).toContain('Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4');
+    expect(verticalSrc).toContain('data-popover-trigger="workspace"');
+  });
+
+  it('uses mousedown backdrop dismissal in ModalShell and responsive SplitViewBar layout + CSS @layer components', () => {
+    const modalSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/ModalShell.tsx'),
+      'utf8'
+    );
+    expect(modalSrc).toContain('onMouseDown={(e) => {');
+    expect(modalSrc).toContain('if (e.target === e.currentTarget) onClose();');
+    expect(modalSrc).not.toMatch(/\n\s*onClick=\{onClose\}\s*\n\s*>/);
+
+    const modalHtml = renderToStaticMarkup(
+      <ModalShell isOpen={true} onClose={() => {}} ariaLabel="Audit Modal" title="Audit Modal">
+        <input defaultValue="selectable text" />
+      </ModalShell>
+    );
+    expect(modalHtml).toContain('role="dialog"');
+
+    const tabLeft = makeTab({ id: 'split-l', title: 'Very Long Left Tab Title That Truncates' });
+    const tabRight = makeTab({ id: 'split-r', title: 'Very Long Right Tab Title That Truncates' });
+    const splitTabsValue: TabsCoreContextValue = {
+      tabs: [tabLeft, tabRight],
+      workspaceTabs: [tabLeft, tabRight],
+      activeTab: tabLeft,
+      activeTabId: tabLeft.id,
+      tabGroups: [],
+      workspaces: DEFAULT_WORKSPACES,
+      activeWorkspaceId: DEFAULT_WORKSPACES[0].id,
+      activeWorkspace: DEFAULT_WORKSPACES[0],
+      splitView: {
+        enabled: true,
+        leftTabId: tabLeft.id,
+        rightTabId: tabRight.id,
+        activePane: 'left',
+        ratio: 0.5,
+      },
+      openInternalPage: async () => {},
+      scrollToActiveTab: () => {},
+    };
+    const splitHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <I18nProvider>
+          <TabsCoreContext.Provider value={splitTabsValue}>
+            <SplitViewBar />
+          </TabsCoreContext.Provider>
+        </I18nProvider>
+      </BrowserProvider>
+    );
+    expect(splitHtml).toContain('flex-wrap');
+    expect(splitHtml).toContain('min-w-0 flex-1');
+    expect(splitHtml).toContain('50/50');
+
+    const css = fs.readFileSync(path.join(ROOT, 'src/renderer/src/index.css'), 'utf8');
+    expect(css).toMatch(/@layer components\s*\{[\s\S]*\.btn-ghost\s*\{/);
+    expect(css).toMatch(/@layer components\s*\{[\s\S]*\.aether-card\s*\{/);
   });
 });

@@ -40,7 +40,7 @@ import { segmentUnpinnedIntoIslands, useTabIslands } from '../store/tabIslands';
 import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
-import { getGroupColorHex } from '../utils/theme';
+import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
 import { Omnibox } from './Omnibox';
@@ -125,6 +125,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     window.dispatchEvent(new CustomEvent('aether:sync-insets'));
   }, [widthPx, verticalTabsCollapsed]);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const headerDragCleanupRef = useRef<(() => void) | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{ tabId: string; rect: DOMRect } | null>(null);
   const [groupContextMenu, setGroupContextMenu] = useState<GroupContextMenuState | null>(null);
   const [externalDropPreview, setExternalDropPreview] = useState<{
@@ -151,6 +152,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     () => () => {
       clearHoverTimer();
       resizeCleanupRef.current?.();
+      headerDragCleanupRef.current?.();
     },
     [clearHoverTimer]
   );
@@ -371,8 +373,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     const container = listRef.current;
     if (!container || !activeTabId) return;
     const activeEl = container.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    activeEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [activeTabId, workspaceTabs.length]);
+    activeEl?.scrollIntoView({
+      behavior: ecoReducedMotion ? 'auto' : 'smooth',
+      block: 'nearest',
+    });
+  }, [activeTabId, workspaceTabs.length, ecoReducedMotion]);
 
   useEffect(() => {
     const container = listRef.current;
@@ -497,10 +502,41 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       {/* Top Draggable Aura Navigation & Workspace Switcher Row */}
       <div
         onMouseDown={(e) => {
-          if (e.button !== 0 || e.detail >= 2) return;
+          if (e.button !== 0) return;
           const target = e.target as HTMLElement | null;
           if (target?.closest('button, input, a, [role="button"]')) return;
-          startWindowDrag(activeTabId ?? undefined);
+          if (e.detail === 2) {
+            e.preventDefault();
+            headerDragCleanupRef.current?.();
+            headerDragCleanupRef.current = null;
+            void api.window.toggleMaximize();
+            return;
+          }
+          const startX = e.clientX;
+          const startY = e.clientY;
+          headerDragCleanupRef.current?.();
+          const cleanup = () => {
+            window.removeEventListener('mousemove', onMouseMove);
+            window.removeEventListener('mouseup', cleanup);
+            window.removeEventListener('blur', cleanup);
+            if (headerDragCleanupRef.current === cleanup) {
+              headerDragCleanupRef.current = null;
+            }
+          };
+          const onMouseMove = (ev: MouseEvent) => {
+            if ((ev.buttons & 1) !== 1) {
+              cleanup();
+              return;
+            }
+            if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+              cleanup();
+              startWindowDrag(activeTabId ?? undefined);
+            }
+          };
+          headerDragCleanupRef.current = cleanup;
+          window.addEventListener('mousemove', onMouseMove);
+          window.addEventListener('mouseup', cleanup);
+          window.addEventListener('blur', cleanup);
         }}
         className={`flex items-center justify-between gap-1 pt-2 pb-1.5 border-b border-chrome ${
           isNarrowWidth && !verticalTabsCollapsed ? 'px-2' : 'px-2.5'
@@ -593,6 +629,10 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              aria-label={t('workspace.title')}
+              title={t('workspace.title')}
+              aria-expanded={activePopover === 'workspace'}
+              data-popover-trigger="workspace"
               onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
               className={`surface-specular flex items-center gap-2 flex-1 min-w-0 h-7 px-2.5 rounded-xl border text-[11.5px] font-semibold transition-[background-color,border-color,color,transform] active:scale-[0.985] ${
                 activePopover === 'workspace'
@@ -604,7 +644,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 className="w-2 h-2 rounded-full shrink-0 shadow-sm"
                 style={{
                   backgroundColor: activeWorkspace
-                    ? getGroupColorHex(activeWorkspace.color)
+                    ? normalizeHexColor(activeWorkspace.accentOverride) ??
+                      getGroupColorHex(activeWorkspace.color)
                     : '#6366f1',
                 }}
               />
@@ -1208,7 +1249,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           }
         >
           {workspaces.map((ws) => {
-            const wsHex = getGroupColorHex(ws.color);
+            const wsHex = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
             const isActiveWs = ws.id === activeWorkspaceId;
             const wsName = getLocalizedWorkspaceName(ws, t);
             const wsCount = workspaceTabCounts.get(ws.id) ?? 0;
@@ -1296,7 +1337,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
-              aria-label={t('controlCenter.title')}
+              aria-label={`${t('controlCenter.title')} (${t('toolbar.verticalTabs')})`}
               title={t('controlCenter.title')}
               onClick={() =>
                 setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center')

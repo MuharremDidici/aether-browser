@@ -391,7 +391,7 @@ export const Sidebar: React.FC = React.memo(() => {
       {showRail && (
         <nav
           aria-label={t('sidebarApps.title')}
-          className={`w-11 flex flex-col items-center py-2.5 gap-1.5 bg-chrome-surface shrink-0 select-none ${
+          className={`w-11 flex flex-col items-center py-2.5 gap-1.5 bg-chrome-surface shrink-0 select-none overflow-y-auto no-scrollbar ${
             framedCanvas ? 'aether-rail-card' : 'border-t border-l border-chrome'
           }`}
         >

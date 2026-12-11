@@ -2,6 +2,7 @@ import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Loader2, Moon, Pin, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
 import type { Tab, Workspace } from '@shared/types';
 import { getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
+import { getContrastTextColor } from '../utils/theme';
 import { useI18n } from '../i18n';
 
 export function getLocalizedWorkspaceName(
@@ -262,8 +263,8 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
       const badge = getDeterministicBadge(tab.url, title);
       return (
         <span
-          className="flex items-center justify-center w-4 h-4 rounded-[4px] text-[9px] font-bold text-white leading-none"
-          style={{ backgroundColor: badge.color }}
+          className="flex items-center justify-center w-4 h-4 rounded-[4px] text-[9px] font-bold leading-none"
+          style={{ backgroundColor: badge.color, color: getContrastTextColor(badge.color) }}
         >
           {badge.letter}
         </span>

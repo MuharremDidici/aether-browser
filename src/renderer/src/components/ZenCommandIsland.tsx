@@ -23,7 +23,7 @@ import {
 import { useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { getDisplayTabTitle, getHostname } from '../utils/format';
-import { getGroupColorHex } from '../utils/theme';
+import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
 export const ZenCommandIsland: React.FC = React.memo(() => {
   const { api, settings } = useSettings();
@@ -94,7 +94,9 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
 
   if (!zenMode) return null;
 
-  const wsColorHex = activeWorkspace ? getGroupColorHex(activeWorkspace.color) : '#6366f1';
+  const wsColorHex = activeWorkspace
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
+    : '#6366f1';
   const host = activeTab ? getHostname(activeTab.url) : '';
   const displayLabel = host || (activeTab ? getDisplayTabTitle(activeTab, t) : 'Aether');
   const blockedCount = activeTab?.blockedCount ?? 0;
@@ -174,7 +176,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
       aria-label={t('newtab.onboardingZen')}
       className={`surface-popover aether-glass-popover fixed top-2 left-1/2 -translate-x-1/2 z-40 rounded-full bg-chrome-surface border border-chrome-strong select-none transition-[opacity,transform,background-color] duration-150 ${
         isExpanded
-          ? 'flex items-center gap-1 h-9 px-2 max-w-[calc(100vw-24px)]'
+          ? 'flex items-center gap-1 h-9 px-2 max-w-[calc(100vw-24px)] overflow-x-auto no-scrollbar'
           : 'flex items-center gap-2 h-7 px-3 cursor-pointer opacity-90 hover:opacity-100'
       }`}
     >
@@ -249,7 +251,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
           <button
             type="button"
             onClick={() => setCommandPaletteOpen(true)}
-            className="app-no-drag flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-chrome-bg border border-chrome hover:border-accent text-[11.5px] text-chrome max-w-[220px] min-w-[110px] transition-colors"
+            className="app-no-drag flex items-center gap-1.5 h-7 px-2.5 rounded-full bg-chrome-bg border border-chrome hover:border-accent text-[11.5px] text-chrome max-w-[220px] min-w-[72px] sm:min-w-[110px] transition-colors"
           >
             <span
               className="w-2 h-2 rounded-full shrink-0"

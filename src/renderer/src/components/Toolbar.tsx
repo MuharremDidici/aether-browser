@@ -95,6 +95,17 @@ export const Toolbar: React.FC = React.memo(() => {
   }, [clearLongPress]);
 
   useEffect(() => {
+    if (!overflowMenuOpen) return;
+    const onResize = () => {
+      if (window.innerWidth >= 920) {
+        setOverflowMenuOpen(false);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [overflowMenuOpen]);
+
+  useEffect(() => {
     if (!registerDismissHandler) return;
     return registerDismissHandler(() => {
       setNavHistoryMenu(null);
@@ -432,6 +443,7 @@ export const Toolbar: React.FC = React.memo(() => {
           </button>
           <button
             type="button"
+            data-aether-max-button="true"
             aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
             title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
             onClick={() => api.window.toggleMaximize()}

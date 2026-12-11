@@ -5,6 +5,7 @@ import {
   Layers,
   Plus,
   ShieldCheck,
+  ShieldOff,
   X,
 } from 'lucide-react';
 import type { ReadingListItem } from '@shared/types';
@@ -18,12 +19,12 @@ import {
 } from '../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from './TabItem';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
-import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
-import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { getDisplayTabTitle, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
+import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
 export const GlassDrawer: React.FC = () => {
   const { t } = useI18n();
-  const { api } = useSettings();
+  const { api, settings } = useSettings();
   const {
     tabs,
     workspaceTabs,
@@ -35,26 +36,37 @@ export const GlassDrawer: React.FC = () => {
   const { shieldStats } = useShieldStats();
   const { metrics } = useMetrics();
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
+  const framedCanvas = settings.framedCanvas ?? true;
 
   useEffect(() => {
     let cancelled = false;
-    void api.readingList
-      .list()
-      .then((items) => {
-        if (!cancelled) setReadingItems(items);
-      })
-      .catch(() => {
-        // Ignore unavailable reading list in preview fallback
-      });
+    const loadReadingList = () => {
+      void api.readingList
+        .list()
+        .then((items) => {
+          if (!cancelled) setReadingItems(items);
+        })
+        .catch(() => {
+          // Ignore unavailable reading list in preview fallback
+        });
+    };
+    loadReadingList();
+    const onUpdated = () => loadReadingList();
+    window.addEventListener('aether:reading-list-updated', onUpdated);
     return () => {
       cancelled = true;
+      window.removeEventListener('aether:reading-list-updated', onUpdated);
     };
   }, [api]);
 
   return (
     <aside
       aria-label={t('glassDrawer.title')}
-      className="aether-glass w-[264px] shrink-0 h-full border-r border-chrome flex flex-col select-none z-20 overflow-hidden"
+      className={`aether-glass w-[264px] shrink-0 h-full flex flex-col select-none z-20 overflow-hidden ${
+        framedCanvas
+          ? 'aether-rail-card rounded-[14px] border border-chrome'
+          : 'border-r border-chrome'
+      }`}
     >
       <div className="flex items-center justify-between px-3 py-2.5 border-b border-chrome">
         <div className="flex items-center gap-2 min-w-0">
@@ -98,8 +110,8 @@ export const GlassDrawer: React.FC = () => {
                   }`}
                 >
                   <span
-                    className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 text-white text-[11px]"
-                    style={{ backgroundColor: wsColor }}
+                    className="w-5 h-5 rounded-md flex items-center justify-center shrink-0 text-[11px]"
+                    style={{ backgroundColor: wsColor, color: getContrastTextColor(wsColor) }}
                   >
                     {renderWorkspaceIcon(ws.icon)}
                   </span>
@@ -136,7 +148,13 @@ export const GlassDrawer: React.FC = () => {
             {workspaceTabs.map((tab) => {
               const isActive = tab.id === activeTabId;
               const safeFavicon = isSafeChromeImageSrc(tab.favicon) ? tab.favicon : undefined;
-              const subtitle = isInternalUrl(tab.url) ? t('tabs.newTab') : getHostname(tab.url);
+              const displayTitle = getDisplayTabTitle(tab, t);
+              const host = getHostname(tab.url);
+              const subtitle = isInternalUrl(tab.url)
+                ? tab.url === 'aether://newtab'
+                  ? ''
+                  : host
+                : host;
               return (
                 <div
                   key={tab.id}
@@ -166,26 +184,28 @@ export const GlassDrawer: React.FC = () => {
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-[12px] font-medium truncate text-chrome">
-                        {tab.title || subtitle || t('tabs.newTab')}
+                        {displayTitle}
                       </span>
-                      {subtitle && (
+                      {subtitle && subtitle !== displayTitle && (
                         <span className="block text-[10px] text-chrome-muted truncate">
                           {subtitle}
                         </span>
                       )}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void api.tabs.close(tab.id);
-                    }}
-                    aria-label={t('tabs.closeTab')}
-                    className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 w-5 h-5 rounded-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-elevated transition-opacity shrink-0"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
+                  {!tab.isPinned && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void api.tabs.close(tab.id);
+                      }}
+                      aria-label={t('tabs.closeTab')}
+                      className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 w-5 h-5 rounded-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-elevated transition-opacity shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
               );
             })}
@@ -232,7 +252,11 @@ export const GlassDrawer: React.FC = () => {
 
       <div className="px-3 py-2.5 border-t border-chrome bg-chrome-elevated/30 flex items-center justify-between text-[11px] text-chrome-muted">
         <span className="inline-flex items-center gap-1.5 font-medium text-chrome">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+          {settings.shield.enabled ? (
+            <ShieldCheck className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
+          ) : (
+            <ShieldOff className="w-3.5 h-3.5 text-[var(--aether-danger-fg)] shrink-0" />
+          )}
           {t('controlCenter.blockedShort', { count: shieldStats.totalBlocked })}
         </span>
         <span className="tabular-nums">{Math.round(metrics?.totalMemoryMB ?? 0)} MB</span>

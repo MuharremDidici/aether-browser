@@ -167,6 +167,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         <button
           type="button"
           title={t('containers.title')}
+          data-popover-trigger="workspace"
           onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
           className="hidden sm:inline-flex items-center gap-1 h-5 px-2 mr-0.5 rounded-full text-[10px] font-semibold border shrink-0"
           style={{
@@ -292,7 +293,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         <button
           ref={pageActionsBtnRef}
           type="button"
-          aria-label={t('boost.title')}
+          aria-label={`${t('toolbar.moreTools')}: ${t('boost.title')}`}
           aria-expanded={pageActionsOpen}
           title={`${t('reader.title')} · ${t('toolbar.translate')} · ${t('boost.title')} · ${t('qr.title')}`}
           onClick={() => setPageActionsOpen((o) => !o)}
@@ -493,7 +494,12 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
   };
 
   return portalToFloatingLayer(
-    <div className="fixed inset-0 z-50" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <form
         ref={dialogRef}
         role="dialog"

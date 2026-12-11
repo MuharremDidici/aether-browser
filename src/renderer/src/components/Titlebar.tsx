@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen,
-  Briefcase,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
-  Globe,
   Layers,
   Minus,
   Plus,
@@ -31,7 +28,8 @@ import {
 import { aetherExtras, startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
-import { getContrastTextColor, getGroupColorHex } from '../utils/theme';
+import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
   clearTabSelection,
@@ -122,7 +120,7 @@ export const Titlebar: React.FC = React.memo(() => {
   } = useTabIslands();
 
   const workspaceColorHex = activeWorkspace
-    ? getGroupColorHex(activeWorkspace.color)
+    ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
     : '#6366f1';
 
   const handleReorder = useCallback(
@@ -332,8 +330,12 @@ export const Titlebar: React.FC = React.memo(() => {
     const strip = tabStripRef.current;
     if (!strip || !activeTabId) return;
     const activeEl = strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    activeEl?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
-  }, [activeTabId, workspaceTabs.length]);
+    activeEl?.scrollIntoView({
+      behavior: ecoReducedMotion ? 'auto' : 'smooth',
+      inline: 'nearest',
+      block: 'nearest',
+    });
+  }, [activeTabId, workspaceTabs.length, ecoReducedMotion]);
 
   const handleClose = useCallback((id: string) => api.tabs.close(id), [api]);
   const handleToggleMute = useCallback((id: string) => api.tabs.toggleMute(id), [api]);
@@ -347,14 +349,6 @@ export const Titlebar: React.FC = React.memo(() => {
   );
 
   const selectedSet = useMemo(() => new Set(selectedTabIds), [selectedTabIds]);
-
-  const renderWorkspaceIcon = (icon: string) => {
-    if (icon === 'briefcase') return <Briefcase className="w-3.5 h-3.5" />;
-    if (icon === 'shield') return <Shield className="w-3.5 h-3.5" />;
-    if (icon === 'book-open') return <BookOpen className="w-3.5 h-3.5" />;
-    if (icon === 'layers') return <Layers className="w-3.5 h-3.5" />;
-    return <Globe className="w-3.5 h-3.5" />;
-  };
 
   // Group unpinned tabs by manual TabGroup OR Auto Tab Island (consecutive same-domain tabs)
   const renderedHorizontalItems = useMemo(() => {
@@ -775,7 +769,12 @@ export const Titlebar: React.FC = React.memo(() => {
             type="button"
             aria-label={t('tabs.scrollLeft')}
             title={t('tabs.scrollLeft')}
-            onClick={() => tabStripRef.current?.scrollBy({ left: -220, behavior: 'smooth' })}
+            onClick={() =>
+              tabStripRef.current?.scrollBy({
+                left: -220,
+                behavior: ecoReducedMotion ? 'auto' : 'smooth',
+              })
+            }
             className="app-no-drag btn-ghost w-6 h-[calc(var(--aether-tab-h,32px)-5px)] mb-[2px] shrink-0"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
@@ -923,7 +922,12 @@ export const Titlebar: React.FC = React.memo(() => {
             type="button"
             aria-label={t('tabs.scrollRight')}
             title={t('tabs.scrollRight')}
-            onClick={() => tabStripRef.current?.scrollBy({ left: 220, behavior: 'smooth' })}
+            onClick={() =>
+              tabStripRef.current?.scrollBy({
+                left: 220,
+                behavior: ecoReducedMotion ? 'auto' : 'smooth',
+              })
+            }
             className="app-no-drag btn-ghost w-6 h-[calc(var(--aether-tab-h,32px)-5px)] mb-[2px] shrink-0"
           >
             <ChevronRight className="w-3.5 h-3.5" />
@@ -964,6 +968,7 @@ export const Titlebar: React.FC = React.memo(() => {
         </button>
         <button
           type="button"
+          data-aether-max-button="true"
           aria-label={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           title={windowState.isMaximized ? t('titlebar.restore') : t('titlebar.maximize')}
           onClick={() => api.window.toggleMaximize()}
