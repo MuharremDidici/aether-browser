@@ -7,8 +7,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 pub const LATEST_RELEASE_API: &str =
@@ -26,12 +27,182 @@ pub fn prefer_ipv4_addrs(mut addrs: Vec<SocketAddr>) -> Vec<SocketAddr> {
     addrs
 }
 
-struct Ipv4FirstResolver;
+fn split_netloc(netloc: &str) -> std::io::Result<(&str, u16)> {
+    let trimmed = netloc.trim();
+    let (host, port_str) = if let Some(rest) = trimmed.strip_prefix('[') {
+        let (h, p) = rest.split_once("]:").ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid bracketed IPv6 netloc",
+            )
+        })?;
+        (h, p)
+    } else {
+        trimmed.rsplit_once(':').ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "netloc missing port")
+        })?
+    };
+    if host.trim().is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "netloc missing host",
+        ));
+    }
+    let port = port_str.parse::<u16>().map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid port in netloc")
+    })?;
+    Ok((host.trim(), port))
+}
+
+#[cfg(target_os = "windows")]
+mod win_dns {
+    use super::*;
+
+    const AF_INET: i32 = 2;
+    const SOCK_STREAM: i32 = 1;
+    const IPPROTO_TCP: i32 = 6;
+
+    #[repr(C)]
+    struct WsaData {
+        _buf: [u64; 64],
+    }
+
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_family: u16,
+        sin_port: u16,
+        sin_addr: [u8; 4],
+        sin_zero: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct AddrInfoW {
+        ai_flags: i32,
+        ai_family: i32,
+        ai_socktype: i32,
+        ai_protocol: i32,
+        ai_addrlen: usize,
+        ai_canonname: *mut u16,
+        ai_addr: *mut SockAddrIn,
+        ai_next: *mut AddrInfoW,
+    }
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAStartup(w_version_requested: u16, lp_wsa_data: *mut WsaData) -> i32;
+        fn GetAddrInfoW(
+            p_node_name: *const u16,
+            p_service_name: *const u16,
+            p_hints: *const AddrInfoW,
+            pp_result: *mut *mut AddrInfoW,
+        ) -> i32;
+        fn FreeAddrInfoW(p_addr_info: *mut AddrInfoW);
+    }
+
+    fn ensure_winsock_init() {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| unsafe {
+            let mut data = WsaData { _buf: [0u64; 64] };
+            let _ = WSAStartup(0x0202, &mut data);
+        });
+    }
+
+    /// Queries Windows DNS strictly for IPv4 (`AF_INET`) `A` records via `GetAddrInfoW`
+    /// so broken/blackholed IPv6 resolvers (e.g. `fe80::1`) never stall lookup for 12s.
+    pub(super) fn resolve_af_inet(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        ensure_winsock_init();
+        let mut wide_host: Vec<u16> = host.encode_utf16().collect();
+        wide_host.push(0);
+
+        let hints = AddrInfoW {
+            ai_flags: 0,
+            ai_family: AF_INET,
+            ai_socktype: SOCK_STREAM,
+            ai_protocol: IPPROTO_TCP,
+            ai_addrlen: 0,
+            ai_canonname: std::ptr::null_mut(),
+            ai_addr: std::ptr::null_mut(),
+            ai_next: std::ptr::null_mut(),
+        };
+
+        let mut res: *mut AddrInfoW = std::ptr::null_mut();
+        let rc = unsafe { GetAddrInfoW(wide_host.as_ptr(), std::ptr::null(), &hints, &mut res) };
+        if rc != 0 {
+            return Err(std::io::Error::other(format!(
+                "GetAddrInfoW(AF_INET) failed with Winsock error {rc}"
+            )));
+        }
+
+        let mut out = Vec::new();
+        unsafe {
+            let mut cur = res;
+            while !cur.is_null() {
+                let info = &*cur;
+                if info.ai_family == AF_INET
+                    && !info.ai_addr.is_null()
+                    && info.ai_addrlen >= std::mem::size_of::<SockAddrIn>()
+                {
+                    let sa = &*info.ai_addr;
+                    let ip = IpAddr::V4(Ipv4Addr::from(sa.sin_addr));
+                    let sock = SocketAddr::new(ip, port);
+                    if !out.contains(&sock) {
+                        out.push(sock);
+                    }
+                }
+                cur = info.ai_next;
+            }
+            if !res.is_null() {
+                FreeAddrInfoW(res);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Resolves `(host, port)` with native IPv4 (`AF_INET`) priority on Windows before falling
+/// back to `AF_UNSPEC` (`ToSocketAddrs`) only if no IPv4 records exist.
+pub fn resolve_host_port_ipv4_first(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "empty host",
+        ));
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(v4) = win_dns::resolve_af_inet(trimmed, port) {
+            if !v4.is_empty() {
+                return Ok(v4);
+            }
+        }
+    }
+
+    let addrs: Vec<SocketAddr> = (trimmed, port).to_socket_addrs()?.collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "host resolved to no addresses",
+        ));
+    }
+    Ok(prefer_ipv4_addrs(addrs))
+}
+
+/// Resolves `"host:port"` / `"[::1]:port"` using `resolve_host_port_ipv4_first`.
+pub fn resolve_netloc_ipv4_first(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+    let (host, port) = split_netloc(netloc)?;
+    resolve_host_port_ipv4_first(host, port)
+}
+
+pub(crate) struct Ipv4FirstResolver;
 
 impl ureq::Resolver for Ipv4FirstResolver {
     fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
-        let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
-        Ok(prefer_ipv4_addrs(addrs))
+        resolve_netloc_ipv4_first(netloc)
     }
 }
 
@@ -50,9 +221,9 @@ fn build_metadata_agent() -> ureq::Agent {
         ureq::AgentBuilder::new()
             .max_idle_connections(0)
             .max_idle_connections_per_host(0)
-            .timeout_connect(Duration::from_secs(8))
-            .timeout_read(Duration::from_secs(15))
-            .timeout(Duration::from_secs(20)),
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(25))
+            .timeout(Duration::from_secs(35)),
     )
     .build()
 }
@@ -66,7 +237,7 @@ fn build_download_agent() -> ureq::Agent {
         ureq::AgentBuilder::new()
             .max_idle_connections(0)
             .max_idle_connections_per_host(0)
-            .timeout_connect(Duration::from_secs(10))
+            .timeout_connect(Duration::from_secs(12))
             .timeout_read(Duration::from_secs(30))
             .timeout(Duration::from_secs(240)),
     )
@@ -1483,5 +1654,26 @@ mod tests {
         };
         let err = apply_staged_update_to_target(&bad).unwrap_err();
         assert!(err.contains("64-char SHA-256"));
+    }
+
+    #[test]
+    fn resolve_netloc_ipv4_first_handles_literals_localhost_and_bad_inputs() {
+        assert_eq!(
+            resolve_netloc_ipv4_first("140.82.121.5:443").unwrap(),
+            vec!["140.82.121.5:443".parse::<SocketAddr>().unwrap()]
+        );
+        assert_eq!(
+            resolve_netloc_ipv4_first("[::1]:8443").unwrap(),
+            vec!["[::1]:8443".parse::<SocketAddr>().unwrap()]
+        );
+        let local = resolve_netloc_ipv4_first("localhost:8080").unwrap();
+        assert!(!local.is_empty());
+        assert!(local[0].is_ipv4());
+        assert_eq!(local[0].port(), 8080);
+
+        assert!(resolve_netloc_ipv4_first("").is_err());
+        assert!(resolve_netloc_ipv4_first("example.com").is_err());
+        assert!(resolve_netloc_ipv4_first("[::1").is_err());
+        assert!(resolve_host_port_ipv4_first("", 443).is_err());
     }
 }

@@ -6,7 +6,7 @@ use crate::limiter;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -55,9 +55,10 @@ pub fn build_proxy_ureq_agent(
         .timeout(Duration::from_secs(timeout_secs.max(5)));
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(proxy) = ureq::Proxy::new(raw_proxy) {
-            builder = builder.proxy(proxy);
+            return builder.proxy(proxy).build();
         }
     }
+    builder = builder.resolver(crate::updater::Ipv4FirstResolver);
     builder.build()
 }
 
@@ -86,6 +87,7 @@ fn translate_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .resolver(crate::updater::Ipv4FirstResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(6))
             .timeout_read(Duration::from_secs(12))
@@ -99,6 +101,7 @@ fn image_download_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .resolver(crate::updater::Ipv4FirstResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_secs(20))
@@ -111,6 +114,7 @@ fn ai_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .resolver(crate::updater::Ipv4FirstResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_secs(60))
@@ -137,6 +141,7 @@ fn ai_tags_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .resolver(crate::updater::Ipv4FirstResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(3))
             .timeout_read(Duration::from_secs(5))
@@ -491,8 +496,7 @@ fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
     }
 
     let port = parsed.port_or_known_default().unwrap_or(443);
-    let addrs = (host, port)
-        .to_socket_addrs()
+    let addrs = crate::updater::resolve_host_port_ipv4_first(host, port)
         .map_err(|e| format!("DNS resolution failed: {e}"))?;
     let mut resolved_any = false;
     for sock in addrs {

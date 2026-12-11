@@ -864,24 +864,152 @@ async fn handle_plain_http(
     }
 }
 
-async fn connect_direct(host: &str, port: u16) -> std::io::Result<TcpStream> {
-    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = trimmed.parse::<IpAddr>() {
-        let stream = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            TcpStream::connect(SocketAddr::new(ip, port)),
-        )
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout"))??;
-        let _ = stream.set_nodelay(true);
-        return Ok(stream);
+#[cfg(target_os = "windows")]
+mod win_dns {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Once;
+
+    const AF_INET: i32 = 2;
+    const SOCK_STREAM: i32 = 1;
+    const IPPROTO_TCP: i32 = 6;
+
+    #[repr(C)]
+    struct WsaData {
+        _buf: [u64; 64],
     }
 
-    let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_family: u16,
+        sin_port: u16,
+        sin_addr: [u8; 4],
+        sin_zero: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct AddrInfoW {
+        ai_flags: i32,
+        ai_family: i32,
+        ai_socktype: i32,
+        ai_protocol: i32,
+        ai_addrlen: usize,
+        ai_canonname: *mut u16,
+        ai_addr: *mut SockAddrIn,
+        ai_next: *mut AddrInfoW,
+    }
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAStartup(w_version_requested: u16, lp_wsa_data: *mut WsaData) -> i32;
+        fn GetAddrInfoW(
+            p_node_name: *const u16,
+            p_service_name: *const u16,
+            p_hints: *const AddrInfoW,
+            pp_result: *mut *mut AddrInfoW,
+        ) -> i32;
+        fn FreeAddrInfoW(p_addr_info: *mut AddrInfoW);
+    }
+
+    fn ensure_winsock_init() {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| unsafe {
+            let mut data = WsaData { _buf: [0u64; 64] };
+            let _ = WSAStartup(0x0202, &mut data);
+        });
+    }
+
+    pub(super) fn resolve_af_inet_ips(host: &str) -> std::io::Result<Vec<IpAddr>> {
+        ensure_winsock_init();
+        let mut wide_host: Vec<u16> = host.encode_utf16().collect();
+        wide_host.push(0);
+
+        let hints = AddrInfoW {
+            ai_flags: 0,
+            ai_family: AF_INET,
+            ai_socktype: SOCK_STREAM,
+            ai_protocol: IPPROTO_TCP,
+            ai_addrlen: 0,
+            ai_canonname: std::ptr::null_mut(),
+            ai_addr: std::ptr::null_mut(),
+            ai_next: std::ptr::null_mut(),
+        };
+
+        let mut res: *mut AddrInfoW = std::ptr::null_mut();
+        let rc = unsafe { GetAddrInfoW(wide_host.as_ptr(), std::ptr::null(), &hints, &mut res) };
+        if rc != 0 {
+            return Err(std::io::Error::other(format!(
+                "GetAddrInfoW(AF_INET) failed with Winsock error {rc}"
+            )));
+        }
+
+        let mut ips = Vec::new();
+        unsafe {
+            let mut cur = res;
+            while !cur.is_null() {
+                let info = &*cur;
+                if info.ai_family == AF_INET
+                    && !info.ai_addr.is_null()
+                    && info.ai_addrlen >= std::mem::size_of::<SockAddrIn>()
+                {
+                    let sa = &*info.ai_addr;
+                    let ip = IpAddr::V4(Ipv4Addr::from(sa.sin_addr));
+                    if !ips.contains(&ip) {
+                        ips.push(ip);
+                    }
+                }
+                cur = info.ai_next;
+            }
+            if !res.is_null() {
+                FreeAddrInfoW(res);
+            }
+        }
+        Ok(ips)
+    }
+}
+
+pub(crate) async fn resolve_host_ipv4_first(host: &str, port: u16) -> std::io::Result<Vec<IpAddr>> {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "empty host",
+        ));
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok(vec![ip]);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let host_owned = trimmed.to_string();
+        if let Ok(Ok(Ok(v4_ips))) = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            tokio::task::spawn_blocking(move || win_dns::resolve_af_inet_ips(&host_owned)),
+        )
         .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout"))??;
-    let _ = stream.set_nodelay(true);
-    Ok(stream)
+        {
+            if !v4_ips.is_empty() {
+                return Ok(v4_ips);
+            }
+        }
+    }
+
+    let addrs = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((trimmed, port)))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "DNS lookup timeout"))??;
+    let ips: Vec<IpAddr> = addrs.map(|sa| sa.ip()).collect();
+    if ips.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrNotAvailable,
+            "no IPs resolved",
+        ));
+    }
+    Ok(ips)
+}
+
+async fn connect_direct(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    let ips = resolve_host_ipv4_first(host, port).await?;
+    connect_ips_happy_eyeballs(&ips, port).await
 }
 
 /// Orders IP addresses for RFC 8305 Happy Eyeballs: interleaves IPv4 and IPv6
@@ -1394,5 +1522,21 @@ mod tests {
         assert!(out.contains("Host: example.com\r\n"));
         assert!(out.contains("Content-Length: 4\r\n"));
         assert!(!out.contains("X-Drop"));
+    }
+
+    #[tokio::test]
+    async fn resolve_host_ipv4_first_handles_literals_and_localhost() {
+        assert_eq!(
+            resolve_host_ipv4_first("1.1.1.1", 443).await.unwrap(),
+            vec!["1.1.1.1".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            resolve_host_ipv4_first("[::1]", 443).await.unwrap(),
+            vec!["::1".parse::<IpAddr>().unwrap()]
+        );
+        let local = resolve_host_ipv4_first("localhost", 80).await.unwrap();
+        assert!(!local.is_empty());
+        assert!(local[0].is_ipv4());
+        assert!(resolve_host_ipv4_first("", 80).await.is_err());
     }
 }
