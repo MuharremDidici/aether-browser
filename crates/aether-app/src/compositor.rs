@@ -5,6 +5,8 @@ use crate::webview2_hooks;
 
 /// Canonical DWM system backdrop value for Mica (`DWMSBT_MAINWINDOW`).
 pub const DWM_BACKDROP_MAINWINDOW: i32 = 2;
+/// Canonical DWM window corner preference for square corners (`DWMWCP_DONOTROUND`).
+pub const DWM_CORNER_DONOTROUND: i32 = 1;
 /// Canonical DWM window corner preference for rounded corners (`DWMWCP_ROUND`).
 pub const DWM_CORNER_ROUND: i32 = 2;
 
@@ -92,7 +94,11 @@ mod imp {
         }
         let spec = resolve_theme_spec(theme);
         let use_dark: i32 = i32::from(spec.use_dark_mode);
-        let corner = spec.corner_preference;
+        let corner = if crate::window_subclass::is_window_fullscreen(window) {
+            super::DWM_CORNER_DONOTROUND
+        } else {
+            spec.corner_preference
+        };
         let backdrop = spec.backdrop_type;
         let brush = theme_background_brush(spec);
         unsafe {
@@ -139,6 +145,21 @@ mod imp {
         }
     }
 
+    pub fn set_hwnd_corner_preference(raw_hwnd: isize, corner_preference: i32) {
+        let hwnd = HWND(raw_hwnd as *mut _);
+        if hwnd.is_invalid() {
+            return;
+        }
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWINDOWATTRIBUTE(DWMWA_WINDOW_CORNER_PREFERENCE.0),
+                std::ptr::from_ref(&corner_preference).cast::<c_void>(),
+                std::mem::size_of_val(&corner_preference) as u32,
+            );
+        }
+    }
+
     pub fn apply_dwm_system_backdrop(window: &Window) {
         let hwnd = HWND(window.hwnd() as *mut _);
         if hwnd.is_invalid() {
@@ -165,17 +186,19 @@ mod imp {
     pub fn apply_dwm_window_theme(_window: &Window, _theme: &str) {}
     pub fn flush_initial_window_paint(_window: &Window) {}
     pub fn apply_dwm_system_backdrop(_window: &Window) {}
+    pub fn set_hwnd_corner_preference(_raw_hwnd: isize, _corner_preference: i32) {}
 }
 
 pub use imp::{
     apply_dwm_system_backdrop, apply_dwm_window_theme, apply_dwm_window_theme_inner,
-    flush_initial_window_paint,
+    flush_initial_window_paint, set_hwnd_corner_preference,
 };
 
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_theme_spec, ThemeBrushKind, DWM_BACKDROP_MAINWINDOW, DWM_CORNER_ROUND,
+        resolve_theme_spec, ThemeBrushKind, DWM_BACKDROP_MAINWINDOW, DWM_CORNER_DONOTROUND,
+        DWM_CORNER_ROUND,
     };
 
     #[test]
@@ -210,8 +233,9 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn dwm_constants_match_win32_sdk() {
-        use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMWCP_ROUND};
+        use windows::Win32::Graphics::Dwm::{DWMSBT_MAINWINDOW, DWMWCP_DONOTROUND, DWMWCP_ROUND};
         assert_eq!(DWM_BACKDROP_MAINWINDOW, DWMSBT_MAINWINDOW.0);
+        assert_eq!(DWM_CORNER_DONOTROUND, DWMWCP_DONOTROUND.0);
         assert_eq!(DWM_CORNER_ROUND, DWMWCP_ROUND.0);
     }
 }

@@ -416,6 +416,24 @@ mod imp {
         }
     }
 
+    pub fn bring_webview_to_top(webview: &WebView) {
+        use windows::Win32::Foundation::HWND;
+        unsafe {
+            let mut hwnd = HWND::default();
+            if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOP),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
     /// Reparents an existing live child WebView2 container HWND & controller into `new_window`
     /// directly via Win32 `SetParent` + `ICoreWebView2Controller::SetParentWindow`, bypassing
     /// `wry::reparent()`'s stale `self.parent` behavior and keeping live session/DOM/video intact.
@@ -508,13 +526,15 @@ mod imp {
 
     pub fn send_webview_to_bottom(_webview: &WebView) {}
 
+    pub fn bring_webview_to_top(_webview: &WebView) {}
+
     pub fn invalidate_webview_region_cache(_webview: &WebView) {}
 }
 
 pub use imp::{
-    apply_webview_cutouts, invalidate_webview_region_cache, notify_parent_position_changed,
-    reparent_tab_webview, send_webview_to_bottom, set_tab_webview_bounds_and_cutouts_sync,
-    sync_webview_to_client_rect,
+    apply_webview_cutouts, bring_webview_to_top, invalidate_webview_region_cache,
+    notify_parent_position_changed, reparent_tab_webview, send_webview_to_bottom,
+    set_tab_webview_bounds_and_cutouts_sync, sync_webview_to_client_rect,
 };
 
 #[cfg(test)]

@@ -43,6 +43,13 @@ fn handle_window_event(
                 let is_min = bw.window.is_minimized();
                 if new_size.width > 0 && new_size.height > 0 && !is_min {
                     let scale = bw.window.scale_factor();
+                    let was_minimized = bw.was_minimized;
+                    if was_minimized {
+                        bw.was_minimized = false;
+                        if bw.engine.f11_fullscreen || bw.engine.html_fullscreen {
+                            crate::window_subclass::sync_borderless_fullscreen_bounds(&bw.window);
+                        }
+                    }
                     if bw.last_chrome_phys != (new_size.width, new_size.height) {
                         webview2_hooks::sync_webview_to_client_rect(
                             &bw.chrome_webview,
@@ -53,8 +60,7 @@ fn handle_window_event(
                     }
                     bw.engine
                         .layout_webviews_with_metrics(&bw.window, new_size, scale);
-                    if bw.was_minimized {
-                        bw.was_minimized = false;
+                    if was_minimized {
                         bw.engine.on_window_focused();
                     }
                 } else if is_min {
@@ -74,6 +80,9 @@ fn handle_window_event(
             ..
         } => {
             if let Some(bw) = state.windows.get_mut(&window_id) {
+                if bw.engine.f11_fullscreen || bw.engine.html_fullscreen {
+                    crate::window_subclass::sync_borderless_fullscreen_bounds(&bw.window);
+                }
                 let phys = *new_inner_size;
                 if phys.width > 0 && phys.height > 0 {
                     webview2_hooks::sync_webview_to_client_rect(
@@ -95,6 +104,9 @@ fn handle_window_event(
         }
         WindowEvent::Moved(_) => {
             if let Some(bw) = state.windows.get(&window_id) {
+                if bw.engine.f11_fullscreen || bw.engine.html_fullscreen {
+                    crate::window_subclass::refresh_fullscreen_bounds_if_monitor_changed(&bw.window);
+                }
                 bw.engine.notify_visible_webviews_moved();
             }
         }
@@ -123,6 +135,9 @@ fn handle_window_event(
             }
         }
         WindowEvent::Destroyed => {
+            if state.windows.contains_key(&window_id) {
+                state.close_browser_window(window_id);
+            }
             state.closing_windows.remove(&window_id);
             if state.windows.is_empty() {
                 *control_flow = ControlFlow::Exit;

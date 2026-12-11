@@ -10,21 +10,16 @@ impl BrowserEngine {
     pub fn handle_shortcut(&mut self, shortcut_id: &str, window: &Window) {
         match shortcut_id {
             "window.fullscreen" => {
-                if self.f11_fullscreen || self.html_fullscreen {
-                    self.f11_fullscreen = false;
-                    if self.html_fullscreen {
-                        self.exit_html_fullscreen_if_active(window);
+                self.toggle_fullscreen(window);
+            }
+            "nav.escape" => {
+                if self.html_fullscreen {
+                    self.exit_html_fullscreen_if_active(window);
+                    if !self.overlay_visible && !self.overlay_interactive {
+                        self.focus_active_tab();
                     }
-                    self.exit_borderless_fullscreen(window);
                 } else {
-                    self.f11_fullscreen = true;
-                    self.enter_borderless_fullscreen(window);
-                }
-                self.layout_webviews(window);
-                let st = self.window_state(window);
-                self.emit("event:window-state-updated", json!(st));
-                if !self.overlay_visible && !self.overlay_interactive {
-                    self.focus_active_tab();
+                    self.emit("event:shortcut-triggered", json!(shortcut_id));
                 }
             }
             "tools.devTools" => {

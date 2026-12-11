@@ -78,7 +78,7 @@ impl BrowserEngine {
 
     pub fn layout_webviews_with_metrics(
         &mut self,
-        _window: &Window,
+        window: &Window,
         phys_size: PhysicalSize<u32>,
         scale: f64,
     ) {
@@ -87,10 +87,19 @@ impl BrowserEngine {
         } else {
             1.0
         };
-        let phys_w = phys_size.width.max(1);
-        let phys_h = phys_size.height.max(1);
+        let is_fullscreen = self.html_fullscreen || self.f11_fullscreen;
+        let (phys_w, phys_h) = if is_fullscreen {
+            crate::window_subclass::get_fullscreen_monitor_size(window)
+                .map(|(mw, mh)| (mw.max(1), mh.max(1)))
+                .unwrap_or((phys_size.width.max(1), phys_size.height.max(1)))
+        } else {
+            (phys_size.width.max(1), phys_size.height.max(1))
+        };
         if let Some(ref wv) = self.chrome_webview {
             webview2_hooks::sync_webview_to_client_rect(wv, phys_w, phys_h);
+            if is_fullscreen {
+                webview2_hooks::send_webview_to_bottom(wv);
+            }
         }
 
         let visible_ids = self.visible_tab_ids();
@@ -104,21 +113,14 @@ impl BrowserEngine {
             return;
         }
 
-        if self.html_fullscreen || self.f11_fullscreen {
+        if is_fullscreen {
             for id in &all_tab_ids {
                 if Some(id) != self.active_tab_id.as_ref() {
                     self.hide_tab_webview(id, false);
                 }
             }
             if let Some(active_id) = self.active_tab_id.clone() {
-                if self.html_fullscreen {
-                    self.show_tab_at_phys(&active_id, 0, 0, phys_w as i32, phys_h as i32, eff_scale);
-                } else {
-                    let logical_w = (phys_w as f64 / eff_scale).round() as i32;
-                    let logical_h = (phys_h as f64 / eff_scale).round() as i32;
-                    let bounds = compute_single_bounds(logical_w, logical_h, self.insets);
-                    self.show_tab_at_logical(&active_id, bounds, eff_scale);
-                }
+                self.show_tab_at_phys(&active_id, 0, 0, phys_w as i32, phys_h as i32, eff_scale);
             }
             return;
         }
@@ -213,13 +215,14 @@ impl BrowserEngine {
             if prev.low_memory {
                 webview2_hooks::set_memory_usage_target_low(wv, false);
             }
-            let effective_radius = if self.html_fullscreen || self.f11_fullscreen {
+            let is_fullscreen = self.html_fullscreen || self.f11_fullscreen;
+            let effective_radius = if is_fullscreen {
                 0
             } else {
                 self.viewport_corner_radius
             };
             let cutouts =
-                super::focus_cutouts::effective_cutouts_for_mode(self.html_fullscreen, &self.overlay_cutouts);
+                super::focus_cutouts::effective_cutouts_for_mode(is_fullscreen, &self.overlay_cutouts);
             webview2_hooks::set_tab_webview_bounds_and_cutouts_sync(
                 wv,
                 px,
@@ -231,6 +234,9 @@ impl BrowserEngine {
                 false,
                 effective_radius,
             );
+            if is_fullscreen {
+                webview2_hooks::cutouts::bring_webview_to_top(wv);
+            }
             if !prev.visible {
                 let _ = wv.set_visible(true);
             }
@@ -339,12 +345,17 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
             "window:maximize-toggle" | "window:maximize" => {
-                let was_max = window.is_maximized();
-                window.set_maximized(!was_max);
-                let mut st = self.window_state(window);
-                st.is_maximized = !was_max;
-                self.emit("event:window-state-updated", json!(st));
-                Ok(json!(st))
+                if self.f11_fullscreen || self.html_fullscreen {
+                    self.toggle_fullscreen(window);
+                    Ok(json!(self.window_state(window)))
+                } else {
+                    let was_max = window.is_maximized();
+                    window.set_maximized(!was_max);
+                    let mut st = self.window_state(window);
+                    st.is_maximized = !was_max;
+                    self.emit("event:window-state-updated", json!(st));
+                    Ok(json!(st))
+                }
             }
             "window:close" => {
                 if let Some(window_id) = self.window_id {
@@ -353,23 +364,8 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
             "window:fullscreen-toggle" | "window:toggle-fullscreen" => {
-                if self.f11_fullscreen || self.html_fullscreen {
-                    self.f11_fullscreen = false;
-                    if self.html_fullscreen {
-                        self.exit_html_fullscreen_if_active(window);
-                    }
-                    self.exit_borderless_fullscreen(window);
-                } else {
-                    self.f11_fullscreen = true;
-                    self.enter_borderless_fullscreen(window);
-                }
-                self.layout_webviews(window);
-                if !self.overlay_visible && !self.overlay_interactive {
-                    self.focus_active_tab();
-                }
-                let st = self.window_state(window);
-                self.emit("event:window-state-updated", json!(st));
-                Ok(json!(st))
+                self.toggle_fullscreen(window);
+                Ok(json!(self.window_state(window)))
             }
             "window:set-insets" => {
                 if let Some(arg) = args.first() {
@@ -385,6 +381,10 @@ impl BrowserEngine {
                             .and_then(|v| v.as_i64())
                             .unwrap_or(0)
                             .clamp(0, 24) as i32;
+                        let max_btn_rect = crate::window_subclass::parse_max_button_rect(
+                            arg.get("maxButtonRect"),
+                        );
+                        crate::window_subclass::set_window_max_button_rect(window, max_btn_rect);
                         if (self.insets.top, self.insets.left, self.insets.right, self.insets.bottom)
                             != (clamped.top, clamped.left, clamped.right, clamped.bottom)
                             || self.viewport_corner_radius != next_radius
@@ -424,7 +424,7 @@ impl BrowserEngine {
                 self.overlay_cutouts = rects;
                 self.overlay_interactive = interactive;
                 self.apply_cutouts_to_visible(window);
-                if interactive && !was_interactive {
+                if interactive && !was_interactive && !self.html_fullscreen && !self.f11_fullscreen {
                     self.focus_chrome_ui();
                 } else if !interactive && was_interactive && !self.overlay_visible {
                     self.focus_active_tab();

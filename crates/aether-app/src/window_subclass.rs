@@ -1,19 +1,153 @@
 //! Win32 frameless resize borders (`WM_NCHITTEST` + `HTMAXBUTTON`), `WM_MOVING`/`WM_EXITSIZEMOVE`
-//! single-tab drag subclassing, and `ReleaseCapture + SendMessageW(WM_NCLBUTTONDOWN)` native drag.
+//! single-tab drag subclassing, borderless fullscreen DWM/Taskbar/bounds enforcement,
+//! and `ReleaseCapture + SendMessageW(WM_NCLBUTTONDOWN)` native drag.
 
 use crate::browser;
+use crate::compositor;
 use crate::window_manager::WindowManagerState;
+use serde_json::Value;
 use std::cell::RefCell;
 #[cfg(target_os = "windows")]
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::rc::Rc;
 use tao::window::Window;
 use wry::WebView;
 
+/// Monitor bounds (`rcMonitor` in virtual screen physical pixels) recorded while a window is fullscreen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FullscreenMonitorRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl FullscreenMonitorRect {
+    #[inline]
+    pub fn width(self) -> i32 {
+        (self.right - self.left).max(1)
+    }
+
+    #[inline]
+    pub fn height(self) -> i32 {
+        (self.bottom - self.top).max(1)
+    }
+}
+
+/// Logical CSS-pixel bounding box (relative to client top-left) of the active maximize button,
+/// reported by the frontend inside `window:set-insets` (`maxButtonRect`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MaxButtonRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Parses an optional `maxButtonRect: { x, y, width, height } | null` JSON field.
+pub fn parse_max_button_rect(val: Option<&Value>) -> Option<MaxButtonRect> {
+    let obj = val?.as_object()?;
+    let x = obj.get("x")?.as_f64()?;
+    let y = obj.get("y")?.as_f64()?;
+    let width = obj.get("width")?.as_f64()?;
+    let height = obj.get("height")?.as_f64()?;
+    if !x.is_finite()
+        || !y.is_finite()
+        || !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+    {
+        return None;
+    }
+    Some(MaxButtonRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// Hit-tests a client-relative physical point `(pt_x, pt_y)` against an optional logical `MaxButtonRect`.
+pub fn hit_test_max_button_rect(
+    pt_x: i32,
+    pt_y: i32,
+    scale: f64,
+    rect: Option<MaxButtonRect>,
+) -> bool {
+    let Some(r) = rect else {
+        return false;
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return false;
+    }
+    let left = (r.x * scale).round() as i32;
+    let top = (r.y * scale).round() as i32;
+    let right = ((r.x + r.width) * scale).round() as i32;
+    let bottom = ((r.y + r.height) * scale).round() as i32;
+    right > left && bottom > top && pt_x >= left && pt_x < right && pt_y >= top && pt_y < bottom
+}
+
+/// Window style mask stripped during borderless fullscreen (`WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`).
+pub const FULLSCREEN_STRIP_STYLE_MASK: u32 = 0x0100_0000 | 0x00C0_0000 | 0x0004_0000 | 0x0002_0000 | 0x0001_0000;
+
+/// Strips `WS_MAXIMIZE`, `WS_CAPTION`, `WS_THICKFRAME`, `WS_MINIMIZEBOX`, and `WS_MAXIMIZEBOX`
+/// from a Win32 `GWL_STYLE` value so `tao`/`ShowWindow(SW_MAXIMIZE)` cannot clamp fullscreen to `rcWork`.
+#[inline]
+pub fn strip_fullscreen_window_style(style: i32) -> i32 {
+    ((style as u32) & !FULLSCREEN_STRIP_STYLE_MASK) as i32
+}
+
+/// Computes `MINMAXINFO` `(ptMaxPosition.x, ptMaxPosition.y, ptMaxSize.x/ptMaxTrackSize.x, ptMaxSize.y/ptMaxTrackSize.y)`
+/// for a fullscreen monitor rect so Windows never clamps to `rcWork`.
+#[inline]
+pub fn compute_fullscreen_minmaxinfo(rc: FullscreenMonitorRect) -> (i32, i32, i32, i32) {
+    (0, 0, rc.width(), rc.height())
+}
+
+/// Win32 `SWP_NOSIZE` (`0x0001`) and `SWP_NOMOVE` (`0x0002`) flag values for `WM_WINDOWPOSCHANGING`.
+pub const FULLSCREEN_SWP_NOSIZE: u32 = 0x0001;
+pub const FULLSCREEN_SWP_NOMOVE: u32 = 0x0002;
+
+/// Checks an incoming `WM_WINDOWPOSCHANGING` `(flags, x, y, cx, cy)` against the fullscreen
+/// `rcMonitor` bounds. Returns `Some((nx, ny, ncx, ncy))` if coordinates/size must be overridden.
+pub fn clamp_windowpos_to_fullscreen_rect(
+    flags: u32,
+    x: i32,
+    y: i32,
+    cx: i32,
+    cy: i32,
+    rc: FullscreenMonitorRect,
+) -> Option<(i32, i32, i32, i32)> {
+    let no_size = (flags & FULLSCREEN_SWP_NOSIZE) != 0;
+    let no_move = (flags & FULLSCREEN_SWP_NOMOVE) != 0;
+    if no_size && no_move {
+        return None;
+    }
+    let nx = if no_move { x } else { rc.left };
+    let ny = if no_move { y } else { rc.top };
+    let ncx = if no_size { cx } else { rc.width() };
+    let ncy = if no_size { cy } else { rc.height() };
+    if (nx, ny, ncx, ncy) != (x, y, cx, cy) {
+        Some((nx, ny, ncx, ncy))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone, Copy)]
+struct FullscreenWindowRecord {
+    rect: FullscreenMonitorRect,
+    saved_style: Option<i32>,
+}
+
 thread_local! {
     static ACTIVE_WIN_MGR: RefCell<Option<Rc<RefCell<WindowManagerState>>>> = const { RefCell::new(None) };
     #[cfg(target_os = "windows")]
-    static FULLSCREEN_HWNDS: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
+    static FULLSCREEN_STATE: RefCell<HashMap<isize, FullscreenWindowRecord>> = RefCell::new(HashMap::new());
+    #[cfg(target_os = "windows")]
+    static MAX_BUTTON_RECTS: RefCell<HashMap<isize, Option<MaxButtonRect>>> = RefCell::new(HashMap::new());
 }
 
 /// Returns `true` when `WM_NCCALCSIZE` (`wparam != 0`) should return `0` directly for a
@@ -37,15 +171,22 @@ mod imp {
     use windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::Shell::{
+        DefSubclassProc, ITaskbarList2, RemoveWindowSubclass, SetWindowSubclass, TaskbarList,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindow, IsZoomed, PostMessageW, SetWindowPos, GW_CHILD, HTBOTTOM,
-        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
-        HTTOPRIGHT, HTTRANSPARENT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, WM_EXITSIZEMOVE, WM_MOVING, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
-        WM_NCLBUTTONDOWN,
+        GetClientRect, GetWindow, GetWindowLongW, IsZoomed, PostMessageW, SetWindowLongW,
+        SetWindowPos, GW_CHILD, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+        HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOP,
+        MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, WINDOWPOS, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_NCCALCSIZE,
+        WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_WINDOWPOSCHANGING, WS_MAXIMIZE,
+        WS_MAXIMIZEBOX, WS_THICKFRAME,
     };
 
     const PARENT_SUBCLASS_ID: usize = 0xAE74_0001;
@@ -59,7 +200,51 @@ mod imp {
         )
     }
 
-    fn hit_test_frameless(hwnd: HWND, sx: i32, sy: i32, allow_max_button: bool) -> Option<isize> {
+    fn query_monitor_rect(hwnd: HWND) -> Option<FullscreenMonitorRect> {
+        unsafe {
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let rc = mi.rcMonitor;
+                Some(FullscreenMonitorRect {
+                    left: rc.left,
+                    top: rc.top,
+                    right: rc.right,
+                    bottom: rc.bottom,
+                })
+            } else {
+                None
+            }
+        }
+    }
+
+    fn mark_taskbar_fullscreen(hwnd: HWND, fullscreen: bool) {
+        if hwnd.is_invalid() {
+            return;
+        }
+        unsafe {
+            let hr_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let should_uninit = hr_init.is_ok();
+            if let Ok(taskbar) = CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_ALL)
+            {
+                let _ = taskbar.HrInit();
+                let _ = taskbar.MarkFullscreenWindow(hwnd, fullscreen);
+            }
+            if should_uninit {
+                CoUninitialize();
+            }
+        }
+    }
+
+    fn hit_test_frameless(
+        hwnd: HWND,
+        sx: i32,
+        sy: i32,
+        max_btn_rect: Option<MaxButtonRect>,
+    ) -> Option<isize> {
         unsafe {
             if IsZoomed(hwnd).as_bool() {
                 return None;
@@ -95,59 +280,155 @@ mod imp {
             if hit.is_some() {
                 return hit;
             }
-            if allow_max_button {
-                let btn_w = (44.0 * scale).round() as i32;
-                let title_h = (36.0 * scale).round() as i32;
-                if pt.y >= border
-                    && pt.y < title_h
-                    && pt.x >= rc.right - btn_w * 2
-                    && pt.x < rc.right - btn_w
-                {
-                    return Some(HTMAXBUTTON as isize);
-                }
+            if hit_test_max_button_rect(pt.x, pt.y, scale, max_btn_rect) {
+                return Some(HTMAXBUTTON as isize);
             }
             None
         }
     }
 
     fn is_hwnd_fullscreen(raw_hwnd: isize) -> bool {
-        FULLSCREEN_HWNDS.with(|set| set.borrow().contains(&raw_hwnd))
+        FULLSCREEN_STATE.with(|map| map.borrow().contains_key(&raw_hwnd))
     }
 
-    pub fn set_window_fullscreen_flag(window: &Window, fullscreen: bool) {
+    fn get_fullscreen_rect(raw_hwnd: isize) -> Option<FullscreenMonitorRect> {
+        FULLSCREEN_STATE.with(|map| map.borrow().get(&raw_hwnd).map(|r| r.rect))
+    }
+
+    pub fn is_window_fullscreen(window: &Window) -> bool {
+        is_hwnd_fullscreen(window.hwnd())
+    }
+
+    pub fn get_fullscreen_monitor_size(window: &Window) -> Option<(u32, u32)> {
         let raw = window.hwnd();
-        FULLSCREEN_HWNDS.with(|set| {
-            let mut guard = set.borrow_mut();
-            if fullscreen {
-                guard.insert(raw);
-            } else {
-                guard.remove(&raw);
-            }
+        if let Some(rc) = get_fullscreen_rect(raw) {
+            return Some((rc.width() as u32, rc.height() as u32));
+        }
+        let hwnd = HWND(raw as *mut _);
+        query_monitor_rect(hwnd).map(|rc| (rc.width() as u32, rc.height() as u32))
+    }
+
+    pub fn set_window_max_button_rect(window: &Window, rect: Option<MaxButtonRect>) {
+        let raw = window.hwnd();
+        MAX_BUTTON_RECTS.with(|map| {
+            map.borrow_mut().insert(raw, rect);
+        });
+    }
+
+    pub fn clear_window_subclass_state(window: &Window) {
+        let raw = window.hwnd();
+        FULLSCREEN_STATE.with(|map| {
+            map.borrow_mut().remove(&raw);
+        });
+        MAX_BUTTON_RECTS.with(|map| {
+            map.borrow_mut().remove(&raw);
+        });
+    }
+
+    /// Records the target monitor `rcMonitor` in `FULLSCREEN_STATE` BEFORE `tao::Window::set_fullscreen`
+    /// runs so any synchronous/async `WM_NCCALCSIZE`, `WM_GETMINMAXINFO`, or `WM_WINDOWPOSCHANGING`
+    /// triggered during transition is already constrained to `rcMonitor`.
+    pub fn prepare_borderless_fullscreen(window: &Window) {
+        let raw = window.hwnd();
+        let hwnd = HWND(raw as *mut _);
+        let Some(rc) = query_monitor_rect(hwnd) else {
+            return;
+        };
+        FULLSCREEN_STATE.with(|map| {
+            let mut guard = map.borrow_mut();
+            guard
+                .entry(raw)
+                .and_modify(|rec| rec.rect = rc)
+                .or_insert(FullscreenWindowRecord {
+                    rect: rc,
+                    saved_style: None,
+                });
         });
     }
 
     pub fn sync_borderless_fullscreen_bounds(window: &Window) {
         unsafe {
-            let hwnd = HWND(window.hwnd() as *mut _);
-            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
+            let raw = window.hwnd();
+            let hwnd = HWND(raw as *mut _);
+            let Some(rc) = query_monitor_rect(hwnd) else {
+                return;
             };
-            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-                let rc = mi.rcMonitor;
-                let w = (rc.right - rc.left).max(1);
-                let h = (rc.bottom - rc.top).max(1);
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    rc.left,
-                    rc.top,
-                    w,
-                    h,
-                    SWP_NOZORDER | SWP_FRAMECHANGED,
-                );
+            let cur_style = GetWindowLongW(hwnd, GWL_STYLE);
+            FULLSCREEN_STATE.with(|map| {
+                let mut guard = map.borrow_mut();
+                let entry = guard.entry(raw).or_insert(FullscreenWindowRecord {
+                    rect: rc,
+                    saved_style: Some(cur_style),
+                });
+                entry.rect = rc;
+                if entry.saved_style.is_none() {
+                    entry.saved_style = Some(cur_style);
+                }
+            });
+
+            // Strip WS_MAXIMIZE + frame/caption bits BEFORE MarkFullscreenWindow so Windows
+            // Shell treats the window as true borderless fullscreen rather than maximized rcWork.
+            let fs_style = strip_fullscreen_window_style(cur_style);
+            if fs_style != cur_style {
+                SetWindowLongW(hwnd, GWL_STYLE, fs_style);
             }
+            compositor::set_hwnd_corner_preference(raw, compositor::DWM_CORNER_DONOTROUND);
+
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                rc.left,
+                rc.top,
+                rc.width(),
+                rc.height(),
+                SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            );
+            mark_taskbar_fullscreen(hwnd, true);
+        }
+    }
+
+    pub fn refresh_fullscreen_bounds_if_monitor_changed(window: &Window) {
+        let raw = window.hwnd();
+        let Some(prev) = get_fullscreen_rect(raw) else {
+            return;
+        };
+        let hwnd = HWND(raw as *mut _);
+        let Some(cur) = query_monitor_rect(hwnd) else {
+            return;
+        };
+        if cur != prev {
+            sync_borderless_fullscreen_bounds(window);
+        }
+    }
+
+    pub fn exit_borderless_fullscreen_win32(window: &Window, restore_maximized: bool) {
+        unsafe {
+            let raw = window.hwnd();
+            let hwnd = HWND(raw as *mut _);
+            let record = FULLSCREEN_STATE.with(|map| map.borrow_mut().remove(&raw));
+
+            mark_taskbar_fullscreen(hwnd, false);
+            compositor::set_hwnd_corner_preference(raw, compositor::DWM_CORNER_ROUND);
+
+            if window.fullscreen().is_some() {
+                window.set_fullscreen(None);
+            }
+
+            if let Some(rec) = record {
+                if let Some(orig_style) = rec.saved_style {
+                    let cur = GetWindowLongW(hwnd, GWL_STYLE);
+                    let target_base = orig_style & !(WS_MAXIMIZE.0 as i32);
+                    let frame_mask = (WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0) as i32;
+                    if (cur & frame_mask) != (target_base & frame_mask) {
+                        SetWindowLongW(hwnd, GWL_STYLE, target_base);
+                    }
+                }
+            }
+
+            if restore_maximized {
+                window.set_maximized(true);
+            }
+            refresh_window_frame_after_fullscreen_exit(window);
         }
     }
 
@@ -188,16 +469,17 @@ mod imp {
         }
     }
 
-    fn window_hit_test_flags(raw_hwnd: isize) -> (bool, bool) {
+    fn window_hit_test_flags(raw_hwnd: isize) -> (bool, Option<MaxButtonRect>) {
         if is_hwnd_fullscreen(raw_hwnd) {
-            return (true, false);
+            return (true, None);
         }
+        let max_btn_rect = MAX_BUTTON_RECTS.with(|map| map.borrow().get(&raw_hwnd).copied().flatten());
         ACTIVE_WIN_MGR.with(|slot| {
             let Some(ref arc) = *slot.borrow() else {
-                return (false, false);
+                return (false, None);
             };
             let Ok(mgr) = arc.try_borrow() else {
-                return (false, false);
+                return (false, None);
             };
             for bw in mgr.windows.values() {
                 if bw.window.hwnd() == raw_hwnd {
@@ -207,12 +489,11 @@ mod imp {
                     let allow_max = !fs
                         && !bw.engine.overlay_visible
                         && !bw.engine.overlay_interactive
-                        && !bw.window.is_maximized()
-                        && bw.engine.insets.top >= 36;
-                    return (fs, allow_max);
+                        && !bw.window.is_maximized();
+                    return (fs, if allow_max { max_btn_rect } else { None });
                 }
             }
-            (false, false)
+            (false, None)
         })
     }
 
@@ -233,11 +514,45 @@ mod imp {
                     return LRESULT(0);
                 }
             }
+            WM_GETMINMAXINFO => {
+                if let Some(rc) = get_fullscreen_rect(hwnd.0 as isize) {
+                    let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                    if lparam.0 != 0 {
+                        let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                        let (max_x, max_y, max_w, max_h) = compute_fullscreen_minmaxinfo(rc);
+                        mmi.ptMaxPosition = POINT { x: max_x, y: max_y };
+                        mmi.ptMaxSize = POINT { x: max_w, y: max_h };
+                        mmi.ptMaxTrackSize.x = mmi.ptMaxTrackSize.x.max(max_w);
+                        mmi.ptMaxTrackSize.y = mmi.ptMaxTrackSize.y.max(max_h);
+                    }
+                    return res;
+                }
+            }
+            WM_WINDOWPOSCHANGING => {
+                if let Some(rc) = get_fullscreen_rect(hwnd.0 as isize) {
+                    if lparam.0 != 0 {
+                        let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                        if let Some((nx, ny, ncx, ncy)) = clamp_windowpos_to_fullscreen_rect(
+                            wp.flags.0,
+                            wp.x,
+                            wp.y,
+                            wp.cx,
+                            wp.cy,
+                            rc,
+                        ) {
+                            wp.x = nx;
+                            wp.y = ny;
+                            wp.cx = ncx;
+                            wp.cy = ncy;
+                        }
+                    }
+                }
+            }
             WM_NCHITTEST => {
                 let (sx, sy) = lparam_screen_pt(lparam);
-                let (fs, allow_max) = window_hit_test_flags(hwnd.0 as isize);
+                let (fs, max_btn_rect) = window_hit_test_flags(hwnd.0 as isize);
                 if !fs {
-                    if let Some(hit) = hit_test_frameless(hwnd, sx, sy, allow_max) {
+                    if let Some(hit) = hit_test_frameless(hwnd, sx, sy, max_btn_rect) {
                         return LRESULT(hit);
                     }
                 }
@@ -272,8 +587,12 @@ mod imp {
                 });
             }
             WM_NCDESTROY => {
-                FULLSCREEN_HWNDS.with(|set| {
-                    set.borrow_mut().remove(&(hwnd.0 as isize));
+                let raw = hwnd.0 as isize;
+                FULLSCREEN_STATE.with(|map| {
+                    map.borrow_mut().remove(&raw);
+                });
+                MAX_BUTTON_RECTS.with(|map| {
+                    map.borrow_mut().remove(&raw);
                 });
                 let _ = RemoveWindowSubclass(hwnd, Some(parent_subclass_proc), uid_subclass);
             }
@@ -294,7 +613,7 @@ mod imp {
             WM_NCCALCSIZE => {
                 if super::should_bypass_nccalcsize_for_fullscreen(
                     wparam.0 != 0,
-                    is_hwnd_fullscreen(hwnd.0 as isize),
+                    is_hwnd_fullscreen(ref_data as isize),
                 ) {
                     return LRESULT(0);
                 }
@@ -302,8 +621,8 @@ mod imp {
             WM_NCHITTEST => {
                 let parent = HWND(ref_data as *mut _);
                 let (sx, sy) = lparam_screen_pt(lparam);
-                let (fs, allow_max) = window_hit_test_flags(ref_data as isize);
-                if !fs && hit_test_frameless(parent, sx, sy, allow_max).is_some() {
+                let (fs, max_btn_rect) = window_hit_test_flags(ref_data as isize);
+                if !fs && hit_test_frameless(parent, sx, sy, max_btn_rect).is_some() {
                     return LRESULT(HTTRANSPARENT as isize);
                 }
             }
@@ -388,23 +707,39 @@ mod imp {
     use super::*;
     pub fn install_frameless_subclasses(_window: &Window) {}
     pub fn subclass_tab_webview_child(_webview: &WebView, _parent_window: &Window) {}
-    pub fn set_window_fullscreen_flag(_window: &Window, _fullscreen: bool) {}
+    pub fn prepare_borderless_fullscreen(_window: &Window) {}
+    pub fn is_window_fullscreen(_window: &Window) -> bool {
+        false
+    }
+    pub fn get_fullscreen_monitor_size(_window: &Window) -> Option<(u32, u32)> {
+        None
+    }
+    pub fn set_window_max_button_rect(_window: &Window, _rect: Option<MaxButtonRect>) {}
+    pub fn clear_window_subclass_state(_window: &Window) {}
     pub fn sync_borderless_fullscreen_bounds(_window: &Window) {}
-    pub fn refresh_window_frame_after_fullscreen_exit(_window: &Window) {}
+    pub fn refresh_fullscreen_bounds_if_monitor_changed(_window: &Window) {}
+    pub fn exit_borderless_fullscreen_win32(_window: &Window, _restore_maximized: bool) {}
     pub fn start_native_window_drag(window: &Window) {
         let _ = window.drag_window();
     }
 }
 
 pub use imp::{
-    install_frameless_subclasses, refresh_window_frame_after_fullscreen_exit,
-    set_window_fullscreen_flag, start_native_window_drag, subclass_tab_webview_child,
-    sync_borderless_fullscreen_bounds,
+    clear_window_subclass_state, exit_borderless_fullscreen_win32, get_fullscreen_monitor_size,
+    install_frameless_subclasses, is_window_fullscreen, prepare_borderless_fullscreen,
+    refresh_fullscreen_bounds_if_monitor_changed, set_window_max_button_rect,
+    start_native_window_drag, subclass_tab_webview_child, sync_borderless_fullscreen_bounds,
 };
 
 #[cfg(test)]
 mod tests {
-    use super::should_bypass_nccalcsize_for_fullscreen;
+    use super::{
+        clamp_windowpos_to_fullscreen_rect, compute_fullscreen_minmaxinfo,
+        hit_test_max_button_rect, parse_max_button_rect, should_bypass_nccalcsize_for_fullscreen,
+        strip_fullscreen_window_style, FullscreenMonitorRect, MaxButtonRect,
+        FULLSCREEN_STRIP_STYLE_MASK, FULLSCREEN_SWP_NOMOVE, FULLSCREEN_SWP_NOSIZE,
+    };
+    use serde_json::json;
 
     #[test]
     fn bypasses_nccalcsize_only_for_valid_rect_calc_in_fullscreen() {
@@ -412,5 +747,125 @@ mod tests {
         assert!(!should_bypass_nccalcsize_for_fullscreen(false, true));
         assert!(!should_bypass_nccalcsize_for_fullscreen(true, false));
         assert!(!should_bypass_nccalcsize_for_fullscreen(false, false));
+    }
+
+    #[test]
+    fn strip_fullscreen_style_clears_maximize_and_frame_bits() {
+        let original = 0x16CF_0000u32 as i32; // WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+        let stripped = strip_fullscreen_window_style(original);
+        assert_eq!((stripped as u32) & FULLSCREEN_STRIP_STYLE_MASK, 0);
+        assert_ne!((stripped as u32) & 0x1000_0000, 0); // WS_VISIBLE preserved
+
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+            };
+            let sdk_mask = (WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
+            assert_eq!(FULLSCREEN_STRIP_STYLE_MASK, sdk_mask);
+        }
+    }
+
+    #[test]
+    fn windowposchanging_overrides_rc_work_clamping_to_exact_rc_monitor() {
+        let mon = FullscreenMonitorRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+
+        #[cfg(target_os = "windows")]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOSIZE};
+            assert_eq!(FULLSCREEN_SWP_NOSIZE, SWP_NOSIZE.0);
+            assert_eq!(FULLSCREEN_SWP_NOMOVE, SWP_NOMOVE.0);
+        }
+
+        // Delayed tao SWP_ASYNCWINDOWPOS / ShowWindow shrinking height to rcWork (1032) is overridden
+        assert_eq!(
+            clamp_windowpos_to_fullscreen_rect(0, 0, 0, 1920, 1032, mon),
+            Some((0, 0, 1920, 1080))
+        );
+        // SWP_NOMOVE with shrunk size still restores monitor size while keeping x/y
+        assert_eq!(
+            clamp_windowpos_to_fullscreen_rect(FULLSCREEN_SWP_NOMOVE, 0, 0, 1920, 1032, mon),
+            Some((0, 0, 1920, 1080))
+        );
+        // SWP_NOSIZE with shifted origin restores monitor origin while keeping cx/cy
+        assert_eq!(
+            clamp_windowpos_to_fullscreen_rect(FULLSCREEN_SWP_NOSIZE, 12, 24, 1920, 1080, mon),
+            Some((0, 0, 1920, 1080))
+        );
+        // Secondary monitor rect also enforced exactly
+        let mon2 = FullscreenMonitorRect {
+            left: 1920,
+            top: 0,
+            right: 4480,
+            bottom: 1440,
+        };
+        assert_eq!(
+            clamp_windowpos_to_fullscreen_rect(0, 1920, 0, 2560, 1392, mon2),
+            Some((1920, 0, 2560, 1440))
+        );
+        // Exact rcMonitor match requires no override
+        assert_eq!(
+            clamp_windowpos_to_fullscreen_rect(0, 1920, 0, 2560, 1440, mon2),
+            None
+        );
+        // Z-order-only (SWP_NOMOVE | SWP_NOSIZE) is left untouched
+        assert_eq!(
+            clamp_windowpos_to_fullscreen_rect(
+                FULLSCREEN_SWP_NOSIZE | FULLSCREEN_SWP_NOMOVE,
+                0,
+                0,
+                0,
+                0,
+                mon
+            ),
+            None
+        );
+        // MINMAXINFO matches full monitor size
+        assert_eq!(compute_fullscreen_minmaxinfo(mon2), (0, 0, 2560, 1440));
+    }
+
+    #[test]
+    fn htmaxbutton_hit_test_uses_reported_rect_with_dpi_and_disables_when_absent() {
+        // Omitted, null, or invalid rects disable HTMAXBUTTON completely
+        assert_eq!(parse_max_button_rect(None), None);
+        assert_eq!(parse_max_button_rect(Some(&json!(null))), None);
+        assert_eq!(
+            parse_max_button_rect(Some(&json!({ "x": 100, "y": 4, "width": 0, "height": 28 }))),
+            None
+        );
+        assert!(!hit_test_max_button_rect(1200, 14, 1.0, None));
+
+        // Reported rect from AuraCaptionBar / UnifiedIslandBar / Titlebar
+        let rect = parse_max_button_rect(Some(&json!({
+            "x": 1190,
+            "y": 4,
+            "width": 32,
+            "height": 28
+        })))
+        .expect("valid maxButtonRect");
+        assert_eq!(
+            rect,
+            MaxButtonRect {
+                x: 1190.0,
+                y: 4.0,
+                width: 32.0,
+                height: 28.0
+            }
+        );
+
+        // At 100% DPI: [1190, 1222) x [4, 32)
+        assert!(hit_test_max_button_rect(1190, 4, 1.0, Some(rect)));
+        assert!(hit_test_max_button_rect(1205, 18, 1.0, Some(rect)));
+        assert!(!hit_test_max_button_rect(1189, 18, 1.0, Some(rect))); // Minimize button neighbor
+        assert!(!hit_test_max_button_rect(1222, 18, 1.0, Some(rect))); // Close button neighbor
+
+        // At 150% DPI: [1785, 1833) x [6, 48)
+        assert!(hit_test_max_button_rect(1800, 20, 1.5, Some(rect)));
+        assert!(!hit_test_max_button_rect(1780, 20, 1.5, Some(rect)));
     }
 }

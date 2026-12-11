@@ -436,6 +436,9 @@ impl BrowserEngine {
         else {
             return;
         };
+        if self.html_fullscreen && self.active_tab_id.as_deref() == Some(tab_id) {
+            self.exit_html_fullscreen_if_active(window);
+        }
         self.maybe_burn_origin_on_leave(tab_id, &old_url, &target);
         self.tab_certificates.remove(tab_id);
         self.tab_media_states.remove(tab_id);

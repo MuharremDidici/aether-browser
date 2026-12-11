@@ -232,6 +232,7 @@ impl WindowManagerState {
             }
         };
         window_subclass::subclass_tab_webview_child(&chrome_wv, &window);
+        webview2_hooks::send_webview_to_bottom(&chrome_wv);
 
         let mut engine = BrowserEngine::new_with_runtime(
             self.runtime.clone(),
@@ -385,6 +386,7 @@ impl WindowManagerState {
             let any_other_private = self.windows.values().any(|w| w.engine.has_private_tabs());
             bw.engine.shutdown_window_only(any_other_private);
         }
+        window_subclass::clear_window_subclass_state(&bw.window);
         drop(bw);
     }
 

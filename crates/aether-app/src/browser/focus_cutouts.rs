@@ -86,12 +86,13 @@ impl BrowserEngine {
         if !self.is_live_web_tab(tab_id) {
             return;
         }
-        let effective_radius = if self.html_fullscreen || self.f11_fullscreen {
+        let is_fullscreen = self.html_fullscreen || self.f11_fullscreen;
+        let effective_radius = if is_fullscreen {
             0
         } else {
             self.viewport_corner_radius
         };
-        let cutouts = effective_cutouts_for_mode(self.html_fullscreen, &self.overlay_cutouts);
+        let cutouts = effective_cutouts_for_mode(is_fullscreen, &self.overlay_cutouts);
         if let Some(wv) = self.tab_webviews.get(tab_id) {
             webview2_hooks::apply_webview_cutouts(
                 wv,
@@ -116,15 +117,19 @@ impl BrowserEngine {
         } else {
             1.0
         };
-        if self.html_fullscreen {
+        if self.html_fullscreen || self.f11_fullscreen {
             if let Some(active_id) = self.active_tab_id.as_deref() {
-                let phys = window.inner_size();
+                let (phys_w, phys_h) = crate::window_subclass::get_fullscreen_monitor_size(window)
+                    .unwrap_or_else(|| {
+                        let phys = window.inner_size();
+                        (phys.width.max(1), phys.height.max(1))
+                    });
                 self.apply_cutout_to_tab(
                     active_id,
                     0.0,
                     0.0,
-                    (phys.width.max(1) as f64) / scale,
-                    (phys.height.max(1) as f64) / scale,
+                    (phys_w.max(1) as f64) / scale,
+                    (phys_h.max(1) as f64) / scale,
                     scale,
                 );
             }
@@ -132,7 +137,7 @@ impl BrowserEngine {
         }
 
         let size = window.inner_size().to_logical::<i32>(scale);
-        if self.split_view.enabled && !self.f11_fullscreen {
+        if self.split_view.enabled && !self.f11_fullscreen && !self.html_fullscreen {
             let split =
                 compute_split_bounds(size.width, size.height, self.insets, self.split_view.ratio, 6);
             for (opt_id, rect) in [
@@ -178,7 +183,7 @@ impl BrowserEngine {
             self.apply_cutouts_to_visible(window);
             self.emit("event:dismiss-overlays", json!({ "keepPersistent": true }));
         }
-        if self.split_view.enabled && !self.f11_fullscreen {
+        if self.split_view.enabled && !self.f11_fullscreen && !self.html_fullscreen {
             let new_pane = if self.split_view.left_tab_id.as_deref() == Some(&tab_id) {
                 Some("left")
             } else if self.split_view.right_tab_id.as_deref() == Some(&tab_id) {
