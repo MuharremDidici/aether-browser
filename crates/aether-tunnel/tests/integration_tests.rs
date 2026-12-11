@@ -377,6 +377,33 @@ fn proxy_hardening_rejects_oversized_headers_and_invalid_connect() {
         .is_ok());
     assert_eq!(mgr.status().doh_provider, "custom");
 
+    // Reject self-loop CONNECT targeting the local proxy's own port (403)
+    let port = mgr.proxy_port();
+    let mut self_loop = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port))).unwrap();
+    self_loop
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        self_loop,
+        "CONNECT 127.0.0.1:{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    )
+    .unwrap();
+    let loop_head = read_http_response_head(&mut self_loop);
+    assert!(loop_head.starts_with("HTTP/1.1 403 "), "got: {loop_head}");
+
+    // Reject CL.TE smuggled plain-HTTP proxy request (400)
+    let mut smuggled = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], port))).unwrap();
+    smuggled
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        smuggled,
+        "POST http://example.com/submit HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    )
+    .unwrap();
+    let smug_head = read_http_response_head(&mut smuggled);
+    assert!(smug_head.starts_with("HTTP/1.1 400 "), "got: {smug_head}");
+
     mgr.shutdown();
     let _ = std::fs::remove_dir_all(&data_dir);
 }

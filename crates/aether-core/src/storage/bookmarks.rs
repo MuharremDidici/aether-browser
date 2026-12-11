@@ -284,7 +284,11 @@ pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
             dl_stack.pop();
             idx = pos + 5;
             continue;
-        } else if tail.starts_with("<a ") {
+        } else if tail.starts_with("<a ")
+            || tail.starts_with("<a\t")
+            || tail.starts_with("<a\n")
+            || tail.starts_with("<a\r")
+        {
             if let Some(end_tag) = tail.find("</a>") {
                 let chunk = &html[pos..pos + end_tag];
                 let chunk_lower = &lower[pos..pos + end_tag];
@@ -303,7 +307,13 @@ pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
                         .find('>')
                         .map(|gt| decode_html_entities(chunk[gt + 1..].trim()))
                         .unwrap_or_else(|| url.clone());
-                    if url.starts_with("http://") || url.starts_with("https://") {
+                    let is_safe_http = !url.chars().any(char::is_control)
+                        && (url.get(..7).map(|p| p.eq_ignore_ascii_case("http://")).unwrap_or(false)
+                            || url
+                                .get(..8)
+                                .map(|p| p.eq_ignore_ascii_case("https://"))
+                                .unwrap_or(false));
+                    if is_safe_http {
                         let folder = dl_stack
                             .iter()
                             .rev()

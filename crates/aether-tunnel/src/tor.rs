@@ -57,7 +57,7 @@ pub struct TorEngine {
     data_dir: PathBuf,
     client: RwLock<Option<Arc<TorClient<PreferredRuntime>>>>,
     isolation_tokens: RwLock<HashMap<String, IsolationToken>>,
-    bootstrap_abort: Mutex<Option<AbortHandle>>,
+    bootstrap_abort: Mutex<Option<(u64, AbortHandle)>>,
     cancel_tx: watch::Sender<u64>,
     circuit_epoch_tx: watch::Sender<u64>,
     circuit_generation: AtomicU64,
@@ -270,7 +270,7 @@ impl TorEngine {
         let client_for_boot = Arc::clone(&client);
         let bootstrap_fut = tokio::spawn(async move { client_for_boot.bootstrap().await });
         if let Ok(mut guard) = self.bootstrap_abort.lock() {
-            *guard = Some(bootstrap_fut.abort_handle());
+            *guard = Some((gen, bootstrap_fut.abort_handle()));
         }
         let mut cancel_rx = self.cancel_tx.subscribe();
 
@@ -281,7 +281,7 @@ impl TorEngine {
         loop {
             if self.is_stale_or_shutdown(gen) {
                 bootstrap_fut.abort();
-                self.clear_bootstrap_abort();
+                self.clear_bootstrap_abort(gen);
                 if self.shutdown_flag.load(Ordering::Acquire) {
                     self.bootstrapping.store(false, Ordering::Release);
                 }
@@ -290,7 +290,7 @@ impl TorEngine {
 
             tokio::select! {
                 res = &mut bootstrap_fut => {
-                    self.clear_bootstrap_abort();
+                    self.clear_bootstrap_abort(gen);
                     boot_result = Some(match res {
                         Ok(Ok(())) => Ok(()),
                         Ok(Err(e)) => Err(format!("Tor bootstrap failed: {e}")),
@@ -300,7 +300,7 @@ impl TorEngine {
                 }
                 _ = wait_for_generation_cancel(&mut cancel_rx, gen) => {
                     bootstrap_fut.abort();
-                    self.clear_bootstrap_abort();
+                    self.clear_bootstrap_abort(gen);
                     if self.shutdown_flag.load(Ordering::Acquire) {
                         self.bootstrapping.store(false, Ordering::Release);
                     }
@@ -494,15 +494,17 @@ impl TorEngine {
         Err(last_err.unwrap_or_else(|| TorConnectError::ConnectFailed("Tor stream connect failed".into())))
     }
 
-    fn clear_bootstrap_abort(&self) {
+    fn clear_bootstrap_abort(&self, gen: u64) {
         if let Ok(mut guard) = self.bootstrap_abort.lock() {
-            *guard = None;
+            if matches!(guard.as_ref(), Some((g, _)) if *g == gen) {
+                *guard = None;
+            }
         }
     }
 
     fn abort_active_bootstrap(&self) {
         if let Ok(mut guard) = self.bootstrap_abort.lock() {
-            if let Some(handle) = guard.take() {
+            if let Some((_, handle)) = guard.take() {
                 handle.abort();
             }
         }
@@ -567,13 +569,29 @@ fn normalize_isolation_host(host: &str) -> String {
     if labels.len() <= 2 {
         return labels.join(".");
     }
+    let last_three = if labels.len() >= 3 {
+        Some(format!(
+            "{}.{}.{}",
+            labels[labels.len() - 3],
+            labels[labels.len() - 2],
+            labels[labels.len() - 1]
+        ))
+    } else {
+        None
+    };
     let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
     let take = if matches!(
+        last_three.as_deref(),
+        Some("s3.amazonaws.com" | "execute-api.amazonaws.com" | "elb.amazonaws.com")
+    ) {
+        4
+    } else if matches!(
         last_two.as_str(),
         "co.uk"
             | "org.uk"
             | "ac.uk"
             | "gov.uk"
+            | "net.uk"
             | "com.tr"
             | "net.tr"
             | "org.tr"
@@ -586,6 +604,30 @@ fn normalize_isolation_host(host: &str) -> String {
             | "com.mx"
             | "co.nz"
             | "co.za"
+            | "co.id"
+            | "com.ar"
+            | "com.ua"
+            | "github.io"
+            | "gitlab.io"
+            | "vercel.app"
+            | "netlify.app"
+            | "pages.dev"
+            | "workers.dev"
+            | "herokuapp.com"
+            | "fly.dev"
+            | "onrender.com"
+            | "cloudfront.net"
+            | "amazonaws.com"
+            | "appspot.com"
+            | "firebaseapp.com"
+            | "web.app"
+            | "blogspot.com"
+            | "wordpress.com"
+            | "myshopify.com"
+            | "wixsite.com"
+            | "azurewebsites.net"
+            | "azurestaticapps.net"
+            | "ondigitalocean.app"
     ) {
         3
     } else {
@@ -649,6 +691,14 @@ mod tests {
         assert!(engine.set_exit_country("invalid-country"));
         assert_eq!(engine.exit_country(), "");
         assert_eq!(engine.circuit_generation(), 4);
+
+        // Multi-tenant PaaS suffixes must isolate distinct tenants onto separate Tor circuits
+        let gh_alice = engine.isolation_token_for("alice.github.io");
+        let gh_bob = engine.isolation_token_for("bob.github.io");
+        assert_ne!(gh_alice, gh_bob);
+        let s3_a = engine.isolation_token_for("bucket1.s3.amazonaws.com");
+        let s3_b = engine.isolation_token_for("bucket2.s3.amazonaws.com");
+        assert_ne!(s3_a, s3_b);
     }
 
     #[tokio::test]
@@ -661,7 +711,7 @@ mod tests {
         });
         {
             let mut guard = engine.bootstrap_abort.lock().unwrap();
-            *guard = Some(handle.abort_handle());
+            *guard = Some((0, handle.abort_handle()));
         }
         engine.pause();
         let res = handle.await;
@@ -672,7 +722,7 @@ mod tests {
         });
         {
             let mut guard = engine.bootstrap_abort.lock().unwrap();
-            *guard = Some(handle2.abort_handle());
+            *guard = Some((0, handle2.abort_handle()));
         }
         engine.shutdown();
         let res2 = handle2.await;

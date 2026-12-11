@@ -462,7 +462,7 @@ impl DohResolver {
         }
 
         let normalized = normalize_dns_key(trimmed);
-        if normalized == "localhost" {
+        if normalized == "localhost" || normalized.ends_with(".localhost") {
             return Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
         }
 
@@ -813,10 +813,15 @@ async fn send_doh_http_request(
         .map_err(|_| DohError::Tls("TLS handshake timeout".into()))?
         .map_err(|e| DohError::Tls(format!("TLS verification failed: {e}")))?;
 
-    let host_header = if port == 443 {
-        sni_host.to_string()
+    let host_disp = if sni_host.contains(':') && !sni_host.starts_with('[') {
+        format!("[{sni_host}]")
     } else {
-        format!("{sni_host}:{port}")
+        sni_host.to_string()
+    };
+    let host_header = if port == 443 {
+        host_disp
+    } else {
+        format!("{host_disp}:{port}")
     };
 
     let (req_head, body): (String, &[u8]) = if use_get {
@@ -917,11 +922,23 @@ fn inspect_http_framing(header_bytes: &[u8]) -> Result<HttpBodyFraming, DohError
             if name_lc == "transfer-encoding" && val_lc.contains("chunked") {
                 is_chunked = true;
             } else if name_lc == "content-length" {
-                if let Ok(len) = val_lc.parse::<usize>() {
-                    content_length = Some(len);
+                let len = val_lc
+                    .parse::<usize>()
+                    .map_err(|_| DohError::Transport("invalid DoH Content-Length".into()))?;
+                if len > MAX_DOH_RESPONSE_BYTES {
+                    return Err(DohError::Transport("DoH Content-Length exceeds 64 KiB cap".into()));
                 }
+                if let Some(prev) = content_length {
+                    if prev != len {
+                        return Err(DohError::Transport("conflicting DoH Content-Length headers".into()));
+                    }
+                }
+                content_length = Some(len);
             }
         }
+    }
+    if is_chunked && content_length.is_some() {
+        return Err(DohError::Transport("conflicting DoH framing headers".into()));
     }
     if is_chunked {
         Ok(HttpBodyFraming::Chunked)

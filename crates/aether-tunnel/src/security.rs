@@ -363,6 +363,33 @@ pub fn is_lan_or_local_host(host: &str) -> bool {
     false
 }
 
+/// Returns true if `(host, port)` targets Aether's own local loopback proxy port.
+pub fn is_self_loop_target(host: &str, port: u16, local_proxy_port: u16) -> bool {
+    if local_proxy_port == 0 || port != local_proxy_port {
+        return false;
+    }
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.to_ipv4_mapped().map(|v4| v4.is_loopback() || v4.is_unspecified()).unwrap_or(false)
+            }
+        };
+    }
+    false
+}
+
 /// Validates a target `(host, port)` before sending over Tor.
 pub fn validate_tor_target(
     host: &str,

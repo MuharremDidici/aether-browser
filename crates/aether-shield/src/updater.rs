@@ -183,15 +183,31 @@ pub fn register_custom_filter_url(
     raw_url: &str,
 ) -> Result<CustomFilterListEntry, String> {
     let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'')
+    {
+        return Err("Custom filter URL contains whitespace, quotes, or control characters".into());
+    }
     let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
     if !parsed.scheme().eq_ignore_ascii_case("https") {
         return Err("Custom filter lists must use https://".into());
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Custom filter URLs must not contain embedded credentials".into());
+    }
+    if parsed.port() == Some(0) {
+        return Err("Custom filter URL port cannot be 0".into());
+    }
     let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
         return Err("Custom filter URL must include a host".into());
     };
-    if crate::is_local_host(&host) {
-        return Err("Private or loopback custom filter URLs are blocked".into());
+    let bare_host = host.trim_matches(['[', ']']).trim_end_matches('.');
+    if crate::is_local_host(bare_host)
+        || (bare_host.parse::<std::net::IpAddr>().is_err() && !bare_host.contains('.'))
+    {
+        return Err("Private, single-label, or loopback custom filter URLs are blocked".into());
     }
     let id = custom_list_id_for_url(trimmed);
     let name = format!("Custom: {host}");
@@ -553,8 +569,24 @@ fn fetch_single_spec(
                                 ));
                             }
                         }
+                    } else {
+                        local_errors.push(format!(
+                            "Filter list {} response too short ({} bytes)",
+                            spec.id,
+                            body.len()
+                        ));
                     }
+                } else {
+                    local_errors.push(format!(
+                        "Filter list {} exceeded 15 MiB limit or invalid UTF-8",
+                        spec.id
+                    ));
                 }
+            } else {
+                local_errors.push(format!(
+                    "Filter list {} Content-Length exceeds 15 MiB limit",
+                    spec.id
+                ));
             }
         }
         Ok(resp) => {
@@ -1026,9 +1058,13 @@ mod tests {
         let bad_target = dir.join("missing_subdir").join("file.txt");
         assert!(write_atomic(&bad_target, b"data").is_err());
 
-        // Custom filter URL validation blocks private/HTTP and roundtrips public HTTPS
+        // Custom filter URL validation blocks private/HTTP/IPv4-mapped/CGNAT/userinfo/single-label and roundtrips public HTTPS
         assert!(register_custom_filter_url(&dir, "http://example.com/list.txt").is_err());
         assert!(register_custom_filter_url(&dir, "https://127.0.0.1/list.txt").is_err());
+        assert!(register_custom_filter_url(&dir, "https://[::ffff:127.0.0.1]/list.txt").is_err());
+        assert!(register_custom_filter_url(&dir, "https://100.64.0.1/list.txt").is_err());
+        assert!(register_custom_filter_url(&dir, "https://user:pass@filters.example.org/list.txt").is_err());
+        assert!(register_custom_filter_url(&dir, "https://intranet/list.txt").is_err());
         let reg = register_custom_filter_url(&dir, "https://filters.example.org/custom.txt").unwrap();
         assert!(reg.id.starts_with("custom-"));
         assert!(unregister_custom_filter_url(&dir, "https://filters.example.org/custom.txt"));

@@ -678,7 +678,11 @@ impl ShieldEngine {
         self.stats.estimated_time_saved_ms += time_ms;
 
         if let Some(id) = tab_id {
-            *self.stats.per_tab_blocked.entry(id.to_string()).or_insert(0) += 1;
+            if let Some(count) = self.stats.per_tab_blocked.get_mut(id) {
+                *count += 1;
+            } else {
+                self.stats.per_tab_blocked.insert(id.to_string(), 1);
+            }
         }
 
         if !origin_host.is_empty() {
@@ -830,6 +834,51 @@ pub(crate) fn extract_host_fast(raw_url: &str) -> Option<String> {
 }
 
 pub(crate) fn parse_url_parts(raw_url: &str) -> Option<ParsedUrlParts> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_ascii() {
+        let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+            ("https", r)
+        } else if let Some(r) = trimmed.strip_prefix("http://") {
+            ("http", r)
+        } else if let Some(r) = trimmed.strip_prefix("wss://") {
+            ("wss", r)
+        } else if let Some(r) = trimmed.strip_prefix("ws://") {
+            ("ws", r)
+        } else {
+            ("", "")
+        };
+        if !scheme.is_empty() {
+            let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            let authority = &rest[..auth_end];
+            if !authority.is_empty()
+                && !authority.contains('@')
+                && !authority.starts_with('[')
+                && !authority.bytes().any(|b| b.is_ascii_whitespace())
+            {
+                let host = authority
+                    .split(':')
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches('.');
+                if !host.is_empty() {
+                    let after_auth = &rest[auth_end..];
+                    let path_end = after_auth.find(['?', '#']).unwrap_or(after_auth.len());
+                    let raw_path = &after_auth[..path_end];
+                    let path = if raw_path.is_empty() {
+                        "/".to_string()
+                    } else {
+                        raw_path.to_ascii_lowercase()
+                    };
+                    return Some(ParsedUrlParts {
+                        scheme: scheme.to_string(),
+                        host: host.to_ascii_lowercase(),
+                        path,
+                    });
+                }
+            }
+        }
+    }
+
     let parsed = url::Url::parse(raw_url).ok()?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     let host = parsed
@@ -913,29 +962,58 @@ pub(crate) fn normalize_hostname(input: &str) -> String {
 }
 
 pub(crate) fn is_local_host(host: &str) -> bool {
-    let bare = host.trim_matches(['[', ']']);
+    let bare = host.trim_matches(['[', ']']).trim_end_matches('.');
     if bare == "localhost"
         || bare == "127.0.0.1"
         || bare == "::1"
+        || bare == "localdomain"
+        || bare == "metadata.google.internal"
+        || bare == "metadata.goog"
+        || bare == "instance-data"
         || bare.ends_with(".localhost")
         || bare.ends_with(".local")
         || bare.ends_with(".lan")
         || bare.ends_with(".internal")
+        || bare.ends_with(".home")
         || bare.ends_with(".home.arpa")
+        || bare.ends_with(".corp")
+        || bare.ends_with(".intranet")
+        || bare.ends_with(".localdomain")
     {
         return true;
     }
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => {
-                v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
-            }
-            std::net::IpAddr::V6(v6) => {
-                v6.is_loopback() || v6.is_unspecified() || v6.is_unicast_link_local() || v6.is_unique_local()
-            }
-        };
+        return is_private_or_local_ip(ip);
     }
     false
+}
+
+fn is_private_or_local_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || o[0] == 0
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+}
+
+fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_private_or_local_ipv4(mapped);
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_unicast_link_local()
+                || v6.is_unique_local()
+        }
+    }
 }
 
 pub(crate) fn matches_domain_set(hostname: &str, set: &HashSet<String>) -> bool {
@@ -1185,7 +1263,12 @@ mod tests {
         assert!(mixed_script.is_some());
         assert_eq!(mixed_script.unwrap().kind, "homograph");
 
-        // Pure Cyrillic "раураl" / "аррӏе" or Cyrillic "аpple"
+        // Pure Cyrillic "аррӏе.com" (xn--80ak6aa92e.com) detected via confusable skeleton
+        let cyrillic_apple = shield.check_main_frame_threat("https://xn--80ak6aa92e.com/login");
+        assert!(cyrillic_apple.is_some());
+        assert_eq!(cyrillic_apple.unwrap().kind, "homograph");
+
+        // Userinfo credential phishing
         let userinfo = shield.check_main_frame_threat("https://google.com@evil.example/login");
         assert!(userinfo.is_some());
         assert_eq!(userinfo.unwrap().kind, "phishing");
@@ -1244,9 +1327,12 @@ mod tests {
         assert!(shield.is_url_allowed("aether://newtab"));
         assert!(shield.is_url_allowed("about:blank"));
         assert!(shield.is_url_allowed("blob:https://example.com/uuid"));
+        assert!(shield.is_url_allowed("BLOB:HTTPS://example.com/uuid"));
 
         // Blocked dangerous protocols
         assert!(!shield.is_url_allowed("javascript:alert(1)"));
+        assert_eq!(shield.sanitize_url("tel:12345"), "about:blank");
+        assert_eq!(shield.sanitize_url("jscript:80/evil"), "about:blank");
         assert!(!shield.is_url_allowed("file:///C:/Windows/win.ini"));
         assert!(!shield.is_url_allowed("vbscript:msgbox(1)"));
         assert!(!shield.is_url_allowed("ms-msdt:/id"));
@@ -1275,6 +1361,8 @@ mod tests {
         assert!(!is_safe_local_file_url("file:///C:/Users/demo/evil.exe"));
         assert!(!is_safe_local_file_url("file://smb-server/share/report.pdf"));
         assert!(!is_safe_local_file_url("file:///C:/Users/demo/../secret.txt"));
+        assert!(!is_safe_local_file_url("file:///C:/Users/demo%2f..%2fsecret.txt"));
+        assert!(!is_safe_local_file_url("file:///C:/Users/demo%5c..%5csecret.txt"));
         assert!(!shield.is_url_allowed("file:///C:/Users/demo/report.pdf"));
 
         // Tracking param stripping returns accurate count and preserves OAuth / non-share params
@@ -1740,6 +1828,40 @@ mod tests {
             false,
         );
         assert!(!allowed.blocked);
+
+        // EasyList `@@` exception in custom_blocklist/ad_engine must NEVER bypass Safe Browsing malware rules
+        let cfg_mal = ShieldConfig {
+            custom_blocklist: vec!["@@||test.malware.test^".to_string()],
+            ..Default::default()
+        };
+        let mut shield_mal = ShieldEngine::new(cfg_mal);
+        shield_mal.apply_categorized_rules(
+            vec![updater::CategorizedRuleList {
+                id: "urlhaus-malware".to_string(),
+                category: updater::FilterCategory::Malware,
+                content: "||test.malware.test^".to_string(),
+            }],
+            vec![FilterListStatus {
+                id: "urlhaus-malware".to_string(),
+                name: "URLHaus Malware Domains".to_string(),
+                rule_count: 1,
+                last_updated: 0,
+                enabled: true,
+                etag: None,
+                last_modified: None,
+            }],
+        );
+        assert!(
+            shield_mal
+                .check_request_with_frame(
+                    "https://test.malware.test/payload.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
     }
 
     #[test]

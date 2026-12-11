@@ -350,7 +350,7 @@ impl ShieldEngine {
                     "https" | "http" | "aether" => true,
                     "view-source" => is_valid_view_source_url(trimmed),
                     "blob" => {
-                        let inner = trimmed.strip_prefix("blob:").unwrap_or("");
+                        let inner = lower.strip_prefix("blob:").unwrap_or("");
                         inner.starts_with("https://")
                             || inner.starts_with("http://")
                             || inner.starts_with("aether://")
@@ -409,6 +409,14 @@ impl ShieldEngine {
         {
             cleaned
         } else {
+            let head = cleaned.split(['/', '?', '#']).next().unwrap_or("");
+            if !head.starts_with('[') {
+                if let Some((before_colon, _)) = head.split_once(':') {
+                    if !before_colon.eq_ignore_ascii_case("localhost") && !before_colon.contains('.') {
+                        return ("about:blank".to_string(), 0);
+                    }
+                }
+            }
             format!("https://{cleaned}")
         };
 
@@ -521,6 +529,10 @@ pub fn is_safe_local_file_url(raw_url: &str) -> bool {
     ];
     let trimmed = raw_url.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let lower_trimmed = trimmed.to_ascii_lowercase();
+    if lower_trimmed.contains("%2f") || lower_trimmed.contains("%5c") {
         return false;
     }
     if trimmed
@@ -781,7 +793,8 @@ fn confusable_skeleton(label: &str) -> String {
             'а' | 'А' => 'a',
             'с' | 'С' => 'c',
             'е' | 'Е' => 'e',
-            'і' | 'І' | 'Ӏ' | 'ӏ' => 'i',
+            'і' | 'І' => 'i',
+            'ӏ' | 'Ӏ' => 'l',
             'ј' | 'Ј' => 'j',
             'о' | 'О' => 'o',
             'р' | 'Р' => 'p',

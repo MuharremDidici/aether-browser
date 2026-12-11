@@ -11,7 +11,8 @@ use tokio::task::JoinSet;
 use crate::doh::DohResolver;
 use crate::dpi::{read_tls_client_hello, write_initial_flight, write_initial_http_request};
 use crate::security::{
-    parse_connect_target, parse_http_proxy_target, MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_BYTES,
+    is_self_loop_target, parse_connect_target, parse_http_proxy_target, MAX_CONCURRENT_CONNECTIONS,
+    MAX_HEADER_BYTES,
 };
 use crate::tor::{TorConnectError, TorEngine};
 use crate::upstream::{connect_via_upstream, parse_upstream_proxy_url};
@@ -276,6 +277,11 @@ async fn handle_client(
         }
     };
 
+    if request_line.chars().any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control()) {
+        write_http_error(&mut client, 400, "Bad Request", "Malformed HTTP request line").await?;
+        return Ok(());
+    }
+
     let mut parts = request_line.split(' ');
     let method = parts.next().unwrap_or("");
     let target = parts.next().unwrap_or("");
@@ -319,6 +325,11 @@ async fn handle_connect(
             return Ok(());
         }
     };
+    let local_port = state.local_proxy_port.load(Ordering::Acquire);
+    if is_self_loop_target(&host, port, local_port) {
+        write_http_error(&mut client, 403, "Forbidden", "Self-referential proxy loop blocked").await?;
+        return Ok(());
+    }
 
     let mut mode_rx = state.subscribe_mode_epoch();
     let initial_mode_epoch = *mode_rx.borrow();
@@ -597,6 +608,16 @@ async fn handle_plain_http(
             return Ok(());
         }
     };
+    let local_port = state.local_proxy_port.load(Ordering::Acquire);
+    if is_self_loop_target(&parsed.host, parsed.port, local_port) {
+        write_http_error(&mut client, 403, "Forbidden", "Self-referential proxy loop blocked").await?;
+        return Ok(());
+    }
+
+    if validate_forwarded_headers(header_lines).is_err() {
+        write_http_error(&mut client, 400, "Bad Request", "Malformed or smuggled HTTP headers").await?;
+        return Ok(());
+    }
 
     let outgoing_req = build_forwarded_http_request(
         method,
@@ -1130,6 +1151,60 @@ async fn write_http_error(
     stream.flush().await
 }
 
+pub(crate) fn validate_forwarded_headers(header_lines: &[&str]) -> Result<(), &'static str> {
+    let mut content_length: Option<u64> = None;
+    let mut has_transfer_encoding = false;
+    let mut host_count = 0usize;
+
+    for line in header_lines {
+        if line
+            .chars()
+            .any(|c| c == '\r' || c == '\n' || c == '\0' || (c.is_control() && c != '\t'))
+        {
+            return Err("control character in header");
+        }
+        // Reject obsolete line folding (obs-fold)
+        if line.starts_with(' ') || line.starts_with('\t') {
+            return Err("obsolete header line folding");
+        }
+        let (name, val) = line.split_once(':').ok_or("missing colon in header")?;
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!'))
+        {
+            return Err("invalid header name");
+        }
+        let name_lc = name.to_ascii_lowercase();
+        if name_lc == "host" {
+            host_count += 1;
+            if host_count > 1 {
+                return Err("duplicate Host header");
+            }
+        } else if name_lc == "transfer-encoding" {
+            has_transfer_encoding = true;
+        } else if name_lc == "content-length" {
+            let trimmed = val.trim();
+            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                return Err("invalid Content-Length");
+            }
+            let parsed_len = trimmed.parse::<u64>().map_err(|_| "Content-Length overflow")?;
+            if let Some(prev) = content_length {
+                if prev != parsed_len {
+                    return Err("conflicting Content-Length headers");
+                }
+            } else {
+                content_length = Some(parsed_len);
+            }
+        }
+    }
+
+    if has_transfer_encoding && content_length.is_some() {
+        return Err("ambiguous Transfer-Encoding with Content-Length");
+    }
+    Ok(())
+}
+
 pub(crate) fn build_forwarded_http_request(
     method: &str,
     origin_form: &str,
@@ -1151,7 +1226,13 @@ pub(crate) fn build_forwarded_http_request(
                     let t = token.trim().to_ascii_lowercase();
                     if t == "upgrade" {
                         is_websocket_upgrade = true;
-                    } else if !t.is_empty() && !hop_by_hop.contains(&t) {
+                    } else if !t.is_empty()
+                        && !matches!(
+                            t.as_str(),
+                            "host" | "content-length" | "transfer-encoding" | "content-type"
+                        )
+                        && !hop_by_hop.contains(&t)
+                    {
                         hop_by_hop.push(t);
                     }
                 }
@@ -1173,6 +1254,8 @@ pub(crate) fn build_forwarded_http_request(
                         | "keep-alive"
                         | "proxy-authorization"
                         | "proxy-authenticate"
+                        | "te"
+                        | "trailer"
                 )
                 || hop_by_hop.iter().any(|h| h == &name_lc)
             {
@@ -1279,5 +1362,37 @@ mod tests {
                 "2606:4700:4700::1001".parse::<IpAddr>().unwrap(),
             ]
         );
+    }
+
+    #[test]
+    fn rejects_smuggled_headers_and_protects_framing_headers_from_connection_stripping() {
+        assert!(validate_forwarded_headers(&[
+            "Host: example.com",
+            "Content-Length: 5",
+            "Transfer-Encoding: chunked",
+        ])
+        .is_err());
+        assert!(validate_forwarded_headers(&[
+            "Host: example.com",
+            "Content-Length: 5",
+            "Content-Length: 10",
+        ])
+        .is_err());
+        assert!(validate_forwarded_headers(&["Host: a", "Host: b"]).is_err());
+        assert!(validate_forwarded_headers(&["Content-Length : 5"]).is_err());
+        assert!(validate_forwarded_headers(&["X-Bad: foo\nInjected: bar"]).is_err());
+
+        // `Connection: Content-Length, Host` must NOT strip framing/Host headers
+        let headers = [
+            "Host: example.com",
+            "Connection: Content-Length, Host, X-Drop",
+            "Content-Length: 4",
+            "X-Drop: bye",
+        ];
+        assert!(validate_forwarded_headers(&headers).is_ok());
+        let out = build_forwarded_http_request("POST", "/api", "HTTP/1.1", "example.com", 80, &headers);
+        assert!(out.contains("Host: example.com\r\n"));
+        assert!(out.contains("Content-Length: 4\r\n"));
+        assert!(!out.contains("X-Drop"));
     }
 }

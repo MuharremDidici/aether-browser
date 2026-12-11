@@ -10,7 +10,7 @@ use tokio_rustls::client::TlsStream;
 
 use crate::doh::{build_strict_tls_connector, DohResolver};
 use crate::proxy::connect_ips_happy_eyeballs;
-use crate::security::is_valid_hostname;
+use crate::security::{is_lan_or_local_host, is_self_loop_target, is_valid_hostname};
 
 const UPSTREAM_IO_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_CONNECT_REPLY_BYTES: usize = 8 * 1024;
@@ -50,17 +50,7 @@ impl UpstreamProxyConfig {
 
     /// Returns `true` when pointing at Aether's own local switchboard port to prevent recursion.
     pub fn is_self_loop(&self, local_proxy_port: u16) -> bool {
-        if local_proxy_port == 0 || self.port != local_proxy_port {
-            return false;
-        }
-        let h = self.host.trim_matches(['[', ']']).to_ascii_lowercase();
-        if h == "localhost" || h.ends_with(".localhost") {
-            return true;
-        }
-        if let Ok(ip) = h.parse::<IpAddr>() {
-            return ip.is_loopback();
-        }
-        false
+        is_self_loop_target(&self.host, self.port, local_proxy_port)
     }
 }
 
@@ -276,7 +266,7 @@ async fn connect_proxy_tcp(
         return Ok(stream);
     }
 
-    if !cfg.host.eq_ignore_ascii_case("localhost") && doh.is_enabled() {
+    if !is_lan_or_local_host(&cfg.host) && doh.is_enabled() {
         if let Ok(ips) = doh.resolve_host(&cfg.host).await {
             if !ips.is_empty() {
                 if let Ok(stream) = connect_ips_happy_eyeballs(&ips, cfg.port).await {
@@ -482,6 +472,9 @@ async fn http_connect_handshake(
     let head_str =
         std::str::from_utf8(&resp_head).map_err(|_| "Non-UTF8 HTTP proxy response".to_string())?;
     let status_line = head_str.lines().next().unwrap_or("");
+    if !status_line.starts_with("HTTP/1.") {
+        return Err("Malformed HTTP proxy CONNECT status line".into());
+    }
     let status_code = status_line
         .split_whitespace()
         .nth(1)

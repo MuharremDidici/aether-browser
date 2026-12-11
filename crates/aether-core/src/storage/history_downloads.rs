@@ -121,6 +121,20 @@ fn check_transient_parts(host: &str, path: &str, query: &str) -> bool {
         .any(|pat| contains_ascii_ci(path, pat) || contains_ascii_ci(query, pat))
 }
 
+fn is_allowed_history_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    !trimmed.is_empty()
+        && !trimmed.chars().any(char::is_control)
+        && (trimmed
+            .get(..7)
+            .map(|p| p.eq_ignore_ascii_case("http://"))
+            .unwrap_or(false)
+            || trimmed
+                .get(..8)
+                .map(|p| p.eq_ignore_ascii_case("https://"))
+                .unwrap_or(false))
+}
+
 impl StorageManager {
     fn matches_workspace(entry_ws: Option<&str>, target_ws: &str) -> bool {
         entry_ws == Some(target_ws) || (target_ws == "ws-default" && entry_ws.is_none())
@@ -133,7 +147,7 @@ impl StorageManager {
         favicon: Option<String>,
         workspace_id: Option<String>,
     ) {
-        if url.is_empty()
+        if !is_allowed_history_url(url)
             || url.starts_with(INTERNAL_PROTOCOL)
             || url.starts_with("about:")
             || is_transient_auth_or_redirect_url(url)
@@ -153,7 +167,7 @@ impl StorageManager {
             if favicon.is_some() {
                 existing.favicon = favicon;
             }
-            existing.visit_count += 1;
+            existing.visit_count = existing.visit_count.saturating_add(1);
             existing.last_visited_at = now;
             if existing.workspace_id.is_none() {
                 existing.workspace_id = Some(normalized_ws);
@@ -257,7 +271,7 @@ impl StorageManager {
         favicon: Option<String>,
         workspace_id: Option<String>,
     ) -> bool {
-        if url.is_empty()
+        if !is_allowed_history_url(url)
             || url.starts_with(INTERNAL_PROTOCOL)
             || url.starts_with("about:")
             || is_transient_auth_or_redirect_url(url)
@@ -796,6 +810,23 @@ mod tests {
             ]
         );
         assert_eq!(store.delete_history_matching_domain("   "), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_history_rejects_dangerous_schemes_and_control_chars() {
+        let dir = std::env::temp_dir().join(format!("aether-hist-scheme-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        store.record_history("javascript:alert(1)", "XSS", None, None);
+        store.record_history("data:text/html,<script>alert(1)</script>", "Data", None, None);
+        store.record_history("file:///C:/Windows/win.ini", "File", None, None);
+        store.record_history("https://evil.example/\r\nX-Injected: 1", "Ctrl", None, None);
+        store.record_history("https://safe.example/", "Safe", None, None);
+
+        assert_eq!(store.all_history().len(), 1);
+        assert_eq!(store.all_history()[0].url, "https://safe.example/");
 
         let _ = fs::remove_dir_all(&dir);
     }

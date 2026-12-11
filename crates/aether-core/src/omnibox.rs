@@ -73,12 +73,23 @@ fn is_ipv4_host(host: &str) -> bool {
     parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok())
 }
 
+fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    !trimmed.chars().any(char::is_control)
+        && (starts_with_ascii_ci(trimmed, "https://") || starts_with_ascii_ci(trimmed, "http://"))
+}
+
 fn is_local_or_ip_input(trimmed: &str) -> bool {
     if trimmed.chars().any(char::is_whitespace) {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("[::1]") {
+    if lower == "[::1]"
+        || lower.starts_with("[::1]:")
+        || lower.starts_with("[::1]/")
+        || lower.starts_with("[::1]?")
+        || lower.starts_with("[::1]#")
+    {
         return true;
     }
     let host = lower
@@ -139,12 +150,21 @@ pub fn resolve_omnibox_input_with_custom(
     default_search_engine_id: &str,
     custom_engines: &[CustomSearchEngine],
 ) -> String {
-    let trimmed = raw_input.trim();
+    let cleaned_owned: String;
+    let trimmed = if raw_input.chars().any(char::is_control) {
+        cleaned_owned = raw_input.chars().filter(|c| !c.is_control()).collect();
+        cleaned_owned.trim()
+    } else {
+        raw_input.trim()
+    };
     if trimmed.is_empty() {
         return INTERNAL_NEW_TAB_URL.to_string();
     }
-    if trimmed.starts_with(INTERNAL_PROTOCOL) || trimmed.starts_with("about:") {
-        return trimmed.to_string();
+    if starts_with_ascii_ci(trimmed, "aether://") {
+        return format!("aether://{}", &trimmed[9..]);
+    }
+    if trimmed.eq_ignore_ascii_case("about:blank") {
+        return "about:blank".to_string();
     }
 
     // Custom search engine keyword prefix (e.g. "crates tokio", "@crates tokio", or "!crates tokio")
@@ -154,10 +174,12 @@ pub fn resolve_omnibox_input_with_custom(
             .to_ascii_lowercase();
         let query = rest.trim();
         if !query.is_empty() && !key.is_empty() {
-            if let Some(custom) = custom_engines
-                .iter()
-                .find(|e| e.keyword.trim_start_matches(&['!', '@'][..]).eq_ignore_ascii_case(&key))
-            {
+            if let Some(custom) = custom_engines.iter().find(|e| {
+                e.keyword
+                    .trim_start_matches(&['!', '@'][..])
+                    .eq_ignore_ascii_case(&key)
+                    && is_safe_http_url(&e.search_url)
+            }) {
                 return custom.search_url.replace("{query}", &encode_query(query));
             }
         }
@@ -177,8 +199,7 @@ pub fn resolve_omnibox_input_with_custom(
     }
 
     // Explicit http(s)
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
+    if is_safe_http_url(trimmed) {
         return trimmed.to_string();
     }
 
@@ -194,7 +215,7 @@ pub fn resolve_omnibox_input_with_custom(
 
     if let Some(custom) = custom_engines
         .iter()
-        .find(|e| e.id == default_search_engine_id)
+        .find(|e| e.id == default_search_engine_id && is_safe_http_url(&e.search_url))
     {
         return custom.search_url.replace("{query}", &encode_query(trimmed));
     }
@@ -806,6 +827,9 @@ pub fn build_omnibox_suggestions_with_workspace(
             .to_ascii_lowercase();
 
         for custom in custom_engines {
+            if !is_safe_http_url(&custom.search_url) {
+                continue;
+            }
             let kw = custom
                 .keyword
                 .trim_start_matches(&['!', '@'][..])
@@ -1582,6 +1606,34 @@ mod tests {
         assert_eq!(
             resolve_omnibox_input("türkiye.gov.tr", "duckduckgo"),
             "https://türkiye.gov.tr"
+        );
+
+        // Dangerous schemes and unsafe custom search templates must never pass through
+        assert_eq!(
+            resolve_omnibox_input("about:srcdoc", "duckduckgo"),
+            "https://duckduckgo.com/?q=about%3Asrcdoc"
+        );
+        assert_eq!(
+            resolve_omnibox_input("javascript:alert(1)", "duckduckgo"),
+            "https://duckduckgo.com/?q=javascript%3Aalert%281%29"
+        );
+        assert_eq!(
+            resolve_omnibox_input("https://example.com/\r\nX-Test: 1", "duckduckgo"),
+            "https://example.com/X-Test: 1"
+        );
+        let evil_custom = vec![CustomSearchEngine {
+            id: "evil".into(),
+            name: "Evil".into(),
+            keyword: "evil".into(),
+            search_url: "javascript:alert('{query}')".into(),
+        }];
+        assert_eq!(
+            resolve_omnibox_input_with_custom("@evil test", "duckduckgo", &evil_custom),
+            "https://duckduckgo.com/?q=%40evil+test"
+        );
+        assert_eq!(
+            resolve_omnibox_input_with_custom("anything", "evil", &evil_custom),
+            "https://duckduckgo.com/?q=anything"
         );
     }
 }

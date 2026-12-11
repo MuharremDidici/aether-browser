@@ -9,9 +9,49 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 const MAX_IMPORT_HISTORY: usize = 5000;
+const MAX_BOOKMARK_TREE_DEPTH: usize = 32;
+const MAX_IMPORT_TEXT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_SQLITE_DB_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SQLITE_PAGES_VISITED: usize = 200_000;
 const MAX_SQLITE_PAYLOAD_BYTES: usize = 1024 * 1024;
 const WEBKIT_TO_UNIX_EPOCH_MS: i64 = 11_644_473_600_000;
+
+fn is_safe_import_http_url(url: &str) -> bool {
+    !url.chars().any(char::is_control)
+        && (url.get(..7).map(|p| p.eq_ignore_ascii_case("http://")).unwrap_or(false)
+            || url.get(..8).map(|p| p.eq_ignore_ascii_case("https://")).unwrap_or(false))
+}
+
+fn read_bounded_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("Could not stat {}: {e}", path.display()))?;
+    if meta.len() > max_bytes {
+        return Err(format!(
+            "File {} exceeds maximum allowed import size ({max_bytes} bytes)",
+            path.display()
+        ));
+    }
+    fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))
+}
+
+fn read_bounded_file_string(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let bytes = read_bounded_file_bytes(path, max_bytes)?;
+    String::from_utf8(bytes)
+        .map_err(|e| format!("File {} is not valid UTF-8: {e}", path.display()))
+}
+
+fn zeroize_string_in_place(s: &mut String) {
+    if !s.is_empty() {
+        // SAFETY: clearing all bytes in the owned `String`'s buffer to zero before setting len=0.
+        unsafe {
+            let bytes = s.as_bytes_mut();
+            for b in bytes.iter_mut() {
+                std::ptr::write_volatile(b, 0);
+            }
+        }
+        s.clear();
+    }
+}
 
 struct ChromiumSpec {
     id: &'static str,
@@ -209,12 +249,7 @@ pub fn import_bookmarks_from_browser_in_roots(
 
     let profile_dir = resolve_chromium_profile_dir(browser_id, local_app_data, roaming_app_data)?;
     let bookmarks_file = profile_dir.join("Bookmarks");
-    let raw = fs::read_to_string(&bookmarks_file).map_err(|e| {
-        format!(
-            "Could not read {browser_id} bookmarks at {}: {e}",
-            bookmarks_file.display()
-        )
-    })?;
+    let raw = read_bounded_file_string(&bookmarks_file, MAX_IMPORT_TEXT_BYTES)?;
     parse_chromium_bookmarks_json(&raw)
 }
 
@@ -347,17 +382,20 @@ pub fn parse_chromium_bookmarks_json(raw: &str) -> Result<Vec<Bookmark>, String>
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(default_folder);
-        walk_chromium_node(node, folder_name, &mut out);
+        walk_chromium_node(node, folder_name, 0, &mut out);
     }
     Ok(out)
 }
 
-fn walk_chromium_node(node: &Value, current_folder: &str, out: &mut Vec<Bookmark>) {
+fn walk_chromium_node(node: &Value, current_folder: &str, depth: usize, out: &mut Vec<Bookmark>) {
+    if depth > MAX_BOOKMARK_TREE_DEPTH {
+        return;
+    }
     let kind = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if kind == "url" {
         if let Some(url) = node.get("url").and_then(|v| v.as_str()) {
             let trimmed = url.trim();
-            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            if is_safe_import_http_url(trimmed) {
                 let title = node
                     .get("name")
                     .and_then(|v| v.as_str())
@@ -387,9 +425,9 @@ fn walk_chromium_node(node: &Value, current_folder: &str, out: &mut Vec<Bookmark
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or(current_folder);
-                walk_chromium_node(child, child_name, out);
+                walk_chromium_node(child, child_name, depth + 1, out);
             } else {
-                walk_chromium_node(child, current_folder, out);
+                walk_chromium_node(child, current_folder, depth + 1, out);
             }
         }
     }
@@ -426,7 +464,7 @@ fn find_best_firefox_profile(profiles_dir: &Path) -> Option<(PathBuf, usize)> {
 fn import_firefox_bookmarks_from_profile(profile_dir: &Path) -> Result<Vec<Bookmark>, String> {
     let html_path = profile_dir.join("bookmarks.html");
     if html_path.is_file() {
-        if let Ok(html) = fs::read_to_string(&html_path) {
+        if let Ok(html) = read_bounded_file_string(&html_path, MAX_IMPORT_TEXT_BYTES) {
             let items = parse_netscape_bookmarks_html(&html);
             if !items.is_empty() {
                 return Ok(items);
@@ -459,12 +497,12 @@ fn import_firefox_bookmarks_from_profile(profile_dir: &Path) -> Result<Vec<Bookm
                 .map(|e| e.eq_ignore_ascii_case("jsonlz4"))
                 .unwrap_or(false);
             let raw_opt = if is_lz4 {
-                fs::read(&path)
+                read_bounded_file_bytes(&path, MAX_IMPORT_TEXT_BYTES)
                     .ok()
                     .and_then(|bytes| decompress_mozlz4(&bytes).ok())
                     .and_then(|plain| String::from_utf8(plain).ok())
             } else {
-                fs::read_to_string(&path).ok()
+                read_bounded_file_string(&path, MAX_IMPORT_TEXT_BYTES).ok()
             };
             if let Some(raw) = raw_opt {
                 if let Ok(items) = parse_firefox_bookmarks_json(&raw) {
@@ -570,14 +608,17 @@ pub fn parse_firefox_bookmarks_json(raw: &str) -> Result<Vec<Bookmark>, String> 
     let root: Value =
         serde_json::from_str(raw).map_err(|e| format!("Invalid Firefox JSON backup: {e}"))?;
     let mut out = Vec::new();
-    walk_firefox_node(&root, "Firefox Bookmarks", &mut out);
+    walk_firefox_node(&root, "Firefox Bookmarks", 0, &mut out);
     Ok(out)
 }
 
-fn walk_firefox_node(node: &Value, current_folder: &str, out: &mut Vec<Bookmark>) {
+fn walk_firefox_node(node: &Value, current_folder: &str, depth: usize, out: &mut Vec<Bookmark>) {
+    if depth > MAX_BOOKMARK_TREE_DEPTH {
+        return;
+    }
     if let Some(uri) = node.get("uri").and_then(|v| v.as_str()) {
         let trimmed = uri.trim();
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        if is_safe_import_http_url(trimmed) {
             let title = node
                 .get("title")
                 .and_then(|v| v.as_str())
@@ -605,7 +646,7 @@ fn walk_firefox_node(node: &Value, current_folder: &str, out: &mut Vec<Bookmark>
 
     if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
         for child in children {
-            walk_firefox_node(child, next_folder, out);
+            walk_firefox_node(child, next_folder, depth + 1, out);
         }
     }
 }
@@ -976,7 +1017,7 @@ impl<'a> SqliteReader<'a> {
 
         let m = (u.checked_sub(12)? * 32 / 255).checked_sub(23)?;
         let denom = u.checked_sub(4)?.max(1);
-        let k = m + ((payload_len - m) % denom);
+        let k = m + (payload_len.checked_sub(m)? % denom);
         let local_len = if k <= x { k } else { m };
 
         let local_end = payload_start.checked_add(local_len)?;
@@ -1212,10 +1253,9 @@ fn parse_create_table_columns(sql: &str) -> Vec<String> {
 
 fn count_sqlite_table_rows(db_path: &Path, table_name: &str) -> Result<usize, String> {
     let temp = TempDbCopy::copy_from(db_path)?;
-    let mut bytes = fs::read(&temp.path)
-        .map_err(|e| format!("Could not read copied SQLite database: {e}"))?;
+    let mut bytes = read_bounded_file_bytes(&temp.path, MAX_SQLITE_DB_BYTES)?;
     if let Some(ref wal_path) = temp.wal_path {
-        if let Ok(wal_bytes) = fs::read(wal_path) {
+        if let Ok(wal_bytes) = read_bounded_file_bytes(wal_path, MAX_SQLITE_DB_BYTES) {
             apply_sqlite_wal(&mut bytes, &wal_bytes);
         }
     }
@@ -1252,10 +1292,9 @@ fn read_sqlite_history(
     is_webkit_time: bool,
 ) -> Result<Vec<HistoryEntry>, String> {
     let temp = TempDbCopy::copy_from(db_path)?;
-    let mut bytes = fs::read(&temp.path)
-        .map_err(|e| format!("Could not read copied SQLite database {}: {e}", db_path.display()))?;
+    let mut bytes = read_bounded_file_bytes(&temp.path, MAX_SQLITE_DB_BYTES)?;
     if let Some(ref wal_path) = temp.wal_path {
-        if let Ok(wal_bytes) = fs::read(wal_path) {
+        if let Ok(wal_bytes) = read_bounded_file_bytes(wal_path, MAX_SQLITE_DB_BYTES) {
             apply_sqlite_wal(&mut bytes, &wal_bytes);
         }
     }
@@ -1277,9 +1316,7 @@ fn read_sqlite_history(
 
     reader.scan_table_records(root_page, |row| {
         let raw_url = row.get(url_idx).and_then(SqlValue::as_str).unwrap_or("").trim();
-        if !(raw_url.starts_with("http://") || raw_url.starts_with("https://"))
-            || is_transient_auth_or_redirect_url(raw_url)
-        {
+        if !is_safe_import_http_url(raw_url) || is_transient_auth_or_redirect_url(raw_url) {
             return true;
         }
         let title = title_idx
@@ -1421,7 +1458,7 @@ fn fallback_title_from_origin(origin: &str) -> String {
 
 /// Parses Chrome, Edge, Brave, Firefox, or Bitwarden password CSV exports into credentials.
 pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String> {
-    let records = parse_rfc4180_csv_records(csv)?;
+    let mut records = parse_rfc4180_csv_records(csv)?;
     let Some(header_row) = records.first() else {
         return Err("Password CSV is empty".into());
     };
@@ -1445,9 +1482,19 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
     let totp_col = find_col(&["login_totp", "totp", "totp_secret", "otpauth"]);
 
     let Some(pass_idx) = pass_col else {
+        for row in &mut records {
+            for cell in row {
+                zeroize_string_in_place(cell);
+            }
+        }
         return Err("CSV header is missing a 'password' column".into());
     };
     if url_col.is_none() && title_col.is_none() {
+        for row in &mut records {
+            for cell in row {
+                zeroize_string_in_place(cell);
+            }
+        }
         return Err("CSV header is missing a 'url' or 'name' column".into());
     }
 
@@ -1465,7 +1512,7 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
             .and_then(|i| row.get(i))
             .map(|s| s.trim())
             .unwrap_or("");
-        if origin.is_empty() && raw_title.is_empty() {
+        if (origin.is_empty() && raw_title.is_empty()) || origin.chars().any(char::is_control) {
             continue;
         }
         let username = user_col
@@ -1498,6 +1545,12 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
             notes,
             totp_secret,
         });
+    }
+
+    for row in &mut records {
+        for cell in row {
+            zeroize_string_in_place(cell);
+        }
     }
 
     Ok(out)
@@ -1932,5 +1985,29 @@ mod tests {
 
         drop(_open_handle);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deeply_nested_bookmarks_and_unsafe_urls_are_handled_safely() {
+        let mut nested = r#"{"type":"url","name":"Deep","url":"https://deep.example/"}"#.to_string();
+        for _ in 0..50 {
+            nested = format!(r#"{{"type":"folder","name":"F","children":[{nested}]}}"#);
+        }
+        let doc = format!(
+            r#"{{"roots":{{"bookmark_bar":{{"type":"folder","name":"Bar","children":[{nested},{{"type":"url","name":"BadJs","url":"javascript:alert(1)"}},{{"type":"url","name":"BadCtrl","url":"https://evil.example/\nfoo"}},{{"type":"url","name":"Good","url":"https://good.example/"}}]}}}}}}"#
+        );
+        let bms = parse_chromium_bookmarks_json(&doc).unwrap();
+        assert_eq!(bms.len(), 1);
+        assert_eq!(bms[0].url, "https://good.example/");
+
+        // Extreme nesting (> serde_json 128 limit) returns Err cleanly instead of panicking
+        let mut extreme = r#"{"type":"url","name":"Deep","url":"https://deep.example/"}"#.to_string();
+        for _ in 0..160 {
+            extreme = format!(r#"{{"type":"folder","name":"F","children":[{extreme}]}}"#);
+        }
+        let extreme_doc = format!(
+            r#"{{"roots":{{"bookmark_bar":{{"type":"folder","name":"Bar","children":[{extreme}]}}}}}}"#
+        );
+        assert!(parse_chromium_bookmarks_json(&extreme_doc).is_err());
     }
 }

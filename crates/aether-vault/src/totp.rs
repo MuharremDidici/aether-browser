@@ -131,8 +131,10 @@ fn parse_totp_input(secret_or_uri: &str) -> Result<ParsedTotpParams, String> {
 /// Generates an RFC 6238 TOTP code from either a raw Base32 secret or a full `otpauth://totp/...`
 /// URI (supporting `SHA1`/`SHA256`/`SHA512`, `6`/`8` digits, and custom `period`).
 pub(crate) fn generate_totp(secret_or_uri: &str, now_secs: u64) -> Result<TotpCode, String> {
-    let params = parse_totp_input(secret_or_uri)?;
-    let mut key = decode_base32(&params.secret)?;
+    let mut params = parse_totp_input(secret_or_uri)?;
+    let key_res = decode_base32(&params.secret);
+    params.secret.zeroize();
+    let mut key = key_res?;
     if key.is_empty() {
         return Err("Empty TOTP secret".to_string());
     }
@@ -236,6 +238,7 @@ pub(crate) fn generate_password_with_options(
         let idx = random_index(all_chars.len());
         chars.push(all_chars[idx]);
     }
+    all_chars.zeroize();
 
     for i in (1..chars.len()).rev() {
         let j = random_index(i + 1);

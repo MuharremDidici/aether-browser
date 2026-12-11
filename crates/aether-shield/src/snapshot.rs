@@ -164,11 +164,12 @@ impl ShieldEngine {
                     .map_err(|_| "Invalid snapshot length".to_string())?,
             ) as usize;
             cursor += 4;
-            if cursor + len > data.len() {
-                return Err("Truncated snapshot engine payload".to_string());
-            }
-            slices.push(&data[cursor..cursor + len]);
-            cursor += len;
+            let next_cursor = cursor
+                .checked_add(len)
+                .filter(|&end| end <= data.len())
+                .ok_or_else(|| "Truncated snapshot engine payload".to_string())?;
+            slices.push(&data[cursor..next_cursor]);
+            cursor = next_cursor;
         }
 
         let resources = scriptlets::standard_ubo_scriptlets();
@@ -328,8 +329,9 @@ pub(crate) fn compile_categorized_engines(
         }
     }
 
-    // Propagate cross-category `@@` exception rules so exceptions in any list/custom_blocklist
-    // exempt matching blocking rules in the other categorized engines natively.
+    // Propagate cross-category `@@` exception rules across ad/tracker/annoyance engines.
+    // Never propagate ad/tracker/annoyance exceptions into `malware_set` so EasyList allowlists
+    // cannot accidentally bypass Safe Browsing malware rules.
     for exc in [&tracker_exceptions, &malware_exceptions, &annoyance_exceptions] {
         if !exc.is_empty() {
             ad_set.add_filter_list(exc.to_string(), opts);
@@ -338,11 +340,6 @@ pub(crate) fn compile_categorized_engines(
     for exc in [&ad_exceptions, &malware_exceptions, &annoyance_exceptions] {
         if !exc.is_empty() {
             tracker_set.add_filter_list(exc.to_string(), opts);
-        }
-    }
-    for exc in [&ad_exceptions, &tracker_exceptions, &annoyance_exceptions] {
-        if !exc.is_empty() {
-            malware_set.add_filter_list(exc.to_string(), opts);
         }
     }
     for exc in [&ad_exceptions, &tracker_exceptions, &malware_exceptions] {

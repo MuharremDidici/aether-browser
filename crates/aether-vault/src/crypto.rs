@@ -176,6 +176,10 @@ pub(crate) fn decrypt_persisted_entries(
                 return Err("Vault entry integrity check failed".to_string());
             }
         };
+        if decrypted_entries.contains_key(&entry.id) {
+            zeroize_entries_map(&mut decrypted_entries);
+            return Err("Duplicate vault entry ID detected".to_string());
+        }
         decrypted_entries.insert(entry.id.clone(), entry);
     }
     Ok(decrypted_entries)
@@ -399,7 +403,7 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut inner = Sha256::new();
     inner.update(ipad);
     inner.update(data);
-    let inner_hash = inner.finalize();
+    let mut inner_hash: [u8; 32] = inner.finalize().into();
 
     let mut outer = Sha256::new();
     outer.update(opad);
@@ -409,6 +413,7 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     key_block.zeroize();
     ipad.zeroize();
     opad.zeroize();
+    inner_hash.zeroize();
     out
 }
 

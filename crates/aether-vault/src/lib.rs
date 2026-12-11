@@ -370,11 +370,6 @@ impl PasswordVault {
     pub fn unlock_at(&mut self, master_password: &str, now_ms: u64) -> Result<bool, String> {
         self.check_lockout(now_ms)?;
 
-        if master_password.is_empty() {
-            self.record_failed_attempt(now_ms);
-            return Ok(false);
-        }
-
         if self.persisted.is_none() {
             self.load_persisted_header();
         }
@@ -382,6 +377,11 @@ impl PasswordVault {
             Some(p) => p.clone(),
             None => return Ok(false),
         };
+
+        if master_password.is_empty() {
+            self.record_failed_attempt(now_ms);
+            return Ok(false);
+        }
 
         let is_v2 = persisted.version >= 2;
         let Some(mut candidate_key) = verify_persisted_password(&persisted, master_password)? else {
@@ -578,6 +578,7 @@ impl PasswordVault {
     /// Stages and persists atomically BEFORE mutating `self.entries`.
     pub fn save(&mut self, mut entry: VaultEntry) -> Result<VaultEntrySummary, String> {
         if !self.is_unlocked() {
+            zeroize_entry(&mut entry);
             return Err("Password vault is locked".to_string());
         }
 
@@ -627,8 +628,11 @@ impl PasswordVault {
     /// Saves a batch of vault entries atomically in a single re-encryption pass, skipping empty
     /// passwords and exact `(origin, username, password)` duplicates. Returns count imported.
     /// Stages and persists atomically BEFORE mutating `self.entries`.
-    pub fn save_batch(&mut self, entries: Vec<VaultEntry>) -> Result<usize, String> {
+    pub fn save_batch(&mut self, mut entries: Vec<VaultEntry>) -> Result<usize, String> {
         if !self.is_unlocked() {
+            for entry in &mut entries {
+                zeroize_entry(entry);
+            }
             return Err("Password vault is locked".to_string());
         }
         let now = now_millis();
@@ -910,6 +914,14 @@ pub(crate) fn parse_origin_strict(input: &str) -> Option<ParsedOrigin> {
     let candidate = if trimmed.contains("://") {
         trimmed
     } else {
+        if let Some((before_colon, _)) = trimmed.split_once(':') {
+            if matches!(
+                before_colon,
+                "javascript" | "vbscript" | "data" | "file" | "about" | "blob" | "mailto" | "tel"
+            ) {
+                return None;
+            }
+        }
         format!("https://{trimmed}")
     };
     let parsed = url::Url::parse(&candidate).ok()?;
@@ -1350,8 +1362,55 @@ pub(crate) mod tests {
 
         // IPv6 bracketed origin canonicalization and auto_lock_minutes == 0 disables locking
         assert!(origins_match("https://[2001:db8::1]:8443/app", "https://[2001:db8::1]:8443/login"));
+        // Reject pseudo-schemes without `://` such as javascript:123 or data:80
+        assert!(!origins_match("javascript:123", "https://javascript:123"));
+        assert!(!origins_match("data:80", "https://data:80"));
+        assert!(origins_match("localhost:3000", "https://localhost:3000/app"));
         vault.set_auto_lock_minutes(0);
         assert!(!vault.check_auto_lock_monotonic());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uninitialized_empty_password_does_not_record_failed_attempt_and_duplicate_id_rejected() {
+        let dir = temp_dir("uninit-dup");
+        let mut vault = PasswordVault::new(dir.clone());
+        assert!(!vault.unlock_at("", 1000).unwrap());
+        assert_eq!(vault.status().failed_attempts, 0);
+
+        vault.setup("MasterDupCheck#2026").unwrap();
+        vault
+            .save(sample_entry("One", "https://one.example", "alice", "SecretOne#1234"))
+            .unwrap();
+        vault.lock();
+
+        // Duplicate entry ID in persisted JSON must be rejected on unlock
+        let raw = fs::read_to_string(vault.vault_file_path()).unwrap();
+        let mut parsed: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
+        let dup = parsed.entries[0].clone();
+        parsed.entries.push(dup);
+        let key = crypto::derive_key(
+            "MasterDupCheck#2026",
+            &base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                &parsed.kdf.salt,
+            )
+            .unwrap(),
+            parsed.kdf.log_n,
+            parsed.kdf.r,
+            parsed.kdf.p,
+        )
+        .unwrap();
+        parsed.integrity_mac = Some(crypto::compute_vault_mac(&parsed, &key));
+        fs::write(
+            vault.vault_file_path(),
+            serde_json::to_string_pretty(&parsed).unwrap(),
+        )
+        .unwrap();
+
+        let mut reloaded = PasswordVault::new(dir.clone());
+        assert!(!reloaded.unlock("MasterDupCheck#2026").unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }
