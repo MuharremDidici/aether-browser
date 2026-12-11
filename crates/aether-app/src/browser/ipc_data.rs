@@ -14,12 +14,31 @@ use aether_core::models::{
 };
 use aether_core::omnibox::{build_omnibox_suggestions_with_workspace, OmniboxWorkspaceContext};
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 use tao::window::Window;
 use uuid::Uuid;
+
+thread_local! {
+    static DELETED_DOWNLOAD_IDS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+pub(super) fn mark_downloads_deleted(ids: impl IntoIterator<Item = String>) {
+    DELETED_DOWNLOAD_IDS.with(|cell| {
+        let mut set = cell.borrow_mut();
+        if set.len() > 2048 {
+            set.clear();
+        }
+        set.extend(ids);
+    });
+}
+
+fn is_download_deleted(id: &str) -> bool {
+    DELETED_DOWNLOAD_IDS.with(|cell| cell.borrow().contains(id))
+}
 
 /// Validates bookmark URLs strictly (`http://`, `https://`, `aether://` only; rejects `javascript:`, `data:`, `file:`, etc.).
 pub(crate) fn validate_bookmark_url(raw: &str) -> Result<String, String> {
@@ -253,6 +272,9 @@ pub fn resolve_session_save_tabs(
 
 impl BrowserEngine {
     pub fn on_download_updated(&mut self, item: DownloadItem, tab_id: &str, is_private: bool) {
+        if is_download_deleted(&item.id) {
+            return;
+        }
         let is_terminal = item.state == "completed"
             || item.state == "interrupted"
             || item.state == "cancelled";
@@ -288,6 +310,7 @@ impl BrowserEngine {
             return;
         }
         let ids = std::mem::take(&mut self.private_download_ids);
+        mark_downloads_deleted(ids.iter().cloned());
         let before = self.downloads.len();
         self.downloads.retain(|d| !ids.contains(&d.id));
         if self.downloads.len() != before {
@@ -803,22 +826,26 @@ impl BrowserEngine {
             "downloads:cancel" => {
                 let id = arg_str(args, 0);
                 let ok = webview2_hooks::cancel_download(&id);
-                if ok {
-                    let mut to_persist = None;
-                    if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                let mut cancelled_local = false;
+                let mut to_persist = None;
+                if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                    if ok || d.state == "progressing" || d.state == "paused" {
                         d.state = "cancelled".into();
                         d.speed_bytes_per_sec = 0;
                         d.completed_at = Some(now_millis());
+                        cancelled_local = true;
                         if !self.private_download_ids.contains(&id) {
                             to_persist = Some(d.clone());
                         }
                     }
-                    if let Some(item) = to_persist {
-                        self.storage_lock().upsert_download(item);
-                    }
+                }
+                if let Some(item) = to_persist {
+                    self.storage_lock().upsert_download(item);
+                }
+                if ok || cancelled_local {
                     self.emit("event:downloads-updated", json!(self.downloads));
                 }
-                Ok(json!(ok))
+                Ok(json!(ok || cancelled_local))
             }
             "downloads:delete" => {
                 let id = arg_str(args, 0);
@@ -829,6 +856,7 @@ impl BrowserEngine {
                 if is_active {
                     let _ = webview2_hooks::cancel_download(&id);
                 }
+                mark_downloads_deleted([id.clone()]);
                 let before_len = self.downloads.len();
                 self.downloads.retain(|d| d.id != id);
                 self.private_download_ids.remove(&id);
@@ -922,6 +950,12 @@ impl BrowserEngine {
                 Ok(json!(ok))
             }
             "downloads:clear-completed" => {
+                mark_downloads_deleted(
+                    self.downloads
+                        .iter()
+                        .filter(|d| d.state != "progressing" && d.state != "paused")
+                        .map(|d| d.id.clone()),
+                );
                 self.downloads
                     .retain(|d| d.state == "progressing" || d.state == "paused");
                 self.private_download_ids
@@ -1151,13 +1185,18 @@ impl BrowserEngine {
             "perf:trim-memory" => {
                 let visible = self.visible_tab_ids();
                 for (tid, wv) in &self.tab_webviews {
-                    let is_audible = self
+                    let is_protected = self
                         .tabs
                         .iter()
                         .find(|t| &t.id == tid)
-                        .map(|t| t.is_audible)
-                        .unwrap_or(false);
-                    if !visible.contains(tid) && !is_audible {
+                        .map(|t| t.is_audible || t.is_pip)
+                        .unwrap_or(false)
+                        || self
+                            .tab_media_states
+                            .get(tid)
+                            .map(|m| m.is_pip)
+                            .unwrap_or(false);
+                    if !visible.contains(tid) && !is_protected {
                         let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
                         let entry = self
                             .tab_visual_state
@@ -1881,5 +1920,13 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn deleted_download_ids_prevent_late_callback_resurrection() {
+        let id = format!("dl-test-{}", uuid::Uuid::new_v4());
+        assert!(!super::is_download_deleted(&id));
+        super::mark_downloads_deleted([id.clone()]);
+        assert!(super::is_download_deleted(&id));
     }
 }

@@ -31,28 +31,48 @@ impl BrowserEngine {
         let res = match channel {
             "tab:set-group" => {
                 let id = arg_str(args, 0);
-                let grp = args.get(1).and_then(|v| v.as_str()).map(String::from);
-                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-                    t.group_id = grp;
-                    self.emit_tabs_now();
-                    self.persist_session();
+                let grp = args
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                if let Some(tab_ws) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.workspace_id.clone())
+                {
+                    let valid_grp = grp.filter(|gid| {
+                        self.tab_groups
+                            .iter()
+                            .any(|g| g.id == *gid && g.workspace_id == tab_ws)
+                    });
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        t.group_id = valid_grp;
+                        self.emit_tabs_now();
+                        self.persist_session();
+                    }
                 }
                 Ok(Value::Null)
             }
             "group:create" => {
+                let requested_ws = args
+                    .get(2)
+                    .and_then(|v| v.as_str())
+                    .filter(|ws| self.workspaces.iter().any(|w| w.id == *ws))
+                    .map(String::from)
+                    .unwrap_or_else(|| self.active_workspace_id.clone());
                 let grp = TabGroup {
                     id: Uuid::new_v4().to_string(),
                     name: arg_str(args, 0),
                     color: arg_str(args, 1),
                     collapsed: false,
-                    workspace_id: args
-                        .get(2)
-                        .and_then(|v| v.as_str())
-                        .map(String::from)
-                        .unwrap_or_else(|| self.active_workspace_id.clone()),
+                    workspace_id: requested_ws,
                 };
                 self.tab_groups.push(grp.clone());
                 self.storage_lock().save_tab_groups(self.tab_groups.clone());
+                self.persist_session();
                 self.emit("event:groups-updated", json!(self.tab_groups));
                 Ok(json!(grp))
             }
@@ -71,8 +91,11 @@ impl BrowserEngine {
                     }
                     g.clone()
                 });
-                self.storage_lock().save_tab_groups(self.tab_groups.clone());
-                self.emit("event:groups-updated", json!(self.tab_groups));
+                if updated.is_some() {
+                    self.storage_lock().save_tab_groups(self.tab_groups.clone());
+                    self.persist_session();
+                    self.emit("event:groups-updated", json!(self.tab_groups));
+                }
                 Ok(json!(updated))
             }
             "group:delete" => {
@@ -84,6 +107,7 @@ impl BrowserEngine {
                     }
                 }
                 self.storage_lock().save_tab_groups(self.tab_groups.clone());
+                self.persist_session();
                 self.emit("event:groups-updated", json!(self.tab_groups));
                 self.emit_tabs_now();
                 Ok(Value::Null)

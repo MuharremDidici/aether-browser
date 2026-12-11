@@ -363,8 +363,8 @@ mod imp {
   let n;
   while ((n = walker.nextNode()) && texts.length < 400) {
     const parent = n.parentElement;
-    if (!parent || SKIP.has(parent.tagName)) continue;
-    if (parent.closest && parent.closest('script,style,code,pre,textarea,input,svg,[contenteditable="true"]')) continue;
+    if (!parent || SKIP.has(parent.tagName) || parent.isContentEditable) continue;
+    if (parent.closest && parent.closest('script,style,code,pre,textarea,input,svg,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]')) continue;
     const trimmed = (n.nodeValue || '').trim();
     if (trimmed.length < 2 || /^[\d\s\p{P}\p{S}]+$/u.test(trimmed)) continue;
     texts.push(trimmed);
@@ -382,8 +382,8 @@ mod imp {
   let n;
   while ((n = walker.nextNode()) && nodes.length < 400) {
     const parent = n.parentElement;
-    if (!parent || SKIP.has(parent.tagName)) continue;
-    if (parent.closest && parent.closest('script,style,code,pre,textarea,input,svg,[contenteditable="true"]')) continue;
+    if (!parent || SKIP.has(parent.tagName) || parent.isContentEditable) continue;
+    if (parent.closest && parent.closest('script,style,code,pre,textarea,input,svg,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]')) continue;
     const orig = window.__aetherOrigText.has(n) ? window.__aetherOrigText.get(n) : (n.nodeValue || '');
     const trimmed = orig.trim();
     if (trimmed.length < 2 || /^[\d\s\p{P}\p{S}]+$/u.test(trimmed)) continue;
@@ -1000,11 +1000,12 @@ mod imp {
     pub fn clear_origin_storage_cdp(_webview: &WebView, _origin: &str) -> bool {
         false
     }
-    pub fn clear_origin_storage_cdp_with_done<F>(_webview: &WebView, _origin: &str, on_done: F)
+    pub fn clear_origin_storage_cdp_with_done<F>(_webview: &WebView, _origin: &str, on_done: F) -> bool
     where
         F: FnOnce(bool) + Send + 'static,
     {
         on_done(false);
+        false
     }
     pub fn capture_fullpage_screenshot_cdp<F>(_webview: &WebView, callback: F)
     where

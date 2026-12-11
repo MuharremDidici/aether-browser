@@ -3,7 +3,6 @@ use super::{
     safely_remove_unmounted_partition_files, sanitize_partition_dir, BrowserEngine,
     PendingPartitionWipe,
 };
-use crate::events::UserEvent;
 use crate::webview2_hooks;
 use aether_core::models::{effective_global_theme, BrowserSettings, Workspace, INTERNAL_PROTOCOL};
 #[cfg(test)]
@@ -239,6 +238,9 @@ impl BrowserEngine {
         let was_active = self.active_tab_id.as_deref() == Some(tab_id);
 
         if old_ws_id != target_ws.id {
+            if was_active {
+                self.exit_html_fullscreen_if_active(window);
+            }
             if self.split_view.enabled
                 && (self.split_view.left_tab_id.as_deref() == Some(tab_id)
                     || self.split_view.right_tab_id.as_deref() == Some(tab_id))
@@ -253,6 +255,8 @@ impl BrowserEngine {
             self.password_form_tabs.remove(tab_id);
             self.tab_certificates.remove(tab_id);
             self.tab_media_states.remove(tab_id);
+            self.tab_nav_history.remove(tab_id);
+            self.pending_allowed_local_files.remove(tab_id);
             if self
                 .pending_password_prompt
                 .as_ref()
@@ -266,6 +270,16 @@ impl BrowserEngine {
             self.tabs[idx].is_private = target_ws.is_private;
             self.tabs[idx].group_id = None;
             self.tabs[idx].island_id = None;
+            self.tabs[idx].is_loading = false;
+            self.tabs[idx].is_audible = false;
+            self.tabs[idx].media_paused = false;
+            self.tabs[idx].is_pip = false;
+            self.tabs[idx].is_suspended = false;
+            self.tabs[idx].can_go_back = false;
+            self.tabs[idx].can_go_forward = false;
+            self.tabs[idx].memory_kb = 0;
+            self.tabs[idx].cpu_percent = 0.0;
+            self.tabs[idx].scroll_y = None;
 
             self.remove_tab_webview(tab_id);
             if old_private && !target_ws.is_private {
@@ -434,13 +448,7 @@ impl BrowserEngine {
                         }
                     }
                     if id == self.active_workspace_id {
-                        self.last_applied_chrome_theme = effective.clone();
-                        if let Some(window_id) = self.window_id {
-                            let _ = self.proxy.send_event(UserEvent::ThemeChanged {
-                                window_id,
-                                theme: effective,
-                            });
-                        }
+                        self.sync_scheduled_themes_if_changed();
                     }
                     self.emit_workspaces_updated();
                     self.persist_session();
@@ -482,13 +490,7 @@ impl BrowserEngine {
                             }
                         }
                     }
-                    self.last_applied_chrome_theme = effective.clone();
-                    if let Some(window_id) = self.window_id {
-                        let _ = self.proxy.send_event(UserEvent::ThemeChanged {
-                            window_id,
-                            theme: effective,
-                        });
-                    }
+                    self.sync_scheduled_themes_if_changed();
 
                     let chosen_tab = target_tab_id
                         .filter(|tid| {
@@ -525,11 +527,14 @@ impl BrowserEngine {
         if self.workspaces.len() <= 1 {
             return;
         }
-        let removed_ws = self
+        let Some((part, is_private)) = self
             .workspaces
             .iter()
             .find(|w| w.id == ws_id)
-            .map(|w| (w.partition.clone(), w.is_private));
+            .map(|w| (w.partition.clone(), w.is_private))
+        else {
+            return;
+        };
 
         let doomed_ids: Vec<String> = self
             .tabs
@@ -543,11 +548,26 @@ impl BrowserEngine {
             .map(|a| doomed_ids.contains(a))
             .unwrap_or(false);
 
+        if active_doomed {
+            self.exit_html_fullscreen_if_active(window);
+        }
+        if self
+            .pending_password_prompt
+            .as_ref()
+            .is_some_and(|p| doomed_ids.contains(&p.tab_id))
+        {
+            self.clear_pending_password_prompt();
+        }
         self.burn_forgetful_origins_for_closing_tabs(&doomed_ids);
         for tid in &doomed_ids {
             webview2_hooks::cancel_pending_permissions_for_tab(tid);
             self.remove_tab_webview(tid);
             self.password_form_tabs.remove(tid);
+            self.tab_nav_history.remove(tid);
+            self.pending_allowed_local_files.remove(tid);
+            if let Ok(mut sh) = self.shield.lock() {
+                sh.prune_tab(tid);
+            }
         }
         if self.split_view.enabled
             && (self
@@ -572,13 +592,12 @@ impl BrowserEngine {
         self.workspaces.retain(|w| w.id != ws_id);
         self.tabs.retain(|t| t.workspace_id != ws_id);
         self.tab_groups.retain(|g| g.workspace_id != ws_id);
+        self.closed_tabs.retain(|c| c.workspace_id != ws_id);
         let data_dir = self.storage_lock().data_dir().to_path_buf();
-        if let Some((part, is_private)) = removed_ws {
-            self.pending_partition_wipes.remove(&part);
-            self.workspace_contexts.remove(&part);
-            if !is_private {
-                safely_delete_workspace_profile_dir(&data_dir, &part);
-            }
+        self.pending_partition_wipes.remove(&part);
+        self.workspace_contexts.remove(&part);
+        if !is_private {
+            safely_delete_workspace_profile_dir(&data_dir, &part);
         }
         self.wipe_private_context_if_empty();
         self.purge_private_downloads_if_empty();
@@ -617,6 +636,7 @@ impl BrowserEngine {
             self.persist_session();
         }
 
+        self.sync_telemetry_active();
         self.emit("event:groups-updated", json!(self.tab_groups));
         self.emit_workspaces_updated();
     }

@@ -1138,6 +1138,8 @@ pub fn spawn_windows_self_updater(
 #[cfg(not(target_os = "windows"))]
 pub fn spawn_windows_self_updater(
     _staged_exe: &Path,
+    _expected_sha256: Option<&str>,
+    _strict_signature: bool,
     _new_version: Option<&str>,
 ) -> Result<(), String> {
     Err("Self-update relaunch is only supported on Windows".into())

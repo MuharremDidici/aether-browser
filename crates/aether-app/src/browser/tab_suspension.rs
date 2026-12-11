@@ -127,7 +127,18 @@ impl BrowserEngine {
         for tid in tab_ids {
             if let Some(wv) = self.tab_webviews.get(&tid) {
                 let is_vis = visible.iter().any(|id| id == &tid);
-                let target_low = low_bg && !is_vis;
+                let is_protected = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == tid)
+                    .map(|t| t.is_audible || t.is_pip)
+                    .unwrap_or(false)
+                    || self
+                        .tab_media_states
+                        .get(&tid)
+                        .map(|m| m.is_pip)
+                        .unwrap_or(false);
+                let target_low = low_bg && !is_vis && !is_protected;
                 let prev = self.tab_visual_state.get(&tid).copied().unwrap_or_default();
                 if prev.low_memory != target_low && webview2_hooks::set_memory_usage_target_low(wv, target_low)
                 {
@@ -198,6 +209,14 @@ impl BrowserEngine {
         let victims =
             select_tabs_for_ram_limit(&self.tabs, &active_refs, current_ram_mb, limit_mb);
         for id in victims {
+            if self
+                .tab_media_states
+                .get(&id)
+                .map(|m| m.is_pip)
+                .unwrap_or(false)
+            {
+                continue;
+            }
             if hard_limit {
                 self.hibernate_tab(&id, window);
             } else if !self.pending_suspend_tabs.contains_key(&id) {
@@ -228,16 +247,30 @@ impl BrowserEngine {
     }
 
     pub fn on_tab_suspend_completed(&mut self, tab_id: String, succeeded: bool) {
-        self.pending_suspend_tabs.remove(&tab_id);
+        let was_pending = self.pending_suspend_tabs.remove(&tab_id).is_some();
         let is_visible = self.visible_tab_ids().iter().any(|id| id == &tab_id);
-        if succeeded && !is_visible {
+        let is_pip_state = self
+            .tab_media_states
+            .get(&tab_id)
+            .map(|m| m.is_pip)
+            .unwrap_or(false);
+        let can_stay_suspended = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| !t.is_hibernated && !t.is_pinned && !t.is_audible && !t.is_pip)
+            .unwrap_or(false);
+
+        if succeeded && was_pending && !is_visible && !is_pip_state && can_stay_suspended {
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.is_suspended = true;
                 self.emit_tabs_now();
             }
-        } else if is_visible {
-            if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                webview2_hooks::resume_webview(wv);
+        } else {
+            if succeeded {
+                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                    webview2_hooks::resume_webview(wv);
+                }
             }
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.is_suspended = false;
@@ -291,6 +324,7 @@ impl BrowserEngine {
     }
 
     pub fn sweep_idle_tabs(&mut self, window: &Window) {
+        self.sync_scheduled_themes_if_changed();
         self.sweep_delayed_suspends();
         self.check_vault_auto_lock();
         let now = now_millis();

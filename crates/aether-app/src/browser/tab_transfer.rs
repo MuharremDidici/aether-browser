@@ -85,6 +85,16 @@ impl BrowserEngine {
         webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
         self.pending_suspend_tabs.remove(tab_id);
         self.tab_visual_state.remove(tab_id);
+        self.pending_allowed_local_files.remove(tab_id);
+        self.tab_nav_history.remove(tab_id);
+        self.pending_ai_jobs.retain(|_, job| job.tab_id != tab_id);
+        if self
+            .pending_password_prompt
+            .as_ref()
+            .is_some_and(|p| p.tab_id == tab_id)
+        {
+            self.clear_pending_password_prompt();
+        }
 
         let webview = self.tab_webviews.remove(tab_id);
         let certificate = self.tab_certificates.remove(tab_id);
@@ -174,15 +184,17 @@ impl BrowserEngine {
             self.password_form_tabs.insert(tab_id.clone());
         }
 
-        prepare_adopted_live_tab(&mut tab, now_millis());
-
-        if let Some(wv) = detached.webview {
-            self.tab_visual_state.remove(&tab_id);
-            let _ = webview2_hooks::reparent_tab_webview(&wv, window);
-            crate::window_subclass::subclass_tab_webview_child(&wv, window);
-            webview2_hooks::register_tab_window_id(&tab_id, window.id());
-            self.tab_webviews.insert(tab_id.clone(), wv);
+        if tab.group_id.as_ref().is_some_and(|gid| {
+            !self
+                .tab_groups
+                .iter()
+                .any(|g| g.id == *gid && g.workspace_id == tab.workspace_id)
+        }) {
+            tab.group_id = None;
         }
+        let was_suspended = tab.is_suspended;
+        prepare_adopted_live_tab(&mut tab, now_millis());
+        self.reattach_adopted_webview(&tab_id, detached.webview, was_suspended, window);
 
         self.tabs.push(tab);
         self.active_tab_id = Some(tab_id.clone());
@@ -237,16 +249,18 @@ impl BrowserEngine {
             self.password_form_tabs.insert(tab_id.clone());
         }
 
-        let now = now_millis();
-        prepare_adopted_live_tab(&mut tab, now);
-
-        if let Some(wv) = detached.webview {
-            self.tab_visual_state.remove(&tab_id);
-            let _ = webview2_hooks::reparent_tab_webview(&wv, window);
-            crate::window_subclass::subclass_tab_webview_child(&wv, window);
-            webview2_hooks::register_tab_window_id(&tab_id, window.id());
-            self.tab_webviews.insert(tab_id.clone(), wv);
+        if tab.group_id.as_ref().is_some_and(|gid| {
+            !self
+                .tab_groups
+                .iter()
+                .any(|g| g.id == *gid && g.workspace_id == tab.workspace_id)
+        }) {
+            tab.group_id = None;
         }
+        let now = now_millis();
+        let was_suspended = tab.is_suspended;
+        prepare_adopted_live_tab(&mut tab, now);
+        self.reattach_adopted_webview(&tab_id, detached.webview, was_suspended, window);
 
         self.exit_html_fullscreen_if_active(window);
         self.overlay_cutouts
@@ -269,5 +283,24 @@ impl BrowserEngine {
         self.emit_tabs_now();
         self.emit_autofill_state_for_active_tab(false);
         self.persist_session();
+    }
+
+    fn reattach_adopted_webview(
+        &mut self,
+        tab_id: &str,
+        webview: Option<wry::WebView>,
+        was_suspended: bool,
+        window: &Window,
+    ) {
+        if let Some(wv) = webview {
+            self.tab_visual_state.remove(tab_id);
+            let _ = webview2_hooks::reparent_tab_webview(&wv, window);
+            crate::window_subclass::subclass_tab_webview_child(&wv, window);
+            webview2_hooks::register_tab_window_id(tab_id, window.id());
+            if was_suspended {
+                webview2_hooks::resume_webview(&wv);
+            }
+            self.tab_webviews.insert(tab_id.to_string(), wv);
+        }
     }
 }

@@ -386,17 +386,20 @@ mod imp {
     /// and resolves IPC with exact success/error status.
     pub fn control_tab_media_async(
         webview: &WebView,
+        tab_id: String,
         action: &str,
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
         if action != "pip" {
             control_tab_media(webview, action);
-            let _ = proxy.send_event(UserEvent::ResolveIpc {
-                id: ipc_id,
-                ok: true,
-                payload: serde_json::json!({ "ok": true }),
-            });
+            if !ipc_id.is_empty() {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: serde_json::json!({ "ok": true }),
+                });
+            }
             return;
         }
         let expr = r#"(async () => {
@@ -443,23 +446,25 @@ mod imp {
             "userGesture": true,
         })
         .to_string();
-        type MediaFinishSlot = Arc<Mutex<Option<(String, EventLoopProxy<UserEvent>)>>>;
-        let finish_slot: MediaFinishSlot = Arc::new(Mutex::new(Some((ipc_id, proxy))));
+        type MediaFinishSlot = Arc<Mutex<Option<(String, String, EventLoopProxy<UserEvent>)>>>;
+        let finish_slot: MediaFinishSlot = Arc::new(Mutex::new(Some((tab_id, ipc_id, proxy))));
         unsafe {
             let Ok(core) = webview.controller().CoreWebView2() else {
-                if let Some((id, p)) = finish_slot.lock().ok().and_then(|mut g| g.take()) {
-                    let _ = p.send_event(UserEvent::ResolveIpc {
-                        id,
-                        ok: true,
-                        payload: serde_json::json!({ "ok": false, "error": "CoreWebView2 unavailable" }),
-                    });
+                if let Some((_, id, p)) = finish_slot.lock().ok().and_then(|mut g| g.take()) {
+                    if !id.is_empty() {
+                        let _ = p.send_event(UserEvent::ResolveIpc {
+                            id,
+                            ok: true,
+                            payload: serde_json::json!({ "ok": false, "error": "CoreWebView2 unavailable" }),
+                        });
+                    }
                 }
                 return;
             };
             let params_h = HSTRING::from(params);
             let cb_slot = Arc::clone(&finish_slot);
             let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
-                if let Some((id, p)) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                if let Some((tid, id, p)) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
                     let payload = if hr.is_ok() {
                         let parsed: serde_json::Value =
                             serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
@@ -471,21 +476,33 @@ mod imp {
                     } else {
                         serde_json::json!({ "ok": false, "error": format!("CDP Runtime.evaluate failed: {hr:?}") })
                     };
-                    let _ = p.send_event(UserEvent::ResolveIpc {
-                        id,
-                        ok: true,
-                        payload,
-                    });
+                    if !tid.is_empty() && payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                        if let Some(active) = payload.get("active").and_then(|v| v.as_bool()) {
+                            let _ = p.send_event(UserEvent::TabMediaStateChanged {
+                                tab_id: tid,
+                                is_pip: active,
+                            });
+                        }
+                    }
+                    if !id.is_empty() {
+                        let _ = p.send_event(UserEvent::ResolveIpc {
+                            id,
+                            ok: true,
+                            payload,
+                        });
+                    }
                 }
                 Ok(())
             }));
             if let Err(e) = core.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), &params_h, &handler) {
-                if let Some((id, p)) = finish_slot.lock().ok().and_then(|mut g| g.take()) {
-                    let _ = p.send_event(UserEvent::ResolveIpc {
-                        id,
-                        ok: true,
-                        payload: serde_json::json!({ "ok": false, "error": format!("CDP PiP call failed: {e}") }),
-                    });
+                if let Some((_, id, p)) = finish_slot.lock().ok().and_then(|mut g| g.take()) {
+                    if !id.is_empty() {
+                        let _ = p.send_event(UserEvent::ResolveIpc {
+                            id,
+                            ok: true,
+                            payload: serde_json::json!({ "ok": false, "error": format!("CDP PiP call failed: {e}") }),
+                        });
+                    }
                 }
             }
         }
@@ -664,15 +681,18 @@ mod imp {
     pub fn control_tab_media(_webview: &WebView, _action: &str) {}
     pub fn control_tab_media_async(
         _webview: &WebView,
+        _tab_id: String,
         _action: &str,
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        let _ = proxy.send_event(UserEvent::ResolveIpc {
-            id: ipc_id,
-            ok: true,
-            payload: serde_json::json!({ "ok": false, "error": "PiP unsupported on non-Windows" }),
-        });
+        if !ipc_id.is_empty() {
+            let _ = proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: serde_json::json!({ "ok": false, "error": "PiP unsupported on non-Windows" }),
+            });
+        }
     }
     pub fn set_webview_muted(_webview: &WebView, _muted: bool) {}
     pub fn set_zoom_factor(_webview: &WebView, _factor: f64) {}

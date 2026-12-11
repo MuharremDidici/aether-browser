@@ -880,6 +880,11 @@ fn extract_ai_reply_text(parsed: &Value) -> Result<String, String> {
                 return Ok(cleaned);
             }
         }
+        if let Some(blocks) = msg.get("content").and_then(|v| v.as_array()) {
+            if let Some(joined) = extract_text_from_blocks(blocks) {
+                return Ok(joined);
+            }
+        }
         if let Some(reasoning) = msg
             .get("reasoning_content")
             .or_else(|| msg.get("reasoning"))
@@ -894,6 +899,11 @@ fn extract_ai_reply_text(parsed: &Value) -> Result<String, String> {
     }
 
     if let Some(blocks) = parsed.get("content").and_then(|v| v.as_array()) {
+        return extract_text_from_blocks(blocks)
+            .ok_or_else(|| "AI returned an empty response".to_string());
+    }
+
+    fn extract_text_from_blocks(blocks: &[Value]) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
         for blk in blocks {
             let blk_type = blk.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -907,20 +917,22 @@ fn extract_ai_reply_text(parsed: &Value) -> Result<String, String> {
                 }
             }
         }
-        if parts.is_empty() {
-            for blk in blocks {
-                if let Some(text) = blk.get("text").and_then(|v| v.as_str()) {
-                    let cleaned = strip_think_tags(text);
-                    if !cleaned.trim().is_empty() {
-                        parts.push(cleaned);
-                    }
+        if !parts.is_empty() {
+            return Some(parts.join("\n"));
+        }
+        for blk in blocks {
+            if let Some(text) = blk.get("text").and_then(|v| v.as_str()) {
+                let cleaned = strip_think_tags(text);
+                if !cleaned.trim().is_empty() {
+                    parts.push(cleaned);
                 }
             }
         }
-        if !parts.is_empty() {
-            return Ok(parts.join("\n"));
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("\n"))
         }
-        return Err("AI returned an empty response".into());
     }
 
     Err("AI response did not contain assistant text".into())
@@ -1046,6 +1058,9 @@ pub fn ai_chat_sync(
                     conv_msgs.push(json!({ "role": r, "content": c }));
                 }
             }
+            if conv_msgs.is_empty() {
+                return Err("At least one user or assistant message is required for Anthropic".into());
+            }
             let req = active_ai_agent(is_local)
                 .post(&target)
                 .set("Content-Type", "application/json")
@@ -1065,6 +1080,9 @@ pub fn ai_chat_sync(
         _ => {
             // OpenAI or custom OpenAI-compatible endpoint
             let (target, is_local) = normalize_ai_chat_endpoint("openai", trimmed_ep)?;
+            if !is_local && api_key.trim().is_empty() && target.contains("api.openai.com") {
+                return Err("OpenAI API key is required".into());
+            }
             let mut req = active_ai_agent(is_local)
                 .post(&target)
                 .set("Content-Type", "application/json");
@@ -1178,6 +1196,21 @@ mod tests {
         });
         assert_eq!(extract_ai_reply_text(&openai_reasoning).unwrap(), "Reasoned reply");
 
+        let openai_blocks = json!({
+            "choices": [{
+                "message": {
+                    "content": [
+                        { "type": "reasoning", "text": "internal" },
+                        { "type": "text", "text": "OpenAI block reply" }
+                    ]
+                }
+            }]
+        });
+        assert_eq!(
+            extract_ai_reply_text(&openai_blocks).unwrap(),
+            "OpenAI block reply"
+        );
+
         let anthropic_blocks = json!({
             "content": [
                 { "type": "thinking", "thinking": "hidden" },
@@ -1188,6 +1221,20 @@ mod tests {
             extract_ai_reply_text(&anthropic_blocks).unwrap(),
             "Visible Claude text"
         );
+    }
+
+    #[test]
+    fn ai_chat_sync_validates_provider_preflight_requirements() {
+        let sys_only = vec![("system".to_string(), "Be concise".to_string())];
+        let err_key = ai_chat_sync("anthropic", "", "", "", &sys_only).unwrap_err();
+        assert!(err_key.contains("Anthropic API key"));
+
+        let err_msg = ai_chat_sync("anthropic", "", "", "sk-test", &sys_only).unwrap_err();
+        assert!(err_msg.contains("user or assistant message"));
+
+        let user_msg = vec![("user".to_string(), "Hello".to_string())];
+        let err_openai = ai_chat_sync("openai", "", "", "", &user_msg).unwrap_err();
+        assert!(err_openai.contains("OpenAI API key"));
     }
 
     #[test]

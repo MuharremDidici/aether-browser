@@ -240,6 +240,7 @@ mod imp {
         suggested_filename: &str,
     ) -> Option<PathBuf> {
         let mut file_buf: Vec<u16> = suggested_filename.encode_utf16().collect();
+        file_buf.truncate(4095);
         file_buf.resize(4096, 0);
 
         let dir_str = initial_dir.to_string_lossy();
@@ -492,6 +493,9 @@ mod imp {
                     })
                     .unwrap_or(0);
                 if let Ok(mut g) = item_bytes.lock() {
+                    if g.state != "progressing" {
+                        return Ok(());
+                    }
                     g.received_bytes = rec_u;
                     if tot > 0 {
                         g.total_bytes = tot as u64;

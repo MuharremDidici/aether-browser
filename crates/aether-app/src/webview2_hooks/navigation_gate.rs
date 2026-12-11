@@ -172,15 +172,18 @@ pub(super) unsafe fn attach_navigation_handlers(
                 *pending = (nav_id, uri.clone());
             }
 
-            // Allow one initial user-initiated safe local file:// URL without opening web-initiated file://
+            // Allow user-initiated safe local file:// URL (and #fragment / reloads on that same file) without opening arbitrary file:// targets
             if uri.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) {
+                let uri_base = uri.split('#').next().unwrap_or(&uri);
                 let allowed_local = local_file_slot
                     .lock()
                     .ok()
-                    .and_then(|mut g| g.take())
-                    .map(|expected| {
-                        expected.eq_ignore_ascii_case(&uri)
-                            && aether_shield::is_safe_local_file_url(&uri)
+                    .map(|g| {
+                        g.as_deref().is_some_and(|expected| {
+                            let exp_base = expected.split('#').next().unwrap_or(expected);
+                            exp_base.eq_ignore_ascii_case(uri_base)
+                                && aether_shield::is_safe_local_file_url(&uri)
+                        })
                     })
                     .unwrap_or(false);
                 if allowed_local {
@@ -357,11 +360,23 @@ pub(super) unsafe fn attach_navigation_handlers(
                 let mut is_success = windows::core::BOOL(0);
                 let _ = args.IsSuccess(&mut is_success);
                 if is_success.as_bool() {
-                    if let Some(y) = pending_scroll.lock().ok().and_then(|mut g| g.take()) {
-                        let script = format!(
-                            "(() => {{ try {{ requestAnimationFrame(() => window.scrollTo(0, {y})); setTimeout(() => window.scrollTo(0, {y}), 120); }} catch (_) {{}} }})()"
-                        );
-                        let _ = sender.ExecuteScript(&HSTRING::from(script), None);
+                    let completed_url = pending_url.clone().unwrap_or_else(|| {
+                        let mut src_raw = PWSTR::null();
+                        if sender.Source(&mut src_raw).is_ok() {
+                            take_pwstr(src_raw)
+                        } else {
+                            String::new()
+                        }
+                    });
+                    if !completed_url.is_empty()
+                        && !completed_url.eq_ignore_ascii_case("about:blank")
+                    {
+                        if let Some(y) = pending_scroll.lock().ok().and_then(|mut g| g.take()) {
+                            let script = format!(
+                                "(() => {{ try {{ requestAnimationFrame(() => window.scrollTo(0, {y})); setTimeout(() => window.scrollTo(0, {y}), 120); }} catch (_) {{}} }})()"
+                            );
+                            let _ = sender.ExecuteScript(&HSTRING::from(script), None);
+                        }
                     }
                     return Ok(());
                 }

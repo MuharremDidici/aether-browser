@@ -290,12 +290,14 @@ impl BrowserEngine {
             let storage = self.storage_lock();
             is_url_forgetful(&url, &storage.settings_ref().shield.forgetful_domains)
         };
+        let mut base_url_changed = false;
         let mut tab_is_private = None;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            let base_url_changed = tab.url.split('#').next() != url.split('#').next();
+            base_url_changed = tab.url.split('#').next() != url.split('#').next();
             if base_url_changed {
                 tab.scroll_y = None;
                 tab.media_paused = false;
+                tab.is_pip = false;
             }
             if origin_changed {
                 tab.favicon.clear();
@@ -336,6 +338,17 @@ impl BrowserEngine {
             }
             self.sync_telemetry_active();
             self.emit_tabs_now();
+            if base_url_changed {
+                self.emit(
+                    "event:translate-state",
+                    json!({
+                        "tabId": tab_id,
+                        "translated": false,
+                        "targetLang": "",
+                        "count": 0,
+                    }),
+                );
+            }
             if self.active_tab_id.as_deref() == Some(tab_id) {
                 self.emit("event:status-bar-text", json!({ "text": "" }));
                 self.emit_autofill_state_for_active_tab(false);
@@ -897,9 +910,10 @@ impl BrowserEngine {
             }
             "open-link-private" => {
                 if !payload.is_empty() {
+                    let private_ws_id = self.private_workspace_id();
                     self.create_tab(
                         Some(payload),
-                        Some("ws-private".into()),
+                        Some(private_ws_id),
                         None,
                         true,
                         false,
@@ -954,6 +968,7 @@ impl BrowserEngine {
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
                     webview2_hooks::control_tab_media_async(
                         wv,
+                        tab_id,
                         "pip",
                         String::new(),
                         self.proxy.clone(),
@@ -1165,6 +1180,7 @@ impl BrowserEngine {
                 if let Some(wv) = self.tab_webviews.get(&id) {
                     webview2_hooks::control_tab_media_async(
                         wv,
+                        id,
                         "pip",
                         msg.id.clone(),
                         self.proxy.clone(),
@@ -1293,10 +1309,24 @@ impl BrowserEngine {
             "tab:reopen-closed" => {
                 if let Some(entry) = self.closed_tabs.first().cloned() {
                     self.closed_tabs.remove(0);
+                    let target_ws = if self
+                        .workspaces
+                        .iter()
+                        .any(|w| w.id == entry.workspace_id)
+                    {
+                        entry.workspace_id
+                    } else {
+                        self.active_workspace_id.clone()
+                    };
+                    let valid_group = entry.group_id.filter(|gid| {
+                        self.tab_groups
+                            .iter()
+                            .any(|g| g.id == *gid && g.workspace_id == target_ws)
+                    });
                     let tab = self.create_tab(
                         Some(entry.url),
-                        Some(entry.workspace_id),
-                        entry.group_id,
+                        Some(target_ws),
+                        valid_group,
                         true,
                         entry.is_pinned,
                         Some(false),
@@ -1344,6 +1374,7 @@ impl BrowserEngine {
                     webview2_hooks::set_webview_muted(wv, muted);
                 }
                 self.emit_tabs_now();
+                self.persist_session();
                 Ok(json!(updated))
             }
             "tab:reorder" | "tabs:reorder" => {
@@ -1469,10 +1500,26 @@ impl BrowserEngine {
             "tab:reload" => {
                 let id = arg_str(args, 0);
                 let ignore_cache = args.get(1).and_then(|v| v.as_bool()).unwrap_or(false);
-                if let Some(wv) = self.tab_webviews.get(&id) {
-                    webview2_hooks::reload(wv, ignore_cache);
+                let retry_url = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| extract_error_page_retry_url(&t.url));
+                if let Some(target_url) = retry_url {
+                    self.navigate(&id, &target_url, window);
                 } else {
-                    self.wake_tab(&id, window);
+                    let was_suspended = self
+                        .tabs
+                        .iter()
+                        .any(|t| t.id == id && t.is_suspended);
+                    if was_suspended {
+                        self.wake_tab(&id, window);
+                    }
+                    if let Some(wv) = self.tab_webviews.get(&id) {
+                        webview2_hooks::reload(wv, ignore_cache);
+                    } else if !was_suspended {
+                        self.wake_tab(&id, window);
+                    }
                 }
                 if !self.overlay_visible && self.active_tab_id.as_deref() == Some(id.as_str()) {
                     self.focus_active_tab();
@@ -1700,9 +1747,10 @@ impl BrowserEngine {
             }
             "open-link-private" => {
                 if !payload.is_empty() {
+                    let private_ws_id = self.private_workspace_id();
                     self.create_tab(
                         Some(payload),
-                        Some("ws-private".into()),
+                        Some(private_ws_id),
                         None,
                         true,
                         false,
@@ -1756,6 +1804,7 @@ impl BrowserEngine {
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
                     webview2_hooks::control_tab_media_async(
                         wv,
+                        tab_id,
                         "pip",
                         String::new(),
                         self.proxy.clone(),
@@ -1857,7 +1906,7 @@ pub(crate) fn select_next_active_tab_after_batch_close(
     // Prefer an awake tab closest to the closed active tab so closing a batch never wakes hibernated neighbors.
     if let Some((_, best_awake)) = ws_tabs
         .iter()
-        .filter(|(_, t)| !t.is_suspended)
+        .filter(|(_, t)| !t.is_suspended && !t.is_hibernated)
         .min_by_key(|(idx, _)| idx.abs_diff(target_pos))
     {
         return Some(best_awake.id.clone());
@@ -1866,6 +1915,29 @@ pub(crate) fn select_next_active_tab_after_batch_close(
         .iter()
         .min_by_key(|(idx, _)| idx.abs_diff(target_pos))
         .map(|(_, t)| t.id.clone())
+}
+
+impl BrowserEngine {
+    fn private_workspace_id(&self) -> String {
+        self.workspaces
+            .iter()
+            .find(|w| w.is_private)
+            .map(|w| w.id.clone())
+            .unwrap_or_else(|| "ws-private".to_string())
+    }
+}
+
+pub(crate) fn extract_error_page_retry_url(error_url: &str) -> Option<String> {
+    let query = error_url.strip_prefix("aether://error")?.split('?').nth(1)?;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if k == "url" {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with("aether://error") {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1940,8 +2012,11 @@ mod tests {
 
     #[test]
     fn batch_close_prefers_awake_neighbor_before_hibernated_tab() {
+        let mut hib_only = mk_tab("hib_flag", "ws-1", false, false);
+        hib_only.is_hibernated = true;
         let surviving = vec![
-            mk_tab("hib", "ws-1", false, true),
+            mk_tab("susp", "ws-1", false, true),
+            hib_only,
             mk_tab("awake", "ws-1", false, false),
             mk_tab("other_ws", "ws-2", false, false),
         ];
@@ -1949,6 +2024,23 @@ mod tests {
             select_next_active_tab_after_batch_close(&surviving, "ws-1", Some(0)),
             Some("awake".into())
         );
+    }
+
+    #[test]
+    fn extract_error_page_retry_url_extracts_original_target_and_skips_loop() {
+        assert_eq!(
+            super::extract_error_page_retry_url(
+                "aether://error?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&kind=net&code=ERR"
+            ),
+            Some("https://example.com/a?b=1".into())
+        );
+        assert_eq!(
+            super::extract_error_page_retry_url(
+                "aether://error?url=aether%3A%2F%2Ferror%3Fx%3D1&kind=net"
+            ),
+            None
+        );
+        assert_eq!(super::extract_error_page_retry_url("https://example.com"), None);
     }
 
     #[test]

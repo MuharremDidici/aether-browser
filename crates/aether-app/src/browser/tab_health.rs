@@ -37,14 +37,23 @@ impl BrowserEngine {
                 .map(|t| t.id.clone())
                 .collect();
             for tid in sibling_ids {
+                if self.active_tab_id.as_deref() == Some(tid.as_str()) {
+                    self.exit_html_fullscreen_if_active(window);
+                }
                 self.tab_certificates.remove(&tid);
                 self.remove_tab_webview(&tid);
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tid) {
                     t.is_loading = false;
                     t.is_audible = false;
+                    t.media_paused = false;
                     t.is_suspended = false;
+                    t.is_hibernated = false;
                     t.is_pip = false;
-                    t.url = webview2_hooks::build_aether_error_url(&t.url, "crash", code);
+                    t.memory_kb = 0;
+                    t.cpu_percent = 0.0;
+                    if !t.url.starts_with(INTERNAL_PROTOCOL) {
+                        t.url = webview2_hooks::build_aether_error_url(&t.url, "crash", code);
+                    }
                 }
             }
         } else {
@@ -56,6 +65,7 @@ impl BrowserEngine {
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.is_loading = false;
                 tab.is_audible = false;
+                tab.media_paused = false;
                 tab.is_suspended = false;
                 tab.is_hibernated = false;
                 tab.is_pip = false;
@@ -102,15 +112,27 @@ impl BrowserEngine {
         code: String,
         window: &Window,
     ) {
+        if self.active_tab_id.as_deref() == Some(tab_id.as_str()) {
+            self.exit_html_fullscreen_if_active(window);
+        }
         let error_url = webview2_hooks::build_aether_error_url(&url, &kind, &code);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.url = error_url;
             tab.is_loading = false;
+            tab.is_audible = false;
+            tab.media_paused = false;
+            tab.is_pip = false;
+            tab.is_suspended = false;
+            tab.is_hibernated = false;
+            tab.memory_kb = 0;
+            tab.cpu_percent = 0.0;
             tab.title = "Page Error".into();
         }
+        self.tab_certificates.remove(&tab_id);
         self.remove_tab_webview(&tab_id);
         self.layout_webviews(window);
         self.sync_window_title(window);
+        self.sync_telemetry_active();
         self.emit_tabs_now();
     }
 

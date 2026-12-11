@@ -15,11 +15,27 @@ pub(crate) fn build_google_translate_url(page_url: &str, target_lang: &str) -> S
 
 impl BrowserEngine {
     pub fn on_tab_media_state_changed(&mut self, tab_id: &str, is_pip: bool) {
+        let prev_map = self
+            .tab_media_states
+            .get(tab_id)
+            .map(|m| m.is_pip)
+            .unwrap_or(false);
         if is_pip {
             self.tab_media_states
                 .insert(tab_id.to_string(), TabMediaState { is_pip: true });
+            self.pending_suspend_tabs.remove(tab_id);
         } else {
             self.tab_media_states.remove(tab_id);
+        }
+        let mut prev_tab = None;
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            prev_tab = Some(tab.is_pip);
+            tab.is_pip = is_pip;
+        }
+        if prev_map != is_pip || (prev_tab.is_some() && prev_tab != Some(is_pip)) {
+            self.apply_memory_target_all();
+            self.apply_eco_throttle_for_tab(tab_id);
+            self.emit_tabs_now();
         }
     }
     pub fn on_selection_translation_ready(&self, tab_id: &str, translated: &str) {
@@ -325,6 +341,11 @@ impl BrowserEngine {
 
                 if include_ctx {
                     if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.is_suspended) {
+                            webview2_hooks::resume_webview(wv);
+                            tab.is_suspended = false;
+                            self.pending_suspend_tabs.remove(&tab_id);
+                        }
                         let token = format!("{AI_EXTRACT_PREFIX}{}", msg.id);
                         self.pending_ai_jobs.insert(
                             token.clone(),
@@ -379,6 +400,11 @@ impl BrowserEngine {
                     .unwrap_or_default();
 
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.is_suspended) {
+                        webview2_hooks::resume_webview(wv);
+                        tab.is_suspended = false;
+                        self.pending_suspend_tabs.remove(&tab_id);
+                    }
                     let token = format!("{AI_EXTRACT_PREFIX}{}", msg.id);
                     self.pending_ai_jobs.insert(
                         token.clone(),
@@ -459,8 +485,14 @@ impl BrowserEngine {
                 };
                 if action == "pip" {
                     if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.is_suspended) {
+                            webview2_hooks::resume_webview(wv);
+                            tab.is_suspended = false;
+                            self.pending_suspend_tabs.remove(&tab_id);
+                        }
                         webview2_hooks::control_tab_media_async(
                             wv,
+                            tab_id,
                             "pip",
                             msg.id.clone(),
                             self.proxy.clone(),
@@ -614,16 +646,31 @@ impl BrowserEngine {
                     }
                     "play" | "pause" | "toggle" => {
                         if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                            webview2_hooks::control_tab_media(wv, &action);
-                            if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                                t.media_paused = match action.as_str() {
-                                    "play" => false,
-                                    "pause" => true,
-                                    _ => !t.media_paused,
-                                };
+                            let is_hibernated = self
+                                .tabs
+                                .iter()
+                                .find(|t| t.id == tab_id)
+                                .map(|t| t.is_hibernated)
+                                .unwrap_or(false);
+                            if is_hibernated {
+                                false
+                            } else {
+                                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                    if t.is_suspended {
+                                        webview2_hooks::resume_webview(wv);
+                                        t.is_suspended = false;
+                                        self.pending_suspend_tabs.remove(&tab_id);
+                                    }
+                                    t.media_paused = match action.as_str() {
+                                        "play" => false,
+                                        "pause" => true,
+                                        _ => !t.media_paused,
+                                    };
+                                }
+                                webview2_hooks::control_tab_media(wv, &action);
+                                self.emit_tabs_now();
+                                true
                             }
-                            self.emit_tabs_now();
-                            true
                         } else {
                             false
                         }

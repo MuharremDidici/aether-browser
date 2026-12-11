@@ -664,8 +664,6 @@ impl super::BrowserEngine {
                         );
                         if started {
                             dispatched_any = true;
-                        } else {
-                            remaining_count.fetch_sub(1, Ordering::AcqRel);
                         }
                     }
 

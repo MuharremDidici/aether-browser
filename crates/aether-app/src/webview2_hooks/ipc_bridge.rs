@@ -645,7 +645,7 @@ mod imp {
     /// Builds the Floating Selection Mini-Toolbar script with a closure-scoped per-tab CSPRNG
     /// authentication token (NEVER exposed on `window`, preventing untrusted page JS from spoofing
     /// `window.chrome.webview.postMessage`!).
-    fn build_selection_mini_toolbar_js(token: &str, locale: &LocaleStrings) -> String {
+    pub(super) fn build_selection_mini_toolbar_js(token: &str, locale: &LocaleStrings) -> String {
         let token_literal = serde_json::to_string(&format!("\"{token}\""))
             .unwrap_or_else(|_| "\"\\\"\\\"\"".into());
         let labels_json = serde_json::json!({
@@ -685,20 +685,52 @@ mod imp {
   }};
 
   window.__aetherShowSelectionTranslation = (translated) => {{
-    if (!transBox) return;
-    transBox.style.display = 'block';
-    transBox.textContent = translated || '';
+    if (!transBox) {{
+      showPill();
+    }}
+    if (transBox) {{
+      transBox.style.display = 'block';
+      transBox.textContent = translated || '';
+      return;
+    }}
+    removePill();
+    host = document.createElement('div');
+    host.style.cssText = 'position:fixed;z-index:2147483647;top:16px;right:16px;pointer-events:none;';
+    shadow = host.attachShadow({{ mode: 'closed' }});
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'pointer-events:auto;font-family:-apple-system,Segoe UI,Inter,sans-serif;font-size:12px;background:#12151f;color:#c7d2fe;border:1px solid rgba(255,255,255,0.14);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.45);padding:8px 10px;max-width:340px;line-height:1.4;user-select:text;';
+    wrap.textContent = translated || '';
+    shadow.appendChild(wrap);
+    document.documentElement.appendChild(host);
   }};
 
   const looksLikeUrl = (s) => /^(https?:\/\/\S+|[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?)$/i.test(s.trim());
+  const deepActiveElement = () => {{
+    let el = document.activeElement;
+    while (el && el.shadowRoot && el.shadowRoot.activeElement) {{
+      el = el.shadowRoot.activeElement;
+    }}
+    return el;
+  }};
+  const isEditableTarget = (node) => {{
+    const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+    if (!el) return false;
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable) return true;
+    return Boolean(el.closest && el.closest('input,textarea,select,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]'));
+  }};
 
   const showPill = () => {{
-    const active = document.activeElement;
-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {{
+    if (document.fullscreenElement || document.webkitFullscreenElement) {{
+      removePill(); return;
+    }}
+    if (isEditableTarget(deepActiveElement())) {{
       removePill(); return;
     }}
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {{ removePill(); return; }}
+    if (isEditableTarget(sel.anchorNode) || isEditableTarget(sel.focusNode)) {{
+      removePill(); return;
+    }}
     const text = sel.toString().trim();
     if (text.length < 2 || text.length > 500) {{ removePill(); return; }}
     const rect = sel.getRangeAt(0).getBoundingClientRect();
@@ -711,7 +743,8 @@ mod imp {
     host.style.cssText = 'position:fixed;z-index:2147483647;top:0;left:0;pointer-events:none;';
     shadow = host.attachShadow({{ mode: 'closed' }});
 
-    const top = rect.top > 52 ? rect.top - 42 : rect.bottom + 8;
+    const rawTop = rect.top > 52 ? rect.top - 42 : rect.bottom + 8;
+    const top = Math.max(8, Math.min(window.innerHeight - 52, rawTop));
     const left = Math.max(8, Math.min(window.innerWidth - 280, rect.left + rect.width / 2 - 115));
 
     const wrap = document.createElement('div');
@@ -782,6 +815,12 @@ mod imp {
     if (!sel || sel.isCollapsed) removePill();
   }}, true);
   document.addEventListener('mousedown', (e) => {{ if (host && e.target !== host) removePill(); }}, true);
+  document.addEventListener('fullscreenchange', () => {{
+    if (document.fullscreenElement || document.webkitFullscreenElement) removePill();
+  }}, true);
+  document.addEventListener('webkitfullscreenchange', () => {{
+    if (document.fullscreenElement || document.webkitFullscreenElement) removePill();
+  }}, true);
   document.addEventListener('scroll', removePill, true);
 }})();"#
         )
@@ -789,7 +828,7 @@ mod imp {
 
     /// Builds a lightweight top-frame monitor for Picture-in-Picture state (`isPip`)
     /// and passive debounced / `pagehide` `scrollY` reporting, authenticated with `TOKEN_JSON`.
-    fn build_media_and_scroll_monitor_js(token: &str) -> String {
+    pub(super) fn build_media_and_scroll_monitor_js(token: &str) -> String {
         let token_literal = serde_json::to_string(&format!("\"{token}\""))
             .unwrap_or_else(|_| "\"\\\"\\\"\"".into());
         format!(
@@ -803,20 +842,35 @@ mod imp {
     : null;
   if (!postMsg || !TOKEN_JSON) return;
 
-  let lastPip = Boolean(document.pictureInPictureElement);
-  const reportPip = () => {{
-    const isPip = Boolean(document.pictureInPictureElement);
+  const hasPipActive = () => {{
+    let el = document.pictureInPictureElement;
+    while (el && el.shadowRoot && el.shadowRoot.pictureInPictureElement) {{
+      el = el.shadowRoot.pictureInPictureElement;
+    }}
+    return Boolean(el);
+  }};
+  let lastPip = hasPipActive();
+  const reportPip = (forceState) => {{
+    const isPip = typeof forceState === 'boolean' ? forceState : hasPipActive();
     if (isPip !== lastPip) {{
       lastPip = isPip;
       postMsg('{{"__aetherToken":' + TOKEN_JSON + ',"__aetherMediaState":{{"isPip":' + (isPip ? 'true' : 'false') + '}}}}');
     }}
   }};
-  document.addEventListener('enterpictureinpicture', reportPip, true);
-  document.addEventListener('leavepictureinpicture', reportPip, true);
+  document.addEventListener('enterpictureinpicture', () => reportPip(), true);
+  document.addEventListener('leavepictureinpicture', () => reportPip(), true);
+  setInterval(() => {{
+    if (!document.hidden) reportPip();
+  }}, 1500);
 
+  const canTrackScroll = () => {{
+    const p = (location && location.protocol) || '';
+    return p === 'http:' || p === 'https:' || p === 'file:';
+  }};
   let lastScrollY = -1;
   let scrollTimer = null;
   const reportScroll = () => {{
+    if (!canTrackScroll()) return;
     const y = Math.max(0, Math.round(window.scrollY || window.pageYOffset || 0));
     if (y !== lastScrollY) {{
       lastScrollY = y;
@@ -824,13 +878,16 @@ mod imp {
     }}
   }};
   window.addEventListener('scroll', () => {{
+    if (!canTrackScroll()) return;
     if (scrollTimer) clearTimeout(scrollTimer);
     scrollTimer = setTimeout(reportScroll, 350);
   }}, {{ passive: true }});
   document.addEventListener('visibilitychange', () => {{
+    reportPip();
     if (document.hidden) reportScroll();
   }}, true);
   window.addEventListener('pagehide', () => {{
+    reportPip(false);
     reportScroll();
   }}, true);
 }})()"#
@@ -1007,3 +1064,29 @@ pub use imp::{
     read_text_from_clipboard, show_selection_translation, update_selection_toolbar_locale,
     write_text_to_clipboard,
 };
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::imp::{build_media_and_scroll_monitor_js, build_selection_mini_toolbar_js};
+    use crate::app_runtime::LocaleStrings;
+
+    #[test]
+    fn selection_toolbar_blocks_fullscreen_and_editable_and_supports_toast_translation() {
+        let js = build_selection_mini_toolbar_js("tok123", &LocaleStrings::for_language("en"));
+        assert!(js.contains("document.fullscreenElement || document.webkitFullscreenElement"));
+        assert!(js.contains("fullscreenchange"));
+        assert!(js.contains("deepActiveElement"));
+        assert!(js.contains("isEditableTarget(sel.anchorNode) || isEditableTarget(sel.focusNode)"));
+        assert!(js.contains("window.innerHeight - 52"));
+        assert!(js.contains("if (!transBox) {\n      showPill();\n    }"));
+    }
+
+    #[test]
+    fn media_and_scroll_monitor_tracks_shadow_pip_and_skips_about_blank_scroll() {
+        let js = build_media_and_scroll_monitor_js("tok123");
+        assert!(js.contains("hasPipActive"));
+        assert!(js.contains("el.shadowRoot.pictureInPictureElement"));
+        assert!(js.contains("reportPip(false)"));
+        assert!(js.contains("p === 'http:' || p === 'https:' || p === 'file:'"));
+    }
+}

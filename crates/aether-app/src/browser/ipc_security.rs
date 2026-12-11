@@ -830,6 +830,7 @@ impl BrowserEngine {
                 Ok(json!(true))
             }
             "security:panic-burn" => {
+                self.exit_html_fullscreen_if_active(window);
                 let vault_status = {
                     let mut vault = self.vault_lock();
                     vault.lock();
@@ -838,6 +839,8 @@ impl BrowserEngine {
                 self.emit("event:vault-status", json!(vault_status));
                 self.clear_pending_password_prompt();
                 self.password_form_tabs.clear();
+                self.tab_nav_history.clear();
+                self.pending_allowed_local_files.clear();
 
                 // Cancel all active COM downloads before wiping download state.
                 webview2_hooks::cancel_all_downloads();
@@ -846,6 +849,9 @@ impl BrowserEngine {
                         let _ = webview2_hooks::cancel_download(&dl.id);
                     }
                 }
+                super::ipc_data::mark_downloads_deleted(
+                    self.downloads.iter().map(|d| d.id.clone()),
+                );
                 self.downloads.clear();
                 self.private_download_ids.clear();
 
@@ -878,6 +884,9 @@ impl BrowserEngine {
                     .collect();
                 for pid in &priv_ids {
                     self.remove_tab_webview(pid);
+                    if let Ok(mut sh) = self.shield.lock() {
+                        sh.prune_tab(pid);
+                    }
                 }
                 self.tabs.retain(|t| !t.is_private);
                 self.wipe_private_context_if_empty();
