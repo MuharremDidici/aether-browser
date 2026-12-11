@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "aether-app"
-version = "2.6.1"
+version = "2.6.2"
 dependencies = [
  "aether-core",
  "aether-shield",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "aether-core"
-version = "2.6.1"
+version = "2.6.2"
 dependencies = [
  "dirs 6.0.0",
  "serde",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "aether-shield"
-version = "2.6.1"
+version = "2.6.2"
 dependencies = [
  "adblock",
  "aether-core",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "aether-tunnel"
-version = "2.6.1"
+version = "2.6.2"
 dependencies = [
  "arti-client",
  "futures",
@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "aether-vault"
-version = "2.6.1"
+version = "2.6.2"
 dependencies = [
  "aes-gcm",
  "aether-core",
