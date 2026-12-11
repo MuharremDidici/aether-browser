@@ -19,6 +19,35 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { AnchoredPopover } from './AnchoredPopover';
 import { ModalShell } from './ModalShell';
 
+export function validateBookmarkUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.hostname ? parsed.toString() : null;
+      }
+      if (parsed.protocol === 'aether:') {
+        return parsed.toString();
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  if (/\s/.test(trimmed)) return null;
+  try {
+    const candidate = new URL(`https://${trimmed}`);
+    if (!candidate.hostname || (!candidate.hostname.includes('.') && candidate.hostname !== 'localhost')) {
+      return null;
+    }
+    return candidate.toString();
+  } catch {
+    return null;
+  }
+}
+
 const BookmarkFavicon: React.FC<{ src?: string; className?: string }> = ({
   src,
   className = 'w-3.5 h-3.5 rounded-sm shrink-0',
@@ -55,6 +84,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
   const [editTitle, setEditTitle] = useState('');
   const [editUrl, setEditUrl] = useState('');
   const [editFolder, setEditFolder] = useState('Bookmarks Bar');
+  const [editUrlError, setEditUrlError] = useState('');
 
   const barRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLDivElement>(null);
@@ -196,18 +226,24 @@ export const BookmarksBar: React.FC = React.memo(() => {
     setEditTitle(bm.title);
     setEditUrl(bm.url);
     setEditFolder(bm.folder || 'Bookmarks Bar');
+    setEditUrlError('');
     setCtxMenu(null);
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBm) return;
-    const trimmedUrl = editUrl.trim();
-    if (!trimmedUrl) return;
+    const validUrl = validateBookmarkUrl(editUrl);
+    if (!validUrl) {
+      setEditUrlError(t('bookmarks.invalidUrl'));
+      showToast(t('bookmarks.invalidUrl'), 'error');
+      return;
+    }
+    setEditUrlError('');
     try {
       await api.bookmarks.update(editingBm.id, {
-        title: editTitle.trim() || trimmedUrl,
-        url: trimmedUrl,
+        title: editTitle.trim() || validUrl,
+        url: validUrl,
         folder: editFolder.trim() || 'Bookmarks Bar',
       });
       await refreshBookmarks();
@@ -518,11 +554,15 @@ export const BookmarksBar: React.FC = React.memo(() => {
 
       <ModalShell
         isOpen={editingBm !== null}
-        onClose={() => setEditingBm(null)}
+        onClose={() => {
+          setEditingBm(null);
+          setEditUrlError('');
+        }}
         ariaLabel={t('bookmarks.editBookmark')}
         title={t('bookmarks.editBookmark')}
         icon={<Pencil className="w-4 h-4 text-accent" />}
         closeLabel={t('common.close')}
+        scrim
       >
         <form onSubmit={(e) => void handleSaveEdit(e)} className="p-4 space-y-3 text-[12px]">
           <label className="block space-y-1">
@@ -538,9 +578,17 @@ export const BookmarksBar: React.FC = React.memo(() => {
             <span className="text-[11px] text-chrome-muted">URL</span>
             <input
               value={editUrl}
-              onChange={(e) => setEditUrl(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-chrome font-mono outline-none focus:border-accent"
+              onChange={(e) => {
+                setEditUrl(e.target.value);
+                if (editUrlError) setEditUrlError('');
+              }}
+              className={`w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border text-chrome font-mono outline-none focus:border-accent ${
+                editUrlError ? 'border-[var(--aether-danger-border)]' : 'border-chrome'
+              }`}
             />
+            {editUrlError && (
+              <span className="block text-[11px] text-[var(--aether-danger-fg)]">{editUrlError}</span>
+            )}
           </label>
           <label className="block space-y-1">
             <span className="text-[11px] text-chrome-muted">{t('bookmarks.folderPlaceholder')}</span>
@@ -553,7 +601,10 @@ export const BookmarksBar: React.FC = React.memo(() => {
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
               type="button"
-              onClick={() => setEditingBm(null)}
+              onClick={() => {
+                setEditingBm(null);
+                setEditUrlError('');
+              }}
               className="px-3 py-1.5 rounded-xl bg-chrome-elevated border border-chrome hover:bg-chrome-hover text-chrome font-medium"
             >
               {t('common.cancel')}

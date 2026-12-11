@@ -159,6 +159,7 @@ interface OverlayCutoutSyncProps {
   overlayRegionRef: React.RefObject<HTMLDivElement | null>;
   bookmarksRegionRef: React.RefObject<HTMLDivElement | null>;
   toolbarRegionRef: React.RefObject<HTMLDivElement | null>;
+  verticalRegionRef: React.RefObject<HTMLDivElement | null>;
   radiusCacheRef: React.MutableRefObject<WeakMap<HTMLElement, number>>;
 }
 
@@ -185,6 +186,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     overlayRegionRef,
     bookmarksRegionRef,
     toolbarRegionRef,
+    verticalRegionRef,
     radiusCacheRef,
   }) => {
     const { omniboxDropdownOpen } = useOmniboxOverlay();
@@ -216,6 +218,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           overlayRegionRef.current,
           showBookmarksBar ? bookmarksRegionRef.current : null,
           toolbarRegionRef.current,
+          verticalRegionRef.current,
         ];
         for (const region of regions) {
           if (!region) continue;
@@ -347,6 +350,9 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       if (toolbarRegionRef.current) {
         mo.observe(toolbarRegionRef.current, { childList: true, subtree: true });
       }
+      if (verticalRegionRef.current) {
+        mo.observe(verticalRegionRef.current, { childList: true, subtree: true });
+      }
 
       const unsubDismiss = api.on.dismissOverlays(() => {
         lastCutoutSigRef.current = '';
@@ -388,6 +394,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       overlayRegionRef,
       bookmarksRegionRef,
       toolbarRegionRef,
+      verticalRegionRef,
       radiusCacheRef,
     ]);
 
@@ -420,6 +427,7 @@ const BrowserShell: React.FC = () => {
     setSidebarPanel,
     verticalTabsCollapsed,
     glassDrawerOpen = false,
+    setGlassDrawerOpen,
     activePopover,
     commandPaletteOpen,
     findBarOpen,
@@ -480,6 +488,7 @@ const BrowserShell: React.FC = () => {
   }, []);
   const overlayRegionRef = useRef<HTMLDivElement>(null);
   const toolbarRegionRef = useRef<HTMLDivElement>(null);
+  const verticalRegionRef = useRef<HTMLDivElement>(null);
   const bookmarksRegionRef = useRef<HTMLDivElement>(null);
   const radiusCacheRef = useRef(new WeakMap<HTMLElement, number>());
   const [gestureHud, setGestureHud] = useState<string | null>(null);
@@ -584,6 +593,7 @@ const BrowserShell: React.FC = () => {
     visualSwitcherOpen ||
     qrModalOpen ||
     regionCaptureOpen ||
+    glassDrawerOpen ||
     readerContent !== null ||
     tabContextMenu !== null;
 
@@ -603,6 +613,7 @@ const BrowserShell: React.FC = () => {
     homepageUrl: settings.homepageUrl,
     bookmarks,
     hasStaticOverlay,
+    glassDrawerOpen,
     sidebarPanel,
     zenMode,
     visualSwitcherOpen,
@@ -620,6 +631,7 @@ const BrowserShell: React.FC = () => {
     homepageUrl: settings.homepageUrl,
     bookmarks,
     hasStaticOverlay,
+    glassDrawerOpen,
     sidebarPanel,
     zenMode,
     visualSwitcherOpen,
@@ -728,6 +740,7 @@ const BrowserShell: React.FC = () => {
           case 'nav.escape':
             if (s.hasStaticOverlay || omniboxDropdownOpenRef.current) {
               closeAllOverlays(s.activeTabId);
+              if (s.glassDrawerOpen) setGlassDrawerOpen?.(false);
             } else if (s.currentPrompt) {
               await respondPermissionPrompt('deny', false);
             } else if (s.sidebarPanel !== 'none') {
@@ -898,6 +911,7 @@ const BrowserShell: React.FC = () => {
       setClearDataModalOpen,
       setZenMode,
       setVisualSwitcherOpen,
+      setGlassDrawerOpen,
       setSidebarPanel,
       toggleReaderMode,
       openInternalPage,
@@ -1284,6 +1298,9 @@ const BrowserShell: React.FC = () => {
               >
                 <ErrorBoundary
                   key={`split-left-${leftSplitTab.id}-${internalResetKey}`}
+                  title={t('error.pageTitle')}
+                  description={t('error.genericDesc')}
+                  reloadLabel={t('toolbar.reload')}
                   onReset={() => setInternalResetKey((k) => k + 1)}
                 >
                   <InternalPageRouter url={leftSplitTab.url} />
@@ -1304,6 +1321,9 @@ const BrowserShell: React.FC = () => {
               >
                 <ErrorBoundary
                   key={`split-right-${rightSplitTab.id}-${internalResetKey}`}
+                  title={t('error.pageTitle')}
+                  description={t('error.genericDesc')}
+                  reloadLabel={t('toolbar.reload')}
                   onReset={() => setInternalResetKey((k) => k + 1)}
                 >
                   <InternalPageRouter url={rightSplitTab.url} />
@@ -1315,6 +1335,9 @@ const BrowserShell: React.FC = () => {
           <div data-aether-internal-root="true" className="w-full h-full overflow-hidden">
             <ErrorBoundary
               key={`internal-${activeTab?.id ?? 'none'}-${internalResetKey}`}
+              title={t('error.pageTitle')}
+              description={t('error.genericDesc')}
+              reloadLabel={t('toolbar.reload')}
               onReset={() => setInternalResetKey((k) => k + 1)}
             >
               <InternalPageRouter url={activeTab?.url ?? 'aether://newtab'} />
@@ -1327,12 +1350,31 @@ const BrowserShell: React.FC = () => {
         {isSplitActive && !edgeToEdge && (
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
             aria-label={t('split.dragToResize')}
+            aria-valuenow={Math.round(effectiveRatio * 100)}
+            aria-valuemin={20}
+            aria-valuemax={80}
             title={t('split.dragToResize')}
             onDoubleClick={() => {
               setDraggingSplitRatio(null);
               void api.splitView.setRatio(0.5);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                void api.splitView.setRatio(Math.max(0.2, Number((effectiveRatio - 0.05).toFixed(3))));
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                void api.splitView.setRatio(Math.min(0.8, Number((effectiveRatio + 0.05).toFixed(3))));
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                void api.splitView.setRatio(0.2);
+              } else if (e.key === 'End') {
+                e.preventDefault();
+                void api.splitView.setRatio(0.8);
+              }
             }}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
@@ -1395,7 +1437,7 @@ const BrowserShell: React.FC = () => {
               window.addEventListener('pointercancel', onUp, true);
               window.addEventListener('blur', onUp);
             }}
-            className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 transition-colors"
+            className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 focus-visible:outline-none focus-visible:bg-accent/35 transition-colors"
             style={{
               left: 'calc((100% - 6px) * var(--split-ratio))',
             }}
@@ -1442,6 +1484,7 @@ const BrowserShell: React.FC = () => {
         overlayRegionRef={overlayRegionRef}
         bookmarksRegionRef={bookmarksRegionRef}
         toolbarRegionRef={toolbarRegionRef}
+        verticalRegionRef={verticalRegionRef}
         radiusCacheRef={radiusCacheRef}
       />
       {/* Unified shell tree: <main> / viewportRef stay mounted across layout, fullscreen, and Zen transitions */}
@@ -1502,7 +1545,9 @@ const BrowserShell: React.FC = () => {
               <GlassDrawer />
             )}
             {!edgeToEdge && !useVerticalAura && settings.tabLayout === 'vertical' && (
-              <VerticalTabBar />
+              <div ref={verticalRegionRef} className="contents">
+                <VerticalTabBar />
+              </div>
             )}
             {stageMainContent}
             {!edgeToEdge && <Sidebar />}
@@ -1562,13 +1607,26 @@ const BrowserShell: React.FC = () => {
   );
 };
 
+const LocalizedErrorBoundary: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { t } = useI18n();
+  return (
+    <ErrorBoundary
+      title={t('error.genericTitle')}
+      description={t('error.genericDesc')}
+      reloadLabel={t('toolbar.reload')}
+    >
+      {children}
+    </ErrorBoundary>
+  );
+};
+
 export const App: React.FC = () => (
   <ErrorBoundary>
     <BrowserProvider>
       <I18nProvider>
-        <ErrorBoundary>
+        <LocalizedErrorBoundary>
           <BrowserShell />
-        </ErrorBoundary>
+        </LocalizedErrorBoundary>
       </I18nProvider>
     </BrowserProvider>
   </ErrorBoundary>

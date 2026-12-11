@@ -729,7 +729,7 @@ export const Omnibox: React.FC<{ compactIsland?: boolean; sidebarEmbedded?: bool
     >
       <form
         onSubmit={handleSubmit}
-        className={`aether-omnibox flex items-center rounded-full border px-2.5 gap-1.5 transition-all duration-150 ${
+        className={`aether-omnibox flex items-center rounded-full border px-2.5 gap-1.5 transition-[background-color,border-color,box-shadow] duration-150 ${
           sidebarEmbedded ? 'h-[36px] aether-glass-capsule' : 'h-[34px]'
         } ${
           omniboxDropdownOpen || isEditing

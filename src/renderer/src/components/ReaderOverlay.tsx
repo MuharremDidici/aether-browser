@@ -550,6 +550,7 @@ export const ReaderOverlay: React.FC = () => {
   return (
     <div
       ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={t('reader.title')}

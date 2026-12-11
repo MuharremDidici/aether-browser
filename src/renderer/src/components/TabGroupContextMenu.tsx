@@ -120,6 +120,7 @@ export const TabGroupContextMenu: React.FC<{
     >
       <div
         ref={menuRef}
+        tabIndex={-1}
         role="menu"
         aria-label={group.name}
         data-aether-cutout="true"

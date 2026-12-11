@@ -1342,11 +1342,29 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       {!verticalTabsCollapsed && (
         <div
           role="separator"
+          tabIndex={0}
           aria-orientation="vertical"
           aria-label={t('split.dragToResize')}
           aria-valuenow={widthPx}
           aria-valuemin={MIN_VERTICAL_WIDTH}
           aria-valuemax={MAX_VERTICAL_WIDTH}
+          onKeyDown={(e) => {
+            let nextWidth: number | null = null;
+            if (e.key === 'ArrowLeft') nextWidth = Math.max(MIN_VERTICAL_WIDTH, widthPx - 12);
+            else if (e.key === 'ArrowRight') nextWidth = Math.min(MAX_VERTICAL_WIDTH, widthPx + 12);
+            else if (e.key === 'Home') nextWidth = MIN_VERTICAL_WIDTH;
+            else if (e.key === 'End') nextWidth = MAX_VERTICAL_WIDTH;
+            if (nextWidth === null) return;
+            e.preventDefault();
+            setWidthPx(nextWidth);
+            try {
+              localStorage.setItem(VERTICAL_WIDTH_KEY, String(nextWidth));
+            } catch {
+              // ignore
+            }
+            window.dispatchEvent(new CustomEvent('aether:sync-insets'));
+            invalidateCutouts?.();
+          }}
           onDoubleClick={() => {
             setWidthPx(DEFAULT_VERTICAL_WIDTH);
             try {
@@ -1358,7 +1376,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
             invalidateCutouts?.();
           }}
           onPointerDown={handleResizePointerDown}
-          className={`absolute top-2 bottom-2 -right-[3px] w-[6px] rounded-full cursor-col-resize z-20 transition-colors ${
+          className={`absolute top-2 bottom-2 -right-[3px] w-[6px] rounded-full cursor-col-resize z-20 transition-colors focus-visible:outline-none focus-visible:bg-accent/65 ${
             isResizing ? 'bg-accent/65' : 'hover:bg-accent/40'
           }`}
         />

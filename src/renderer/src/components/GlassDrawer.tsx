@@ -91,7 +91,7 @@ export const GlassDrawer: React.FC = () => {
                   onClick={() => {
                     void api.workspaces.switch(ws.id);
                   }}
-                  className={`flex items-center gap-1.5 px-2 py-1.5 rounded-xl border text-left transition-all ${
+                  className={`flex items-center gap-1.5 px-2 py-1.5 rounded-xl border text-left transition-[background-color,border-color,color] ${
                     isActive
                       ? 'bg-accent-soft border-accent/40 text-chrome'
                       : 'bg-chrome-elevated/40 border-chrome text-chrome-muted hover:text-chrome hover:bg-chrome-hover'
@@ -182,7 +182,7 @@ export const GlassDrawer: React.FC = () => {
                       void api.tabs.close(tab.id);
                     }}
                     aria-label={t('tabs.closeTab')}
-                    className="opacity-0 group-hover:opacity-100 w-5 h-5 rounded-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-elevated transition-opacity shrink-0"
+                    className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 w-5 h-5 rounded-md flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-elevated transition-opacity shrink-0"
                   >
                     <X className="w-3 h-3" />
                   </button>

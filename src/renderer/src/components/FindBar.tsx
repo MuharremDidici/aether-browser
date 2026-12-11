@@ -239,7 +239,7 @@ export const FindBar: React.FC = () => {
       className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-chrome-surface border-t border-chrome shrink-0 select-none"
     >
       <div
-        className={`flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-input border transition-all ${
+        className={`flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-input border transition-[border-color,box-shadow] ${
           hasNoMatches
             ? 'border-[var(--aether-danger-border)] focus-within:border-[var(--aether-danger-fg)]'
             : 'border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)]'

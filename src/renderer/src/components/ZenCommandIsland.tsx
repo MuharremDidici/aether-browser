@@ -172,7 +172,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
       onMouseDown={handleIslandMouseDown}
       role="region"
       aria-label={t('newtab.onboardingZen')}
-      className={`surface-popover aether-glass-popover fixed top-2 left-1/2 -translate-x-1/2 z-40 rounded-full bg-chrome-surface border border-chrome-strong select-none transition-all duration-150 ${
+      className={`surface-popover aether-glass-popover fixed top-2 left-1/2 -translate-x-1/2 z-40 rounded-full bg-chrome-surface border border-chrome-strong select-none transition-[opacity,transform,background-color] duration-150 ${
         isExpanded
           ? 'flex items-center gap-1 h-9 px-2 max-w-[calc(100vw-24px)]'
           : 'flex items-center gap-2 h-7 px-3 cursor-pointer opacity-90 hover:opacity-100'

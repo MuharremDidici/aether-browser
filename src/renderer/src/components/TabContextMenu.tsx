@@ -262,6 +262,7 @@ export const TabContextMenu: React.FC = () => {
     >
       <div
         ref={menuRef}
+        tabIndex={-1}
         role="menu"
         aria-label={getDisplayTabTitle(tab, t)}
         data-aether-cutout="true"

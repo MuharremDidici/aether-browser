@@ -376,7 +376,7 @@ export const VisualTabSwitcher: React.FC = () => {
                       void activateTabById(tab.id, tab.workspaceId);
                     }
                   }}
-                  className={`relative surface-specular group flex flex-col justify-between p-3.5 rounded-2xl border cursor-pointer overflow-hidden transition-all ${
+                  className={`relative surface-specular group flex flex-col justify-between p-3.5 rounded-2xl border cursor-pointer overflow-hidden transition-[background-color,border-color,box-shadow] ${
                     selected
                       ? 'bg-accent-soft border-accent shadow-sm'
                       : 'bg-chrome-bg border-chrome hover:border-chrome-strong hover:bg-chrome-elevated/60'

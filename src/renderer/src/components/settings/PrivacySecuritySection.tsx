@@ -435,7 +435,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                 aria-checked={active}
                 disabled={switchingMode}
                 onClick={() => void handleSelectTunnelMode(opt.id)}
-                className={`p-3 rounded-xl border text-left transition-all space-y-1 disabled:opacity-60 ${
+                className={`p-3 rounded-xl border text-left transition-[background-color,border-color,opacity] space-y-1 disabled:opacity-60 ${
                   active
                     ? 'border-accent bg-accent-soft/60'
                     : 'border-chrome bg-chrome-bg hover:border-chrome-strong hover:bg-chrome-hover'

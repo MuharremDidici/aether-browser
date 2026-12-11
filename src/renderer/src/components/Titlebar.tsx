@@ -741,7 +741,7 @@ export const Titlebar: React.FC = React.memo(() => {
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-[28px] px-2.5 rounded-lg border text-[12px] font-medium shrink-0 transition-all ${
+        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-[28px] px-2.5 rounded-lg border text-[12px] font-medium shrink-0 transition-[background-color,border-color,color] ${
           activePopover === 'workspace'
             ? 'bg-accent-soft border-accent text-accent'
             : 'bg-chrome-surface/85 border-chrome text-chrome hover:bg-chrome-elevated hover:border-chrome-strong'

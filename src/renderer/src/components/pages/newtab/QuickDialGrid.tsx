@@ -29,7 +29,7 @@ interface QuickDialGridProps {
   onOpenUrl: (url: string) => void;
 }
 
-export const QuickDialGrid: React.FC<QuickDialGridProps> = ({
+export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
   dials,
   onChangeDials,
   onOpenUrl,
@@ -375,6 +375,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = ({
                   key={hex}
                   type="button"
                   aria-label={`${t('newtab.colorLabel')} ${hex}`}
+                  aria-pressed={newColor === hex}
                   onClick={() => setNewColor(hex)}
                   className={`w-4 h-4 rounded-full border transition-transform ${
                     newColor === hex
@@ -446,6 +447,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = ({
                   key={hex}
                   type="button"
                   aria-label={`${t('newtab.colorLabel')} ${hex}`}
+                  aria-pressed={editColor === hex}
                   onClick={() => setEditColor(hex)}
                   className={`w-4 h-4 rounded-full border transition-transform ${
                     editColor === hex
@@ -505,7 +507,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = ({
                   onOpenUrl(dial.url);
                 }
               }}
-              className={`aether-card group relative flex flex-col items-center justify-center gap-2 px-2.5 py-3.5 cursor-pointer rounded-2xl transition-all duration-150 select-none hover:-translate-y-0.5 ${
+              className={`aether-card group relative flex flex-col items-center justify-center gap-2 px-2.5 py-3.5 cursor-pointer rounded-2xl transition-[transform,opacity,background-color,border-color,box-shadow] duration-150 select-none hover:-translate-y-0.5 ${
                 dragOverDialId === dial.id && draggedDialId !== dial.id
                   ? 'border-accent ring-2 ring-[var(--aether-accent-soft)] bg-accent-soft scale-[1.03]'
                   : ''
@@ -628,7 +630,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = ({
             setNewColor(DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? '#4f46e5');
             setAddingDial((v) => !v);
           }}
-          className="group flex flex-col items-center justify-center gap-2 px-2.5 py-3.5 rounded-2xl border border-dashed border-[var(--aether-border-strong)] bg-chrome-surface/40 hover:bg-accent-soft/60 hover:border-accent hover:-translate-y-0.5 transition-all"
+          className="group flex flex-col items-center justify-center gap-2 px-2.5 py-3.5 rounded-2xl border border-dashed border-[var(--aether-border-strong)] bg-chrome-surface/40 hover:bg-accent-soft/60 hover:border-accent hover:-translate-y-0.5 transition-[transform,background-color,border-color]"
         >
           <div className="flex items-center justify-center w-11 h-11 rounded-xl bg-chrome-surface border border-chrome group-hover:border-accent group-hover:text-accent text-chrome-muted transition-colors">
             <Plus className="w-5 h-5" />
@@ -645,4 +647,5 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = ({
       </div>
     </div>
   );
-};
+});
+QuickDialGrid.displayName = 'QuickDialGrid';

@@ -197,7 +197,7 @@ export const BrowserMenuPopover: React.FC = () => {
           />
           <QuickTile
             icon={<Bot className="w-4 h-4 text-[var(--aether-success-fg)]" />}
-            label="AI"
+            label={t('controlCenter.quickAi')}
             title={t('ai.title')}
             onClick={() => {
               close();

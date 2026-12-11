@@ -117,6 +117,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
       {/* Slide-over drawer */}
       <div
         ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={t('newtab.customize')}
@@ -196,7 +197,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
                     type="button"
                     aria-pressed={isSelected}
                     onClick={() => onSelectBackdrop(b.id)}
-                    className={`group relative flex flex-col gap-1.5 p-2 rounded-xl border text-left transition-all ${
+                    className={`group relative flex flex-col gap-1.5 p-2 rounded-xl border text-left transition-[background-color,border-color] ${
                       isSelected
                         ? 'border-accent bg-accent-soft'
                         : 'border-chrome bg-chrome-bg hover:border-[var(--aether-border-strong)]'

@@ -293,8 +293,27 @@ export const Sidebar: React.FC = React.memo(() => {
         >
           <div
             role="separator"
+            tabIndex={0}
             aria-orientation="vertical"
             aria-label={t('split.dragToResize')}
+            aria-valuenow={panelWidth}
+            aria-valuemin={MIN_SIDEBAR_WIDTH}
+            aria-valuemax={MAX_SIDEBAR_WIDTH}
+            onKeyDown={(e) => {
+              let nextWidth: number | null = null;
+              if (e.key === 'ArrowLeft') nextWidth = Math.min(MAX_SIDEBAR_WIDTH, panelWidth + 16);
+              else if (e.key === 'ArrowRight') nextWidth = Math.max(MIN_SIDEBAR_WIDTH, panelWidth - 16);
+              else if (e.key === 'Home') nextWidth = MIN_SIDEBAR_WIDTH;
+              else if (e.key === 'End') nextWidth = MAX_SIDEBAR_WIDTH;
+              if (nextWidth === null) return;
+              e.preventDefault();
+              setPanelWidth(nextWidth);
+              try {
+                localStorage.setItem(SIDEBAR_WIDTH_KEY, String(nextWidth));
+              } catch {
+                // ignore
+              }
+            }}
             onDoubleClick={() => {
               setPanelWidth(DEFAULT_SIDEBAR_WIDTH);
               try {
@@ -304,7 +323,7 @@ export const Sidebar: React.FC = React.memo(() => {
               }
             }}
             onPointerDown={handleResizePointerDown}
-            className="absolute top-0 bottom-0 left-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 transition-colors"
+            className="absolute top-0 bottom-0 left-0 w-[5px] cursor-col-resize z-20 hover:bg-accent/40 focus-visible:outline-none focus-visible:bg-accent/55 transition-colors"
           />
 
           <div className="flex items-center justify-between px-2 h-10 border-b border-chrome shrink-0">
@@ -512,7 +531,7 @@ const SidebarRailButton: React.FC<{
     aria-label={title}
     aria-pressed={active}
     onClick={onClick}
-    className={`relative w-8 h-8 rounded-xl flex items-center justify-center transition-all ${
+    className={`relative w-8 h-8 rounded-xl flex items-center justify-center transition-[background-color,color,opacity] ${
       active
         ? accentTone === 'emerald'
           ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] border border-[var(--aether-success-border)]'

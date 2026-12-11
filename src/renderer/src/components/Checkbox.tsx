@@ -38,7 +38,7 @@ export const Checkbox: React.FC<CheckboxProps> = ({
         e.stopPropagation();
         if (!disabled) onChange(!checked);
       }}
-      className={`inline-flex items-center justify-center w-4 h-4 rounded-[5px] border transition-all duration-150 shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
+      className={`inline-flex items-center justify-center w-4 h-4 rounded-[5px] border transition-[background-color,border-color] duration-150 shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
         isActive
           ? 'bg-accent border-accent text-[var(--aether-accent-fg)] shadow-sm'
           : 'bg-chrome-input border-chrome-strong text-transparent hover:border-accent'

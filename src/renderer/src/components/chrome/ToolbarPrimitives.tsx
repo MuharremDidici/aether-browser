@@ -2,12 +2,17 @@ import React, { useMemo } from 'react';
 import {
   BookOpen,
   Briefcase,
+  Code2,
   Download,
+  Gamepad2,
   Globe,
   GlobeLock,
+  Home,
   Layers,
   Leaf,
+  Music,
   Shield,
+  Sparkles,
   Timer,
 } from 'lucide-react';
 import {
@@ -27,6 +32,11 @@ export function renderWorkspaceIcon(icon: string): React.ReactNode {
   if (icon === 'shield') return <Shield className="w-3.5 h-3.5" />;
   if (icon === 'book-open') return <BookOpen className="w-3.5 h-3.5" />;
   if (icon === 'layers') return <Layers className="w-3.5 h-3.5" />;
+  if (icon === 'code') return <Code2 className="w-3.5 h-3.5" />;
+  if (icon === 'home') return <Home className="w-3.5 h-3.5" />;
+  if (icon === 'sparkles') return <Sparkles className="w-3.5 h-3.5" />;
+  if (icon === 'music') return <Music className="w-3.5 h-3.5" />;
+  if (icon === 'gamepad') return <Gamepad2 className="w-3.5 h-3.5" />;
   return <Globe className="w-3.5 h-3.5" />;
 }
 
@@ -186,7 +196,7 @@ export const TunnelStatusButton: React.FC<{
       aria-expanded={isOpen}
       title={tooltip}
       onClick={() => setActivePopover(isOpen ? 'none' : 'tunnel')}
-      className={`app-no-drag inline-flex items-center gap-1.5 h-7 rounded-full border text-[11px] font-semibold transition-all duration-150 shrink-0 ${pillClasses} ${className}`}
+      className={`app-no-drag inline-flex items-center gap-1.5 h-7 rounded-full border text-[11px] font-semibold transition-[background-color,border-color,color,opacity] duration-150 shrink-0 ${pillClasses} ${className}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClasses}`} />
       <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting ? 'animate-pulse' : ''}`} />

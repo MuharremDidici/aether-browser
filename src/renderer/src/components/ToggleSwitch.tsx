@@ -24,7 +24,7 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
       aria-label={ariaLabel}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex items-center rounded-full border transition-all duration-150 shrink-0 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
+      className={`relative inline-flex items-center rounded-full border transition-[background-color,border-color,transform] duration-150 shrink-0 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed ${
         isSm ? 'w-8 h-[18px]' : 'w-10 h-[22px]'
       } ${
         checked

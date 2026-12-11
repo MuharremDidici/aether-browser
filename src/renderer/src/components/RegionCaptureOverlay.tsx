@@ -259,7 +259,7 @@ export const RegionCaptureOverlay: React.FC<{
               copied = true;
             }
           }
-          showToast(copied ? 'Copied!' : t('screenshot.savedToast'), copied ? 'success' : 'info');
+          showToast(copied ? t('common.copied') : t('screenshot.savedToast'), copied ? 'success' : 'info');
         } else {
           setActivePopover('screenshot');
           showToast(t('screenshot.savedToast'), 'success');

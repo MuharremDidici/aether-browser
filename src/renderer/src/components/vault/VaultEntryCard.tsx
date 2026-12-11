@@ -51,7 +51,7 @@ export interface VaultEntryCardProps {
   onCancelDelete: () => void;
 }
 
-export const VaultEntryCard: React.FC<VaultEntryCardProps> = ({
+export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
   compact = false,
   selected = false,
   entry,
@@ -98,7 +98,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = ({
   return (
     <div
       onClick={onSelect}
-      className={`aether-card p-3.5 rounded-2xl space-y-2.5 transition-all ${
+      className={`aether-card p-3.5 rounded-2xl space-y-2.5 transition-[background-color,border-color,box-shadow] ${
         onSelect ? 'cursor-pointer' : ''
       } ${selected ? 'border-accent bg-accent-soft/40' : ''}`}
     >
@@ -268,4 +268,5 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = ({
       )}
     </div>
   );
-};
+});
+VaultEntryCard.displayName = 'VaultEntryCard';

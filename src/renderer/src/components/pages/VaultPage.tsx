@@ -144,6 +144,8 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     setTotpMap({});
     setHealth(null);
     setShowForm(false);
+    setShowFormPassword(false);
+    setGeneratorOpen(false);
     setEditId(undefined);
     setTitle('');
     setOrigin('');

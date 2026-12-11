@@ -1137,7 +1137,9 @@ select {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .aether-pop-in {
+  .aether-pop-in,
+  .aether-loading-bar,
+  .download-pulse {
     animation: none;
   }
 }

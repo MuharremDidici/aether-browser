@@ -15,7 +15,7 @@ interface NtpTelemetryBarProps {
   onOpenInternalPage: (page: string) => void;
 }
 
-export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = ({
+export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
   shieldStats,
   metrics,
   ecoLabel,
@@ -180,4 +180,5 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = ({
       </button>
     </div>
   );
-};
+});
+NtpTelemetryBar.displayName = 'NtpTelemetryBar';

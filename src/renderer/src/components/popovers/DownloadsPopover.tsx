@@ -300,7 +300,7 @@ export const DownloadsPopover: React.FC = () => {
                           aria-label={t('common.cancel')}
                           title={t('common.cancel')}
                           onClick={() => runAction(() => api.downloads.cancel(dl.id))}
-                          className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                          className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>

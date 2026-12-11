@@ -386,6 +386,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                     title: activeTab.title || activeTab.url,
                     favicon: activeTab.favicon,
                   });
+                  window.dispatchEvent(new CustomEvent('aether:reading-list-updated'));
                   showToast(t('readingList.savedToast'), 'success');
                 } catch {
                   showToast(t('common.actionFailed'), 'error');

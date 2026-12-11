@@ -326,7 +326,7 @@ export const ShortcutsSection: React.FC = () => {
                             }
                           }}
                           onKeyDown={(e) => handleKeyDown(sc.id, e)}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl border text-[11px] transition-all ${
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-xl border text-[11px] transition-[background-color,border-color,color,box-shadow] ${
                             isRecording
                               ? 'border-accent bg-accent-soft text-accent font-semibold ring-2 ring-[var(--aether-accent-soft)]'
                               : isUnbound
