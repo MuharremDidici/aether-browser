@@ -1,6 +1,6 @@
 {
   "name": "aether-browser",
-  "version": "2.6.2",
+  "version": "2.6.3",
   "private": true,
   "type": "module",
   "description": "Aether Browser v2 — native Rust + WebView2 desktop web browser with ultra-low CPU/GPU usage and maximum privacy",
