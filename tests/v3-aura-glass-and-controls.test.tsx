@@ -359,6 +359,8 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
     );
     expect(subclassSrc).toContain('should_bypass_nccalcsize_for_fullscreen');
     expect(subclassSrc).toContain('WM_NCCALCSIZE');
+    expect(subclassSrc).toContain('WM_WINDOWPOSCHANGING');
+    expect(subclassSrc).toContain('mark_taskbar_fullscreen');
     expect(subclassSrc).toContain('sync_borderless_fullscreen_bounds');
     expect(subclassSrc).toContain('refresh_window_frame_after_fullscreen_exit');
 
@@ -366,10 +368,9 @@ describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
       path.resolve(__dirname, '../crates/aether-app/src/browser/fullscreen_split.rs'),
       'utf8'
     );
-    expect(fullscreenSrc).toContain('set_window_fullscreen_flag(window, true)');
+    expect(fullscreenSrc).toContain('prepare_borderless_fullscreen(window)');
     expect(fullscreenSrc).toContain('sync_borderless_fullscreen_bounds(window)');
-    expect(fullscreenSrc).toContain('set_window_fullscreen_flag(window, false)');
-    expect(fullscreenSrc).toContain('refresh_window_frame_after_fullscreen_exit(window)');
+    expect(fullscreenSrc).toContain('exit_borderless_fullscreen_win32(window, restore_maximized)');
   });
 
   it('keeps unified <main> stage mounted, wires chrome:ready IPC, and defers eager getMetrics from startup bootstrap', async () => {
