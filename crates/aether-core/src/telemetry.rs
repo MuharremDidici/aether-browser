@@ -24,10 +24,12 @@ impl ProcessRole {
     }
 }
 
-/// Real OS-level CPU% & RAM telemetry via `sysinfo`.
-/// Scoped STRICTLY to Aether's own PID tree and explicitly registered WebView2 PIDs
-/// so external apps' `msedgewebview2` processes (Teams, Outlook, Widgets) are NEVER included,
-/// and GPU stats are reported honestly from real GPU processes (never fabricated).
+/// Real OS-level CPU% & RAM telemetry matching Windows Task Manager semantics:
+/// - Reports Windows `PrivateWorkingSetSize` when available (avoiding shared WebView2 DLL double-counting).
+/// - Normalizes CPU% by logical CPU count (0–100% total system scale).
+/// - Scoped strictly to Aether's own PID tree and explicitly registered WebView2 PIDs
+///   so external apps' `msedgewebview2` processes (Teams, Outlook, Widgets) are NEVER included,
+///   and GPU stats are reported honestly from real GPU processes (never fabricated).
 pub struct TelemetryCollector {
     sys: System,
     self_pid: Pid,
@@ -35,13 +37,157 @@ pub struct TelemetryCollector {
     tab_map: HashMap<u32, (String, String)>,
     tracked_pids: Vec<Pid>,
     tick_count: u64,
+    logical_cpus: f32,
 }
+
+fn normalize_cpu_percent(raw_cpu: f32, logical_cpus: f32) -> f32 {
+    if !raw_cpu.is_finite() || raw_cpu <= 0.0 {
+        return 0.0;
+    }
+    (raw_cpu / logical_cpus.max(1.0)).clamp(0.0, 100.0)
+}
+
+fn round_tenths(v: f32) -> f32 {
+    (v * 10.0).round() / 10.0
+}
+
+#[cfg(windows)]
+mod win_mem {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_VM_COUNTERS: u32 = 3;
+
+    struct HandleGuard(*mut c_void);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct ProcessMemoryCountersEx2 {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+        private_working_set_size: usize,
+        shared_commit_usage: u64,
+    }
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct VmCountersEx {
+        peak_virtual_size: usize,
+        virtual_size: usize,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+
+    #[repr(C)]
+    #[allow(dead_code)]
+    struct VmCountersEx2 {
+        counters_ex: VmCountersEx,
+        private_working_set_size: usize,
+        shared_commit_usage: u64,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+        fn CloseHandle(object: *mut c_void) -> i32;
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            counters: *mut ProcessMemoryCountersEx2,
+            cb: u32,
+        ) -> i32;
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: *mut c_void,
+            process_information_class: u32,
+            process_information: *mut c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    /// Queries real Windows `PrivateWorkingSetSize` (Task Manager's per-process RAM column).
+    pub(super) fn query_private_working_set_bytes(pid: u32) -> Option<u64> {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let _guard = HandleGuard(handle);
+
+        let mut counters_ex2: ProcessMemoryCountersEx2 = unsafe { std::mem::zeroed() };
+        counters_ex2.cb = size_of::<ProcessMemoryCountersEx2>() as u32;
+        let ok = unsafe { K32GetProcessMemoryInfo(handle, &mut counters_ex2, counters_ex2.cb) };
+        if ok != 0 && counters_ex2.private_working_set_size > 0 {
+            return Some(counters_ex2.private_working_set_size as u64);
+        }
+
+        let mut vm_ex2: VmCountersEx2 = unsafe { std::mem::zeroed() };
+        let mut return_len: u32 = 0;
+        let status = unsafe {
+            NtQueryInformationProcess(
+                handle,
+                PROCESS_VM_COUNTERS,
+                (&mut vm_ex2 as *mut VmCountersEx2).cast::<c_void>(),
+                size_of::<VmCountersEx2>() as u32,
+                &mut return_len,
+            )
+        };
+        if status >= 0 && vm_ex2.private_working_set_size > 0 {
+            return Some(vm_ex2.private_working_set_size as u64);
+        }
+
+        None
+    }
+}
+
+#[cfg(not(windows))]
+mod win_mem {
+    pub(super) fn query_private_working_set_bytes(_pid: u32) -> Option<u64> {
+        None
+    }
+}
+
+use win_mem::query_private_working_set_bytes;
 
 impl TelemetryCollector {
     /// Lightweight constructor: zero full-OS process scan on startup!
     pub fn new() -> Self {
         let sys = System::new();
         let self_pid = Pid::from_u32(std::process::id());
+        let logical_cpus = std::thread::available_parallelism()
+            .map(|n| n.get() as f32)
+            .unwrap_or(1.0)
+            .max(1.0);
         Self {
             sys,
             self_pid,
@@ -49,6 +195,7 @@ impl TelemetryCollector {
             tab_map: HashMap::new(),
             tracked_pids: vec![self_pid],
             tick_count: 0,
+            logical_cpus,
         }
     }
 
@@ -206,14 +353,17 @@ impl TelemetryCollector {
             let name = proc_.name().to_string_lossy().to_string();
             let role = self.classify_role(pid, proc_.cmd());
 
-            let cpu = (proc_.cpu_usage() * 10.0).round() / 10.0;
-            let mem_kb = proc_.memory() / 1024;
+            let normalized_cpu = normalize_cpu_percent(proc_.cpu_usage(), self.logical_cpus);
+            let cpu = round_tenths(normalized_cpu);
+            let mem_bytes =
+                query_private_working_set_bytes(pid.as_u32()).unwrap_or_else(|| proc_.memory());
+            let mem_kb = mem_bytes / 1024;
 
-            total_cpu += cpu;
+            total_cpu += normalized_cpu;
             total_mem_kb += mem_kb;
             if role == ProcessRole::Gpu {
                 gpu_mem_kb += mem_kb;
-                gpu_cpu += cpu;
+                gpu_cpu += normalized_cpu;
             }
 
             let (tab_id, tab_title) = self
@@ -237,10 +387,10 @@ impl TelemetryCollector {
 
         SystemMetrics {
             timestamp: now_millis(),
-            total_cpu_percent: (total_cpu * 10.0).round() / 10.0,
+            total_cpu_percent: round_tenths(total_cpu.clamp(0.0, 100.0)),
             total_memory_mb: total_mem_kb / 1024,
             gpu_memory_mb: gpu_mem_kb / 1024,
-            gpu_cpu_percent: (gpu_cpu * 10.0).round() / 10.0,
+            gpu_cpu_percent: round_tenths(gpu_cpu.clamp(0.0, 100.0)),
             active_tab_count,
             hibernated_tab_count,
             estimated_memory_saved_mb,
@@ -275,6 +425,34 @@ mod tests {
         // Without an actual GPU child process, GPU metrics must be honestly 0
         assert_eq!(metrics.gpu_memory_mb, 0);
         assert_eq!(metrics.gpu_cpu_percent, 0.0);
+        assert!(metrics.total_cpu_percent <= 100.0);
+    }
+
+    #[test]
+    fn normalizes_cpu_percent_by_logical_cores_and_clamps() {
+        assert_eq!(round_tenths(normalize_cpu_percent(16.0, 16.0)), 1.0);
+        assert_eq!(round_tenths(normalize_cpu_percent(14.6, 16.0)), 0.9);
+        assert_eq!(normalize_cpu_percent(2000.0, 8.0), 100.0);
+        assert_eq!(normalize_cpu_percent(-5.0, 8.0), 0.0);
+        assert_eq!(normalize_cpu_percent(f32::NAN, 8.0), 0.0);
+        assert_eq!(normalize_cpu_percent(50.0, 0.0), 50.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn queries_real_windows_private_working_set_for_self() {
+        let mut sys = System::new();
+        let pid = Pid::from_u32(std::process::id());
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_memory(),
+        );
+        let total_ws = sys.process(pid).map(|p| p.memory()).unwrap_or(0);
+        let pws = query_private_working_set_bytes(std::process::id())
+            .expect("Windows should return PrivateWorkingSetSize for current process");
+        assert!(pws > 0);
+        assert!(pws <= total_ws + 8 * 1024 * 1024);
     }
 
     #[test]
