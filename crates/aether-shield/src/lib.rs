@@ -440,28 +440,25 @@ impl ShieldEngine {
         // Extract source host via zero-Url::parse fast path when HTTP(S); otherwise fall back to whitelist check.
         let source_is_http =
             source_url.starts_with("http://") || source_url.starts_with("https://");
-        let parsed_source_host: Option<String> = if source_is_http {
+        let (parsed_source_host, source_whitelisted): (Option<String>, bool) = if source_is_http {
             let src_host = extract_host_fast(source_url)
                 .unwrap_or_else(|| normalize_hostname(source_url));
-            if self.is_whitelisted_host(&src_host) {
-                return allow_decision();
-            }
-            Some(src_host)
+            let wl = self.is_whitelisted_host(&src_host);
+            (Some(src_host), wl)
         } else {
-            if !source_url.is_empty() && self.is_whitelisted(source_url) {
-                return allow_decision();
-            }
-            None
+            let wl = !source_url.is_empty() && self.is_whitelisted(source_url);
+            (None, wl)
         };
 
         // Parse request URL once into scheme/host/path parts used across whitelist, exemption, and policy checks.
         let Some(req_parts) = parse_url_parts(url) else {
             return allow_decision();
         };
+        let req_host_whitelisted = self.is_whitelisted_host(&req_parts.host);
         if !matches!(req_parts.scheme.as_str(), "http" | "https" | "ws" | "wss")
             || req_parts.host.is_empty()
             || is_local_host(&req_parts.host)
-            || (is_main_frame && self.is_whitelisted_host(&req_parts.host))
+            || (is_main_frame && req_host_whitelisted)
         {
             return allow_decision();
         }
@@ -472,17 +469,19 @@ impl ShieldEngine {
         };
 
         let policy = self.effective_policy_for_host(effective_source_host);
-        if !policy.enabled {
-            return allow_decision();
-        }
 
         let mut normalized_type = normalize_resource_type(resource_type);
         if !is_main_frame && normalized_type == "document" {
             normalized_type = "subdocument";
         }
 
-        // Per-site "Block All Scripts" override
-        if !is_main_frame && normalized_type == "script" && policy.block_scripts {
+        // Per-site "Block All Scripts" override (skipped for whitelisted or disabled-override sites)
+        if !source_whitelisted
+            && policy.enabled
+            && !is_main_frame
+            && normalized_type == "script"
+            && policy.block_scripts
+        {
             self.record_block("ad", tab_id, effective_source_host, false);
             return BlockDecision {
                 blocked: true,
@@ -499,8 +498,12 @@ impl ShieldEngine {
             Err(_) => return allow_decision(),
         };
 
-        // 1. Malware & Cryptominer engine (evaluates BEFORE `.well-known/` exemption so malware never hides there)
-        if policy.block_malware || policy.block_cryptominers {
+        // 1. Malware & Cryptominer engine (evaluates BEFORE whitelist/override early-allow and
+        // `.well-known/` exemption so adblock whitelisting never disables Safe Browsing for
+        // third-party subresources or malware payloads).
+        let should_check_malware =
+            (self.config.safe_browsing && policy.block_malware) || policy.block_cryptominers;
+        if should_check_malware && !(source_whitelisted && req_host_whitelisted) {
             let res = self.malware_engine.check_network_request(&request);
             if res.should_block() {
                 let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
@@ -527,8 +530,17 @@ impl ShieldEngine {
             }
         }
 
+        if source_whitelisted || !policy.enabled {
+            return allow_decision();
+        }
+
         // Strict path-only exemption for standard ACME/OIDC `.well-known`, WAF challenges & SSO
-        if is_exempt_infrastructure_path_parts(&req_parts.host, &req_parts.path) {
+        if is_exempt_infrastructure_path_parts(
+            &req_parts.host,
+            &req_parts.path,
+            parsed_source_host.as_deref().unwrap_or(""),
+            normalized_type,
+        ) {
             return allow_decision();
         }
 
@@ -1666,11 +1678,18 @@ mod tests {
         let exempt_parts = parse_url_parts(exempt_url).unwrap();
         assert_eq!(
             is_exempt_infrastructure_path(exempt_url),
-            is_exempt_infrastructure_path_parts(&exempt_parts.host, &exempt_parts.path)
+            is_exempt_infrastructure_path_parts(
+                &exempt_parts.host,
+                &exempt_parts.path,
+                &exempt_parts.host,
+                "document"
+            )
         );
         assert!(is_exempt_infrastructure_path_parts(
             &exempt_parts.host,
-            &exempt_parts.path
+            &exempt_parts.path,
+            &exempt_parts.host,
+            "document"
         ));
 
         // Non-HTTP(S) source falls back to request host for policy & stats
@@ -2004,5 +2023,192 @@ mod tests {
         assert!(is_local_host("metadata.azure.com"));
         assert!(is_local_host("198.18.0.1"));
         assert!(!is_local_host("easylist.to"));
+    }
+
+    #[test]
+    fn rsec14_third_party_well_known_and_cdn_cgi_scripts_cannot_bypass_blocking() {
+        let mut shield = ShieldEngine::new(ShieldConfig {
+            custom_blocklist: vec![
+                "||example.org/.well-known/evil.js^".to_string(),
+                "||doubleclick.net^".to_string(),
+            ],
+            ..Default::default()
+        });
+
+        // Third-party ad/tracker script hiding under /.well-known/evil.js MUST be blocked
+        assert!(
+            shield
+                .check_request_with_frame(
+                    "https://doubleclick.net/.well-known/evil.js",
+                    "script",
+                    "https://publisher.example.org/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+        // Third-party tracker under standard /.well-known/openid-configuration MUST be blocked
+        assert!(
+            shield
+                .check_request_with_frame(
+                    "https://doubleclick.net/.well-known/openid-configuration",
+                    "script",
+                    "https://publisher.example.org/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+        assert!(
+            shield
+                .check_request_with_frame(
+                    "https://doubleclick.net/.well-known/openid-configuration",
+                    "xhr",
+                    "https://publisher.example.org/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+        // Non-standard first-party /.well-known/evil.js MUST NOT be exempt
+        assert!(
+            shield
+                .check_request_with_frame(
+                    "https://example.org/.well-known/evil.js",
+                    "script",
+                    "https://example.org/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+        // Third-party /cdn-cgi/challenge-platform/ on non-Cloudflare host MUST be blocked
+        assert!(
+            shield
+                .check_request_with_frame(
+                    "https://doubleclick.net/cdn-cgi/challenge-platform/ad.js",
+                    "script",
+                    "https://publisher.example.org/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+    }
+
+    #[test]
+    fn rsec15_whitelist_does_not_disable_safe_browsing_or_cryptominer_protection() {
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+        assert!(shield.toggle_whitelist("publisher.example"));
+
+        // Adblock whitelist allows third-party ads on the whitelisted site
+        assert!(
+            !shield
+                .check_request_with_frame(
+                    "https://doubleclick.net/ad.js",
+                    "script",
+                    "https://publisher.example/article",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+
+        // Adblock whitelist MUST NOT allow third-party malware subresources
+        let malware = shield.check_request_with_frame(
+            "https://malware-test.aether.invalid/payload.js",
+            "script",
+            "https://publisher.example/article",
+            None,
+            false,
+        );
+        assert!(malware.blocked);
+        assert_eq!(malware.category.as_deref(), Some("malware"));
+        assert!(malware.redirect_body.is_none());
+
+        // Adblock whitelist MUST NOT allow third-party cryptominers while block_cryptominers=true
+        let miner = shield.check_request_with_frame(
+            "https://coinhive.com/lib/coinhive.min.js",
+            "script",
+            "https://publisher.example/article",
+            None,
+            false,
+        );
+        assert!(miner.blocked);
+        assert_eq!(miner.category.as_deref(), Some("cryptominer"));
+
+        // Main-frame navigation from whitelisted site to malware domain is blocked
+        let nav = shield.check_request_with_frame(
+            "https://malware-test.aether.invalid/",
+            "document",
+            "https://publisher.example/article",
+            None,
+            true,
+        );
+        assert!(nav.blocked);
+        assert_eq!(nav.category.as_deref(), Some("malware"));
+
+        // Respects safe_browsing=false and block_cryptominers=false toggles consistently
+        let mut cfg = shield.config().clone();
+        cfg.safe_browsing = false;
+        shield.update_config(cfg.clone());
+        assert!(
+            !shield
+                .check_request_with_frame(
+                    "https://malware-test.aether.invalid/payload.js",
+                    "script",
+                    "https://publisher.example/article",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+        assert!(
+            shield
+                .check_request_with_frame(
+                    "https://coinhive.com/lib/coinhive.min.js",
+                    "script",
+                    "https://publisher.example/article",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+
+        cfg.block_cryptominers = false;
+        shield.update_config(cfg);
+        assert!(
+            !shield
+                .check_request_with_frame(
+                    "https://coinhive.com/lib/coinhive.min.js",
+                    "script",
+                    "https://publisher.example/article",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+    }
+
+    #[test]
+    fn rsec22_embedded_filter_lists_have_no_duplicates() {
+        let mut seen = HashSet::new();
+        for (name, content) in [
+            ("easylist_ads.txt", EASYLIST_ADS),
+            ("easyprivacy_trackers.txt", EASYPRIVACY_TRACKERS),
+            ("turkish_regional_ads.txt", TURKISH_REGIONAL_ADS),
+        ] {
+            for (idx, line) in content.lines().enumerate() {
+                let rule = line.trim();
+                if rule.is_empty() || rule.starts_with('!') {
+                    continue;
+                }
+                assert!(
+                    seen.insert(rule),
+                    "Duplicate filter rule '{rule}' found at {name}:{}",
+                    idx + 1
+                );
+            }
+        }
     }
 }

@@ -26,23 +26,8 @@
 ||gezginler.net/ads/
 ||yandex.ru/ads/
 ||an.yandex.ru^
-||mc.yandex.ru^
 ||yastatic.net/pcode/adfox/
 ||ads.adfox.ru^
-||optad360.io^
-||nativery.com^
-||mgid.com^
-||taboola.com^
-||outbrain.com^
-||criteo.com^
-||criteo.net^
-||popads.net^
-||popcash.net^
-||propellerads.com^
-||adsterra.com^
-||exoclick.com^
-||teads.tv^
-||smartadserver.com^
 
 ! --- Turkish / CEE Measurement & Tracking (Gemius, AdOcean) ---
 ||gemius.pl^

@@ -24,7 +24,7 @@ impl ShieldEngine {
         excluded_cosmetic_json: &str,
     ) -> String {
         let mut css_chunks: Vec<String> = Vec::new();
-        for chunk in selectors.chunks(200) {
+        for chunk in selectors.chunks(40) {
             if !chunk.is_empty() {
                 css_chunks.push(format!(
                     "{} {{ display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; }}",
@@ -78,6 +78,7 @@ impl ShieldEngine {
         let mut scriptlet_blocks: Vec<String> = Vec::new();
 
         if url.starts_with("http://") || url.starts_with("https://") {
+            let mut raw_hide_selectors: Vec<String> = Vec::new();
             if policy.block_ads {
                 let res = self.ad_engine.url_cosmetic_resources(url);
                 generichide |= res.generichide;
@@ -85,22 +86,23 @@ impl ShieldEngine {
                 if !res.injected_script.trim().is_empty() {
                     scriptlet_blocks.push(res.injected_script);
                 }
-                for sel in res.hide_selectors {
-                    if !exceptions.contains(&sel) && seen.insert(sel.clone()) {
-                        selectors.push(sel);
-                    }
-                }
+                raw_hide_selectors.extend(res.hide_selectors);
             }
             if policy.block_annoyances || policy.block_cookie_banners {
                 let res = self.annoyance_engine.url_cosmetic_resources(url);
+                generichide |= res.generichide;
                 exceptions.extend(res.exceptions);
                 if !res.injected_script.trim().is_empty() {
                     scriptlet_blocks.push(res.injected_script);
                 }
-                for sel in res.hide_selectors {
-                    if !exceptions.contains(&sel) && seen.insert(sel.clone()) {
-                        selectors.push(sel);
-                    }
+                raw_hide_selectors.extend(res.hide_selectors);
+            }
+            for sel in raw_hide_selectors {
+                if !exceptions.contains(&sel)
+                    && !is_procedural_cosmetic_selector(&sel)
+                    && seen.insert(sel.clone())
+                {
+                    selectors.push(sel);
                 }
             }
         }
@@ -212,13 +214,14 @@ impl ShieldEngine {
                 }
             }
 
+            let excluded_cosmetic_json = if is_wildcard {
+                let excluded = self.cosmetic_excluded_hosts();
+                serde_json::to_string(&excluded).unwrap_or_else(|_| "[]".into())
+            } else {
+                "[]".to_string()
+            };
+
             if !selectors.is_empty() {
-                let excluded_cosmetic_json = if is_wildcard {
-                    let excluded = self.cosmetic_excluded_hosts();
-                    serde_json::to_string(&excluded).unwrap_or_else(|_| "[]".into())
-                } else {
-                    "[]".to_string()
-                };
                 // Runs in BOTH main frame AND subframes (removes `window !== window.top` bypass!)
                 parts.push(Self::build_cosmetic_style_js(
                     "aether-cosmetic-shield",
@@ -228,7 +231,7 @@ impl ShieldEngine {
             }
 
             if policy.block_ads {
-                parts.push(GENERIC_VIDEO_AD_SKIPPER_JS.to_string());
+                parts.push(Self::build_video_ad_skipper_js(&excluded_cosmetic_json));
             }
         }
 
@@ -255,7 +258,7 @@ impl ShieldEngine {
     fn cosmetic_excluded_hosts(&self) -> Vec<String> {
         let mut set: HashSet<String> = self.whitelist.iter().cloned().collect();
         for (host, ov) in &self.site_overrides {
-            if !ov.enabled {
+            if !ov.enabled || !ov.block_ads {
                 set.insert(host.clone());
             }
         }
@@ -263,6 +266,23 @@ impl ShieldEngine {
         out.sort();
         out
     }
+
+    fn build_video_ad_skipper_js(excluded_cosmetic_json: &str) -> String {
+        GENERIC_VIDEO_AD_SKIPPER_JS.replace("__AETHER_EXCLUDED_HOSTS__", excluded_cosmetic_json)
+    }
+}
+
+pub(crate) fn is_procedural_cosmetic_selector(selector: &str) -> bool {
+    const PROCEDURAL_MARKERS: &[&str] = &[
+        ":has-text",
+        ":-abp-",
+        ":xpath",
+        ":upward",
+        ":matches-css",
+        ":remove(",
+    ];
+    let lower = selector.to_ascii_lowercase();
+    PROCEDURAL_MARKERS.iter().any(|m| lower.contains(m))
 }
 
 pub(crate) fn extract_generic_selectors(rules: &str) -> Vec<String> {
@@ -271,7 +291,7 @@ pub(crate) fn extract_generic_selectors(rules: &str) -> Vec<String> {
         let trimmed = line.trim();
         if let Some(sel) = trimmed.strip_prefix("##") {
             let s = sel.trim();
-            if !s.is_empty() && !s.starts_with("+js(") {
+            if !s.is_empty() && !s.starts_with("+js(") && !is_procedural_cosmetic_selector(s) {
                 out.push(s.to_string());
             }
         }
@@ -283,6 +303,14 @@ pub(crate) fn extract_generic_selectors(rules: &str) -> Vec<String> {
 const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
   try {
     if (document.contentType && !document.contentType.includes('html')) return;
+    var excluded = __AETHER_EXCLUDED_HOSTS__;
+    if (excluded.length > 0) {
+      var h = ((location && location.hostname) || '').toLowerCase();
+      for (var i = 0; i < excluded.length; i++) {
+        var d = excluded[i];
+        if (h === d || (h.length > d.length && h.endsWith('.' + d))) return;
+      }
+    }
     if (window.__aetherVideoAdSkipper) return;
     Object.defineProperty(window, '__aetherVideoAdSkipper', { value: true, enumerable: false });
 
@@ -400,12 +428,124 @@ const GENERIC_VIDEO_AD_SKIPPER_JS: &str = r#"(function(){
 
 #[cfg(test)]
 mod tests {
-    use super::GENERIC_VIDEO_AD_SKIPPER_JS;
+    use super::{extract_generic_selectors, ShieldEngine, GENERIC_VIDEO_AD_SKIPPER_JS};
+    use crate::updater::{CategorizedRuleList, FilterCategory, FilterListStatus};
+    use aether_core::models::{ShieldConfig, SiteShieldOverride};
 
     #[test]
     fn video_ad_skipper_guards_mutation_observer_behind_video_presence() {
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("document.querySelector('video')"));
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("loadedmetadata"));
         assert!(GENERIC_VIDEO_AD_SKIPPER_JS.contains("new MutationObserver(onMutate)"));
+    }
+
+    #[test]
+    fn rsec16_site_override_disabling_ads_excludes_generic_cosmetics_and_video_skipper() {
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+        let mut ov = SiteShieldOverride::for_host("no-ads.example");
+        ov.enabled = true;
+        ov.block_ads = false;
+        shield.set_site_override(ov);
+
+        assert!(shield
+            .cosmetic_excluded_hosts()
+            .contains(&"no-ads.example".to_string()));
+
+        // Wildcard script embeds exclusion list into both CSS injection and video ad-skipper
+        let wildcard = shield.cosmetic_script("*");
+        let skipper_idx = wildcard
+            .find("__aetherVideoAdSkipper")
+            .expect("wildcard includes video ad skipper");
+        assert!(
+            wildcard[..skipper_idx].contains("no-ads.example"),
+            "cosmetic CSS script must exclude no-ads.example"
+        );
+        let skipper_section = &wildcard[skipper_idx.saturating_sub(350)..];
+        assert!(
+            skipper_section.contains("no-ads.example"),
+            "GENERIC_VIDEO_AD_SKIPPER_JS must also exclude no-ads.example"
+        );
+
+        // Per-URL script when block_ads=false omits generic ad hiding & video ad-skipper
+        let per_url = shield.cosmetic_script("https://no-ads.example/watch");
+        assert!(!per_url.contains("__aetherVideoAdSkipper"));
+        assert!(!per_url.contains(".ad-banner"));
+    }
+
+    #[test]
+    fn rsec16_collect_site_cosmetic_resources_combines_exceptions_and_generichide_across_engines() {
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+        shield.apply_categorized_rules(
+            vec![
+                CategorizedRuleList {
+                    id: "easylist".to_string(),
+                    category: FilterCategory::Ad,
+                    content: "example.org##.ad-box\nexample.org##.keep-me\n".to_string(),
+                },
+                CategorizedRuleList {
+                    id: "ublock-annoyances".to_string(),
+                    category: FilterCategory::Annoyance,
+                    content: "example.org#@#.ad-box\n@@||example.org^$generichide\n".to_string(),
+                },
+            ],
+            vec![
+                FilterListStatus {
+                    id: "easylist".to_string(),
+                    name: "EasyList".to_string(),
+                    rule_count: 2,
+                    last_updated: 0,
+                    enabled: true,
+                    etag: None,
+                    last_modified: None,
+                },
+                FilterListStatus {
+                    id: "ublock-annoyances".to_string(),
+                    name: "uBlock Annoyances".to_string(),
+                    rule_count: 2,
+                    last_updated: 0,
+                    enabled: true,
+                    etag: None,
+                    last_modified: None,
+                },
+            ],
+        );
+
+        let policy = shield.effective_policy_for("https://example.org/");
+        let (selectors, _, generichide, exceptions, _) =
+            shield.collect_site_cosmetic_resources("https://example.org/", policy);
+
+        assert!(generichide, "annoyance_engine generichide must propagate");
+        assert!(exceptions.contains(".ad-box"));
+        assert!(
+            !selectors.iter().any(|s| s == ".ad-box"),
+            "annoyance_engine exception must suppress ad_engine selector"
+        );
+        assert!(selectors.iter().any(|s| s == ".keep-me"));
+
+        // Because generichide=true, generic ad selectors are omitted on https://example.org/
+        let script = shield.cosmetic_script("https://example.org/");
+        assert!(!script.contains(".ad-leaderboard"));
+        assert!(script.contains(".keep-me"));
+    }
+
+    #[test]
+    fn rsec21_extract_generic_selectors_filters_procedural_and_chunks_at_40() {
+        let rules = "\
+##.valid-ad
+##div:has-text(Sponsored)
+##div:-abp-has(.ad)
+##div:xpath(//span)
+##div:upward(2)
+##div:matches-css(color: red)
+##div:remove()
+##+js(set-constant, x, 1)
+";
+        let extracted = extract_generic_selectors(rules);
+        assert_eq!(extracted, vec![".valid-ad".to_string()]);
+
+        let many: Vec<String> = (0..85).map(|i| format!(".ad-{i}")).collect();
+        let js = ShieldEngine::build_cosmetic_style_js("test-id", &many, "[]");
+        // 85 selectors chunked at 40 => 3 CSS rules (40 + 40 + 5)
+        assert_eq!(js.matches("display: none !important").count(), 3);
     }
 }

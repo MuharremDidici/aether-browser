@@ -612,16 +612,53 @@ pub(crate) fn is_exempt_infrastructure_path(raw_url: &str) -> bool {
     let Some(parts) = crate::parse_url_parts(raw_url) else {
         return false;
     };
-    is_exempt_infrastructure_path_parts(&parts.host, &parts.path)
+    is_exempt_infrastructure_path_parts(&parts.host, &parts.path, &parts.host, "document")
 }
 
-pub(crate) fn is_exempt_infrastructure_path_parts(host: &str, path: &str) -> bool {
-    if path.starts_with("/.well-known/")
-        || path.starts_with("/cdn-cgi/challenge-platform/")
+fn is_standard_well_known_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/.well-known/openid-configuration"
+            | "/.well-known/oauth-authorization-server"
+            | "/.well-known/jwks.json"
+            | "/.well-known/assetlinks.json"
+            | "/.well-known/apple-app-site-association"
+            | "/.well-known/security.txt"
+            | "/.well-known/change-password"
+            | "/.well-known/webfinger"
+    ) || path.starts_with("/.well-known/acme-challenge/")
+}
+
+fn is_first_party_origin(host: &str, source_host: &str) -> bool {
+    !host.is_empty()
+        && !source_host.is_empty()
+        && (host_matches_domain(host, source_host) || host_matches_domain(source_host, host))
+}
+
+pub(crate) fn is_exempt_infrastructure_path_parts(
+    host: &str,
+    path: &str,
+    source_host: &str,
+    resource_type: &str,
+) -> bool {
+    let is_first_party = is_first_party_origin(host, source_host);
+    let rtype = resource_type.to_ascii_lowercase();
+
+    if path.starts_with("/.well-known/") {
+        if !is_standard_well_known_path(path) {
+            return false;
+        }
+        // Standard read-only metadata paths: exempt on first-party non-script origins, or top-level document navigations
+        return (is_first_party && rtype != "script") || rtype == "document";
+    }
+
+    if path.starts_with("/cdn-cgi/challenge-platform/")
         || path.starts_with("/cdn-cgi/turnstile/")
         || path.starts_with("/cdn-cgi/l/chk_")
     {
-        return true;
+        return is_first_party
+            || host_matches_domain(host, "challenges.cloudflare.com")
+            || host_matches_domain(host, "cloudflare.com");
     }
 
     // Challenge / CAPTCHA providers (never match query params)
@@ -753,7 +790,8 @@ fn detect_idn_homograph(ascii_host: &str, raw_url: &str) -> Option<String> {
         return None;
     }
 
-    // Check pure-Cyrillic / pure-Greek whole-label confusable spoofing against protected brands
+    // Check pure-Cyrillic / pure-Greek / confusable-Latin whole-label and hyphen-split
+    // token spoofing against protected brands
     for label in &decoded_labels {
         if label.is_ascii() {
             continue;
@@ -763,6 +801,22 @@ fn detect_idn_homograph(ascii_host: &str, raw_url: &str) -> Option<String> {
             return Some(format!(
                 "IDN homograph spoofing detected: '{label}' mimics protected brand '{skeleton}'"
             ));
+        }
+        if label.contains('-') {
+            for token in label.split('-') {
+                if token.is_ascii() || token.is_empty() {
+                    continue;
+                }
+                let token_skeleton = confusable_skeleton(token);
+                if PROTECTED_BRANDS
+                    .iter()
+                    .any(|&brand| token_skeleton == brand)
+                {
+                    return Some(format!(
+                        "IDN homograph spoofing detected: '{label}' mimics protected brand '{token_skeleton}'"
+                    ));
+                }
+            }
         }
     }
 
@@ -809,16 +863,27 @@ fn confusable_skeleton(label: &str) -> String {
             'ԁ' => 'd',
             'ɡ' => 'g',
             'ⅼ' => 'l',
+            'ѵ' | 'Ѵ' => 'v',
+            'ԝ' | 'Ԝ' => 'w',
+            // Latin Extended lookalikes -> ASCII Latin
+            'ı' => 'i',
             // Greek lookalikes -> ASCII Latin
             'α' | 'Α' => 'a',
+            'Β' => 'b',
             'ε' | 'Ε' => 'e',
+            'Η' => 'h',
             'ι' | 'Ι' => 'i',
+            'κ' | 'Κ' => 'k',
+            'Μ' => 'm',
+            'Ν' => 'n',
             'ο' | 'Ο' => 'o',
             'ρ' | 'Ρ' => 'p',
-            'ν' => 'v',
-            'χ' | 'Χ' => 'x',
-            'κ' | 'Κ' => 'k',
             'τ' | 'Τ' => 't',
+            'υ' | 'Υ' => 'u',
+            'ν' => 'v',
+            'ω' => 'w',
+            'χ' | 'Χ' => 'x',
+            'Ζ' => 'z',
             other => other.to_ascii_lowercase(),
         })
         .collect()
@@ -906,4 +971,108 @@ fn decode_punycode_label(input: &str) -> Option<String> {
     }
 
     Some(output.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rsec14_infrastructure_path_exemptions_are_strictly_scoped() {
+        // Standard .well-known paths allowed on first-party non-script requests
+        for path in [
+            "/.well-known/openid-configuration",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/jwks.json",
+            "/.well-known/acme-challenge/token-abc",
+            "/.well-known/assetlinks.json",
+            "/.well-known/apple-app-site-association",
+            "/.well-known/security.txt",
+            "/.well-known/change-password",
+            "/.well-known/webfinger",
+        ] {
+            assert!(
+                is_exempt_infrastructure_path_parts("example.org", path, "example.org", "xmlhttprequest"),
+                "expected first-party standard metadata path to be exempt: {path}"
+            );
+            assert!(
+                is_exempt_infrastructure_path_parts("example.org", path, "publisher.org", "document"),
+                "expected document navigation to standard metadata path to be exempt: {path}"
+            );
+            assert!(
+                !is_exempt_infrastructure_path_parts("doubleclick.net", path, "publisher.org", "script"),
+                "third-party script on standard .well-known must NOT be exempt: {path}"
+            );
+            assert!(
+                !is_exempt_infrastructure_path_parts("doubleclick.net", path, "publisher.org", "xmlhttprequest"),
+                "third-party XHR on .well-known must NOT be exempt: {path}"
+            );
+        }
+
+        // Non-standard .well-known paths (e.g. evil.js) must NEVER be exempt, even first-party
+        assert!(!is_exempt_infrastructure_path_parts(
+            "doubleclick.net",
+            "/.well-known/evil.js",
+            "publisher.org",
+            "script"
+        ));
+        assert!(!is_exempt_infrastructure_path_parts(
+            "example.org",
+            "/.well-known/evil.js",
+            "example.org",
+            "script"
+        ));
+        assert!(!is_exempt_infrastructure_path_parts(
+            "example.org",
+            "/.well-known/openid-configuration/evil.js",
+            "example.org",
+            "script"
+        ));
+
+        // /cdn-cgi/ challenge paths only exempt on first-party or Cloudflare hosts
+        for path in [
+            "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1",
+            "/cdn-cgi/turnstile/v0/api.js",
+            "/cdn-cgi/l/chk_captcha",
+        ] {
+            assert!(is_exempt_infrastructure_path_parts("example.org", path, "example.org", "script"));
+            assert!(is_exempt_infrastructure_path_parts(
+                "challenges.cloudflare.com",
+                path,
+                "example.org",
+                "script"
+            ));
+            assert!(!is_exempt_infrastructure_path_parts(
+                "doubleclick.net",
+                path,
+                "example.org",
+                "script"
+            ));
+        }
+    }
+
+    #[test]
+    fn rsec22_confusable_skeleton_and_hyphen_split_homographs() {
+        assert_eq!(confusable_skeleton("υωΒΗΜΝΖѵԝı"), "uwbhmnzvwi");
+        assert_eq!(confusable_skeleton("tωιttεr"), "twitter");
+        assert_eq!(confusable_skeleton("gιtΗυb"), "github");
+        assert_eq!(confusable_skeleton("Βιnαncε"), "binance");
+        assert_eq!(confusable_skeleton("αΜαΖοΝ"), "amazon");
+        assert_eq!(confusable_skeleton("mıcrosoft"), "microsoft");
+        assert_eq!(confusable_skeleton("аррӏе-ѕtоrе"), "apple-store");
+
+        // Pure non-Latin brand+hyphen labels detected via hyphen-split tokens
+        assert!(detect_idn_homograph("example.com", "https://аррӏе-123.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://раураӏ-2026.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://mıcrosoft-login.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://tωιttεr-lοgιn.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://gιtΗυb-lοgιn.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://Βιnαncε-123.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://αΜαΖοΝ-123.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://ѵеrіfу-раураӏ.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://tԝιttεr.com/").is_some());
+
+        // Legitimate hyphenated IDN with ASCII brand + localized word must NOT false-positive
+        assert!(detect_idn_homograph("example.com", "https://turkiye-şubesi.com/").is_none());
+    }
 }

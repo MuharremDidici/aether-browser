@@ -193,7 +193,6 @@
 ||rhythmone.com^
 ||pulsepoint.com^
 ||contextweb.com^
-||lijit.com^
 ||adswizz.com^
 ||tritondigital.com^
 
