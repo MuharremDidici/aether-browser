@@ -11,7 +11,8 @@ use tokio::task::JoinSet;
 use crate::doh::DohResolver;
 use crate::dpi::{read_tls_client_hello, write_initial_flight, write_initial_http_request};
 use crate::security::{
-    is_self_loop_target, parse_connect_target, parse_http_proxy_target, MAX_CONCURRENT_CONNECTIONS,
+    check_resolved_socket_addr, is_cloud_metadata_target, is_self_loop_target,
+    parse_connect_target, parse_http_proxy_target, SecurityError, MAX_CONCURRENT_CONNECTIONS,
     MAX_HEADER_BYTES,
 };
 use crate::tor::{TorConnectError, TorEngine};
@@ -37,7 +38,11 @@ pub struct ProxySharedState {
     pub mode_epoch: AtomicU64,
     pub mode_epoch_tx: watch::Sender<u64>,
     pub local_proxy_port: AtomicU16,
+    pub proxy_auth_token: RwLock<Option<String>>,
 }
+
+/// Alias for `ProxySharedState`.
+pub type ProxyState = ProxySharedState;
 
 impl ProxySharedState {
     pub fn current_mode(&self) -> TunnelMode {
@@ -49,6 +54,20 @@ impl ProxySharedState {
             .read()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    pub fn current_proxy_auth_token(&self) -> Option<String> {
+        self.proxy_auth_token
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|t| !t.is_empty())
+    }
+
+    pub fn set_proxy_auth_token(&self, token: Option<String>) {
+        if let Ok(mut guard) = self.proxy_auth_token.write() {
+            *guard = token.filter(|t| !t.is_empty());
+        }
     }
 
     pub fn bump_mode_epoch(&self) -> u64 {
@@ -154,6 +173,42 @@ pub fn spawn_listener_accept_loop(
     });
 }
 
+/// Binds a non-blocking `std::net::TcpListener` strictly on `127.0.0.1` (preferring
+/// `preferred_port` and falling back to an ephemeral port if unavailable). On Windows,
+/// enforces `SO_EXCLUSIVEADDRUSE` via `ws2_32::setsockopt` prior to `bind()`.
+pub(crate) fn bind_std_loopback_listener(
+    preferred_port: Option<u16>,
+) -> Result<(std::net::TcpListener, u16), String> {
+    let bind_port = |port: u16| -> std::io::Result<std::net::TcpListener> {
+        #[cfg(target_os = "windows")]
+        {
+            win_sock_exclusive::bind_exclusive_loopback(port)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)))
+        }
+    };
+
+    let listener = match preferred_port.filter(|p| *p > 0) {
+        Some(port) => match bind_port(port) {
+            Ok(l) => l,
+            Err(_) => bind_port(0)
+                .map_err(|e| format!("failed to bind loopback proxy on 127.0.0.1:0: {e}"))?,
+        },
+        None => bind_port(0)
+            .map_err(|e| format!("failed to bind loopback proxy on 127.0.0.1:0: {e}"))?,
+    };
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to set loopback listener non-blocking: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("failed to read proxy local address: {e}"))?
+        .port();
+    Ok((listener, port))
+}
+
 /// Polls every 1.5s to adopt `port` on `127.0.0.1` once a prior browser instance exits and
 /// releases it, seamlessly taking over shared loopback proxy traffic for existing tabs.
 pub fn spawn_standby_port_adoption(
@@ -166,7 +221,6 @@ pub fn spawn_standby_port_adoption(
         return;
     }
     tokio::spawn(async move {
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
         loop {
             tokio::select! {
                 _ = wait_for_shutdown(&mut shutdown_rx) => break,
@@ -174,7 +228,17 @@ pub fn spawn_standby_port_adoption(
                     if *shutdown_rx.borrow() || state.shutting_down.load(Ordering::Acquire) {
                         break;
                     }
-                    if let Ok(listener) = TcpListener::bind(addr).await {
+                    let adopted = {
+                        #[cfg(target_os = "windows")]
+                        let res = win_sock_exclusive::bind_exclusive_loopback(port);
+                        #[cfg(not(target_os = "windows"))]
+                        let res = std::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port)));
+                        res.and_then(|l| {
+                            l.set_nonblocking(true)?;
+                            TcpListener::from_std(l)
+                        })
+                    };
+                    if let Ok(listener) = adopted {
                         on_adopted(port);
                         spawn_listener_accept_loop(listener, state, shutdown_rx);
                         break;
@@ -200,31 +264,9 @@ pub async fn start_loopback_proxy_with_preferred_port(
     shutdown_rx: watch::Receiver<bool>,
     preferred_port: Option<u16>,
 ) -> Result<u16, String> {
-    let listener = match preferred_port.filter(|p| *p > 0) {
-        Some(port) => {
-            let preferred_addr = SocketAddr::from(([127, 0, 0, 1], port));
-            match TcpListener::bind(preferred_addr).await {
-                Ok(l) => l,
-                Err(_) => {
-                    let ephemeral_addr = SocketAddr::from(([127, 0, 0, 1], 0));
-                    TcpListener::bind(ephemeral_addr)
-                        .await
-                        .map_err(|e| format!("failed to bind loopback proxy on 127.0.0.1:0: {e}"))?
-                }
-            }
-        }
-        None => {
-            let bind_addr = SocketAddr::from(([127, 0, 0, 1], 0));
-            TcpListener::bind(bind_addr)
-                .await
-                .map_err(|e| format!("failed to bind loopback proxy on 127.0.0.1:0: {e}"))?
-        }
-    };
-
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("failed to read proxy local address: {e}"))?
-        .port();
+    let (std_listener, port) = bind_std_loopback_listener(preferred_port)?;
+    let listener = TcpListener::from_std(std_listener)
+        .map_err(|e| format!("failed to adopt loopback proxy listener: {e}"))?;
 
     spawn_listener_accept_loop(listener, state, shutdown_rx);
 
@@ -295,10 +337,18 @@ async fn handle_client(
         return Ok(());
     }
 
+    let header_lines: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
+
+    if let Some(expected_token) = state.current_proxy_auth_token() {
+        if !verify_proxy_auth_header(&header_lines, &expected_token) {
+            write_proxy_auth_required(&mut client).await?;
+            return Ok(());
+        }
+    }
+
     if method.eq_ignore_ascii_case("CONNECT") {
         handle_connect(client, target, leftover, state).await
     } else {
-        let header_lines: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
         handle_plain_http(
             client,
             method,
@@ -309,6 +359,22 @@ async fn handle_client(
             state,
         )
         .await
+    }
+}
+
+async fn write_connect_error(
+    client: &mut TcpStream,
+    state: &ProxySharedState,
+    err: ConnectError,
+) -> std::io::Result<()> {
+    match err {
+        ConnectError::Security(sec) => {
+            state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+            write_http_error(client, 403, "Forbidden", &sec.to_string()).await
+        }
+        ConnectError::Io(_) => {
+            write_http_error(client, 502, "Bad Gateway", "Upstream connect failed").await
+        }
     }
 }
 
@@ -325,6 +391,11 @@ async fn handle_connect(
             return Ok(());
         }
     };
+    if is_cloud_metadata_target(&host) {
+        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+        write_http_error(&mut client, 403, "Forbidden", "Cloud metadata target blocked").await?;
+        return Ok(());
+    }
     let local_port = state.local_proxy_port.load(Ordering::Acquire);
     if is_self_loop_target(&host, port, local_port) {
         write_http_error(&mut client, 403, "Forbidden", "Self-referential proxy loop blocked").await?;
@@ -338,11 +409,10 @@ async fn handle_connect(
 
     match mode {
         TunnelMode::Off => {
-            let mut upstream = match connect_direct(&host, port).await {
+            let mut upstream = match connect_direct(&host, port, local_port).await {
                 Ok(s) => s,
-                Err(_) => {
-                    write_http_error(&mut client, 502, "Bad Gateway", "Upstream connect failed")
-                        .await?;
+                Err(e) => {
+                    write_connect_error(&mut client, &state, e).await?;
                     return Ok(());
                 }
             };
@@ -374,11 +444,10 @@ async fn handle_connect(
                     return Ok(());
                 }
             };
-            let mut upstream = match connect_ips_happy_eyeballs(&ips, port).await {
+            let mut upstream = match connect_via_addrs(&ips, port, local_port).await {
                 Ok(s) => s,
-                Err(_) => {
-                    write_http_error(&mut client, 502, "Bad Gateway", "Upstream connect failed")
-                        .await?;
+                Err(e) => {
+                    write_connect_error(&mut client, &state, e).await?;
                     return Ok(());
                 }
             };
@@ -411,20 +480,18 @@ async fn handle_connect(
                         return Ok(());
                     }
                 };
-                match connect_ips_happy_eyeballs(&ips, port).await {
+                match connect_via_addrs(&ips, port, local_port).await {
                     Ok(s) => s,
-                    Err(_) => {
-                        write_http_error(&mut client, 502, "Bad Gateway", "Upstream connect failed")
-                            .await?;
+                    Err(e) => {
+                        write_connect_error(&mut client, &state, e).await?;
                         return Ok(());
                     }
                 }
             } else {
-                match connect_direct(&host, port).await {
+                match connect_direct(&host, port, local_port).await {
                     Ok(s) => s,
-                    Err(_) => {
-                        write_http_error(&mut client, 502, "Bad Gateway", "Upstream connect failed")
-                            .await?;
+                    Err(e) => {
+                        write_connect_error(&mut client, &state, e).await?;
                         return Ok(());
                     }
                 }
@@ -541,6 +608,17 @@ async fn handle_connect(
                 .await?;
                 return Ok(());
             };
+            if is_cloud_metadata_target(&upstream_cfg.host) {
+                state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+                write_http_error(
+                    &mut client,
+                    403,
+                    "Forbidden",
+                    "Upstream proxy cannot target cloud metadata",
+                )
+                .await?;
+                return Ok(());
+            }
             let local_port = state.local_proxy_port.load(Ordering::Acquire);
             let mut upstream = match connect_via_upstream(
                 &upstream_cfg,
@@ -608,6 +686,11 @@ async fn handle_plain_http(
             return Ok(());
         }
     };
+    if is_cloud_metadata_target(&parsed.host) {
+        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+        write_http_error(&mut client, 403, "Forbidden", "Cloud metadata target blocked").await?;
+        return Ok(());
+    }
     let local_port = state.local_proxy_port.load(Ordering::Acquire);
     if is_self_loop_target(&parsed.host, parsed.port, local_port) {
         write_http_error(&mut client, 403, "Forbidden", "Self-referential proxy loop blocked").await?;
@@ -635,11 +718,10 @@ async fn handle_plain_http(
 
     match mode {
         TunnelMode::Off => {
-            let mut upstream = match connect_direct(&parsed.host, parsed.port).await {
+            let mut upstream = match connect_direct(&parsed.host, parsed.port, local_port).await {
                 Ok(s) => s,
-                Err(_) => {
-                    write_http_error(&mut client, 502, "Bad Gateway", "Upstream connect failed")
-                        .await?;
+                Err(e) => {
+                    write_connect_error(&mut client, &state, e).await?;
                     return Ok(());
                 }
             };
@@ -670,11 +752,10 @@ async fn handle_plain_http(
                     return Ok(());
                 }
             };
-            let mut upstream = match connect_ips_happy_eyeballs(&ips, parsed.port).await {
+            let mut upstream = match connect_via_addrs(&ips, parsed.port, local_port).await {
                 Ok(s) => s,
-                Err(_) => {
-                    write_http_error(&mut client, 502, "Bad Gateway", "Upstream connect failed")
-                        .await?;
+                Err(e) => {
+                    write_connect_error(&mut client, &state, e).await?;
                     return Ok(());
                 }
             };
@@ -706,20 +787,18 @@ async fn handle_plain_http(
                         return Ok(());
                     }
                 };
-                match connect_ips_happy_eyeballs(&ips, parsed.port).await {
+                match connect_via_addrs(&ips, parsed.port, local_port).await {
                     Ok(s) => s,
-                    Err(_) => {
-                        write_http_error(&mut client, 502, "Bad Gateway", "Upstream connect failed")
-                            .await?;
+                    Err(e) => {
+                        write_connect_error(&mut client, &state, e).await?;
                         return Ok(());
                     }
                 }
             } else {
-                match connect_direct(&parsed.host, parsed.port).await {
+                match connect_direct(&parsed.host, parsed.port, local_port).await {
                     Ok(s) => s,
-                    Err(_) => {
-                        write_http_error(&mut client, 502, "Bad Gateway", "Upstream connect failed")
-                            .await?;
+                    Err(e) => {
+                        write_connect_error(&mut client, &state, e).await?;
                         return Ok(());
                     }
                 }
@@ -820,6 +899,17 @@ async fn handle_plain_http(
                 .await?;
                 return Ok(());
             };
+            if is_cloud_metadata_target(&upstream_cfg.host) {
+                state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+                write_http_error(
+                    &mut client,
+                    403,
+                    "Forbidden",
+                    "Upstream proxy cannot target cloud metadata",
+                )
+                .await?;
+                return Ok(());
+            }
             let local_port = state.local_proxy_port.load(Ordering::Acquire);
             let mut upstream = match connect_via_upstream(
                 &upstream_cfg,
@@ -865,18 +955,107 @@ async fn handle_plain_http(
 }
 
 #[cfg(target_os = "windows")]
-mod win_dns {
-    use std::net::{IpAddr, Ipv4Addr};
+mod win_sock_exclusive {
+    use std::net::TcpListener;
+    use std::os::windows::io::{FromRawSocket, RawSocket};
     use std::sync::Once;
 
     const AF_INET: i32 = 2;
     const SOCK_STREAM: i32 = 1;
     const IPPROTO_TCP: i32 = 6;
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_EXCLUSIVEADDRUSE: i32 = -5;
+    const SOMAXCONN: i32 = 128;
+    const INVALID_SOCKET: usize = usize::MAX;
+    const SOCKET_ERROR: i32 = -1;
 
     #[repr(C)]
     struct WsaData {
         _buf: [u64; 64],
     }
+
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_family: u16,
+        sin_port: u16,
+        sin_addr: [u8; 4],
+        sin_zero: [u8; 8],
+    }
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAStartup(w_version_requested: u16, lp_wsa_data: *mut WsaData) -> i32;
+        fn socket(af: i32, kind: i32, protocol: i32) -> usize;
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        fn bind(s: usize, name: *const SockAddrIn, namelen: i32) -> i32;
+        fn listen(s: usize, backlog: i32) -> i32;
+        fn closesocket(s: usize) -> i32;
+        fn WSAGetLastError() -> i32;
+    }
+
+    pub(super) fn ensure_winsock_init() {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| unsafe {
+            let mut data = WsaData { _buf: [0u64; 64] };
+            let _ = WSAStartup(0x0202, &mut data);
+        });
+    }
+
+    /// Binds a `127.0.0.1:port` TCP listener with `SO_EXCLUSIVEADDRUSE` set before `bind()`
+    /// so no unprivileged local process can hijack or co-bind the loopback proxy port.
+    pub(super) fn bind_exclusive_loopback(port: u16) -> std::io::Result<TcpListener> {
+        ensure_winsock_init();
+        unsafe {
+            let sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if sock == INVALID_SOCKET {
+                return Err(std::io::Error::from_raw_os_error(WSAGetLastError()));
+            }
+            let exclusive: i32 = 1;
+            if setsockopt(
+                sock,
+                SOL_SOCKET,
+                SO_EXCLUSIVEADDRUSE,
+                (&exclusive as *const i32).cast::<u8>(),
+                std::mem::size_of::<i32>() as i32,
+            ) == SOCKET_ERROR
+            {
+                let err = WSAGetLastError();
+                closesocket(sock);
+                return Err(std::io::Error::from_raw_os_error(err));
+            }
+            let addr = SockAddrIn {
+                sin_family: AF_INET as u16,
+                sin_port: port.to_be(),
+                sin_addr: [127, 0, 0, 1],
+                sin_zero: [0; 8],
+            };
+            if bind(
+                sock,
+                &addr as *const SockAddrIn,
+                std::mem::size_of::<SockAddrIn>() as i32,
+            ) == SOCKET_ERROR
+            {
+                let err = WSAGetLastError();
+                closesocket(sock);
+                return Err(std::io::Error::from_raw_os_error(err));
+            }
+            if listen(sock, SOMAXCONN) == SOCKET_ERROR {
+                let err = WSAGetLastError();
+                closesocket(sock);
+                return Err(std::io::Error::from_raw_os_error(err));
+            }
+            Ok(TcpListener::from_raw_socket(sock as RawSocket))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_dns {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    const AF_INET: i32 = 2;
+    const SOCK_STREAM: i32 = 1;
+    const IPPROTO_TCP: i32 = 6;
 
     #[repr(C)]
     struct SockAddrIn {
@@ -900,7 +1079,6 @@ mod win_dns {
 
     #[link(name = "ws2_32")]
     extern "system" {
-        fn WSAStartup(w_version_requested: u16, lp_wsa_data: *mut WsaData) -> i32;
         fn GetAddrInfoW(
             p_node_name: *const u16,
             p_service_name: *const u16,
@@ -910,16 +1088,8 @@ mod win_dns {
         fn FreeAddrInfoW(p_addr_info: *mut AddrInfoW);
     }
 
-    fn ensure_winsock_init() {
-        static INIT: Once = Once::new();
-        INIT.call_once(|| unsafe {
-            let mut data = WsaData { _buf: [0u64; 64] };
-            let _ = WSAStartup(0x0202, &mut data);
-        });
-    }
-
     pub(super) fn resolve_af_inet_ips(host: &str) -> std::io::Result<Vec<IpAddr>> {
-        ensure_winsock_init();
+        super::win_sock_exclusive::ensure_winsock_init();
         let mut wide_host: Vec<u16> = host.encode_utf16().collect();
         wide_host.push(0);
 
@@ -1007,9 +1177,40 @@ pub(crate) async fn resolve_host_ipv4_first(host: &str, port: u16) -> std::io::R
     Ok(ips)
 }
 
-async fn connect_direct(host: &str, port: u16) -> std::io::Result<TcpStream> {
-    let ips = resolve_host_ipv4_first(host, port).await?;
-    connect_ips_happy_eyeballs(&ips, port).await
+enum ConnectError {
+    Security(SecurityError),
+    Io(std::io::Error),
+}
+
+fn validate_resolved_ips(
+    ips: &[IpAddr],
+    port: u16,
+    local_proxy_port: u16,
+) -> Result<(), SecurityError> {
+    for &ip in ips {
+        check_resolved_socket_addr(SocketAddr::new(ip, port), local_proxy_port)?;
+    }
+    Ok(())
+}
+
+async fn connect_direct(
+    host: &str,
+    port: u16,
+    local_proxy_port: u16,
+) -> Result<TcpStream, ConnectError> {
+    let ips = resolve_host_ipv4_first(host, port)
+        .await
+        .map_err(ConnectError::Io)?;
+    connect_via_addrs(&ips, port, local_proxy_port).await
+}
+
+async fn connect_via_addrs(
+    ips: &[IpAddr],
+    port: u16,
+    local_proxy_port: u16,
+) -> Result<TcpStream, ConnectError> {
+    validate_resolved_ips(ips, port, local_proxy_port).map_err(ConnectError::Security)?;
+    connect_ips_happy_eyeballs_checked(ips, port, local_proxy_port).await
 }
 
 /// Orders IP addresses for RFC 8305 Happy Eyeballs: interleaves IPv4 and IPv6
@@ -1036,43 +1237,65 @@ pub(crate) fn interleave_happy_eyeballs_ips(ips: &[IpAddr]) -> Vec<IpAddr> {
 
 /// Connects to the first reachable address in `ips` using RFC 8305 staggered Happy Eyeballs racing.
 pub(crate) async fn connect_ips_happy_eyeballs(ips: &[IpAddr], port: u16) -> std::io::Result<TcpStream> {
+    connect_via_addrs(ips, port, 0).await.map_err(|e| match e {
+        ConnectError::Security(sec) => {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, sec.to_string())
+        }
+        ConnectError::Io(io_err) => io_err,
+    })
+}
+
+async fn connect_ips_happy_eyeballs_checked(
+    ips: &[IpAddr],
+    port: u16,
+    local_proxy_port: u16,
+) -> Result<TcpStream, ConnectError> {
     let candidates = interleave_happy_eyeballs_ips(ips);
     if candidates.is_empty() {
-        return Err(std::io::Error::new(
+        return Err(ConnectError::Io(std::io::Error::new(
             std::io::ErrorKind::AddrNotAvailable,
             "no IPs resolved",
-        ));
+        )));
     }
 
     if candidates.len() == 1 {
         let addr = SocketAddr::new(candidates[0], port);
+        check_resolved_socket_addr(addr, local_proxy_port).map_err(ConnectError::Security)?;
         let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
             .await
             .map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::TimedOut, "upstream connect timeout")
-            })??;
+                ConnectError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "upstream connect timeout",
+                ))
+            })?
+            .map_err(ConnectError::Io)?;
         let _ = stream.set_nodelay(true);
         return Ok(stream);
     }
 
-    let mut set: JoinSet<std::io::Result<TcpStream>> = JoinSet::new();
+    let mut set: JoinSet<Result<TcpStream, ConnectError>> = JoinSet::new();
     let mut idx = 0usize;
-    let mut last_err =
-        std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "all upstream attempts failed");
+    let mut last_err = ConnectError::Io(std::io::Error::new(
+        std::io::ErrorKind::AddrNotAvailable,
+        "all upstream attempts failed",
+    ));
 
     loop {
         if idx < candidates.len() {
             let addr = SocketAddr::new(candidates[idx], port);
+            check_resolved_socket_addr(addr, local_proxy_port).map_err(ConnectError::Security)?;
             idx += 1;
             set.spawn(async move {
                 let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
                     .await
                     .map_err(|_| {
-                        std::io::Error::new(
+                        ConnectError::Io(std::io::Error::new(
                             std::io::ErrorKind::TimedOut,
                             "upstream connect timeout",
-                        )
-                    })??;
+                        ))
+                    })?
+                    .map_err(ConnectError::Io)?;
                 let _ = stream.set_nodelay(true);
                 Ok(stream)
             });
@@ -1277,6 +1500,115 @@ async fn write_http_error(
     );
     stream.write_all(resp.as_bytes()).await?;
     stream.flush().await
+}
+
+async fn write_proxy_auth_required(stream: &mut TcpStream) -> std::io::Result<()> {
+    let body = "Proxy authentication required";
+    let resp = format!(
+        "HTTP/1.1 407 Proxy Authentication Required\r\n\
+         Proxy-Authenticate: Basic realm=\"Aether Proxy\"\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(resp.as_bytes()).await?;
+    stream.flush().await
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut acc: u8 = if a.len() == b.len() { 0 } else { 1 };
+    for i in 0..max_len {
+        let ba = a.get(i).copied().unwrap_or(0);
+        let bb = b.get(i).copied().unwrap_or(0);
+        acc |= std::hint::black_box(ba ^ bb);
+    }
+    std::hint::black_box(acc) == 0
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let s = input.trim();
+    if s.is_empty() || !s.len().is_multiple_of(4) {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let (chunks, _) = bytes.as_chunks::<4>();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let is_last = idx + 1 == chunks.len();
+        let mut vals = [0u8; 4];
+        let mut pad = 0usize;
+        for (j, &b) in chunk.iter().enumerate() {
+            if b == b'=' {
+                if !is_last || j < 2 {
+                    return None;
+                }
+                pad += 1;
+                vals[j] = 0;
+            } else {
+                if pad > 0 {
+                    return None;
+                }
+                vals[j] = match b {
+                    b'A'..=b'Z' => b - b'A',
+                    b'a'..=b'z' => b - b'a' + 26,
+                    b'0'..=b'9' => b - b'0' + 52,
+                    b'+' => 62,
+                    b'/' => 63,
+                    _ => return None,
+                };
+            }
+        }
+        let n = ((vals[0] as u32) << 18)
+            | ((vals[1] as u32) << 12)
+            | ((vals[2] as u32) << 6)
+            | (vals[3] as u32);
+        out.push(((n >> 16) & 0xff) as u8);
+        if pad < 2 {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if pad == 0 {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn verify_proxy_auth_header(header_lines: &[&str], expected_token: &str) -> bool {
+    let mut auth_value: Option<&str> = None;
+    for line in header_lines {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("proxy-authorization") {
+                if auth_value.is_some() {
+                    return false;
+                }
+                auth_value = Some(val.trim());
+            }
+        }
+    }
+    let Some(raw) = auth_value else {
+        return false;
+    };
+    let Some((scheme, b64)) = raw.split_once(char::is_whitespace) else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return false;
+    }
+    let Some(decoded) = decode_base64(b64) else {
+        return false;
+    };
+    let expected = expected_token.as_bytes();
+    if expected.contains(&b':') {
+        return constant_time_eq(&decoded, expected);
+    }
+    let exact_match = constant_time_eq(&decoded, expected);
+    let pass_match = match decoded.iter().position(|&b| b == b':') {
+        Some(pos) => constant_time_eq(&decoded[pos + 1..], expected),
+        None => false,
+    };
+    exact_match | pass_match
 }
 
 pub(crate) fn validate_forwarded_headers(header_lines: &[&str]) -> Result<(), &'static str> {
@@ -1538,5 +1870,80 @@ mod tests {
         assert!(!local.is_empty());
         assert!(local[0].is_ipv4());
         assert!(resolve_host_ipv4_first("", 80).await.is_err());
+    }
+
+    #[test]
+    fn proxy_auth_header_verifies_basic_token_in_constant_time() {
+        // "secret" -> "c2VjcmV0", ":secret" -> "OnNlY3JldA==", "aether:secret" -> "YWV0aGVyOnNlY3JldA=="
+        assert!(verify_proxy_auth_header(
+            &["Host: example.com", "Proxy-Authorization: Basic c2VjcmV0"],
+            "secret"
+        ));
+        assert!(verify_proxy_auth_header(
+            &["Proxy-Authorization: Basic OnNlY3JldA=="],
+            "secret"
+        ));
+        assert!(verify_proxy_auth_header(
+            &["proxy-authorization: basic YWV0aGVyOnNlY3JldA=="],
+            "secret"
+        ));
+        assert!(!verify_proxy_auth_header(&["Host: example.com"], "secret"));
+        assert!(!verify_proxy_auth_header(
+            &["Proxy-Authorization: Bearer c2VjcmV0"],
+            "secret"
+        ));
+        assert!(!verify_proxy_auth_header(
+            &["Proxy-Authorization: Basic d3Jvbmc="],
+            "secret"
+        ));
+        assert!(!verify_proxy_auth_header(
+            &[
+                "Proxy-Authorization: Basic c2VjcmV0",
+                "Proxy-Authorization: Basic c2VjcmV0"
+            ],
+            "secret"
+        ));
+    }
+
+    #[tokio::test]
+    async fn connect_via_addrs_blocks_resolved_self_loop_and_metadata_ips() {
+        let err = connect_via_addrs(&["127.0.0.1".parse().unwrap()], 47189, 47189)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ConnectError::Security(_)));
+
+        let err_v6 = connect_via_addrs(&["::1".parse().unwrap()], 47189, 47189)
+            .await
+            .unwrap_err();
+        assert!(matches!(err_v6, ConnectError::Security(_)));
+
+        let err_meta = connect_via_addrs(
+            &[
+                "1.1.1.1".parse().unwrap(),
+                "169.254.169.254".parse().unwrap(),
+            ],
+            80,
+            47189,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err_meta, ConnectError::Security(_)));
+
+        let err_meta_v6 = connect_via_addrs(&["fd00:ec2::254".parse().unwrap()], 80, 47189)
+            .await
+            .unwrap_err();
+        assert!(matches!(err_meta_v6, ConnectError::Security(_)));
+    }
+
+    #[test]
+    fn bind_std_loopback_listener_enforces_exclusive_port_and_falls_back() {
+        let (listener1, port1) = bind_std_loopback_listener(None).unwrap();
+        assert_ne!(port1, 0);
+        // Second bind requesting the same preferred port cannot co-bind and falls back to ephemeral
+        let (listener2, port2) = bind_std_loopback_listener(Some(port1)).unwrap();
+        assert_ne!(port2, 0);
+        assert_ne!(port1, port2);
+        drop(listener2);
+        drop(listener1);
     }
 }

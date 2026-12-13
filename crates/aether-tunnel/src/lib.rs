@@ -5,7 +5,6 @@ pub mod security;
 pub mod tor;
 pub mod upstream;
 
-use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -17,7 +16,8 @@ use tokio::sync::watch;
 
 use crate::doh::{ensure_rustls_ring_provider, DohResolver};
 use crate::proxy::{
-    spawn_listener_accept_loop, spawn_standby_port_adoption, ProxySharedState,
+    bind_std_loopback_listener, spawn_listener_accept_loop, spawn_standby_port_adoption,
+    ProxySharedState,
 };
 use crate::tor::{TorEngine, TOR_ENGINE_ID};
 use crate::upstream::{
@@ -343,37 +343,6 @@ impl TunnelRuntimeSlot {
     }
 }
 
-fn bind_std_loopback_listener(
-    preferred_port: Option<u16>,
-) -> Result<(std::net::TcpListener, u16), String> {
-    let listener = match preferred_port.filter(|p| *p > 0) {
-        Some(port) => {
-            let preferred_addr = SocketAddr::from(([127, 0, 0, 1], port));
-            match std::net::TcpListener::bind(preferred_addr) {
-                Ok(l) => l,
-                Err(_) => {
-                    let ephemeral_addr = SocketAddr::from(([127, 0, 0, 1], 0));
-                    std::net::TcpListener::bind(ephemeral_addr)
-                        .map_err(|e| format!("failed to bind loopback proxy on 127.0.0.1:0: {e}"))?
-                }
-            }
-        }
-        None => {
-            let bind_addr = SocketAddr::from(([127, 0, 0, 1], 0));
-            std::net::TcpListener::bind(bind_addr)
-                .map_err(|e| format!("failed to bind loopback proxy on 127.0.0.1:0: {e}"))?
-        }
-    };
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("failed to set loopback listener non-blocking: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("failed to read proxy local address: {e}"))?
-        .port();
-    Ok((listener, port))
-}
-
 /// Owns the local loopback HTTP/1.1 switchboard proxy runtime, Bootstrapped DoH resolver,
 /// DPI engine, and embedded Arti Tor engine.
 pub struct TunnelManager {
@@ -451,6 +420,7 @@ impl TunnelManager {
             mode_epoch: AtomicU64::new(1),
             mode_epoch_tx,
             local_proxy_port: AtomicU16::new(bound_port),
+            proxy_auth_token: RwLock::new(None),
         });
 
         let (shutdown_tx, _) = watch::channel(false);
@@ -528,6 +498,16 @@ impl TunnelManager {
 
     pub fn proxy_port(&self) -> u16 {
         self.proxy_port.load(Ordering::Acquire)
+    }
+
+    /// Configures an optional loopback proxy authentication token (`Basic <b64>`).
+    /// Defaults to `None` so `--proxy-server=http://127.0.0.1:PORT` works without credentials.
+    pub fn set_proxy_auth_token(&self, token: Option<String>) {
+        self.state.set_proxy_auth_token(token);
+    }
+
+    pub fn proxy_auth_token(&self) -> Option<String> {
+        self.state.current_proxy_auth_token()
     }
 
     pub fn config(&self) -> TunnelRuntimeConfig {

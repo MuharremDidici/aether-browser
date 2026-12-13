@@ -1,5 +1,5 @@
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 /// Maximum concurrent active proxy connections allowed.
@@ -45,7 +45,44 @@ fn has_disallowed_target_chars(s: &str) -> bool {
         .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control() || c.is_whitespace())
 }
 
-/// Validates a hostname (non-IP) according to strict DNS rules.
+/// Returns true if a DNS label is purely decimal/octal digits or `0x`-prefixed hexadecimal.
+fn is_numeric_or_hex_label(label: &str) -> bool {
+    if label.is_empty() {
+        return false;
+    }
+    if label.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if let Some(rest) = label.strip_prefix("0x").or_else(|| label.strip_prefix("0X")) {
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    false
+}
+
+/// Returns true if `host` (already normalized without brackets/trailing dot) is an ambiguous
+/// non-standard numeric/octal/hex IPv4 representation such as `127.1`, `0177.0.0.1`,
+/// `0x7f.0.0.1`, or `2130706433`.
+fn is_ambiguous_numeric_host(host: &str) -> bool {
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut has_label = false;
+    let mut all_numeric_or_hex = true;
+    let mut last_label = "";
+    for label in trimmed.split('.') {
+        has_label = true;
+        last_label = label;
+        if !is_numeric_or_hex_label(label) {
+            all_numeric_or_hex = false;
+        }
+    }
+    has_label && (all_numeric_or_hex || is_numeric_or_hex_label(last_label))
+}
+
+/// Validates a hostname (non-IP) according to strict DNS rules, rejecting
+/// non-standard IPv4 forms (`127.1`, `0177.0.0.1`, `0x7f.0.0.1`, `2130706433`,
+/// any host whose labels are all numeric/octal/hex, or whose final label is numeric/hex).
 pub fn is_valid_hostname(host: &str) -> bool {
     if host.is_empty() || host.len() > MAX_HOSTNAME_LEN {
         return false;
@@ -57,6 +94,8 @@ pub fn is_valid_hostname(host: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
+    let mut last_label = "";
+    let mut all_numeric_or_hex = true;
     for label in trimmed.split('.') {
         if label.is_empty() || label.len() > 63 {
             return false;
@@ -70,8 +109,12 @@ pub fn is_valid_hostname(host: &str) -> bool {
         {
             return false;
         }
+        if !is_numeric_or_hex_label(label) {
+            all_numeric_or_hex = false;
+        }
+        last_label = label;
     }
-    true
+    !(all_numeric_or_hex || is_numeric_or_hex_label(last_label))
 }
 
 /// Strictly parses and validates an HTTP `CONNECT host:port` authority target.
@@ -308,6 +351,134 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0)
 }
 
+/// Extracts an embedded IPv4 address from IPv4-mapped, IPv4-compatible, IPv4-translated,
+/// NAT64 (`64:ff9b::/96`), or 6to4 (`2002::/16`) IPv6 addresses.
+fn extract_embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return Some(mapped);
+    }
+    let segs = v6.segments();
+    // IPv4-compatible (::a.b.c.d)
+    if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0
+    {
+        return v6.to_ipv4();
+    }
+    // IPv4-translated (::ffff:0:a.b.c.d, RFC 2765) or NAT64 well-known prefix (64:ff9b::/96)
+    if (segs[0] == 0
+        && segs[1] == 0
+        && segs[2] == 0
+        && segs[3] == 0
+        && segs[4] == 0xffff
+        && segs[5] == 0)
+        || (segs[0] == 0x0064
+            && segs[1] == 0xff9b
+            && segs[2] == 0
+            && segs[3] == 0
+            && segs[4] == 0
+            && segs[5] == 0)
+    {
+        return Some(Ipv4Addr::new(
+            (segs[6] >> 8) as u8,
+            (segs[6] & 0xff) as u8,
+            (segs[7] >> 8) as u8,
+            (segs[7] & 0xff) as u8,
+        ));
+    }
+    // 6to4 (2002::/16)
+    if segs[0] == 0x2002 {
+        return Some(Ipv4Addr::new(
+            (segs[1] >> 8) as u8,
+            (segs[1] & 0xff) as u8,
+            (segs[2] >> 8) as u8,
+            (segs[2] & 0xff) as u8,
+        ));
+    }
+    None
+}
+
+fn is_cloud_metadata_ipv4(v4: Ipv4Addr) -> bool {
+    matches!(
+        v4.octets(),
+        [169, 254, 169, 254] | [169, 254, 170, 2] | [100, 100, 100, 200]
+    )
+}
+
+/// Returns true if `ip` is a known cloud instance metadata endpoint IP
+/// (AWS/GCP/Azure `169.254.169.254`, ECS `169.254.170.2`, Alibaba `100.100.100.200`,
+/// AWS EC2 IPv6 `fd00:ec2::254`, or an IPv6 address embedding any of those IPv4s).
+pub fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_cloud_metadata_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254) {
+                return true;
+            }
+            extract_embedded_ipv4(v6).is_some_and(is_cloud_metadata_ipv4)
+        }
+    }
+}
+
+/// Returns true if `host` names or numerically addresses a cloud metadata endpoint.
+pub fn is_cloud_metadata_target(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return is_cloud_metadata_ip(ip);
+    }
+    matches!(
+        trimmed.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "instance-data" | "metadata.azure.com"
+    ) || trimmed.ends_with(".metadata.google.internal")
+        || trimmed.ends_with(".metadata.goog")
+        || trimmed.ends_with(".instance-data")
+        || trimmed.ends_with(".metadata.azure.com")
+}
+
+/// Returns true if `ip` is a loopback (`127.0.0.0/8`, `::1`) or unspecified (`0.0.0.0`, `::`)
+/// address, including IPv4-mapped/embedded IPv6 forms.
+pub fn is_loopback_or_unspecified(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || extract_embedded_ipv4(v6)
+                    .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+        }
+    }
+}
+
+/// Validates a resolved `SocketAddr` right before opening an outbound TCP socket,
+/// blocking cloud metadata IPs and self-referential local proxy loops.
+pub fn check_resolved_socket_addr(
+    addr: SocketAddr,
+    local_proxy_port: u16,
+) -> Result<(), SecurityError> {
+    if is_cloud_metadata_ip(addr.ip()) {
+        return Err(SecurityError::BlockedTarget(format!(
+            "cloud metadata IP {} is blocked",
+            addr.ip()
+        )));
+    }
+    if local_proxy_port != 0
+        && addr.port() == local_proxy_port
+        && is_loopback_or_unspecified(addr.ip())
+    {
+        return Err(SecurityError::BlockedTarget(format!(
+            "self-referential proxy loop to {} blocked",
+            addr
+        )));
+    }
+    Ok(())
+}
+
 /// Returns true if the host is a loopback, private, link-local, or local/internal domain name.
 /// Allows `.onion` hidden services while blocking single-label and local-network suffixes.
 pub fn is_lan_or_local_host(host: &str) -> bool {
@@ -324,6 +495,10 @@ pub fn is_lan_or_local_host(host: &str) -> bool {
 
     if let Ok(ip) = trimmed.parse::<IpAddr>() {
         return is_blocked_ip(ip);
+    }
+
+    if is_cloud_metadata_target(&trimmed) {
+        return true;
     }
 
     if matches!(
@@ -348,13 +523,6 @@ pub fn is_lan_or_local_host(host: &str) -> bool {
         return true;
     }
 
-    if matches!(
-        trimmed.as_str(),
-        "metadata.google.internal" | "metadata.goog" | "instance-data"
-    ) {
-        return true;
-    }
-
     // Single-label hostnames (no dot) cannot be public FQDNs and risk local search-domain resolution.
     if !trimmed.contains('.') {
         return true;
@@ -363,7 +531,8 @@ pub fn is_lan_or_local_host(host: &str) -> bool {
     false
 }
 
-/// Returns true if `(host, port)` targets Aether's own local loopback proxy port.
+/// Returns true if `(host, port)` targets Aether's own local loopback proxy port,
+/// or uses an ambiguous numeric/octal/hex host at `local_proxy_port`.
 pub fn is_self_loop_target(host: &str, port: u16, local_proxy_port: u16) -> bool {
     if local_proxy_port == 0 || port != local_proxy_port {
         return false;
@@ -374,20 +543,18 @@ pub fn is_self_loop_target(host: &str, port: u16, local_proxy_port: u16) -> bool
         .trim_end_matches(']')
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if h == "localhost" || h.ends_with(".localhost") {
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h == "ip6-localhost"
+        || h == "ip6-loopback"
+    {
         return true;
     }
     if let Ok(ip) = h.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
-            IpAddr::V6(v6) => {
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.to_ipv4_mapped().map(|v4| v4.is_loopback() || v4.is_unspecified()).unwrap_or(false)
-            }
-        };
+        return is_loopback_or_unspecified(ip);
     }
-    false
+    is_ambiguous_numeric_host(&h) || !is_valid_hostname(&h)
 }
 
 /// Validates a target `(host, port)` before sending over Tor.
@@ -671,5 +838,83 @@ mod tests {
         assert!(state.exists());
         assert!(cache.exists());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn rejects_non_standard_ipv4_and_ambiguous_numeric_hosts() {
+        for bad in [
+            "127.1",
+            "0177.0.0.1",
+            "0x7f.0.0.1",
+            "0X7F.0.0.1",
+            "2130706433",
+            "0x7f000001",
+            "127.0.0.0x1",
+            "example.123",
+            "example.0x1",
+        ] {
+            assert!(
+                !is_valid_hostname(bad),
+                "is_valid_hostname should reject non-standard numeric/hex host {bad}"
+            );
+            assert!(
+                parse_connect_target(&format!("{bad}:443")).is_err(),
+                "parse_connect_target should reject {bad}:443"
+            );
+            assert!(
+                is_self_loop_target(bad, 47189, 47189),
+                "is_self_loop_target should reject ambiguous numeric host {bad}"
+            );
+            assert!(!is_self_loop_target(bad, 443, 47189));
+        }
+
+        // Valid DNS names including alphanumeric/ccTLD labels remain allowed
+        assert!(is_valid_hostname("example.de"));
+        assert!(is_valid_hostname("123.example.com"));
+        assert!(parse_connect_target("example.de:443").is_ok());
+        assert!(parse_connect_target("127.0.0.1:443").is_ok());
+        assert!(is_self_loop_target("127.0.0.1", 47189, 47189));
+        assert!(is_self_loop_target("[::1]", 47189, 47189));
+        assert!(is_self_loop_target("0.0.0.0", 47189, 47189));
+        assert!(is_self_loop_target("::ffff:127.0.0.1", 47189, 47189));
+        assert!(!is_self_loop_target("example.com", 47189, 47189));
+    }
+
+    #[test]
+    fn cloud_metadata_targets_and_ips_are_blocked() {
+        for ip_str in [
+            "169.254.169.254",
+            "169.254.170.2",
+            "100.100.100.200",
+            "fd00:ec2::254",
+            "::ffff:169.254.169.254",
+            "64:ff9b::169.254.169.254",
+        ] {
+            let ip: IpAddr = ip_str.parse().unwrap();
+            assert!(is_cloud_metadata_ip(ip), "expected metadata IP: {ip_str}");
+            assert!(is_cloud_metadata_target(ip_str));
+            assert!(check_resolved_socket_addr(SocketAddr::new(ip, 80), 47189).is_err());
+        }
+
+        for host in [
+            "metadata.google.internal",
+            "Metadata.Google.Internal.",
+            "metadata.goog",
+            "instance-data",
+            "metadata.azure.com",
+            "sub.metadata.azure.com",
+        ] {
+            assert!(
+                is_cloud_metadata_target(host),
+                "expected metadata host blocked: {host}"
+            );
+            assert!(is_lan_or_local_host(host));
+        }
+
+        assert!(!is_cloud_metadata_ip("1.1.1.1".parse().unwrap()));
+        assert!(!is_cloud_metadata_target("example.com"));
+        assert!(check_resolved_socket_addr("127.0.0.1:47189".parse().unwrap(), 47189).is_err());
+        assert!(check_resolved_socket_addr("127.0.0.1:8080".parse().unwrap(), 47189).is_ok());
+        assert!(check_resolved_socket_addr("1.1.1.1:443".parse().unwrap(), 47189).is_ok());
     }
 }

@@ -238,7 +238,11 @@ pub(crate) fn compile_categorized_engines(
     config: &ShieldConfig,
     extra_lists: &[CategorizedRuleList],
 ) -> CompiledEngines {
-    let opts = ParseOptions::default();
+    let untrusted_opts = ParseOptions::default();
+    let trusted_opts = ParseOptions {
+        permissions: scriptlets::TRUSTED_SCRIPTLET_PERMISSION,
+        ..ParseOptions::default()
+    };
     let mut ad_set = FilterSet::new(true);
     let mut tracker_set = FilterSet::new(true);
     let mut malware_set = FilterSet::new(true);
@@ -249,58 +253,67 @@ pub(crate) fn compile_categorized_engines(
     let mut annoyance_exceptions = String::new();
     let mut total_rules = 0usize;
 
-    // Embedded Ads + Regional + Cosmetic
+    // Embedded Ads + Regional + Cosmetic (built-in -> trusted)
     total_rules += count_active_rules(EASYLIST_ADS);
-    ad_set.add_filter_list(EASYLIST_ADS.to_string(), opts);
+    ad_set.add_filter_list(EASYLIST_ADS.to_string(), trusted_opts);
     collect_exception_rules(EASYLIST_ADS, &mut ad_exceptions);
     total_rules += count_active_rules(TURKISH_REGIONAL_ADS);
-    ad_set.add_filter_list(TURKISH_REGIONAL_ADS.to_string(), opts);
+    ad_set.add_filter_list(TURKISH_REGIONAL_ADS.to_string(), trusted_opts);
     collect_exception_rules(TURKISH_REGIONAL_ADS, &mut ad_exceptions);
     total_rules += count_active_rules(COSMETIC_RULES);
-    ad_set.add_filter_list(COSMETIC_RULES.to_string(), opts);
+    ad_set.add_filter_list(COSMETIC_RULES.to_string(), trusted_opts);
 
-    // Embedded Trackers
+    // Embedded Trackers (built-in -> trusted)
     total_rules += count_active_rules(EASYPRIVACY_TRACKERS);
-    tracker_set.add_filter_list(EASYPRIVACY_TRACKERS.to_string(), opts);
+    tracker_set.add_filter_list(EASYPRIVACY_TRACKERS.to_string(), trusted_opts);
     collect_exception_rules(EASYPRIVACY_TRACKERS, &mut tracker_exceptions);
 
-    // Embedded Malware, Phishing & Cryptominers
+    // Embedded Malware, Phishing & Cryptominers (built-in -> trusted)
     total_rules += count_active_rules(MALWARE_PHISHING);
-    malware_set.add_filter_list(MALWARE_PHISHING.to_string(), opts);
+    malware_set.add_filter_list(MALWARE_PHISHING.to_string(), trusted_opts);
     collect_exception_rules(MALWARE_PHISHING, &mut malware_exceptions);
 
-    // Embedded Annoyances & Cookie Banners
+    // Embedded Annoyances & Cookie Banners (built-in -> trusted)
     total_rules += count_active_rules(ANNOYANCES_COOKIES);
-    annoyance_set.add_filter_list(ANNOYANCES_COOKIES.to_string(), opts);
+    annoyance_set.add_filter_list(ANNOYANCES_COOKIES.to_string(), trusted_opts);
     collect_exception_rules(ANNOYANCES_COOKIES, &mut annoyance_exceptions);
 
-    // Downloaded / Cached Community Lists routed by category
+    // Downloaded / Cached Lists routed by category:
+    // ONLY official built-in community lists receive `trusted_opts`; custom URLs & unknown lists
+    // are parsed with `untrusted_opts` (`PermissionMask::default()`).
     for list in extra_lists {
         if list.content.trim().is_empty() {
             continue;
         }
+        let is_official_community = !list.id.starts_with("custom-")
+            && COMMUNITY_FILTER_LISTS.iter().any(|s| s.id == list.id);
+        let list_opts = if is_official_community {
+            trusted_opts
+        } else {
+            untrusted_opts
+        };
         total_rules += count_active_rules(&list.content);
         match list.category {
             FilterCategory::Ad => {
                 collect_exception_rules(&list.content, &mut ad_exceptions);
-                ad_set.add_filter_list(list.content.clone(), opts);
+                ad_set.add_filter_list(list.content.clone(), list_opts);
             }
             FilterCategory::Tracker => {
                 collect_exception_rules(&list.content, &mut tracker_exceptions);
-                tracker_set.add_filter_list(list.content.clone(), opts);
+                tracker_set.add_filter_list(list.content.clone(), list_opts);
             }
             FilterCategory::Malware => {
                 collect_exception_rules(&list.content, &mut malware_exceptions);
-                malware_set.add_filter_list(list.content.clone(), opts);
+                malware_set.add_filter_list(list.content.clone(), list_opts);
             }
             FilterCategory::Annoyance => {
                 collect_exception_rules(&list.content, &mut annoyance_exceptions);
-                annoyance_set.add_filter_list(list.content.clone(), opts);
+                annoyance_set.add_filter_list(list.content.clone(), list_opts);
             }
         }
     }
 
-    // User custom_blocklist -> Ad engine
+    // User custom_blocklist -> Ad engine (untrusted `PermissionMask::default()`)
     if !config.custom_blocklist.is_empty() {
         let mut custom_rules = String::new();
         for raw in &config.custom_blocklist {
@@ -325,7 +338,7 @@ pub(crate) fn compile_categorized_engines(
         }
         if !custom_rules.is_empty() {
             collect_exception_rules(&custom_rules, &mut ad_exceptions);
-            ad_set.add_filter_list(custom_rules, opts);
+            ad_set.add_filter_list(custom_rules, untrusted_opts);
         }
     }
 
@@ -334,17 +347,17 @@ pub(crate) fn compile_categorized_engines(
     // cannot accidentally bypass Safe Browsing malware rules.
     for exc in [&tracker_exceptions, &malware_exceptions, &annoyance_exceptions] {
         if !exc.is_empty() {
-            ad_set.add_filter_list(exc.to_string(), opts);
+            ad_set.add_filter_list(exc.to_string(), untrusted_opts);
         }
     }
     for exc in [&ad_exceptions, &malware_exceptions, &annoyance_exceptions] {
         if !exc.is_empty() {
-            tracker_set.add_filter_list(exc.to_string(), opts);
+            tracker_set.add_filter_list(exc.to_string(), untrusted_opts);
         }
     }
     for exc in [&ad_exceptions, &tracker_exceptions, &malware_exceptions] {
         if !exc.is_empty() {
-            annoyance_set.add_filter_list(exc.to_string(), opts);
+            annoyance_set.add_filter_list(exc.to_string(), untrusted_opts);
         }
     }
 
@@ -397,5 +410,77 @@ fn category_for_list_id(id: &str) -> FilterCategory {
         FilterCategory::Annoyance
     } else {
         FilterCategory::Ad
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_lists_cannot_activate_trusted_scriptlets_while_official_lists_can() {
+        // 1. Custom filter list (custom-*) and custom_blocklist must NOT inject trusted-replace-fetch-response
+        let cfg = ShieldConfig {
+            custom_blocklist: vec![
+                "example.org##+js(trusted-replace-fetch-response, a, b)".to_string(),
+                "example.org##+js(trusted-replace-xhr-response, a, b)".to_string(),
+            ],
+            ..Default::default()
+        };
+        let untrusted_lists = vec![CategorizedRuleList {
+            id: "custom-deadbeef01234567".to_string(),
+            category: FilterCategory::Ad,
+            content: concat!(
+                "example.com##+js(trusted-replace-fetch-response, foo, bar)\n",
+                "example.com##+js(trusted-replace-xhr-response, foo, bar)\n",
+            )
+            .to_string(),
+        }];
+        let untrusted_compiled = compile_categorized_engines(&cfg, &untrusted_lists);
+        let res_custom = untrusted_compiled
+            .ad_engine
+            .url_cosmetic_resources("https://example.com/page");
+        assert!(
+            !res_custom.injected_script.contains("aetherReplaceFetchResponse"),
+            "custom list must NOT inject trusted-replace-fetch-response: {}",
+            res_custom.injected_script
+        );
+        assert!(
+            !res_custom.injected_script.contains("aetherReplaceXhrResponse"),
+            "custom list must NOT inject trusted-replace-xhr-response: {}",
+            res_custom.injected_script
+        );
+        let res_blocklist = untrusted_compiled
+            .ad_engine
+            .url_cosmetic_resources("https://example.org/page");
+        assert!(
+            !res_blocklist.injected_script.contains("aetherReplaceFetchResponse"),
+            "custom_blocklist must NOT inject trusted-replace-fetch-response"
+        );
+        assert!(
+            !res_blocklist.injected_script.contains("aetherReplaceXhrResponse"),
+            "custom_blocklist must NOT inject trusted-replace-xhr-response"
+        );
+
+        // 2. Built-in / official community list DOES inject trusted-replace-fetch-response
+        let trusted_lists = vec![CategorizedRuleList {
+            id: "ublock-filters".to_string(),
+            category: FilterCategory::Ad,
+            content: "example.com##+js(trusted-replace-fetch-response, foo, bar)\nexample.com##+js(trusted-replace-xhr-response, baz, qux)\n".to_string(),
+        }];
+        let trusted_compiled = compile_categorized_engines(&ShieldConfig::default(), &trusted_lists);
+        let res_trusted = trusted_compiled
+            .ad_engine
+            .url_cosmetic_resources("https://example.com/page");
+        assert!(
+            res_trusted.injected_script.contains("aetherReplaceFetchResponse"),
+            "official community list should inject trusted-replace-fetch-response: {}",
+            res_trusted.injected_script
+        );
+        assert!(
+            res_trusted.injected_script.contains("aetherReplaceXhrResponse"),
+            "official community list should inject trusted-replace-xhr-response: {}",
+            res_trusted.injected_script
+        );
     }
 }

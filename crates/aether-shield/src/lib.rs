@@ -970,6 +970,7 @@ pub(crate) fn is_local_host(host: &str) -> bool {
         || bare == "metadata.google.internal"
         || bare == "metadata.goog"
         || bare == "instance-data"
+        || bare == "metadata.azure.com"
         || bare.ends_with(".localhost")
         || bare.ends_with(".local")
         || bare.ends_with(".lan")
@@ -979,6 +980,10 @@ pub(crate) fn is_local_host(host: &str) -> bool {
         || bare.ends_with(".corp")
         || bare.ends_with(".intranet")
         || bare.ends_with(".localdomain")
+        || bare.ends_with(".metadata.google.internal")
+        || bare.ends_with(".metadata.goog")
+        || bare.ends_with(".instance-data")
+        || bare.ends_with(".metadata.azure.com")
     {
         return true;
     }
@@ -988,7 +993,7 @@ pub(crate) fn is_local_host(host: &str) -> bool {
     false
 }
 
-fn is_private_or_local_ipv4(v4: std::net::Ipv4Addr) -> bool {
+pub fn is_private_or_local_ipv4(v4: std::net::Ipv4Addr) -> bool {
     let o = v4.octets();
     v4.is_loopback()
         || v4.is_private()
@@ -996,22 +1001,79 @@ fn is_private_or_local_ipv4(v4: std::net::Ipv4Addr) -> bool {
         || v4.is_unspecified()
         || v4.is_broadcast()
         || v4.is_multicast()
+        || v4.is_documentation()
+        // 0.0.0.0/8 ("this" network)
         || o[0] == 0
+        // 100.64.0.0/10 (Carrier-Grade NAT RFC 6598)
         || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        // 192.0.0.0/24 (IETF protocol assignments)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        // 192.0.2.0/24 (TEST-NET-1 documentation)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 2)
+        // 198.18.0.0/15 (Benchmarking)
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        // 198.51.100.0/24 (TEST-NET-2 documentation)
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        // 203.0.113.0/24 (TEST-NET-3 documentation)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+        // 240.0.0.0/4 (Reserved for future use)
+        || o[0] >= 240
 }
 
-fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
+pub fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
         std::net::IpAddr::V6(v6) => {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_private_or_local_ipv4(mapped);
             }
+            let segs = v6.segments();
+            // IPv4-compatible IPv6 (::a.b.c.d, also covers :: and ::1)
+            let is_ipv4_compat = segs[0] == 0
+                && segs[1] == 0
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0;
+            // IPv4-translated (::ffff:0:a.b.c.d)
+            let is_ipv4_translated = segs[0] == 0
+                && segs[1] == 0
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0xffff
+                && segs[5] == 0;
+            // NAT64 well-known prefix (64:ff9b::/96)
+            let is_nat64 = segs[0] == 0x0064
+                && segs[1] == 0xff9b
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0;
+            // 6to4 (2002::/16)
+            let is_6to4 = segs[0] == 0x2002;
+            // Teredo (2001:0000::/32)
+            let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
+            // Documentation (2001:db8::/32)
+            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
+            // Deprecated site-local (fec0::/10)
+            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
+            // Discard-only (100::/64)
+            let is_discard =
+                segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || v6.is_unicast_link_local()
                 || v6.is_unique_local()
+                || is_ipv4_compat
+                || is_ipv4_translated
+                || is_nat64
+                || is_6to4
+                || is_teredo
+                || is_doc
+                || is_site_local
+                || is_discard
         }
     }
 }
@@ -1889,5 +1951,58 @@ mod tests {
                 .blocked
         );
         assert!(restored.cosmetic_script("*").contains("__aetherAntiFpV2"));
+    }
+
+    #[test]
+    fn private_and_reserved_ip_ranges_cover_all_non_public_v4_and_v6() {
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "192.0.0.1",
+            "192.0.2.1",
+            "198.18.0.1",
+            "198.19.255.254",
+            "198.51.100.1",
+            "203.0.113.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fe80::1",
+            "fc00::1",
+            "fd00:ec2::254",
+            "::ffff:127.0.0.1",
+            "::ffff:198.18.0.1",
+            "::127.0.0.1",
+            "::1.1.1.1",
+            "::ffff:0:10.0.0.1",
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::1.1.1.1",
+            "2002:7f00:0001::1",
+            "2001:0000:4136:e378::1",
+            "2001:db8::1",
+        ] {
+            let ip: std::net::IpAddr = blocked.parse().unwrap();
+            assert!(
+                is_private_or_local_ip(ip),
+                "expected reserved/non-public IP to be blocked: {blocked}"
+            );
+        }
+
+        for allowed in ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700:4700::1111", "2001:4860:4860::8888", "::ffff:1.1.1.1"] {
+            let ip: std::net::IpAddr = allowed.parse().unwrap();
+            assert!(
+                !is_private_or_local_ip(ip),
+                "expected public IP to be allowed: {allowed}"
+            );
+        }
+
+        assert!(is_local_host("metadata.azure.com"));
+        assert!(is_local_host("198.18.0.1"));
+        assert!(!is_local_host("easylist.to"));
     }
 }

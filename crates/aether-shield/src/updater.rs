@@ -11,6 +11,7 @@
 
 use std::fs;
 use std::io::Read;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -177,38 +178,50 @@ fn save_custom_entries(cache_dir: &Path, entries: &[CustomFilterListEntry]) -> s
     write_atomic(&cache_dir.join("custom_lists.json"), raw.as_bytes())
 }
 
-/// Validates and registers a custom public HTTPS filter list URL on disk (`custom_lists.json`).
-pub fn register_custom_filter_url(
-    cache_dir: &Path,
-    raw_url: &str,
-) -> Result<CustomFilterListEntry, String> {
+/// Maximum redirect hops allowed when downloading a filter list.
+const MAX_REDIRECT_HOPS: usize = 5;
+
+/// Strictly validates a filter list URL as public `https://` with no userinfo,
+/// non-zero port, and non-local/non-single-label host.
+pub fn validate_filter_url_https_public(raw_url: &str) -> Result<url::Url, String> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty()
         || trimmed
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'')
     {
-        return Err("Custom filter URL contains whitespace, quotes, or control characters".into());
+        return Err("Filter URL contains whitespace, quotes, or control characters".into());
     }
     let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
     if !parsed.scheme().eq_ignore_ascii_case("https") {
-        return Err("Custom filter lists must use https://".into());
+        return Err("Filter lists must use https://".into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("Custom filter URLs must not contain embedded credentials".into());
+        return Err("Filter URLs must not contain embedded credentials".into());
     }
     if parsed.port() == Some(0) {
-        return Err("Custom filter URL port cannot be 0".into());
+        return Err("Filter URL port cannot be 0".into());
     }
-    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
-        return Err("Custom filter URL must include a host".into());
+    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()).map(str::to_ascii_lowercase) else {
+        return Err("Filter URL must include a host".into());
     };
     let bare_host = host.trim_matches(['[', ']']).trim_end_matches('.');
     if crate::is_local_host(bare_host)
         || (bare_host.parse::<std::net::IpAddr>().is_err() && !bare_host.contains('.'))
     {
-        return Err("Private, single-label, or loopback custom filter URLs are blocked".into());
+        return Err("Private, single-label, or loopback filter URLs are blocked".into());
     }
+    Ok(parsed)
+}
+
+/// Validates and registers a custom public HTTPS filter list URL on disk (`custom_lists.json`).
+pub fn register_custom_filter_url(
+    cache_dir: &Path,
+    raw_url: &str,
+) -> Result<CustomFilterListEntry, String> {
+    let parsed = validate_filter_url_https_public(raw_url)?;
+    let trimmed = raw_url.trim();
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let id = custom_list_id_for_url(trimmed);
     let name = format!("Custom: {host}");
     let entry = CustomFilterListEntry {
@@ -423,6 +436,96 @@ pub fn update_filter_lists_with_proxy_sync(
     update_owned_specs_with_proxy(cache_dir, &owned, proxy_url)
 }
 
+#[derive(Debug, Clone)]
+struct SsrfSafeShieldResolver {
+    allowed_proxy: Option<(String, u16)>,
+}
+
+impl SsrfSafeShieldResolver {
+    fn from_proxy_url(proxy_url: Option<&str>) -> Self {
+        let allowed_proxy = proxy_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(extract_proxy_host_port);
+        Self { allowed_proxy }
+    }
+}
+
+fn parse_netloc_host_port(netloc: &str) -> Option<(String, u16)> {
+    let trimmed = netloc.trim();
+    let (host, port_str) = trimmed.rsplit_once(':')?;
+    let port: u16 = port_str.parse().ok()?;
+    let bare_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if bare_host.is_empty() {
+        return None;
+    }
+    Some((bare_host, port))
+}
+
+fn extract_proxy_host_port(raw_proxy: &str) -> Option<(String, u16)> {
+    let parsed = url::Url::parse(raw_proxy)
+        .or_else(|_| url::Url::parse(&format!("http://{raw_proxy}")))
+        .ok()?;
+    let host = parsed
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let port = parsed.port_or_known_default().unwrap_or(8080);
+    Some((host, port))
+}
+
+impl ureq::Resolver for SsrfSafeShieldResolver {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+        let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+        if addrs.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "DNS resolution returned no socket addresses",
+            ));
+        }
+        let is_configured_proxy = self.allowed_proxy.as_ref().is_some_and(|(ph, pp)| {
+            parse_netloc_host_port(netloc).is_some_and(|(h, p)| h == *ph && p == *pp)
+        });
+        if !is_configured_proxy {
+            for addr in &addrs {
+                if crate::is_private_or_local_ip(addr.ip()) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!(
+                            "SSRF protection blocked private/local resolved IP: {}",
+                            addr.ip()
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(addrs)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn update_filter_lists_from_specs_allow_local_for_test(
+    cache_dir: &Path,
+    specs: &[CommunityFilterListSpec],
+) -> FilterUpdateResult {
+    let owned: Vec<OwnedFilterListSpec> = specs
+        .iter()
+        .map(|s| OwnedFilterListSpec {
+            id: s.id.to_string(),
+            name: s.name.to_string(),
+            url: s.url.to_string(),
+            category: s.category,
+        })
+        .collect();
+    update_owned_specs_inner(cache_dir, &owned, None, false)
+}
+
 #[cfg(test)]
 pub(crate) fn update_filter_lists_from_specs(
     cache_dir: &Path,
@@ -485,17 +588,68 @@ fn fetch_single_spec(
         };
     }
 
-    let mut req = agent.get(&spec.url).set("Accept-Encoding", "gzip");
-    if has_cached_file {
-        if let Some(etag) = prev.and_then(|m| m.etag.as_deref()) {
-            req = req.set("If-None-Match", etag);
-        }
-        if let Some(lm) = prev.and_then(|m| m.last_modified.as_deref()) {
-            req = req.set("If-Modified-Since", lm);
+    if spec.id.starts_with("custom-") {
+        if let Err(err) = validate_filter_url_https_public(&spec.url) {
+            local_errors.push(format!("Blocked custom filter URL {}: {err}", spec.id));
+            return cached_or_missing_failure(spec, prev, &file_path, has_cached_file, enabled, local_errors);
         }
     }
 
-    match req.call() {
+    let mut current_url = spec.url.clone();
+    let mut hops = 0usize;
+    let outcome_resp = loop {
+        let mut req = agent.get(&current_url).set("Accept-Encoding", "gzip");
+        if hops == 0 && has_cached_file {
+            if let Some(etag) = prev.and_then(|m| m.etag.as_deref()) {
+                req = req.set("If-None-Match", etag);
+            }
+            if let Some(lm) = prev.and_then(|m| m.last_modified.as_deref()) {
+                req = req.set("If-Modified-Since", lm);
+            }
+        }
+        match req.call() {
+            Ok(resp) if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) => {
+                if hops >= MAX_REDIRECT_HOPS {
+                    break Err(format!(
+                        "Filter list {} exceeded maximum redirects ({MAX_REDIRECT_HOPS})",
+                        spec.id
+                    ));
+                }
+                let Some(location) = resp
+                    .header("Location")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    break Err(format!(
+                        "Filter list {} returned redirect {} without Location header",
+                        spec.id,
+                        resp.status()
+                    ));
+                };
+                let next_url = match url::Url::parse(&current_url).and_then(|b| b.join(location)) {
+                    Ok(u) => u.to_string(),
+                    Err(err) => {
+                        break Err(format!(
+                            "Filter list {} returned invalid redirect URL '{location}': {err}",
+                            spec.id
+                        ));
+                    }
+                };
+                if let Err(reason) = validate_filter_url_https_public(&next_url) {
+                    break Err(format!(
+                        "Blocked redirect target for filter list {}: {reason}",
+                        spec.id
+                    ));
+                }
+                current_url = next_url;
+                hops += 1;
+            }
+            Ok(resp) => break Ok(resp),
+            Err(err) => break Err(format!("Failed to download filter list {}: {err}", spec.id)),
+        }
+    };
+
+    match outcome_resp {
         Ok(resp) if resp.status() == 304 => {
             if has_cached_file {
                 let rule_count = cached_rule_count(prev, &file_path);
@@ -596,19 +750,30 @@ fn fetch_single_spec(
                 resp.status()
             ));
         }
-        Err(err) => {
-            local_errors.push(format!("Failed to download filter list {}: {err}", spec.id));
+        Err(msg) => {
+            local_errors.push(msg);
         }
     }
 
+    cached_or_missing_failure(spec, prev, &file_path, has_cached_file, enabled, local_errors)
+}
+
+fn cached_or_missing_failure(
+    spec: &OwnedFilterListSpec,
+    prev: Option<&FilterListStatus>,
+    file_path: &Path,
+    has_cached_file: bool,
+    enabled: bool,
+    local_errors: Vec<String>,
+) -> SingleFetchResult {
     if has_cached_file {
-        let rule_count = cached_rule_count(prev, &file_path);
+        let rule_count = cached_rule_count(prev, file_path);
         SingleFetchResult {
             status: FilterListStatus {
                 id: spec.id.clone(),
                 name: spec.name.clone(),
                 rule_count,
-                last_updated: file_modified_millis(&file_path),
+                last_updated: file_modified_millis(file_path),
                 enabled,
                 etag: prev.and_then(|m| m.etag.clone()),
                 last_modified: prev.and_then(|m| m.last_modified.clone()),
@@ -616,7 +781,7 @@ fn fetch_single_spec(
             outcome: ListOutcome::Cached {
                 id: spec.id.clone(),
                 category: spec.category,
-                file_path,
+                file_path: file_path.to_path_buf(),
             },
             total_rules: rule_count,
             updated: false,
@@ -650,6 +815,15 @@ fn update_owned_specs_with_proxy(
     specs: &[OwnedFilterListSpec],
     proxy_url: Option<&str>,
 ) -> FilterUpdateResult {
+    update_owned_specs_inner(cache_dir, specs, proxy_url, true)
+}
+
+fn update_owned_specs_inner(
+    cache_dir: &Path,
+    specs: &[OwnedFilterListSpec],
+    proxy_url: Option<&str>,
+    enforce_ssrf_resolver: bool,
+) -> FilterUpdateResult {
     let mut errors = Vec::new();
     if let Err(err) = fs::create_dir_all(cache_dir) {
         errors.push(format!(
@@ -674,10 +848,16 @@ fn update_owned_specs_with_proxy(
         .unwrap_or_default();
 
     let mut agent_builder = ureq::AgentBuilder::new()
+        .redirects(0)
         .timeout_connect(Duration::from_secs(8))
         .timeout_read(Duration::from_secs(20))
         .timeout(Duration::from_secs(25))
         .user_agent("AetherBrowser/2.0");
+
+    if enforce_ssrf_resolver {
+        agent_builder =
+            agent_builder.resolver(SsrfSafeShieldResolver::from_proxy_url(proxy_url));
+    }
 
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         match ureq::Proxy::new(raw_proxy) {
@@ -949,7 +1129,7 @@ mod tests {
         ];
 
         // 1. Initial 200 OK download: any_changed == true, rules populated
-        let res1 = update_filter_lists_from_specs(&dir, &specs);
+        let res1 = update_filter_lists_from_specs_allow_local_for_test(&dir, &specs);
         assert!(res1.any_changed);
         assert_eq!(res1.updated_count, 2);
         assert_eq!(res1.failed_count, 0);
@@ -960,7 +1140,7 @@ mod tests {
         // 2. All 304 Not Modified: any_changed == false, skips full-file reload
         nm_a.store(true, AtomicOrdering::SeqCst);
         nm_b.store(true, AtomicOrdering::SeqCst);
-        let res2 = update_filter_lists_from_specs(&dir, &specs);
+        let res2 = update_filter_lists_from_specs_allow_local_for_test(&dir, &specs);
         assert!(!res2.any_changed);
         assert_eq!(res2.updated_count, 2);
         assert_eq!(res2.failed_count, 0);
@@ -970,7 +1150,7 @@ mod tests {
 
         // 3. Mixed (list-a 200 OK, list-b 304): any_changed == true and BOTH lists included
         nm_a.store(false, AtomicOrdering::SeqCst);
-        let res3 = update_filter_lists_from_specs(&dir, &specs);
+        let res3 = update_filter_lists_from_specs_allow_local_for_test(&dir, &specs);
         assert!(res3.any_changed);
         assert_eq!(res3.updated_count, 2);
         assert_eq!(res3.total_rules, 3);
@@ -1069,6 +1249,106 @@ mod tests {
         assert!(reg.id.starts_with("custom-"));
         assert!(unregister_custom_filter_url(&dir, "https://filters.example.org/custom.txt"));
         assert!(!unregister_custom_filter_url(&dir, "https://filters.example.org/custom.txt"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssrf_safe_resolver_blocks_private_ips_and_allows_only_configured_proxy() {
+        use ureq::Resolver;
+
+        let direct = SsrfSafeShieldResolver::from_proxy_url(None);
+        assert!(direct.resolve("127.0.0.1:443").is_err());
+        assert!(direct.resolve("169.254.169.254:80").is_err());
+        assert!(direct.resolve("198.18.0.1:443").is_err());
+        assert!(direct.resolve("100.64.0.1:443").is_err());
+        assert!(direct.resolve("[::1]:443").is_err());
+        assert!(direct.resolve("[fd00:ec2::254]:80").is_err());
+        assert!(direct.resolve("[64:ff9b::10.0.0.1]:443").is_err());
+        assert!(direct.resolve("1.1.1.1:443").is_ok());
+
+        let proxied = SsrfSafeShieldResolver::from_proxy_url(Some("http://127.0.0.1:47189"));
+        // Configured local proxy host+port is allowed, but other local ports/IPs remain blocked
+        assert!(proxied.resolve("127.0.0.1:47189").is_ok());
+        assert!(proxied.resolve("127.0.0.1:80").is_err());
+        assert!(proxied.resolve("169.254.169.254:80").is_err());
+    }
+
+    #[test]
+    fn updater_blocks_direct_loopback_and_unsafe_redirect_targets() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-updater-ssrf-{}",
+            aether_core::models::now_millis()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Direct loopback target is blocked by SsrfSafeShieldResolver before connecting
+        let local_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let local_addr = local_listener.local_addr().unwrap();
+        let local_url: &'static str =
+            Box::leak(format!("http://{local_addr}/evil.txt").into_boxed_str());
+        let direct_specs = [CommunityFilterListSpec {
+            id: "ssrf-direct",
+            name: "SSRF Direct",
+            url: local_url,
+            category: FilterCategory::Ad,
+        }];
+        let direct_res = update_filter_lists_from_specs(&dir, &direct_specs);
+        assert_eq!(direct_res.failed_count, 1);
+        assert!(
+            direct_res
+                .errors
+                .iter()
+                .any(|e| e.contains("SSRF protection blocked")),
+            "expected SSRF error, got: {:?}",
+            direct_res.errors
+        );
+        drop(local_listener);
+
+        // 2. Redirect to non-https or private target via proxy is blocked BEFORE following
+        let redirect_proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let rp_addr = redirect_proxy.local_addr().unwrap();
+        let target_hit = Arc::new(AtomicBool::new(false));
+        let target_hit_srv = Arc::clone(&target_hit);
+        let rp_handle = std::thread::spawn(move || {
+            for _ in 0..1 {
+                let (mut stream, _) = redirect_proxy.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.contains("/secret-metadata") {
+                    target_hit_srv.store(true, AtomicOrdering::SeqCst);
+                }
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/secret-metadata\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let redir_specs = [CommunityFilterListSpec {
+            id: "redir-test",
+            name: "Redirect Test",
+            url: "http://example.invalid/start.txt",
+            category: FilterCategory::Ad,
+        }];
+        let rp_url = format!("http://{rp_addr}");
+        let redir_res = update_filter_lists_from_specs_with_proxy(&dir, &redir_specs, Some(&rp_url));
+        rp_handle.join().unwrap();
+        assert!(!target_hit.load(AtomicOrdering::SeqCst));
+        assert_eq!(redir_res.failed_count, 1);
+        assert!(
+            redir_res
+                .errors
+                .iter()
+                .any(|e| e.contains("Blocked redirect target")),
+            "expected blocked redirect error, got: {:?}",
+            redir_res.errors
+        );
+
+        assert!(validate_filter_url_https_public("https://easylist.to/easylist/easylist.txt").is_ok());
+        assert!(validate_filter_url_https_public("http://easylist.to/easylist/easylist.txt").is_err());
+        assert!(validate_filter_url_https_public("https://user@easylist.to/a.txt").is_err());
+        assert!(validate_filter_url_https_public("https://easylist.to:0/a.txt").is_err());
+        assert!(validate_filter_url_https_public("https://metadata.azure.com/latest").is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -9,15 +9,32 @@ use adblock::resources::{MimeType, PermissionMask, Resource, ResourceType};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 
-fn js_scriptlet(name: &str, aliases: &[&str], source: &str) -> Resource {
+/// Permission bit required by high-privilege scriptlets (`trusted-replace-fetch-response`,
+/// `trusted-replace-xhr-response`) so untrusted custom filter lists cannot activate them.
+pub const TRUSTED_SCRIPTLET_PERMISSION: PermissionMask = PermissionMask::from_bits(1);
+
+fn js_scriptlet_with_permission(
+    name: &str,
+    aliases: &[&str],
+    source: &str,
+    permission: PermissionMask,
+) -> Resource {
     Resource {
         name: name.to_string(),
         aliases: aliases.iter().map(|s| (*s).to_string()).collect(),
         kind: ResourceType::Mime(MimeType::ApplicationJavascript),
         content: B64.encode(source.trim()),
         dependencies: Vec::new(),
-        permission: PermissionMask::default(),
+        permission,
     }
+}
+
+fn js_scriptlet(name: &str, aliases: &[&str], source: &str) -> Resource {
+    js_scriptlet_with_permission(name, aliases, source, PermissionMask::default())
+}
+
+fn js_trusted_scriptlet(name: &str, aliases: &[&str], source: &str) -> Resource {
+    js_scriptlet_with_permission(name, aliases, source, TRUSTED_SCRIPTLET_PERMISSION)
 }
 
 fn redirect_resource(name: &str, aliases: &[&str], mime: MimeType, bytes: &[u8]) -> Resource {
@@ -75,7 +92,7 @@ pub fn standard_ubo_scriptlets() -> Vec<Resource> {
             ],
             JSON_PRUNE_XHR_RESPONSE_JS,
         ),
-        js_scriptlet(
+        js_trusted_scriptlet(
             "trusted-replace-fetch-response.js",
             &[
                 "trusted-replace-fetch-response",
@@ -85,7 +102,7 @@ pub fn standard_ubo_scriptlets() -> Vec<Resource> {
             ],
             TRUSTED_REPLACE_FETCH_RESPONSE_JS,
         ),
-        js_scriptlet(
+        js_trusted_scriptlet(
             "trusted-replace-xhr-response.js",
             &[
                 "trusted-replace-xhr-response",
@@ -541,6 +558,20 @@ pub fn build_anti_fingerprint_script_with_exclusions(
     var topHost = '';
     try {{ curHost = ((location && location.hostname) || '').toLowerCase(); }} catch (_) {{}}
     try {{ topHost = ((window.top && window.top.location && window.top.location.hostname) || '').toLowerCase(); }} catch (_) {{}}
+    if (!topHost) {{
+      try {{
+        if (location && location.ancestorOrigins && location.ancestorOrigins.length > 0) {{
+          topHost = (new URL(location.ancestorOrigins[location.ancestorOrigins.length - 1]).hostname || '').toLowerCase();
+        }}
+      }} catch (_) {{}}
+    }}
+    if (!topHost) {{
+      try {{
+        if (document && document.referrer) {{
+          topHost = (new URL(document.referrer).hostname || '').toLowerCase();
+        }}
+      }} catch (_) {{}}
+    }}
     var hostMatches = function(h, d) {{
       if (!h || !d) return false;
       return h === d || (h.length > d.length && h.endsWith('.' + d));
@@ -590,6 +621,9 @@ pub fn build_anti_fingerprint_script_with_exclusions(
     // Derive deterministic per-session + per-eTLD+1 seed (works in top window AND iframes)
     var getSiteKey = function() {{
       try {{
+        if (window !== window.top && !topHost) {{
+          return 'opaque-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36);
+        }}
         var host = topHost || curHost || 'opaque';
         var parts = host.toLowerCase().split('.').filter(Boolean);
         if (parts.length <= 2) return host.toLowerCase();
@@ -1818,3 +1852,45 @@ const SURROGATE_GPT_JS: &str = r#"(function(){
   gt.destroySlots = function() { return true; };
   window.googletag = gt;
 })();"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_scriptlets_require_trusted_permission_mask() {
+        let resources = standard_ubo_scriptlets();
+        for trusted_name in [
+            "trusted-replace-fetch-response.js",
+            "trusted-replace-xhr-response.js",
+        ] {
+            let res = resources
+                .iter()
+                .find(|r| r.name == trusted_name)
+                .expect("trusted scriptlet resource should exist");
+            assert_eq!(
+                res.permission.to_bits(),
+                TRUSTED_SCRIPTLET_PERMISSION.to_bits(),
+                "{trusted_name} must require TRUSTED_SCRIPTLET_PERMISSION"
+            );
+            assert!(!res.permission.is_injectable_by(PermissionMask::default()));
+            assert!(res.permission.is_injectable_by(TRUSTED_SCRIPTLET_PERMISSION));
+        }
+
+        let benign = resources
+            .iter()
+            .find(|r| r.name == "set-constant.js")
+            .unwrap();
+        assert_eq!(benign.permission.to_bits(), PermissionMask::default().to_bits());
+    }
+
+    #[test]
+    fn anti_fingerprint_script_resolves_cross_origin_iframe_ancestors_and_opaque_fallback() {
+        let js = build_anti_fingerprint_script_with_exclusions(0xdeadbeef_cafebabe, &[]);
+        assert!(js.contains("location.ancestorOrigins"));
+        assert!(js.contains("ancestorOrigins[location.ancestorOrigins.length - 1]"));
+        assert!(js.contains("document.referrer"));
+        assert!(js.contains("window !== window.top && !topHost"));
+        assert!(js.contains("'opaque-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)"));
+    }
+}

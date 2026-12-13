@@ -758,3 +758,166 @@ fn proxy_mode_routes_through_socks5_and_fails_closed_when_unconfigured() {
     mgr.shutdown();
     let _ = std::fs::remove_dir_all(&data_dir);
 }
+
+#[test]
+fn blocks_cloud_metadata_and_self_loop_variants_across_off_doh_and_fast_dpi_modes() {
+    let data_dir = unique_temp_dir("metadata-blocking");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+
+    let proxy_port = mgr.proxy_port();
+
+    for mode in [TunnelMode::Off, TunnelMode::Doh, TunnelMode::FastDpi] {
+        mgr.set_mode(mode).expect("set_mode");
+
+        for target in [
+            "169.254.169.254:80",
+            "169.254.170.2:80",
+            "100.100.100.200:80",
+            "[fd00:ec2::254]:80",
+            "metadata.google.internal:80",
+            "metadata.goog:80",
+            "instance-data:80",
+            "metadata.azure.com:80",
+        ] {
+            let mut c = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(c, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").unwrap();
+            let head = read_http_response_head(&mut c);
+            assert!(
+                head.starts_with("HTTP/1.1 403 "),
+                "mode {mode:?} expected 403 for CONNECT {target}, got: {head}"
+            );
+        }
+
+        // Plain HTTP proxy request to cloud metadata endpoint must also return 403
+        let mut plain = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+        plain.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            plain,
+            "GET http://169.254.169.254/latest/meta-data/ HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n"
+        )
+        .unwrap();
+        let plain_head = read_http_response_head(&mut plain);
+        assert!(
+            plain_head.starts_with("HTTP/1.1 403 "),
+            "mode {mode:?} expected 403 for plain HTTP metadata, got: {plain_head}"
+        );
+
+        // Non-standard numeric/octal/hex IPv4 self-loop bypass forms must be rejected (400/403)
+        for bad_self in [
+            format!("127.1:{proxy_port}"),
+            format!("0177.0.0.1:{proxy_port}"),
+            format!("0x7f.0.0.1:{proxy_port}"),
+            format!("2130706433:{proxy_port}"),
+        ] {
+            let mut s = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(s, "CONNECT {bad_self} HTTP/1.1\r\nHost: {bad_self}\r\n\r\n").unwrap();
+            let h = read_http_response_head(&mut s);
+            assert!(
+                h.starts_with("HTTP/1.1 400 ") || h.starts_with("HTTP/1.1 403 "),
+                "mode {mode:?} expected 400/403 for {bad_self}, got: {h}"
+            );
+        }
+    }
+
+    assert!(mgr.status().blocked_leaks >= 24);
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn proxy_auth_token_enforces_407_and_accepts_valid_basic_credentials() {
+    let data_dir = unique_temp_dir("proxy-auth");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+
+    assert!(mgr.proxy_auth_token().is_none());
+    mgr.set_proxy_auth_token(Some("aether-secret".to_string()));
+    assert_eq!(mgr.proxy_auth_token().as_deref(), Some("aether-secret"));
+
+    let echo_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let echo_port = echo_listener.local_addr().unwrap().port();
+    let echo_handle = std::thread::spawn(move || {
+        let (mut conn, _) = echo_listener.accept().unwrap();
+        let mut buf = [0u8; 4];
+        conn.read_exact(&mut buf).unwrap();
+        conn.write_all(&buf).unwrap();
+        conn.flush().unwrap();
+    });
+
+    let proxy_port = mgr.proxy_port();
+
+    // 1. Missing Proxy-Authorization -> 407 Proxy Authentication Required
+    let mut unauth = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    unauth.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(
+        unauth,
+        "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n"
+    )
+    .unwrap();
+    let unauth_head = read_http_response_head(&mut unauth);
+    assert!(
+        unauth_head.starts_with("HTTP/1.1 407 "),
+        "expected 407 without auth, got: {unauth_head}"
+    );
+    assert!(
+        unauth_head
+            .to_ascii_lowercase()
+            .contains("proxy-authenticate: basic"),
+        "expected Proxy-Authenticate header, got: {unauth_head}"
+    );
+
+    // 2. Wrong Proxy-Authorization token -> 407
+    // "d3Jvbmc=" == base64("wrong")
+    let mut wrong_auth =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    wrong_auth
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        wrong_auth,
+        "GET http://127.0.0.1:{echo_port}/ HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\nProxy-Authorization: Basic d3Jvbmc=\r\n\r\n"
+    )
+    .unwrap();
+    let wrong_head = read_http_response_head(&mut wrong_auth);
+    assert!(
+        wrong_head.starts_with("HTTP/1.1 407 "),
+        "expected 407 with wrong token, got: {wrong_head}"
+    );
+
+    // 3. Valid Basic credentials ("aether:aether-secret" -> "YWV0aGVyOmFldGhlci1zZWNyZXQ=") -> 200
+    let mut authed = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    authed.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(
+        authed,
+        "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\nProxy-Authorization: Basic YWV0aGVyOmFldGhlci1zZWNyZXQ=\r\n\r\n"
+    )
+    .unwrap();
+    let ok_head = read_http_response_head(&mut authed);
+    assert!(ok_head.starts_with("HTTP/1.1 200 "), "got: {ok_head}");
+    authed.write_all(b"PING").unwrap();
+    authed.flush().unwrap();
+    let mut reply = [0u8; 4];
+    authed.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"PING");
+
+    echo_handle.join().unwrap();
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
