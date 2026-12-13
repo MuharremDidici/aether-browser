@@ -98,6 +98,7 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
         raw_path
     };
 
+    let is_asset_request = lookup.starts_with("assets/");
     let (asset, mime, found_in_bundle) = match RendererAssets::get(&lookup) {
         Some(file) => {
             let m = mime_guess::from_path(&lookup)
@@ -106,6 +107,7 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
                 .to_string();
             (Some(file), m, true)
         }
+        None if is_asset_request => (None, "text/plain; charset=utf-8".to_string(), false),
         None => (
             RendererAssets::get("index.html"),
             "text/html; charset=utf-8".to_string(),
@@ -128,14 +130,21 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
             .header("Content-Security-Policy", CHROME_CSP)
             .body(file.data)
             .unwrap_or_else(|_| internal_error_response()),
-        None => Response::builder()
-            .status(StatusCode::NOT_FOUND)
-            .header(header::CONTENT_TYPE, "text/plain")
-            .header("Content-Security-Policy", CHROME_CSP)
-            .body(std::borrow::Cow::Borrowed(
-                b"Aether renderer bundle not found. Run `pnpm build:renderer` first." as &[u8],
-            ))
-            .unwrap_or_else(|_| internal_error_response()),
+        None => {
+            let body: &'static [u8] = if is_asset_request {
+                b"Asset not found"
+            } else {
+                b"Aether renderer bundle not found. Run `pnpm build:renderer` first."
+            };
+            Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", CHROME_CSP)
+                .body(std::borrow::Cow::Borrowed(body))
+                .unwrap_or_else(|_| internal_error_response())
+        }
     }
 }
 
@@ -214,7 +223,7 @@ mod tests {
         );
 
         let missing_asset = handle_aether_protocol("aether://localhost/assets/missing-Abc12345.js");
-        assert_eq!(missing_asset.status(), StatusCode::OK);
+        assert_eq!(missing_asset.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             missing_asset
                 .headers()

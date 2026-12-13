@@ -6,10 +6,12 @@ use crate::browser;
 use crate::compositor;
 use crate::window_manager::WindowManagerState;
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 #[cfg(target_os = "windows")]
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tao::window::Window;
 use wry::WebView;
 
@@ -135,11 +137,31 @@ pub fn clamp_windowpos_to_fullscreen_rect(
     }
 }
 
+/// Returns `true` when `WM_WINDOWPOSCHANGING` should clamp to `cached_rc`
+/// (i.e. when the target position's monitor matches `cached_rc`, not during cross-monitor moves).
+#[inline]
+pub fn should_clamp_windowpos_for_monitor(
+    cached_rc: FullscreenMonitorRect,
+    target_monitor_rc: FullscreenMonitorRect,
+) -> bool {
+    cached_rc == target_monitor_rc
+}
+
 #[cfg(target_os = "windows")]
 #[derive(Debug, Clone, Copy)]
 struct FullscreenWindowRecord {
     rect: FullscreenMonitorRect,
     saved_style: Option<i32>,
+}
+
+static PENDING_CLEAR_SINGLE_TAB_DRAG: AtomicBool = AtomicBool::new(false);
+
+pub fn consume_pending_single_tab_drag_clear() -> bool {
+    PENDING_CLEAR_SINGLE_TAB_DRAG.swap(false, Ordering::AcqRel)
+}
+
+pub fn reset_pending_single_tab_drag_clear() {
+    PENDING_CLEAR_SINGLE_TAB_DRAG.store(false, Ordering::Release);
 }
 
 thread_local! {
@@ -148,6 +170,10 @@ thread_local! {
     static FULLSCREEN_STATE: RefCell<HashMap<isize, FullscreenWindowRecord>> = RefCell::new(HashMap::new());
     #[cfg(target_os = "windows")]
     static MAX_BUTTON_RECTS: RefCell<HashMap<isize, Option<MaxButtonRect>>> = RefCell::new(HashMap::new());
+    #[cfg(target_os = "windows")]
+    static IN_SIZEMOVE_HWNDS: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
+    #[cfg(target_os = "windows")]
+    static STARTING_NATIVE_DRAG: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Returns `true` when `WM_NCCALCSIZE` (`wparam != 0`) should return `0` directly for a
@@ -167,9 +193,10 @@ mod imp {
     use super::*;
     use tao::dpi::PhysicalPosition;
     use tao::platform::windows::WindowExtWindows;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        CreateSolidBrush, DeleteObject, FillRect, GetMonitorInfoW, MonitorFromRect,
+        MonitorFromWindow, ScreenToClient, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
@@ -180,11 +207,12 @@ mod imp {
         DefSubclassProc, ITaskbarList2, RemoveWindowSubclass, SetWindowSubclass, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindow, GetWindowLongW, IsZoomed, PostMessageW, SetWindowLongW,
-        SetWindowPos, GW_CHILD, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-        HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_TOP,
-        MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SWP_SHOWWINDOW, WINDOWPOS, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOVING, WM_NCCALCSIZE,
+        GetClientRect, GetWindow, GetWindowLongW, IsWindow, IsZoomed, PostMessageW,
+        SetWindowLongW, SetWindowPos, GW_CHILD, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTCAPTION, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT,
+        HWND_TOP, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
+        WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVING, WM_NCCALCSIZE,
         WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_WINDOWPOSCHANGING, WS_MAXIMIZE,
         WS_MAXIMIZEBOX, WS_THICKFRAME,
     };
@@ -200,9 +228,8 @@ mod imp {
         )
     }
 
-    fn query_monitor_rect(hwnd: HWND) -> Option<FullscreenMonitorRect> {
+    fn query_monitor_rect_from_hmonitor(hmon: HMONITOR) -> Option<FullscreenMonitorRect> {
         unsafe {
-            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
@@ -219,6 +246,16 @@ mod imp {
                 None
             }
         }
+    }
+
+    fn query_monitor_rect(hwnd: HWND) -> Option<FullscreenMonitorRect> {
+        let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        query_monitor_rect_from_hmonitor(hmon)
+    }
+
+    fn query_monitor_rect_for_rect(rect: &RECT) -> Option<FullscreenMonitorRect> {
+        let hmon = unsafe { MonitorFromRect(rect, MONITOR_DEFAULTTONEAREST) };
+        query_monitor_rect_from_hmonitor(hmon)
     }
 
     fn mark_taskbar_fullscreen(hwnd: HWND, fullscreen: bool) {
@@ -323,6 +360,10 @@ mod imp {
         MAX_BUTTON_RECTS.with(|map| {
             map.borrow_mut().remove(&raw);
         });
+        IN_SIZEMOVE_HWNDS.with(|set| {
+            set.borrow_mut().remove(&raw);
+        });
+        compositor::clear_window_bg_colorref(raw);
     }
 
     /// Records the target monitor `rcMonitor` in `FULLSCREEN_STATE` BEFORE `tao::Window::set_fullscreen`
@@ -506,6 +547,22 @@ mod imp {
         _ref_data: usize,
     ) -> LRESULT {
         match msg {
+            WM_ERASEBKGND => {
+                if let Some(colorref) = compositor::get_window_bg_colorref(hwnd.0 as isize) {
+                    let hdc = HDC(wparam.0 as *mut _);
+                    if !hdc.is_invalid() {
+                        let mut rc = RECT::default();
+                        if GetClientRect(hwnd, &mut rc).is_ok() {
+                            let brush = CreateSolidBrush(COLORREF(colorref));
+                            if !brush.is_invalid() {
+                                let _ = FillRect(hdc, &rc, brush);
+                                let _ = DeleteObject(brush.into());
+                                return LRESULT(1);
+                            }
+                        }
+                    }
+                }
+            }
             WM_NCCALCSIZE => {
                 if super::should_bypass_nccalcsize_for_fullscreen(
                     wparam.0 != 0,
@@ -532,18 +589,49 @@ mod imp {
                 if let Some(rc) = get_fullscreen_rect(hwnd.0 as isize) {
                     if lparam.0 != 0 {
                         let wp = &mut *(lparam.0 as *mut WINDOWPOS);
-                        if let Some((nx, ny, ncx, ncy)) = clamp_windowpos_to_fullscreen_rect(
-                            wp.flags.0,
-                            wp.x,
-                            wp.y,
-                            wp.cx,
-                            wp.cy,
-                            rc,
-                        ) {
-                            wp.x = nx;
-                            wp.y = ny;
-                            wp.cx = ncx;
-                            wp.cy = ncy;
+                        let probe_x = if (wp.flags.0 & FULLSCREEN_SWP_NOMOVE) != 0 {
+                            rc.left
+                        } else {
+                            wp.x
+                        };
+                        let probe_y = if (wp.flags.0 & FULLSCREEN_SWP_NOMOVE) != 0 {
+                            rc.top
+                        } else {
+                            wp.y
+                        };
+                        let probe_w = if (wp.flags.0 & FULLSCREEN_SWP_NOSIZE) != 0 {
+                            rc.width()
+                        } else {
+                            wp.cx.max(1)
+                        };
+                        let probe_h = if (wp.flags.0 & FULLSCREEN_SWP_NOSIZE) != 0 {
+                            rc.height()
+                        } else {
+                            wp.cy.max(1)
+                        };
+                        let probe_rect = RECT {
+                            left: probe_x,
+                            top: probe_y,
+                            right: probe_x.saturating_add(probe_w),
+                            bottom: probe_y.saturating_add(probe_h),
+                        };
+                        let same_monitor = query_monitor_rect_for_rect(&probe_rect)
+                            .map(|target_rc| should_clamp_windowpos_for_monitor(rc, target_rc))
+                            .unwrap_or(true);
+                        if same_monitor {
+                            if let Some((nx, ny, ncx, ncy)) = clamp_windowpos_to_fullscreen_rect(
+                                wp.flags.0,
+                                wp.x,
+                                wp.y,
+                                wp.cx,
+                                wp.cy,
+                                rc,
+                            ) {
+                                wp.x = nx;
+                                wp.y = ny;
+                                wp.cx = ncx;
+                                wp.cy = ncy;
+                            }
                         }
                     }
                 }
@@ -557,14 +645,39 @@ mod imp {
                     }
                 }
             }
+            WM_ENTERSIZEMOVE => {
+                IN_SIZEMOVE_HWNDS.with(|set| {
+                    set.borrow_mut().insert(hwnd.0 as isize);
+                });
+            }
+            WM_KILLFOCUS => {
+                clear_single_tab_drag_from_subclass();
+            }
+            WM_CAPTURECHANGED => {
+                let starting = STARTING_NATIVE_DRAG.with(|flag| flag.get());
+                if !starting {
+                    let in_sizemove =
+                        IN_SIZEMOVE_HWNDS.with(|set| set.borrow().contains(&(hwnd.0 as isize)));
+                    let lost_to_other = lparam.0 != 0 && lparam.0 != hwnd.0 as isize;
+                    if !in_sizemove || lost_to_other {
+                        clear_single_tab_drag_from_subclass();
+                    }
+                }
+            }
             WM_MOVING => {
                 let raw_hwnd = hwnd.0 as isize;
+                let stale_abort = consume_pending_single_tab_drag_clear();
                 ACTIVE_WIN_MGR.with(|slot| {
                     if let Some(ref arc) = *slot.borrow() {
                         if let Ok(mut mgr) = arc.try_borrow_mut() {
-                            if let Some((source_wid, _)) = mgr.active_single_tab_drag.clone() {
-                                if let Some((cx, cy)) = browser::get_cursor_screen_pos() {
-                                    let target = mgr.find_redock_target_window(source_wid, cx, cy);
+                            if stale_abort {
+                                mgr.clear_single_tab_drag();
+                            } else if let Some(drag) = mgr.active_single_tab_drag.clone() {
+                                if drag.started_at.elapsed() > Duration::from_secs(10) {
+                                    mgr.clear_single_tab_drag();
+                                } else if let Some((cx, cy)) = browser::get_cursor_screen_pos() {
+                                    let target =
+                                        mgr.find_redock_target_window(drag.window_id, cx, cy);
                                     mgr.update_drop_preview(target);
                                 }
                             }
@@ -576,11 +689,19 @@ mod imp {
                 });
             }
             WM_EXITSIZEMOVE => {
+                IN_SIZEMOVE_HWNDS.with(|set| {
+                    set.borrow_mut().remove(&(hwnd.0 as isize));
+                });
+                let aborted = consume_pending_single_tab_drag_clear();
                 ACTIVE_WIN_MGR.with(|slot| {
                     if let Some(ref arc) = *slot.borrow() {
                         if let Ok(mut mgr) = arc.try_borrow_mut() {
-                            if let Some((source_wid, tab_id)) = mgr.active_single_tab_drag.take() {
-                                mgr.complete_single_tab_drop(source_wid, &tab_id);
+                            if aborted {
+                                mgr.clear_single_tab_drag();
+                            } else if let Some(drag) =
+                                mgr.take_valid_single_tab_drag(Duration::from_secs(10))
+                            {
+                                mgr.complete_single_tab_drop(drag.window_id, &drag.tab_id);
                             }
                         }
                     }
@@ -594,11 +715,32 @@ mod imp {
                 MAX_BUTTON_RECTS.with(|map| {
                     map.borrow_mut().remove(&raw);
                 });
+                IN_SIZEMOVE_HWNDS.with(|set| {
+                    set.borrow_mut().remove(&raw);
+                });
+                compositor::clear_window_bg_colorref(raw);
                 let _ = RemoveWindowSubclass(hwnd, Some(parent_subclass_proc), uid_subclass);
             }
             _ => {}
         }
         DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    fn clear_single_tab_drag_from_subclass() {
+        let mut cleared = false;
+        ACTIVE_WIN_MGR.with(|slot| {
+            if let Some(ref arc) = *slot.borrow() {
+                if let Ok(mut mgr) = arc.try_borrow_mut() {
+                    mgr.clear_single_tab_drag();
+                    cleared = true;
+                }
+            }
+        });
+        if cleared {
+            reset_pending_single_tab_drag_clear();
+        } else {
+            PENDING_CLEAR_SINGLE_TAB_DRAG.store(true, Ordering::Release);
+        }
     }
 
     unsafe extern "system" fn child_subclass_proc(
@@ -611,19 +753,25 @@ mod imp {
     ) -> LRESULT {
         match msg {
             WM_NCCALCSIZE => {
-                if super::should_bypass_nccalcsize_for_fullscreen(
-                    wparam.0 != 0,
-                    is_hwnd_fullscreen(ref_data as isize),
-                ) {
+                let parent = HWND(ref_data as *mut _);
+                if !parent.is_invalid()
+                    && IsWindow(Some(parent)).as_bool()
+                    && super::should_bypass_nccalcsize_for_fullscreen(
+                        wparam.0 != 0,
+                        is_hwnd_fullscreen(ref_data as isize),
+                    )
+                {
                     return LRESULT(0);
                 }
             }
             WM_NCHITTEST => {
                 let parent = HWND(ref_data as *mut _);
-                let (sx, sy) = lparam_screen_pt(lparam);
-                let (fs, max_btn_rect) = window_hit_test_flags(ref_data as isize);
-                if !fs && hit_test_frameless(parent, sx, sy, max_btn_rect).is_some() {
-                    return LRESULT(HTTRANSPARENT as isize);
+                if !parent.is_invalid() && IsWindow(Some(parent)).as_bool() {
+                    let (sx, sy) = lparam_screen_pt(lparam);
+                    let (fs, max_btn_rect) = window_hit_test_flags(ref_data as isize);
+                    if !fs && hit_test_frameless(parent, sx, sy, max_btn_rect).is_some() {
+                        return LRESULT(HTTRANSPARENT as isize);
+                    }
                 }
             }
             WM_NCDESTROY => {
@@ -640,7 +788,7 @@ mod imp {
             let parent = HWND(parent_raw as *mut _);
             let _ = SetWindowSubclass(parent, Some(parent_subclass_proc), PARENT_SUBCLASS_ID, 0);
             if let Ok(child) = GetWindow(parent, GW_CHILD) {
-                if !child.is_invalid() {
+                if !child.is_invalid() && child.0 as isize != parent_raw {
                     let _ = SetWindowSubclass(
                         child,
                         Some(child_subclass_proc),
@@ -656,7 +804,10 @@ mod imp {
         use wry::WebViewExtWindows;
         unsafe {
             let mut child = HWND::default();
-            if webview.controller().ParentWindow(&mut child).is_ok() && !child.is_invalid() {
+            if webview.controller().ParentWindow(&mut child).is_ok()
+                && !child.is_invalid()
+                && child.0 as isize != parent_window.hwnd()
+            {
                 let _ = SetWindowSubclass(
                     child,
                     Some(child_subclass_proc),
@@ -690,7 +841,9 @@ mod imp {
         }
         unsafe {
             let hwnd = HWND(window.hwnd() as *mut _);
+            STARTING_NATIVE_DRAG.with(|flag| flag.set(true));
             let _ = ReleaseCapture();
+            STARTING_NATIVE_DRAG.with(|flag| flag.set(false));
             let packed = ((cx as i16 as u16 as u32) | ((cy as i16 as u16 as u32) << 16)) as isize;
             let _ = PostMessageW(
                 Some(hwnd),
@@ -867,5 +1020,23 @@ mod tests {
         // At 150% DPI: [1785, 1833) x [6, 48)
         assert!(hit_test_max_button_rect(1800, 20, 1.5, Some(rect)));
         assert!(!hit_test_max_button_rect(1780, 20, 1.5, Some(rect)));
+    }
+
+    #[test]
+    fn cross_monitor_windowpos_skips_fullscreen_clamping() {
+        let mon1 = FullscreenMonitorRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let mon2 = FullscreenMonitorRect {
+            left: 1920,
+            top: 0,
+            right: 4480,
+            bottom: 1440,
+        };
+        assert!(super::should_clamp_windowpos_for_monitor(mon1, mon1));
+        assert!(!super::should_clamp_windowpos_for_monitor(mon1, mon2));
     }
 }

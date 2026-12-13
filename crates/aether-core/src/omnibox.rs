@@ -424,12 +424,12 @@ fn parse_unary(toks: &[MathTok], pos: &mut usize, depth: usize) -> Option<f64> {
 }
 
 fn strip_common_subdomains(host: &str) -> &str {
-    if host.len() >= 4 && host[..4].eq_ignore_ascii_case("www.") {
-        &host[4..]
-    } else if host.len() >= 2 && host[..2].eq_ignore_ascii_case("m.") {
-        &host[2..]
-    } else if host.len() >= 7 && host[..7].eq_ignore_ascii_case("mobile.") {
-        &host[7..]
+    if starts_with_ascii_ci(host, "www.") {
+        host.get(4..).unwrap_or(host)
+    } else if starts_with_ascii_ci(host, "m.") {
+        host.get(2..).unwrap_or(host)
+    } else if starts_with_ascii_ci(host, "mobile.") {
+        host.get(7..).unwrap_or(host)
     } else {
         host
     }
@@ -439,7 +439,7 @@ fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if !haystack.is_ascii() || !needle_lower.is_ascii() {
+    if !needle_lower.is_ascii() {
         return haystack.to_lowercase().contains(needle_lower);
     }
     let n = needle_lower.as_bytes();
@@ -497,10 +497,12 @@ struct FastUrlParts<'a> {
 /// or percent-encoded/non-ASCII hosts. Returns `None` for unusual URLs so callers fall back
 /// to `url::Url::parse` only when strictly needed.
 fn split_http_url_fast(raw: &str) -> Option<FastUrlParts<'_>> {
-    let (scheme, rest) = if let Some(r) = raw.strip_prefix("https://") {
-        ("https", r)
+    let (scheme, rest) = if starts_with_ascii_ci(raw, "https://") {
+        ("https", raw.get(8..)?)
+    } else if starts_with_ascii_ci(raw, "http://") {
+        ("http", raw.get(7..)?)
     } else {
-        ("http", raw.strip_prefix("http://")?)
+        return None;
     };
 
     let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -917,6 +919,14 @@ pub fn build_omnibox_suggestions_with_workspace(
         || lower.contains("login")
         || lower.contains("oauth")
         || lower.contains("accounts.");
+    let all_ascii_tokens = tokens.iter().all(|t| t.is_ascii());
+    let quick_miss = |url: &str, title: &str| -> bool {
+        all_ascii_tokens
+            && url.is_ascii()
+            && !tokens
+                .iter()
+                .all(|tok| contains_ascii_ci(url, tok) || contains_ascii_ci(title, tok))
+    };
 
     let mut domain_aggs: HashMap<String, DomainAgg> = HashMap::new();
     let single_domain_query =
@@ -993,6 +1003,9 @@ pub fn build_omnibox_suggestions_with_workspace(
         if !is_ws_allowed(Some(&tab.workspace_id)) {
             continue;
         }
+        if quick_miss(&tab.url, &tab.title) {
+            continue;
+        }
         let is_transient = (!explicit_auth_query || single_domain_query)
             && is_transient_auth_or_redirect_url(&tab.url);
         let parsed = ParsedCandidateUrl::parse(&tab.url);
@@ -1041,6 +1054,9 @@ pub fn build_omnibox_suggestions_with_workspace(
     }
 
     for bm in bookmarks {
+        if quick_miss(&bm.url, &bm.title) {
+            continue;
+        }
         let parsed = ParsedCandidateUrl::parse(&bm.url);
         let is_transient = single_domain_query && is_transient_auth_or_redirect_url(&bm.url);
         consider_domain(&parsed, is_transient, 3, bm.created_at, bm.favicon.as_ref(), None);
@@ -1074,6 +1090,9 @@ pub fn build_omnibox_suggestions_with_workspace(
             continue;
         }
         if !is_ws_allowed(h.workspace_id.as_deref()) {
+            continue;
+        }
+        if quick_miss(&h.url, &h.title) {
             continue;
         }
         let is_transient = (!explicit_auth_query || single_domain_query)
@@ -1145,8 +1164,8 @@ pub fn build_omnibox_suggestions_with_workspace(
     }
 
     let resolved = resolve_omnibox_input_with_custom(q, default_search_engine_id, custom_engines);
-    let is_url = q.starts_with("http://")
-        || q.starts_with("https://")
+    let is_url = starts_with_ascii_ci(q, "http://")
+        || starts_with_ascii_ci(q, "https://")
         || is_local_or_ip_input(q)
         || is_domain_like_input(q);
     if !q.starts_with('!') && !q.starts_with('@') {
@@ -1635,5 +1654,26 @@ mod tests {
             resolve_omnibox_input_with_custom("anything", "evil", &evil_custom),
             "https://duckduckgo.com/?q=anything"
         );
+    }
+
+    #[test]
+    fn case_insensitive_url_prefixes_and_utf8_safe_subdomain_stripping() {
+        assert_eq!(strip_common_subdomains("WWW.Example.com"), "Example.com");
+        assert_eq!(strip_common_subdomains("M.reddit.com"), "reddit.com");
+        assert_eq!(strip_common_subdomains("MOBILE.twitter.com"), "twitter.com");
+        assert_eq!(strip_common_subdomains("şeker.example"), "şeker.example");
+
+        let suggestions = build_omnibox_suggestions(
+            "HTTPS://EXAMPLE.COM/docs",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+        );
+        assert!(suggestions
+            .iter()
+            .any(|s| s.kind == "url" && s.url == "HTTPS://EXAMPLE.COM/docs"));
+
+        assert!(contains_ascii_ci("🦀 Rust — Güncel Rehber", "rust"));
     }
 }

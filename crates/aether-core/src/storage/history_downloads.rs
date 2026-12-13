@@ -73,8 +73,10 @@ fn check_transient_parts(host: &str, path: &str, query: &str) -> bool {
         return true;
     }
 
-    if host.len() >= 16
-        && host[..16].eq_ignore_ascii_case("accounts.google.")
+    if host
+        .get(..16)
+        .map(|p| p.eq_ignore_ascii_case("accounts.google."))
+        .unwrap_or(false)
         && (contains_ascii_ci(path, "/setsid")
             || contains_ascii_ci(path, "/checkcookie")
             || contains_ascii_ci(path, "/servicelogin")
@@ -279,12 +281,13 @@ impl StorageManager {
             return false;
         }
         let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
+        let norm_favicon = favicon.filter(|s| !s.is_empty());
 
         if let Some(existing) = self.history.iter_mut().find(|h| {
             h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
         }) {
             let title_changed = !title.is_empty() && existing.title != title;
-            let favicon_changed = favicon.is_some() && existing.favicon != favicon;
+            let favicon_changed = norm_favicon.is_some() && existing.favicon != norm_favicon;
             if !title_changed && !favicon_changed {
                 return false;
             }
@@ -292,14 +295,14 @@ impl StorageManager {
                 existing.title = title.to_string();
             }
             if favicon_changed {
-                existing.favicon = favicon;
+                existing.favicon = norm_favicon;
             }
             self.writer
                 .schedule(self.data_dir.join("history.json"), &self.history, false);
             return true;
         }
 
-        self.record_history(url, title, favicon, Some(normalized_ws));
+        self.record_history(url, title, norm_favicon, Some(normalized_ws));
         true
     }
 
@@ -477,13 +480,27 @@ impl StorageManager {
     }
 
     pub fn upsert_download(&mut self, item: DownloadItem) {
+        let mut state_changed = true;
+        let is_terminal_or_paused = item.state != "progressing";
         if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == item.id) {
+            state_changed = existing.state != item.state;
             *existing = item;
         } else {
             self.downloads.insert(0, item);
         }
-        self.writer
-            .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+
+        let interval_elapsed = self
+            .last_download_persist_at
+            .map(|t| t.elapsed() >= std::time::Duration::from_millis(500))
+            .unwrap_or(true);
+        if state_changed || is_terminal_or_paused || interval_elapsed {
+            self.last_download_persist_at = Some(std::time::Instant::now());
+            self.downloads_dirty = false;
+            self.writer
+                .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+        } else {
+            self.downloads_dirty = true;
+        }
     }
 
     pub fn save_downloads(&mut self, items: Vec<DownloadItem>) {
@@ -899,6 +916,48 @@ mod tests {
         assert_eq!(removed_global, 2);
         assert_eq!(store.all_history().len(), 1);
         assert_eq!(store.all_history()[0].url, "https://other.org/w2");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upsert_download_throttles_progress_ticks_and_flushes_on_state_change() {
+        let dir = std::env::temp_dir().join(format!("aether-dl-throttle-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        let make_dl = |received: u64, state: &str| DownloadItem {
+            id: "dl-throttle".into(),
+            filename: "large.iso".into(),
+            url: "https://example.com/large.iso".into(),
+            save_path: "large.iso".into(),
+            mime_type: "application/octet-stream".into(),
+            total_bytes: 1000,
+            received_bytes: received,
+            speed_bytes_per_sec: 100,
+            state: state.into(),
+            started_at: 1,
+            completed_at: None,
+            sha256: None,
+            is_dangerous: false,
+            danger_reason: None,
+        };
+
+        store.upsert_download(make_dl(10, "progressing"));
+        assert!(!store.downloads_dirty);
+
+        // Rapid progress tick within <500ms updates in-memory state and marks dirty without rescheduling
+        store.upsert_download(make_dl(200, "progressing"));
+        assert!(store.downloads_dirty);
+        assert_eq!(store.list_downloads()[0].received_bytes, 200);
+
+        // State transition immediately schedules persistence
+        store.upsert_download(make_dl(1000, "completed"));
+        assert!(!store.downloads_dirty);
+        store.flush();
+
+        let reloaded = StorageManager::new(dir.clone());
+        assert_eq!(reloaded.list_downloads()[0].received_bytes, 1000);
+        assert_eq!(reloaded.list_downloads()[0].state, "completed");
 
         let _ = fs::remove_dir_all(&dir);
     }

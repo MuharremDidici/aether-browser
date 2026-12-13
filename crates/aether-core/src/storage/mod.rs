@@ -161,6 +161,8 @@ pub struct StorageManager {
     pub(crate) session_snapshots: Vec<SessionSnapshot>,
     pub(crate) permissions: Vec<SitePermissionEntry>,
     pub(crate) downloads: Vec<DownloadItem>,
+    pub(crate) last_download_persist_at: Option<Instant>,
+    pub(crate) downloads_dirty: bool,
 }
 
 impl StorageManager {
@@ -197,9 +199,12 @@ impl StorageManager {
             }
         }
         if migrate_plaintext_secret {
-            let disk_settings = settings_workspaces::encrypt_settings_for_disk(&settings, None);
-            if disk_settings.ai_api_key != settings.ai_api_key {
-                let _ = write_json_atomic(&settings_path, &disk_settings);
+            if let Ok(disk_settings) =
+                settings_workspaces::encrypt_settings_for_disk(&settings, None)
+            {
+                if disk_settings.ai_api_key != settings.ai_api_key {
+                    let _ = write_json_atomic(&settings_path, &disk_settings);
+                }
             }
         }
         let (
@@ -248,6 +253,8 @@ impl StorageManager {
             session_snapshots,
             permissions,
             downloads,
+            last_download_persist_at: None,
+            downloads_dirty: false,
         }
     }
 
@@ -276,6 +283,11 @@ impl StorageManager {
             s.unclean_shutdown = false;
             self.writer
                 .schedule(self.data_dir.join("session.json"), s, false);
+        }
+        if self.downloads_dirty {
+            self.writer
+                .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+            self.downloads_dirty = false;
         }
         self.flush();
         let _ = fs::remove_file(self.data_dir.join(SENTINEL_FILENAME));

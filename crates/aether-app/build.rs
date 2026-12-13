@@ -154,12 +154,22 @@ fn ensure_renderer_out_dir_exists() {
             .join("..")
             .join("out")
             .join("renderer");
-        if !renderer_dir.exists() && fs::create_dir_all(&renderer_dir).is_ok() {
-            let index_html = renderer_dir.join("index.html");
-            let _ = fs::write(
-                &index_html,
-                "<!doctype html><html><head><meta charset=\"utf-8\"><title>Aether Browser</title></head><body></body></html>\n",
-            );
+        let index_html = renderer_dir.join("index.html");
+        println!("cargo:rerun-if-changed={}", index_html.display());
+        let is_release = env::var("PROFILE").as_deref() == Ok("release");
+        if !index_html.is_file() {
+            if is_release {
+                panic!(
+                    "Missing built renderer bundle at {}. Run `pnpm install --frozen-lockfile && pnpm build:renderer` before release builds.",
+                    index_html.display()
+                );
+            }
+            if fs::create_dir_all(&renderer_dir).is_ok() {
+                let _ = fs::write(
+                    &index_html,
+                    "<!doctype html><html><head><meta charset=\"utf-8\"><title>Aether Browser</title></head><body></body></html>\n",
+                );
+            }
         }
     }
 }

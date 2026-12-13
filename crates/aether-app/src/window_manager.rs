@@ -26,6 +26,13 @@ pub struct BrowserWindow {
     pub initial_shown: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct SingleTabDragState {
+    pub window_id: WindowId,
+    pub tab_id: String,
+    pub started_at: Instant,
+}
+
 pub struct WindowManagerState {
     pub runtime: Arc<AppRuntime>,
     pub proxy: EventLoopProxy<UserEvent>,
@@ -35,7 +42,7 @@ pub struct WindowManagerState {
     pub focused_window_id: Option<WindowId>,
     pub closing_windows: HashSet<WindowId>,
     pub active_drop_preview_window: Option<WindowId>,
-    pub active_single_tab_drag: Option<(WindowId, String)>,
+    pub active_single_tab_drag: Option<SingleTabDragState>,
     pub ipc_owners: HashMap<String, (WindowId, Instant)>,
     pub startup_urls: Vec<String>,
     pub exit_armed: bool,
@@ -287,23 +294,49 @@ impl WindowManagerState {
         }
     }
 
+    pub fn clear_single_tab_drag(&mut self) {
+        if self.active_single_tab_drag.take().is_some()
+            || self.active_drop_preview_window.is_some()
+        {
+            self.update_drop_preview(None);
+        }
+    }
+
+    pub fn take_valid_single_tab_drag(&mut self, max_age: Duration) -> Option<SingleTabDragState> {
+        let drag = self.active_single_tab_drag.take()?;
+        if drag.started_at.elapsed() > max_age {
+            self.update_drop_preview(None);
+            return None;
+        }
+        Some(drag)
+    }
+
     pub fn rebuild_chrome_webview_on_crash(&mut self, window_id: WindowId) {
         let Some(bw) = self.windows.get_mut(&window_id) else {
             return;
         };
-        if let Ok(new_wv) = build_chrome_webview_for_window(
+        match build_chrome_webview_for_window(
             &bw.window,
             window_id,
             &mut self.chrome_web_context,
             &self.runtime,
             self.proxy.clone(),
         ) {
-            let rc = Rc::new(new_wv);
-            window_subclass::subclass_tab_webview_child(&rc, &bw.window);
-            webview2_hooks::send_webview_to_bottom(&rc);
-            bw.chrome_webview = Rc::clone(&rc);
-            bw.engine.set_chrome_webview(rc);
-            bw.engine.layout_webviews(&bw.window);
+            Ok(new_wv) => {
+                let rc = Rc::new(new_wv);
+                window_subclass::subclass_tab_webview_child(&rc, &bw.window);
+                webview2_hooks::send_webview_to_bottom(&rc);
+                bw.chrome_webview = Rc::clone(&rc);
+                bw.engine.set_chrome_webview(rc);
+                bw.engine.layout_webviews(&bw.window);
+            }
+            Err(err) => {
+                eprintln!("[aether] failed to rebuild crashed chrome webview ({err}); closing window");
+                self.close_browser_window(window_id);
+                if self.windows.is_empty() {
+                    self.exit_armed = true;
+                }
+            }
         }
     }
 
@@ -365,10 +398,9 @@ impl WindowManagerState {
         if self
             .active_single_tab_drag
             .as_ref()
-            .is_some_and(|(wid, _)| *wid == window_id)
+            .is_some_and(|d| d.window_id == window_id)
         {
-            self.active_single_tab_drag = None;
-            self.update_drop_preview(None);
+            self.clear_single_tab_drag();
         }
         if self.focused_window_id == Some(window_id) {
             self.focused_window_id = self

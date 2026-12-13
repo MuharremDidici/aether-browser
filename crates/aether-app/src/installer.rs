@@ -59,6 +59,15 @@ pub enum CliAction {
     CleanupInstallDir { pid: u32, dir: PathBuf },
 }
 
+fn take_flag_value(raw_vec: &[String], i: &mut usize) -> Option<String> {
+    let val = raw_vec.get(*i + 1)?.trim();
+    if val.is_empty() || val.starts_with("--") {
+        return None;
+    }
+    *i += 1;
+    Some(val.to_string())
+}
+
 pub fn parse_cli_args<I, S>(args: I) -> CliAction
 where
     I: IntoIterator<Item = S>,
@@ -110,54 +119,44 @@ where
             "--cleanup-install-dir" => cleanup_install_dir = true,
             "--elevated" => elevated = true,
             "--pid" => {
-                if let Some(val) = raw_vec.get(i + 1) {
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
                     pid = val.parse::<u32>().unwrap_or(0);
-                    i += 1;
                 }
             }
             "--target" => {
-                if let Some(val) = raw_vec.get(i + 1) {
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
                     target_exe = Some(PathBuf::from(val));
-                    i += 1;
                 }
             }
             "--staged" => {
-                if let Some(val) = raw_vec.get(i + 1) {
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
                     staged_exe = Some(PathBuf::from(val));
-                    i += 1;
                 }
             }
             "--sha256" => {
-                if let Some(val) = raw_vec.get(i + 1) {
-                    sha256 = Some(val.clone());
-                    i += 1;
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
+                    sha256 = Some(val);
                 }
             }
             "--version" => {
-                if let Some(val) = raw_vec.get(i + 1) {
-                    new_version = Some(val.clone());
-                    i += 1;
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
+                    new_version = Some(val);
                 }
             }
             "--dir" => {
-                if let Some(val) = raw_vec.get(i + 1) {
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
                     cleanup_dir = Some(PathBuf::from(val));
-                    i += 1;
                 }
             }
             "--data-dir" => {
-                if let Some(val) = raw_vec.get(i + 1) {
-                    let trimmed = val.trim();
-                    if !trimmed.is_empty() {
-                        data_dir = Some(PathBuf::from(trimmed));
-                    }
-                    i += 1;
+                if let Some(val) = take_flag_value(&raw_vec, &mut i) {
+                    data_dir = Some(PathBuf::from(val));
                 }
             }
             _ if lower.starts_with("--data-dir=") => {
                 if let Some((_, val)) = arg.split_once('=') {
                     let trimmed = val.trim();
-                    if !trimmed.is_empty() {
+                    if !trimmed.is_empty() && !trimmed.starts_with("--") {
                         data_dir = Some(PathBuf::from(trimmed));
                     }
                 }
@@ -230,7 +229,13 @@ fn is_safe_local_file_ext(path: &Path) -> bool {
 }
 
 pub fn resolve_startup_arg_to_url(arg: &str) -> Option<String> {
+    if arg.chars().any(char::is_control) {
+        return None;
+    }
     let trimmed = arg.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
     let lower = trimmed.to_ascii_lowercase();
     if lower.starts_with("http://")
         || lower.starts_with("https://")
@@ -685,10 +690,11 @@ mod win {
     }
 
     pub fn run_native_self_dir_cleanup(pid: u32, dir: &Path) {
-        use windows::core::PCWSTR;
+        use std::os::windows::process::CommandExt;
         use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
         use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         if !super::paths_equal_ci(dir, &super::default_install_dir()) {
             return;
@@ -708,16 +714,73 @@ mod win {
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
         if let Ok(cur_exe) = std::env::current_exe() {
-            let wide = to_wide_null(&cur_exe.to_string_lossy());
-            unsafe {
-                let _ = MoveFileExW(
-                    PCWSTR(wide.as_ptr()),
-                    PCWSTR::null(),
-                    MOVEFILE_DELAY_UNTIL_REBOOT,
-                );
+            if let Some(raw_cmd_args) = super::build_self_delete_cmd_args(&cur_exe) {
+                let cmd_exe = super::resolve_system_cmd_exe();
+                let _ = std::process::Command::new(cmd_exe)
+                    .raw_arg(raw_cmd_args)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
             }
         }
     }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn resolve_system_cmd_exe() -> PathBuf {
+    let sys_root = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    sys_root.join("System32").join("cmd.exe")
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_self_delete_cmd_args(self_exe: &Path) -> Option<String> {
+    let raw = self_exe.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('"') || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(format!(
+        "/C ping 127.0.0.1 -n 3 >NUL & del /F /Q \"{trimmed}\""
+    ))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn replace_installed_exe(source_exe: &Path, target_exe: &Path) -> Result<(), String> {
+    let parent = target_exe
+        .parent()
+        .ok_or_else(|| "Target executable has no parent directory".to_string())?;
+    let file_name = target_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(EXE_NAME);
+    let temp_exe = parent.join(format!("{file_name}.tmp"));
+    let old_exe = parent.join(format!("{file_name}.old"));
+
+    std::fs::copy(source_exe, &temp_exe)
+        .map_err(|e| format!("Failed to copy executable to install folder: {e}"))?;
+
+    let _ = std::fs::remove_file(&old_exe);
+    let moved_existing = if target_exe.exists() {
+        std::fs::rename(target_exe, &old_exe).is_ok()
+    } else {
+        false
+    };
+
+    if let Err(rename_err) = std::fs::rename(&temp_exe, target_exe) {
+        if moved_existing {
+            let _ = std::fs::rename(&old_exe, target_exe);
+        }
+        let _ = std::fs::remove_file(&temp_exe);
+        std::fs::copy(source_exe, target_exe).map_err(|copy_err| {
+            format!(
+                "Failed to stage executable ({rename_err}; retry failed: {copy_err}). Close running Aether Browser instances and retry."
+            )
+        })?;
+    }
+    let _ = std::fs::remove_file(&old_exe);
+    Ok(())
 }
 
 pub fn get_install_status() -> InstallStatus {
@@ -788,17 +851,7 @@ pub fn install_app(desktop_shortcut: bool) -> Result<InstallStatus, String> {
             .map_err(|e| format!("Failed to locate current executable: {e}"))?;
 
         if !paths_equal_ci(&current_exe, &target_exe) {
-            let temp_exe = install_dir.join(format!("{EXE_NAME}.tmp"));
-            std::fs::copy(&current_exe, &temp_exe)
-                .map_err(|e| format!("Failed to copy executable to install folder: {e}"))?;
-            if let Err(rename_err) = std::fs::rename(&temp_exe, &target_exe) {
-                let _ = std::fs::remove_file(&temp_exe);
-                std::fs::copy(&current_exe, &target_exe).map_err(|copy_err| {
-                    format!(
-                        "Failed to stage executable ({rename_err}; retry failed: {copy_err}). Close running Aether Browser instances and retry."
-                    )
-                })?;
-            }
+            replace_installed_exe(&current_exe, &target_exe)?;
         }
 
         let icon_path = install_dir.join(ICON_NAME);
@@ -1083,6 +1136,59 @@ mod tests {
         assert_eq!(resolve_startup_arg_to_url(&exe_uri), None);
         assert_eq!(resolve_startup_arg_to_url(&exe.to_string_lossy()), None);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cli_parser_rejects_flag_values_and_control_chars_in_startup_urls() {
+        assert_eq!(
+            parse_cli_args([
+                "aether-browser.exe",
+                "--data-dir",
+                "--new-window",
+                "https://example.com"
+            ]),
+            CliAction::RunNormal {
+                startup_urls: vec!["https://example.com".to_string()],
+                new_window: true,
+                data_dir: None,
+            }
+        );
+        assert_eq!(
+            parse_cli_args(["aether-browser.exe", "--apply-update", "--target", "--staged"]),
+            CliAction::RunNormal {
+                startup_urls: Vec::new(),
+                new_window: false,
+                data_dir: None,
+            }
+        );
+
+        assert_eq!(resolve_startup_arg_to_url("https://example.com/\nfoo"), None);
+        assert_eq!(resolve_startup_arg_to_url("http://example.com/\rbar"), None);
+        assert_eq!(resolve_startup_arg_to_url("aether://settings\x00"), None);
+        assert_eq!(resolve_startup_arg_to_url("https://example.com/\t"), None);
+        assert_eq!(
+            resolve_startup_arg_to_url("https://example.com/ok"),
+            Some("https://example.com/ok".to_string())
+        );
+
+        let cmd = build_self_delete_cmd_args(Path::new(r"C:\Temp\aether-uninstall-cleanup-1.exe"))
+            .unwrap();
+        assert_eq!(
+            cmd,
+            r#"/C ping 127.0.0.1 -n 3 >NUL & del /F /Q "C:\Temp\aether-uninstall-cleanup-1.exe""#
+        );
+        assert!(build_self_delete_cmd_args(Path::new("bad\"path.exe")).is_none());
+
+        let tmp = std::env::temp_dir().join(format!("aether-replace-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let src = tmp.join("new.exe");
+        let dst = tmp.join("aether-browser.exe");
+        std::fs::write(&src, b"new-bin").unwrap();
+        std::fs::write(&dst, b"old-bin").unwrap();
+        replace_installed_exe(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new-bin");
+        assert!(!tmp.join("aether-browser.exe.old").exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

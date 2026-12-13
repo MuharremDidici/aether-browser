@@ -11,6 +11,7 @@ use uuid::Uuid;
 const MAX_IMPORT_HISTORY: usize = 5000;
 const MAX_BOOKMARK_TREE_DEPTH: usize = 32;
 const MAX_IMPORT_TEXT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_CSV_BYTES: usize = 10 * 1024 * 1024;
 const MAX_SQLITE_DB_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SQLITE_PAGES_VISITED: usize = 200_000;
 const MAX_SQLITE_PAYLOAD_BYTES: usize = 1024 * 1024;
@@ -193,7 +194,8 @@ pub fn detect_browsers_in_roots(
 
     if let Some(roaming) = roaming_app_data {
         let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
-        if let Some((profile_dir, bookmark_count)) = find_best_firefox_profile(&profiles_dir) {
+        if let Some((profile_dir, bookmarks)) = find_best_firefox_profile(&profiles_dir) {
+            let bookmark_count = bookmarks.len();
             let places_file = profile_dir.join("places.sqlite");
             let has_history = places_file.is_file();
             let history_count_estimate = if let Ok(meta) = fs::metadata(&places_file) {
@@ -242,9 +244,9 @@ pub fn import_bookmarks_from_browser_in_roots(
     if browser_id == "firefox" {
         let roaming = roaming_app_data.ok_or_else(|| "AppData directory not found".to_string())?;
         let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
-        let (profile_dir, _) = find_best_firefox_profile(&profiles_dir)
+        let (_profile_dir, bookmarks) = find_best_firefox_profile(&profiles_dir)
             .ok_or_else(|| "No Firefox profile found".to_string())?;
-        return import_firefox_bookmarks_from_profile(&profile_dir);
+        return Ok(bookmarks);
     }
 
     let profile_dir = resolve_chromium_profile_dir(browser_id, local_app_data, roaming_app_data)?;
@@ -297,17 +299,43 @@ pub fn import_from_browser_in_roots(
 ) -> ImportedBrowserData {
     let mut out = ImportedBrowserData::default();
 
-    if options.bookmarks && !browser_id.trim().is_empty() {
-        match import_bookmarks_from_browser_in_roots(browser_id, local_app_data, roaming_app_data) {
-            Ok(bms) => out.bookmarks = bms,
+    if browser_id == "firefox" && (options.bookmarks || options.history) {
+        match roaming_app_data
+            .ok_or_else(|| "AppData directory not found".to_string())
+            .and_then(|roaming| {
+                let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
+                find_best_firefox_profile(&profiles_dir)
+                    .ok_or_else(|| "No Firefox profile found".to_string())
+            }) {
+            Ok((profile_dir, bookmarks)) => {
+                if options.bookmarks {
+                    out.bookmarks = bookmarks;
+                }
+                if options.history {
+                    let places = profile_dir.join("places.sqlite");
+                    match parse_firefox_history_sqlite(&places) {
+                        Ok(hist) => out.history = hist,
+                        Err(err) => out.errors.push(err),
+                    }
+                }
+            }
             Err(err) => out.errors.push(err),
         }
-    }
+    } else {
+        if options.bookmarks && !browser_id.trim().is_empty() {
+            match import_bookmarks_from_browser_in_roots(browser_id, local_app_data, roaming_app_data)
+            {
+                Ok(bms) => out.bookmarks = bms,
+                Err(err) => out.errors.push(err),
+            }
+        }
 
-    if options.history && !browser_id.trim().is_empty() {
-        match import_history_from_browser_in_roots(browser_id, local_app_data, roaming_app_data) {
-            Ok(hist) => out.history = hist,
-            Err(err) => out.errors.push(err),
+        if options.history && !browser_id.trim().is_empty() {
+            match import_history_from_browser_in_roots(browser_id, local_app_data, roaming_app_data)
+            {
+                Ok(hist) => out.history = hist,
+                Err(err) => out.errors.push(err),
+            }
         }
     }
 
@@ -433,32 +461,31 @@ fn walk_chromium_node(node: &Value, current_folder: &str, depth: usize, out: &mu
     }
 }
 
-fn find_best_firefox_profile(profiles_dir: &Path) -> Option<(PathBuf, usize)> {
+fn find_best_firefox_profile(profiles_dir: &Path) -> Option<(PathBuf, Vec<Bookmark>)> {
     let entries = fs::read_dir(profiles_dir).ok()?;
-    let mut best: Option<(PathBuf, usize, bool)> = None;
+    let mut best: Option<(PathBuf, Vec<Bookmark>, bool)> = None;
 
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
             continue;
         }
-        let count = import_firefox_bookmarks_from_profile(&path)
-            .map(|v| v.len())
-            .unwrap_or(0);
+        let bookmarks = import_firefox_bookmarks_from_profile(&path).unwrap_or_default();
+        let count = bookmarks.len();
         let has_places = path.join("places.sqlite").is_file();
         if count == 0 && !has_places {
             continue;
         }
         best = match best {
-            Some((prev_path, prev_count, prev_places))
-                if prev_count > count || (prev_count == count && prev_places) =>
+            Some((prev_path, prev_bms, prev_places))
+                if prev_bms.len() > count || (prev_bms.len() == count && prev_places) =>
             {
-                Some((prev_path, prev_count, prev_places))
+                Some((prev_path, prev_bms, prev_places))
             }
-            _ => Some((path, count, has_places)),
+            _ => Some((path, bookmarks, has_places)),
         };
     }
-    best.map(|(path, count, _)| (path, count))
+    best.map(|(path, bookmarks, _)| (path, bookmarks))
 }
 
 fn import_firefox_bookmarks_from_profile(profile_dir: &Path) -> Result<Vec<Bookmark>, String> {
@@ -689,6 +716,20 @@ fn copy_file_shared(source: &Path, dest: &Path) -> std::io::Result<u64> {
 
 impl TempDbCopy {
     fn copy_from(source: &Path) -> Result<Self, String> {
+        Self::copy_from_bounded(source, MAX_SQLITE_DB_BYTES)
+    }
+
+    fn copy_from_bounded(source: &Path, max_bytes: u64) -> Result<Self, String> {
+        let meta = fs::metadata(source).map_err(|e| {
+            format!("Could not stat SQLite database {}: {e}", source.display())
+        })?;
+        if meta.len() > max_bytes {
+            return Err(format!(
+                "SQLite database {} exceeds maximum allowed import size ({max_bytes} bytes)",
+                source.display()
+            ));
+        }
+
         let temp_path = std::env::temp_dir().join(format!(
             "aether-sqlite-import-{}.db",
             Uuid::new_v4()
@@ -702,16 +743,30 @@ impl TempDbCopy {
 
         let src_wal = sidecar_path(source, "-wal");
         let wal_path = if src_wal.is_file() {
-            let dst_wal = sidecar_path(&temp_path, "-wal");
-            copy_file_shared(&src_wal, &dst_wal).ok().map(|_| dst_wal)
+            let wal_ok = fs::metadata(&src_wal)
+                .map(|m| m.len() <= max_bytes)
+                .unwrap_or(false);
+            if wal_ok {
+                let dst_wal = sidecar_path(&temp_path, "-wal");
+                copy_file_shared(&src_wal, &dst_wal).ok().map(|_| dst_wal)
+            } else {
+                None
+            }
         } else {
             None
         };
 
         let src_shm = sidecar_path(source, "-shm");
         let shm_path = if src_shm.is_file() {
-            let dst_shm = sidecar_path(&temp_path, "-shm");
-            copy_file_shared(&src_shm, &dst_shm).ok().map(|_| dst_shm)
+            let shm_ok = fs::metadata(&src_shm)
+                .map(|m| m.len() <= max_bytes)
+                .unwrap_or(false);
+            if shm_ok {
+                let dst_shm = sidecar_path(&temp_path, "-shm");
+                copy_file_shared(&src_shm, &dst_shm).ok().map(|_| dst_shm)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -1184,18 +1239,65 @@ fn decode_sqlite_record(payload: &[u8]) -> Option<Vec<SqlValue>> {
     Some(values)
 }
 
+fn strip_sql_comments(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let bytes = sql.as_bytes();
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+    let mut in_bracket = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !in_single && !in_double && !in_backtick && !in_bracket {
+            if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                out.push(' ');
+                continue;
+            }
+            if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                out.push(' ');
+                continue;
+            }
+        }
+
+        let ch = sql[i..].chars().next().unwrap_or('\0');
+        match ch {
+            '\'' if !in_double && !in_backtick && !in_bracket => in_single = !in_single,
+            '"' if !in_single && !in_backtick && !in_bracket => in_double = !in_double,
+            '`' if !in_single && !in_double && !in_bracket => in_backtick = !in_backtick,
+            '[' if !in_single && !in_double && !in_backtick => in_bracket = true,
+            ']' if in_bracket => in_bracket = false,
+            _ => {}
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn parse_create_table_columns(sql: &str) -> Vec<String> {
-    let Some(open_idx) = sql.find('(') else {
+    let cleaned_sql = strip_sql_comments(sql);
+    let Some(open_idx) = cleaned_sql.find('(') else {
         return Vec::new();
     };
-    let Some(close_idx) = sql.rfind(')') else {
+    let Some(close_idx) = cleaned_sql.rfind(')') else {
         return Vec::new();
     };
     if close_idx <= open_idx {
         return Vec::new();
     }
 
-    let body = &sql[open_idx + 1..close_idx];
+    let body = &cleaned_sql[open_idx + 1..close_idx];
     let mut defs = Vec::new();
     let mut depth = 0usize;
     let mut in_single = false;
@@ -1381,7 +1483,19 @@ pub fn parse_firefox_history_sqlite(db_path: &Path) -> Result<Vec<HistoryEntry>,
 // RFC 4180 Password CSV Parser (Chrome / Edge / Brave / Firefox / Bitwarden)
 // ============================================================================
 
-fn parse_rfc4180_csv_records(input: &str) -> Result<Vec<Vec<String>>, String> {
+struct ZeroizingCsvRecords(Vec<Vec<String>>);
+
+impl Drop for ZeroizingCsvRecords {
+    fn drop(&mut self) {
+        for row in &mut self.0 {
+            for cell in row {
+                zeroize_string_in_place(cell);
+            }
+        }
+    }
+}
+
+fn parse_rfc4180_csv_records(input: &str) -> Result<ZeroizingCsvRecords, String> {
     let trimmed = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut current_row: Vec<String> = Vec::new();
@@ -1417,6 +1531,9 @@ fn parse_rfc4180_csv_records(input: &str) -> Result<Vec<Vec<String>>, String> {
                     if !(current_row.len() == 1 && current_row[0].is_empty()) {
                         records.push(std::mem::take(&mut current_row));
                     } else {
+                        for cell in &mut current_row {
+                            zeroize_string_in_place(cell);
+                        }
                         current_row.clear();
                     }
                 }
@@ -1425,6 +1542,9 @@ fn parse_rfc4180_csv_records(input: &str) -> Result<Vec<Vec<String>>, String> {
                     if !(current_row.len() == 1 && current_row[0].is_empty()) {
                         records.push(std::mem::take(&mut current_row));
                     } else {
+                        for cell in &mut current_row {
+                            zeroize_string_in_place(cell);
+                        }
                         current_row.clear();
                     }
                 }
@@ -1434,6 +1554,11 @@ fn parse_rfc4180_csv_records(input: &str) -> Result<Vec<Vec<String>>, String> {
     }
 
     if in_quotes {
+        zeroize_string_in_place(&mut field);
+        for cell in &mut current_row {
+            zeroize_string_in_place(cell);
+        }
+        drop(ZeroizingCsvRecords(records));
         return Err("Unterminated quoted field in CSV".into());
     }
 
@@ -1441,10 +1566,16 @@ fn parse_rfc4180_csv_records(input: &str) -> Result<Vec<Vec<String>>, String> {
         current_row.push(field);
         if !(current_row.len() == 1 && current_row[0].is_empty()) {
             records.push(current_row);
+        } else {
+            for cell in &mut current_row {
+                zeroize_string_in_place(cell);
+            }
         }
+    } else {
+        zeroize_string_in_place(&mut field);
     }
 
-    Ok(records)
+    Ok(ZeroizingCsvRecords(records))
 }
 
 fn fallback_title_from_origin(origin: &str) -> String {
@@ -1458,7 +1589,13 @@ fn fallback_title_from_origin(origin: &str) -> String {
 
 /// Parses Chrome, Edge, Brave, Firefox, or Bitwarden password CSV exports into credentials.
 pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String> {
-    let mut records = parse_rfc4180_csv_records(csv)?;
+    if csv.len() > MAX_CSV_BYTES {
+        return Err(format!(
+            "Password CSV exceeds maximum allowed size ({MAX_CSV_BYTES} bytes)"
+        ));
+    }
+    let records_guard = parse_rfc4180_csv_records(csv)?;
+    let records = &records_guard.0;
     let Some(header_row) = records.first() else {
         return Err("Password CSV is empty".into());
     };
@@ -1482,19 +1619,9 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
     let totp_col = find_col(&["login_totp", "totp", "totp_secret", "otpauth"]);
 
     let Some(pass_idx) = pass_col else {
-        for row in &mut records {
-            for cell in row {
-                zeroize_string_in_place(cell);
-            }
-        }
         return Err("CSV header is missing a 'password' column".into());
     };
     if url_col.is_none() && title_col.is_none() {
-        for row in &mut records {
-            for cell in row {
-                zeroize_string_in_place(cell);
-            }
-        }
         return Err("CSV header is missing a 'url' or 'name' column".into());
     }
 
@@ -1545,12 +1672,6 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
             notes,
             totp_secret,
         });
-    }
-
-    for row in &mut records {
-        for cell in row {
-            zeroize_string_in_place(cell);
-        }
     }
 
     Ok(out)
@@ -2009,5 +2130,32 @@ mod tests {
             r#"{{"roots":{{"bookmark_bar":{{"type":"folder","name":"Bar","children":[{extreme}]}}}}}}"#
         );
         assert!(parse_chromium_bookmarks_json(&extreme_doc).is_err());
+    }
+
+    #[test]
+    fn sqlite_column_parser_strips_comments_and_temp_copy_enforces_size_limit() {
+        let sql = "CREATE TABLE urls(\n\
+            -- id column, with (parens) and commas,\n\
+            id INTEGER PRIMARY KEY,\n\
+            /* block comment, with comma (and) parens */ url LONGVARCHAR DEFAULT 'a--b/*c*/',\n\
+            title /* inline */ LONGVARCHAR,\n\
+            visit_count INTEGER DEFAULT 0\n\
+        )";
+        let cols = parse_create_table_columns(sql);
+        assert_eq!(cols, vec!["id", "url", "title", "visit_count"]);
+
+        let tmp = std::env::temp_dir().join(format!("aether-db-cap-{}", Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let big_db = tmp.join("History");
+        fs::write(&big_db, vec![0u8; 256]).unwrap();
+        let err = TempDbCopy::copy_from_bounded(&big_db, 100)
+            .err()
+            .expect("oversized DB must fail before copying");
+        assert!(err.contains("exceeds maximum"));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let oversized_csv = "a".repeat(MAX_CSV_BYTES + 1);
+        let csv_err = parse_passwords_csv(&oversized_csv).unwrap_err();
+        assert!(csv_err.contains("exceeds maximum"));
     }
 }

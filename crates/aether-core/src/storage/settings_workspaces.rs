@@ -30,12 +30,18 @@ impl StorageManager {
         if !self.settings.ai_api_key.is_empty() {
             self.settings_encrypted_ai_key_raw = None;
         }
-        let disk_settings = encrypt_settings_for_disk(
+        match encrypt_settings_for_disk(
             &self.settings,
             self.settings_encrypted_ai_key_raw.as_deref(),
-        );
-        self.writer
-            .schedule_owned(self.data_dir.join("settings.json"), disk_settings, true);
+        ) {
+            Ok(disk_settings) => {
+                self.writer
+                    .schedule_owned(self.data_dir.join("settings.json"), disk_settings, true);
+            }
+            Err(err) => {
+                eprintln!("[aether-core] skipping settings.json write because secret encryption failed: {err}");
+            }
+        }
         self.settings.clone()
     }
 
@@ -151,23 +157,40 @@ impl StorageManager {
     }
 }
 
-pub(crate) fn encrypt_settings_for_disk(
+pub(crate) fn encrypt_settings_for_disk_with<F>(
     settings: &BrowserSettings,
     preserved_encrypted_raw: Option<&str>,
-) -> BrowserSettings {
+    encrypt_fn: F,
+) -> Result<BrowserSettings, String>
+where
+    F: FnOnce(&str) -> Result<String, String>,
+{
     let mut disk = settings.clone();
     disk.ai_api_key_configured = false;
     if !disk.ai_api_key.is_empty() {
         if !crate::secrets::is_encrypted_secret(&disk.ai_api_key) {
-            disk.ai_api_key = match crate::secrets::encrypt_secret(&disk.ai_api_key) {
-                Ok(cipher) => cipher,
-                Err(_) => preserved_encrypted_raw.unwrap_or_default().to_string(),
-            };
+            match encrypt_fn(&disk.ai_api_key) {
+                Ok(cipher) => disk.ai_api_key = cipher,
+                Err(err) => {
+                    if let Some(raw_cipher) = preserved_encrypted_raw {
+                        disk.ai_api_key = raw_cipher.to_string();
+                    } else {
+                        return Err(err);
+                    }
+                }
+            }
         }
     } else if let Some(raw_cipher) = preserved_encrypted_raw {
         disk.ai_api_key = raw_cipher.to_string();
     }
-    disk
+    Ok(disk)
+}
+
+pub(crate) fn encrypt_settings_for_disk(
+    settings: &BrowserSettings,
+    preserved_encrypted_raw: Option<&str>,
+) -> Result<BrowserSettings, String> {
+    encrypt_settings_for_disk_with(settings, preserved_encrypted_raw, crate::secrets::encrypt_secret)
 }
 
 fn parse_boost_value(host: &str, val: &Value) -> SiteBoostConfig {
@@ -330,5 +353,29 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&legacy_dir);
+    }
+
+    #[test]
+    fn encrypt_settings_for_disk_never_wipes_key_on_encryption_failure() {
+        let settings = BrowserSettings {
+            ai_api_key: "sk-live-secret".to_string(),
+            ..Default::default()
+        };
+
+        // Without preserved ciphertext, encryption error must propagate instead of wiping to ""
+        let err = encrypt_settings_for_disk_with(&settings, None, |_| {
+            Err("simulated DPAPI error".to_string())
+        })
+        .unwrap_err();
+        assert!(err.contains("DPAPI"));
+
+        // With preserved ciphertext, encryption error preserves the existing encrypted blob
+        let preserved = encrypt_settings_for_disk_with(
+            &settings,
+            Some("dpapi:v1:preserved-blob"),
+            |_| Err("simulated DPAPI error".to_string()),
+        )
+        .unwrap();
+        assert_eq!(preserved.ai_api_key, "dpapi:v1:preserved-blob");
     }
 }

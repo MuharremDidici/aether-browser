@@ -8,8 +8,9 @@
 use std::path::Path;
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "CON", "CONIN$", "CONOUT$", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
+    "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+    "LPT8", "LPT9",
 ];
 
 fn is_bidi_control(c: char) -> bool {
@@ -82,7 +83,16 @@ pub fn sanitize_filename(name: &str) -> String {
             }
             prefix.push(ch);
         }
-        result = format!("{prefix}{ext}");
+        if ext.is_empty() {
+            let trimmed_prefix = prefix.trim_end_matches([' ', '.']);
+            result = if trimmed_prefix.is_empty() || trimmed_prefix.chars().all(|c| c == '_') {
+                "download.bin".to_string()
+            } else {
+                trimmed_prefix.to_string()
+            };
+        } else {
+            result = format!("{prefix}{ext}");
+        }
     }
 
     result
@@ -265,6 +275,26 @@ mod win {
             ppsmem_counters: *mut ProcessMemoryCounters,
             cb: u32,
         ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+
+    struct ComInitGuard(bool);
+
+    impl Drop for ComInitGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
     }
 
     #[link(name = "shell32")]
@@ -467,6 +497,8 @@ mod win {
         if !path.exists() {
             return Err("File does not exist".into());
         }
+        let hr_init = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) };
+        let _com_guard = ComInitGuard(hr_init >= 0);
         let path_w = to_wide(path.as_os_str());
         unsafe {
             let pidl = ILCreateFromPathW(path_w.as_ptr());
@@ -546,8 +578,18 @@ mod tests {
         assert_eq!(sanitize_filename("../../evil&calc.exe"), "evil_calc.exe");
         assert_eq!(sanitize_filename("invoice\u{202E}fdp.exe"), "invoicefdp.exe");
         assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("CONIN$"), "CONIN_");
+        assert_eq!(sanitize_filename("conout$.log"), "conout_.log");
+        assert!(WINDOWS_RESERVED_NAMES.contains(&"CONIN$"));
+        assert!(WINDOWS_RESERVED_NAMES.contains(&"CONOUT$"));
         assert_eq!(sanitize_filename("nul"), "_nul");
         assert_eq!(sanitize_filename("   ...  "), "download.bin");
+
+        let dotted_long = format!("{}...   tail", "a".repeat(198));
+        let sanitized = sanitize_filename(&dotted_long);
+        assert!(!sanitized.ends_with('.'));
+        assert!(!sanitized.ends_with(' '));
+        assert!(sanitized.len() <= 200);
     }
 
     #[test]

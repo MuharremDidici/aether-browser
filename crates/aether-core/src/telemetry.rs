@@ -252,10 +252,20 @@ impl TelemetryCollector {
                 .with_cmd(UpdateKind::OnlyIfNotSet),
         );
 
+        let mut dead_owned: Vec<u32> = Vec::new();
         let mut roots: HashSet<Pid> = HashSet::new();
         roots.insert(self.self_pid);
         for &pid in self.owned_pids.keys() {
-            roots.insert(Pid::from_u32(pid));
+            let p = Pid::from_u32(pid);
+            if p != self.self_pid && self.sys.process(p).is_none() {
+                dead_owned.push(pid);
+            } else {
+                roots.insert(p);
+            }
+        }
+        for dead in dead_owned {
+            self.owned_pids.remove(&dead);
+            self.tab_map.remove(&dead);
         }
 
         // Build parent -> children map for fast BFS traversal of Aether's process tree
@@ -346,8 +356,12 @@ impl TelemetryCollector {
         let mut gpu_mem_kb = 0u64;
         let mut gpu_cpu = 0.0f32;
 
+        let mut dead_pids: Vec<u32> = Vec::new();
         for &pid in &self.tracked_pids {
             let Some(proc_) = self.sys.process(pid) else {
+                if pid != self.self_pid {
+                    dead_pids.push(pid.as_u32());
+                }
                 continue;
             };
             let name = proc_.name().to_string_lossy().to_string();
@@ -381,6 +395,14 @@ impl TelemetryCollector {
                 tab_id,
                 tab_title,
             });
+        }
+
+        if !dead_pids.is_empty() {
+            let dead_set: HashSet<u32> = dead_pids.into_iter().collect();
+            self.owned_pids.retain(|pid, _| !dead_set.contains(pid));
+            self.tab_map.retain(|pid, _| !dead_set.contains(pid));
+            self.tracked_pids
+                .retain(|pid| !dead_set.contains(&pid.as_u32()));
         }
 
         processes.sort_by_key(|p| Reverse(p.memory_kb));
@@ -469,5 +491,23 @@ mod tests {
         assert_eq!(metrics.processes.len(), 1);
         assert_eq!(metrics.processes[0].tab_id.as_deref(), Some("tab-1"));
         assert_eq!(metrics.processes[0].tab_title.as_deref(), Some("Aether Docs"));
+    }
+
+    #[test]
+    fn collect_prunes_exited_pids_from_owned_and_tab_maps() {
+        let mut collector = TelemetryCollector::new();
+        let dead_pid = u32::MAX - 7;
+        collector.register_process(
+            dead_pid,
+            ProcessRole::Renderer,
+            Some(("tab-dead".into(), "Closed Tab".into())),
+        );
+        assert!(collector.owned_pids.contains_key(&dead_pid));
+        assert!(collector.tab_map.contains_key(&dead_pid));
+
+        let _metrics = collector.collect(EcoMode::Balanced, 0, 0, 0, 0.0);
+        assert!(!collector.owned_pids.contains_key(&dead_pid));
+        assert!(!collector.tab_map.contains_key(&dead_pid));
+        assert!(!collector.tracked_pids.contains(&Pid::from_u32(dead_pid)));
     }
 }

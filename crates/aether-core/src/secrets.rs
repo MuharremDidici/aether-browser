@@ -6,6 +6,25 @@
 
 pub const DPAPI_PREFIX: &str = "dpapi:v1:";
 
+/// Volatile-zeroizes a mutable byte slice so secret material is not left in freed heap memory.
+pub(crate) fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` is a valid mutable reference to an element inside `buf`.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct ZeroizingBytes(pub(crate) Vec<u8>);
+
+impl Drop for ZeroizingBytes {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.0);
+        self.0.clear();
+    }
+}
+
 /// Returns `true` if `value` is encoded with the `"dpapi:v1:"` envelope.
 pub fn is_encrypted_secret(value: &str) -> bool {
     value.starts_with(DPAPI_PREFIX)
@@ -85,11 +104,8 @@ mod platform {
                 if self.zeroize_on_drop && self.blob.cb_data > 0 {
                     let len = self.blob.cb_data as usize;
                     // SAFETY: `pb_data` was allocated by CryptUnprotectData with `cb_data` bytes.
-                    unsafe {
-                        for i in 0..len {
-                            ptr::write_volatile(self.blob.pb_data.add(i), 0);
-                        }
-                    }
+                    let slice = unsafe { std::slice::from_raw_parts_mut(self.blob.pb_data, len) };
+                    crate::secrets::zeroize_bytes(slice);
                 }
                 // SAFETY: `pb_data` was allocated via LocalAlloc by DPAPI and is non-null.
                 unsafe {
@@ -199,7 +215,8 @@ mod platform {
         } else {
             unsafe { std::slice::from_raw_parts(guard.blob.pb_data, len) }
         };
-        String::from_utf8(plain.to_vec())
+        std::str::from_utf8(plain)
+            .map(str::to_owned)
             .map_err(|e| format!("Decrypted secret is not valid UTF-8: {e}"))
     }
 }
@@ -337,5 +354,20 @@ mod tests {
         }
         let unsealed = decrypt_secret(&sealed).unwrap();
         assert_eq!(unsealed, raw);
+    }
+
+    #[test]
+    fn zeroize_bytes_wipes_plaintext_buffers() {
+        let mut buf = b"super-secret-api-key".to_vec();
+        zeroize_bytes(&mut buf);
+        assert!(buf.iter().all(|&b| b == 0));
+
+        let mut z = ZeroizingBytes(b"another-secret".to_vec());
+        let ptr = z.0.as_ptr();
+        let len = z.0.len();
+        assert_eq!(len, 14);
+        assert!(!ptr.is_null());
+        z.0[0] = b'X';
+        drop(z);
     }
 }

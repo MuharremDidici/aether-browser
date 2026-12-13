@@ -11,7 +11,7 @@ use aether_core::models::{BrowserSettings, APP_VERSION};
 use aether_core::storage::{write_json_atomic, StorageManager};
 use aether_shield::ShieldEngine;
 use aether_tunnel::{
-    TunnelConnectionState, TunnelManager, TunnelMode, TunnelRuntimeConfig,
+    TunnelConnectionState, TunnelManager, TunnelMode, TunnelRuntimeConfig, TunnelStatus,
     DEFAULT_PREFERRED_PROXY_PORT,
 };
 use aether_vault::PasswordVault;
@@ -39,6 +39,7 @@ pub struct AppRuntime {
     pub hibernation: Arc<Mutex<HibernationEngine>>,
     pub cpu_limiter: Arc<Mutex<CpuLimiter>>,
     pub tunnel: Option<Arc<TunnelManager>>,
+    pub tunnel_startup_error: Option<String>,
     pub permissions_map: PermissionsStore,
     pub boost_css_map: Arc<Mutex<HashMap<String, String>>>,
     pub download_settings: Arc<Mutex<DownloadSettings>>,
@@ -104,7 +105,7 @@ impl AppRuntime {
             custom_proxy_url: clean_tunnel_cfg.custom_proxy_url.clone(),
         };
         let tunnel_proxy = proxy.clone();
-        let tunnel = TunnelManager::start_with_preferred_port(
+        let (tunnel, tunnel_startup_error) = match TunnelManager::start_with_preferred_port(
             &data_dir,
             initial_tunnel_mode,
             runtime_tunnel_cfg,
@@ -114,9 +115,35 @@ impl AppRuntime {
                 let _ = tunnel_proxy.send_event(UserEvent::TunnelStatusChanged(status));
             }),
             Some(DEFAULT_PREFERRED_PROXY_PORT),
-        )
-        .ok()
-        .map(Arc::new);
+        ) {
+            Ok(mgr) => (Some(Arc::new(mgr)), None),
+            Err(err) => {
+                eprintln!("[aether] tunnel startup failed: {err}");
+                let _ = proxy.send_event(UserEvent::TunnelStatusChanged(TunnelStatus {
+                    mode: initial_tunnel_mode,
+                    state: TunnelConnectionState::Error,
+                    proxy_port: 0,
+                    tor_bootstrap_percent: 0,
+                    tor_status_text: format!("Tunnel error: {err}"),
+                    active_connections: 0,
+                    bytes_proxied: 0,
+                    doh_provider: settings.shield.doh_provider.clone(),
+                    last_error: Some(err.clone()),
+                    doh_enabled: settings.shield.doh_enabled,
+                    doh_custom_url: settings.shield.doh_custom_url.clone(),
+                    doh_queries_total: 0,
+                    doh_cache_hits: 0,
+                    doh_last_latency_ms: None,
+                    blocked_leaks: 0,
+                    tor_circuit_generation: 0,
+                    tor_engine: String::new(),
+                    dpi_active: false,
+                    tor_exit_country: clean_tunnel_cfg.tor_exit_country.clone(),
+                    custom_proxy_display: String::new(),
+                }));
+                (None, Some(err))
+            }
+        };
         if let Some(ref t) = tunnel {
             t.set_doh_enabled(settings.shield.doh_enabled);
         }
@@ -131,7 +158,13 @@ impl AppRuntime {
             proxy_port,
         );
 
-        let shield = Arc::new(Mutex::new(ShieldEngine::new_empty(settings.shield.clone())));
+        let filters_dir = data_dir.join("filters");
+        let (initial_shield, sync_snapshot_rules) =
+            match try_load_fresh_shield_snapshot(settings.shield.clone(), &filters_dir) {
+                Some((engine, count)) => (engine, count),
+                None => (ShieldEngine::new_empty(settings.shield.clone()), 0),
+            };
+        let shield = Arc::new(Mutex::new(initial_shield));
 
         let mut vault_inst = PasswordVault::new(data_dir.join("vault.enc.json"));
         vault_inst.set_auto_lock_minutes(settings.vault_auto_lock_minutes);
@@ -194,6 +227,7 @@ impl AppRuntime {
             hibernation,
             cpu_limiter,
             tunnel,
+            tunnel_startup_error,
             permissions_map,
             boost_css_map,
             download_settings,
@@ -214,24 +248,29 @@ impl AppRuntime {
         });
         runtime.sync_translator_proxy();
 
-        // Load ShieldEngine snapshot/cached lists asynchronously while WebView2 initializes,
+        // If no fresh binary snapshot existed at startup, compile cached lists in background;
         // then run community filter refresh if needed (respecting Tor readiness & active proxy).
         let bg_shield = Arc::clone(&runtime.shield);
         let bg_shield_cfg = settings.shield.clone();
-        let bg_filters_dir = runtime.data_dir.join("filters");
+        let bg_filters_dir = filters_dir;
         let bg_tunnel = runtime.tunnel.clone();
         let bg_port = Arc::clone(&runtime.effective_proxy_port);
         let bg_proxy = proxy.clone();
         std::thread::spawn(move || {
-            let (mut loaded_shield, cached_rules) =
-                load_shield_engine_from_disk(bg_shield_cfg.clone(), &bg_filters_dir);
-            if let Ok(mut guard) = bg_shield.lock() {
-                let current_cfg = guard.config().clone();
-                if current_cfg != bg_shield_cfg {
-                    loaded_shield.update_config(current_cfg);
+            let cached_rules = if sync_snapshot_rules > 0 {
+                sync_snapshot_rules
+            } else {
+                let (mut loaded_shield, count) =
+                    load_shield_engine_from_disk(bg_shield_cfg.clone(), &bg_filters_dir);
+                if let Ok(mut guard) = bg_shield.lock() {
+                    let current_cfg = guard.config().clone();
+                    if current_cfg != bg_shield_cfg {
+                        loaded_shield.update_config(current_cfg);
+                    }
+                    *guard = loaded_shield;
                 }
-                *guard = loaded_shield;
-            }
+                count
+            };
 
             let needs_refresh = cached_rules < 5000
                 || crate::instance_bootstrap::are_cached_filters_stale(&bg_filters_dir);
@@ -419,6 +458,24 @@ fn should_auto_check_remote_for(tunnel: &Option<Arc<TunnelManager>>) -> bool {
     !(status.mode == TunnelMode::Tor && status.state != TunnelConnectionState::Connected)
 }
 
+fn try_load_fresh_shield_snapshot(
+    config: aether_core::models::ShieldConfig,
+    filters_dir: &Path,
+) -> Option<(ShieldEngine, usize)> {
+    let snapshot_path = filters_dir.join(SHIELD_SNAPSHOT_FILE);
+    if !crate::instance_bootstrap::is_shield_snapshot_fresh(&snapshot_path, filters_dir) {
+        return None;
+    }
+    let mut shield_engine = ShieldEngine::new_empty(config);
+    if shield_engine.load_snapshot_from_disk(&snapshot_path).is_ok() {
+        let count = shield_engine.filter_lists_status().0;
+        if count > 0 {
+            return Some((shield_engine, count));
+        }
+    }
+    None
+}
+
 fn load_shield_engine_from_disk(
     config: aether_core::models::ShieldConfig,
     filters_dir: &Path,
@@ -474,6 +531,12 @@ mod tests {
         let (from_snap, count_second) = load_shield_engine_from_disk(ShieldConfig::default(), &dir);
         assert_eq!(count_second, count_first);
         assert_eq!(from_snap.filter_lists_status().0, count_first);
+
+        let (sync_snap, sync_count) =
+            super::try_load_fresh_shield_snapshot(ShieldConfig::default(), &dir)
+                .expect("fresh snapshot should load synchronously");
+        assert_eq!(sync_count, count_first);
+        assert_eq!(sync_snap.filter_lists_status().0, count_first);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4,7 +4,8 @@ use crate::browser::IpcReply;
 use crate::events::UserEvent;
 use crate::user_event_ops::handle_user_event_ops;
 use crate::window_manager::{
-    emit_to_chrome, resolve_ipc_in_chrome, start_native_window_drag, WindowManagerState,
+    emit_to_chrome, resolve_ipc_in_chrome, start_native_window_drag, SingleTabDragState,
+    WindowManagerState,
 };
 use std::time::Instant;
 use tao::event_loop::{ControlFlow, EventLoopWindowTarget};
@@ -38,6 +39,40 @@ pub(crate) fn handle_user_event(
             };
             if is_ready_hint {
                 state.reveal_window_if_hidden(window_id);
+                if let Some(ref err) = state.runtime.tunnel_startup_error {
+                    if let Some(bw) = state.windows.get(&window_id) {
+                        let settings = bw.engine.storage_lock().settings();
+                        let mode = aether_tunnel::TunnelMode::parse_str(&settings.tunnel.mode)
+                            .unwrap_or(aether_tunnel::TunnelMode::Off);
+                        let status = aether_tunnel::TunnelStatus {
+                            mode,
+                            state: aether_tunnel::TunnelConnectionState::Error,
+                            proxy_port: 0,
+                            tor_bootstrap_percent: 0,
+                            tor_status_text: format!("Tunnel error: {err}"),
+                            active_connections: 0,
+                            bytes_proxied: 0,
+                            doh_provider: settings.shield.doh_provider,
+                            last_error: Some(err.clone()),
+                            doh_enabled: settings.shield.doh_enabled,
+                            doh_custom_url: settings.shield.doh_custom_url,
+                            doh_queries_total: 0,
+                            doh_cache_hits: 0,
+                            doh_last_latency_ms: None,
+                            blocked_leaks: 0,
+                            tor_circuit_generation: 0,
+                            tor_engine: String::new(),
+                            dpi_active: false,
+                            tor_exit_country: settings.tunnel.tor_exit_country,
+                            custom_proxy_display: String::new(),
+                        };
+                        emit_to_chrome(
+                            &bw.chrome_webview,
+                            "event:tunnel-status",
+                            &serde_json::json!(status),
+                        );
+                    }
+                }
             }
             if let Some(rep) = reply {
                 match rep {
@@ -157,10 +192,21 @@ pub(crate) fn handle_user_event(
         }
         UserEvent::StartWindowDrag { window_id, tab_id } => {
             if !crate::browser::is_primary_mouse_button_down() {
+                state.clear_single_tab_drag();
+                return;
+            }
+            if !state.windows.contains_key(&window_id) {
+                state.clear_single_tab_drag();
                 return;
             }
             if let Some(tid) = tab_id {
-                state.active_single_tab_drag = Some((window_id, tid));
+                state.active_single_tab_drag = Some(SingleTabDragState {
+                    window_id,
+                    tab_id: tid,
+                    started_at: Instant::now(),
+                });
+            } else {
+                state.clear_single_tab_drag();
             }
             if let Some(bw) = state.windows.get(&window_id) {
                 start_native_window_drag(&bw.window);

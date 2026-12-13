@@ -418,15 +418,43 @@ pub fn resolve_chrome_webview_data_dir(chrome_args: &str) -> PathBuf {
     resolve_chrome_webview_data_dir_in(&StorageManager::default_data_dir(), chrome_args)
 }
 
-/// Removes stale `webview-chrome-*` directories that no longer match `active_dir` on single-instance launch.
-pub fn prune_stale_chrome_webview_dirs_in(parent_dir: &Path, active_dir: &Path, prefix: &str) -> usize {
+const STALE_CHROME_DIR_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn is_dir_older_than(path: &Path, min_age: std::time::Duration) -> bool {
+    if min_age.is_zero() {
+        return true;
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    modified
+        .elapsed()
+        .map(|age| age >= min_age)
+        .unwrap_or(false)
+}
+
+/// Removes stale `webview-chrome-*` directories older than `min_age` that no longer match
+/// `active_dir` and are not locked by another running WebView2 instance.
+pub fn prune_stale_chrome_webview_dirs_in_with_min_age(
+    parent_dir: &Path,
+    active_dir: &Path,
+    prefix: &str,
+    min_age: std::time::Duration,
+) -> usize {
     let Ok(entries) = std::fs::read_dir(parent_dir) else {
         return 0;
     };
     let mut removed = 0usize;
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() || path == active_dir || is_webview2_user_data_dir_locked(&path) {
+        if !path.is_dir()
+            || path == active_dir
+            || is_webview2_user_data_dir_locked(&path)
+            || !is_dir_older_than(&path, min_age)
+        {
             continue;
         }
         let name = entry.file_name();
@@ -436,6 +464,16 @@ pub fn prune_stale_chrome_webview_dirs_in(parent_dir: &Path, active_dir: &Path, 
         }
     }
     removed
+}
+
+/// Removes stale `webview-chrome-*` directories that no longer match `active_dir` on single-instance launch.
+pub fn prune_stale_chrome_webview_dirs_in(parent_dir: &Path, active_dir: &Path, prefix: &str) -> usize {
+    prune_stale_chrome_webview_dirs_in_with_min_age(
+        parent_dir,
+        active_dir,
+        prefix,
+        STALE_CHROME_DIR_MIN_AGE,
+    )
 }
 
 pub fn prune_stale_chrome_webview_dirs_for(base_data_dir: &Path, active_dir: &Path) -> usize {
@@ -563,8 +601,19 @@ mod tests {
         let stale = sandbox.join("webview-chrome-stale");
         std::fs::create_dir_all(&active).unwrap();
         std::fs::create_dir_all(&stale).unwrap();
+        // Freshly created directory (< 60s old) must NOT be pruned mid-boot by a sibling instance
         assert_eq!(
             prune_stale_chrome_webview_dirs_in(&sandbox, &active, "webview-chrome-"),
+            0
+        );
+        assert!(stale.is_dir());
+        assert_eq!(
+            prune_stale_chrome_webview_dirs_in_with_min_age(
+                &sandbox,
+                &active,
+                "webview-chrome-",
+                std::time::Duration::ZERO
+            ),
             1
         );
         assert!(active.is_dir());

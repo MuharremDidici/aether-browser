@@ -26,8 +26,8 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tao::event::Event;
-use tao::event_loop::EventLoopBuilder;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget};
 
 fn main() {
     let Some(launch_opts) = installer::handle_cli_action_if_needed() else {
@@ -86,8 +86,12 @@ fn main() {
         let mut last_telemetry = Instant::now();
         let mut last_hibernation = Instant::now();
         loop {
-            std::thread::sleep(Duration::from_millis(120));
-            if tick_dirty.load(Ordering::Acquire) && tick_proxy.send_event(UserEvent::FlushCoalesced).is_err() {
+            let is_dirty = tick_dirty.load(Ordering::Acquire);
+            let is_telem_active = tick_telem.load(Ordering::Acquire);
+            std::thread::sleep(ticker_sleep_duration(is_dirty, is_telem_active));
+            if (is_dirty || tick_dirty.load(Ordering::Acquire))
+                && tick_proxy.send_event(UserEvent::FlushCoalesced).is_err()
+            {
                 break;
             }
             let telem_interval = telemetry_tick_interval(tick_telem.load(Ordering::Acquire));
@@ -106,26 +110,69 @@ fn main() {
         }
     });
 
-    let pending_user_events: RefCell<VecDeque<UserEvent>> = RefCell::new(VecDeque::new());
+    let pending_events: RefCell<VecDeque<Event<'static, UserEvent>>> =
+        RefCell::new(VecDeque::new());
     event_loop.run(move |event, target, control_flow| {
         if let Ok(mut state) = mgr_rc.try_borrow_mut() {
-            event_dispatch::handle_event(event, target, control_flow, &mut state);
+            dispatch_event_with_guards(event, target, control_flow, &mut state);
             loop {
-                let next = pending_user_events.borrow_mut().pop_front();
+                let next = pending_events.borrow_mut().pop_front();
                 let Some(queued) = next else {
                     break;
                 };
-                event_dispatch::handle_event(
-                    Event::UserEvent(queued),
-                    target,
-                    control_flow,
-                    &mut state,
-                );
+                dispatch_event_with_guards(queued, target, control_flow, &mut state);
             }
-        } else if let Event::UserEvent(user_event) = event {
-            pending_user_events.borrow_mut().push_back(user_event);
+        } else if is_queueable_reentrant_event(&event) {
+            if let Some(static_ev) = event.to_static() {
+                pending_events.borrow_mut().push_back(static_ev);
+            }
         }
     });
+}
+
+fn is_critical_window_event(event: &WindowEvent<'_>) -> bool {
+    matches!(
+        event,
+        WindowEvent::Resized(_)
+            | WindowEvent::CloseRequested
+            | WindowEvent::Destroyed
+            | WindowEvent::Focused(_)
+    )
+}
+
+fn is_queueable_reentrant_event<T>(event: &Event<'_, T>) -> bool {
+    match event {
+        Event::UserEvent(_) => true,
+        Event::WindowEvent { event, .. } => is_critical_window_event(event),
+        _ => false,
+    }
+}
+
+fn dispatch_event_with_guards(
+    event: Event<'_, UserEvent>,
+    target: &EventLoopWindowTarget<UserEvent>,
+    control_flow: &mut ControlFlow,
+    state: &mut window_manager::WindowManagerState,
+) {
+    let lost_focus = matches!(
+        event,
+        Event::WindowEvent {
+            event: WindowEvent::Focused(false),
+            ..
+        }
+    );
+    if window_subclass::consume_pending_single_tab_drag_clear() || lost_focus {
+        state.clear_single_tab_drag();
+    }
+    event_dispatch::handle_event(event, target, control_flow, state);
+}
+
+fn ticker_sleep_duration(dirty: bool, _telemetry_active: bool) -> Duration {
+    if dirty {
+        Duration::from_millis(120)
+    } else {
+        Duration::from_millis(250)
+    }
 }
 
 fn telemetry_tick_interval(active: bool) -> Duration {
@@ -138,12 +185,41 @@ fn telemetry_tick_interval(active: bool) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::telemetry_tick_interval;
+    use super::{
+        is_critical_window_event, is_queueable_reentrant_event, telemetry_tick_interval,
+        ticker_sleep_duration,
+    };
+    use crate::events::UserEvent;
     use std::time::Duration;
+    use tao::dpi::PhysicalSize;
+    use tao::event::{DeviceId, Event, WindowEvent};
 
     #[test]
     fn telemetry_tick_interval_throttles_idle_polling_to_15s() {
         assert_eq!(telemetry_tick_interval(true), Duration::from_secs(2));
         assert_eq!(telemetry_tick_interval(false), Duration::from_secs(15));
+        assert_eq!(ticker_sleep_duration(true, false), Duration::from_millis(120));
+        assert_eq!(ticker_sleep_duration(false, true), Duration::from_millis(250));
+        assert_eq!(ticker_sleep_duration(false, false), Duration::from_millis(250));
+    }
+
+    #[test]
+    fn reentrant_queue_preserves_critical_window_and_user_events() {
+        let user_ev: Event<'_, UserEvent> = Event::UserEvent(UserEvent::StartupInit);
+        assert!(is_queueable_reentrant_event(&user_ev));
+
+        for critical in [
+            WindowEvent::Resized(PhysicalSize::new(800, 600)),
+            WindowEvent::CloseRequested,
+            WindowEvent::Destroyed,
+            WindowEvent::Focused(false),
+        ] {
+            assert!(is_critical_window_event(&critical));
+        }
+
+        let dev_id = unsafe { DeviceId::dummy() };
+        assert!(!is_critical_window_event(&WindowEvent::CursorLeft {
+            device_id: dev_id
+        }));
     }
 }

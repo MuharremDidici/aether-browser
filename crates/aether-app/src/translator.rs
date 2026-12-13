@@ -28,6 +28,10 @@ static TRANSLATION_CACHE: LazyLock<Mutex<TranslationCacheMap>> =
 
 static ACTIVE_PROXY_URL: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 
+type ProxyAgentKey = (String, u64, u32);
+static PROXY_AGENT_CACHE: LazyLock<Mutex<HashMap<ProxyAgentKey, ureq::Agent>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// Updates the process-wide local HTTP tunnel proxy URL (`http://127.0.0.1:<port>`) used by
 /// native `ureq` agents (translator, image downloader, remote AI, updater, HIBP, shield).
 pub fn set_active_proxy_url(proxy_url: Option<String>) {
@@ -41,25 +45,46 @@ pub fn active_proxy_url() -> Option<String> {
     ACTIVE_PROXY_URL.lock().ok().and_then(|g| g.clone())
 }
 
-/// Builds a `ureq::Agent` optionally routed through `proxy_url`, with explicit redirect limit.
+/// Builds or retrieves a cached `ureq::Agent` optionally routed through `proxy_url`,
+/// with explicit redirect limit.
 pub fn build_proxy_ureq_agent(
     proxy_url: Option<&str>,
     timeout_secs: u64,
     redirects: u32,
 ) -> ureq::Agent {
-    let mut builder = ureq::AgentBuilder::new()
+    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        let key = (raw_proxy.to_string(), timeout_secs, redirects);
+        if let Ok(guard) = PROXY_AGENT_CACHE.lock() {
+            if let Some(cached) = guard.get(&key) {
+                return cached.clone();
+            }
+        }
+        if let Ok(proxy) = ureq::Proxy::new(raw_proxy) {
+            let agent = ureq::AgentBuilder::new()
+                .redirects(redirects)
+                .timeout_connect(Duration::from_secs(timeout_secs.clamp(4, 10)))
+                .timeout_read(Duration::from_secs(timeout_secs.max(5)))
+                .timeout_write(Duration::from_secs(8))
+                .timeout(Duration::from_secs(timeout_secs.max(5)))
+                .proxy(proxy)
+                .build();
+            if let Ok(mut guard) = PROXY_AGENT_CACHE.lock() {
+                if guard.len() >= 16 {
+                    guard.clear();
+                }
+                guard.insert(key, agent.clone());
+            }
+            return agent;
+        }
+    }
+    ureq::AgentBuilder::new()
         .redirects(redirects)
         .timeout_connect(Duration::from_secs(timeout_secs.clamp(4, 10)))
         .timeout_read(Duration::from_secs(timeout_secs.max(5)))
         .timeout_write(Duration::from_secs(8))
-        .timeout(Duration::from_secs(timeout_secs.max(5)));
-    if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(proxy) = ureq::Proxy::new(raw_proxy) {
-            return builder.proxy(proxy).build();
-        }
-    }
-    builder = builder.resolver(crate::updater::Ipv4FirstResolver);
-    builder.build()
+        .timeout(Duration::from_secs(timeout_secs.max(5)))
+        .resolver(crate::updater::Ipv4FirstResolver)
+        .build()
 }
 
 fn cache_get(lang: &str, text: &str) -> Option<String> {
@@ -286,35 +311,40 @@ fn call_google_translate(text: &str, target_lang: &str) -> Result<String, String
     }
 }
 
-/// Translates a single text snippet. Skips the shared in-memory cache when `is_private` is true.
+const PRIVATE_TRANSLATION_BLOCKED_ERR: &str =
+    "External translation is disabled in Private mode to prevent page text from leaving your device.";
+
+/// Translates a single text snippet. Blocked in Private mode to prevent page text egress.
 pub fn translate_single_scoped(
     text: &str,
     target_lang: &str,
     is_private: bool,
 ) -> Result<String, String> {
+    if is_private {
+        return Err(PRIVATE_TRANSLATION_BLOCKED_ERR.into());
+    }
     let trimmed = text.trim();
     if trimmed.is_empty() || target_lang.trim().is_empty() {
         return Ok(text.to_string());
     }
-    if !is_private {
-        if let Some(cached) = cache_get(target_lang, trimmed) {
-            return Ok(cached);
-        }
+    if let Some(cached) = cache_get(target_lang, trimmed) {
+        return Ok(cached);
     }
     let translated = call_google_translate(trimmed, target_lang)?;
-    if !is_private {
-        cache_put(target_lang, trimmed, translated.clone());
-    }
+    cache_put(target_lang, trimmed, translated.clone());
     Ok(translated)
 }
 
 /// Translates a batch of DOM text strings in order, batching up to ~1800 chars per POST request.
-/// Skips the shared cache completely when `is_private` is true.
+/// Blocked in Private mode to prevent page text egress.
 pub fn translate_batch_scoped(
     texts: Vec<String>,
     target_lang: &str,
     is_private: bool,
 ) -> Result<Vec<String>, String> {
+    if is_private {
+        return Err(PRIVATE_TRANSLATION_BLOCKED_ERR.into());
+    }
     if texts.is_empty() || target_lang.trim().is_empty() {
         return Ok(texts);
     }
@@ -328,11 +358,9 @@ pub fn translate_batch_scoped(
             results[idx] = text.clone();
             continue;
         }
-        if !is_private {
-            if let Some(cached) = cache_get(target_lang, trimmed) {
-                results[idx] = cached;
-                continue;
-            }
+        if let Some(cached) = cache_get(target_lang, trimmed) {
+            results[idx] = cached;
+            continue;
         }
         pending_indices.push(idx);
     }
@@ -361,16 +389,27 @@ pub fn translate_batch_scoped(
 
         if let Some(parts) = split_batch_translation(&translated_blob, indices.len()) {
             for (&i, clean) in indices.iter().zip(parts) {
-                if !is_private {
-                    cache_put(target_lang, texts[i].trim(), clean.clone());
-                }
+                cache_put(target_lang, texts[i].trim(), clean.clone());
                 results[i] = clean;
             }
         } else {
+            let mut failed_count = 0usize;
+            let mut last_err: Option<String> = None;
             for &i in indices {
-                let single = translate_single_scoped(&texts[i], target_lang, is_private)
-                    .unwrap_or_else(|_| texts[i].clone());
-                results[i] = single;
+                match translate_single_scoped(&texts[i], target_lang, is_private) {
+                    Ok(single) => results[i] = single,
+                    Err(err) => {
+                        failed_count += 1;
+                        last_err = Some(err);
+                    }
+                }
+            }
+            if failed_count > 0 {
+                return Err(format!(
+                    "Batch translation fallback failed for {failed_count}/{} segments: {}",
+                    indices.len(),
+                    last_err.unwrap_or_else(|| "unknown error".into())
+                ));
             }
         }
         Ok(())
@@ -879,19 +918,19 @@ fn format_ureq_error(url: &str, err: ureq::Error) -> String {
 /// Strips `<think>...</think>` reasoning blocks emitted by reasoning models.
 /// If stripping leaves nothing non-whitespace, returns the trimmed original input.
 fn strip_think_tags(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while !rest.is_empty() {
-        let lower = rest.to_ascii_lowercase();
-        let Some(start) = lower.find("<think>") else {
-            out.push_str(rest);
+    let mut pos = 0usize;
+    while pos < input.len() {
+        let Some(rel_start) = lower[pos..].find("<think>") else {
+            out.push_str(&input[pos..]);
             break;
         };
-        out.push_str(&rest[..start]);
-        let after_open = &rest[start + "<think>".len()..];
-        let after_open_lower = after_open.to_ascii_lowercase();
-        if let Some(end) = after_open_lower.find("</think>") {
-            rest = &after_open[end + "</think>".len()..];
+        let start = pos + rel_start;
+        out.push_str(&input[pos..start]);
+        let after_open = start + "<think>".len();
+        if let Some(rel_end) = lower[after_open..].find("</think>") {
+            pos = after_open + rel_end + "</think>".len();
         } else {
             // Unclosed <think> tag: omit the trailing thinking block unless nothing preceded it
             break;
@@ -1387,5 +1426,44 @@ mod tests {
             normalize_ai_chat_endpoint("openai", "http://127.0.0.1:1234/v1").unwrap(),
             ("http://127.0.0.1:1234/v1/chat/completions".to_string(), true)
         );
+    }
+
+    #[test]
+    fn private_mode_blocks_single_and_batch_external_translation() {
+        let err_single = translate_single_scoped("Hello world", "tr", true).unwrap_err();
+        assert!(err_single.contains("Private mode"));
+
+        let err_empty = translate_single_scoped("", "tr", true).unwrap_err();
+        assert!(err_empty.contains("Private mode"));
+
+        let err_batch =
+            translate_batch_scoped(vec!["Hello".into(), "World".into()], "tr", true).unwrap_err();
+        assert!(err_batch.contains("Private mode"));
+    }
+
+    #[test]
+    fn strip_think_tags_handles_multiple_mixed_case_utf8_and_unclosed() {
+        assert_eq!(
+            strip_think_tags("<THINK>step 1</THINK>Merhaba <think>step 2</think>Dünya!"),
+            "Merhaba Dünya!"
+        );
+        assert_eq!(
+            strip_think_tags("Answer prefix <think>unclosed reasoning"),
+            "Answer prefix"
+        );
+        assert_eq!(
+            strip_think_tags("<think>only thinking</think>"),
+            "<think>only thinking</think>"
+        );
+    }
+
+    #[test]
+    fn caches_proxy_ureq_agents_by_proxy_and_timeout() {
+        let _a1 = build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 12, 0);
+        let _a2 = build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 12, 0);
+        let _a3 = build_proxy_ureq_agent(Some("http://127.0.0.1:19999"), 20, 0);
+        let cache = PROXY_AGENT_CACHE.lock().unwrap();
+        assert!(cache.contains_key(&("http://127.0.0.1:19999".to_string(), 12, 0)));
+        assert!(cache.contains_key(&("http://127.0.0.1:19999".to_string(), 20, 0)));
     }
 }

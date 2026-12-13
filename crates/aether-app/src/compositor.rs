@@ -2,6 +2,39 @@
 //! theme-matched GDI background brushes, and initial paint flush.
 
 use crate::webview2_hooks;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+static WINDOW_BG_COLORREFS: LazyLock<Mutex<HashMap<isize, u32>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn set_window_bg_colorref(raw_hwnd: isize, colorref: u32) {
+    if raw_hwnd == 0 {
+        return;
+    }
+    if let Ok(mut map) = WINDOW_BG_COLORREFS.lock() {
+        map.insert(raw_hwnd, colorref);
+    }
+}
+
+pub fn get_window_bg_colorref(raw_hwnd: isize) -> Option<u32> {
+    if raw_hwnd == 0 {
+        return None;
+    }
+    WINDOW_BG_COLORREFS
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&raw_hwnd).copied())
+}
+
+pub fn clear_window_bg_colorref(raw_hwnd: isize) {
+    if raw_hwnd == 0 {
+        return;
+    }
+    if let Ok(mut map) = WINDOW_BG_COLORREFS.lock() {
+        map.remove(&raw_hwnd);
+    }
+}
 
 /// Canonical DWM system backdrop value for Mica (`DWMSBT_MAINWINDOW`).
 pub const DWM_BACKDROP_MAINWINDOW: i32 = 2;
@@ -59,36 +92,21 @@ pub fn resolve_theme_spec(theme: &str) -> CompositorThemeSpec {
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::{resolve_theme_spec, CompositorThemeSpec, ThemeBrushKind};
+    use super::resolve_theme_spec;
     use core::ffi::c_void;
-    use std::sync::OnceLock;
     use tao::platform::windows::WindowExtWindows;
     use tao::window::Window;
-    use windows::Win32::Foundation::{COLORREF, HWND};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_SYSTEMBACKDROP_TYPE,
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     };
-    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, InvalidateRect, UpdateWindow};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        IsWindowVisible, SetClassLongPtrW, GCLP_HBRBACKGROUND,
-    };
-
-    fn theme_background_brush(spec: CompositorThemeSpec) -> isize {
-        static DARK_BRUSH: OnceLock<isize> = OnceLock::new();
-        static LIGHT_BRUSH: OnceLock<isize> = OnceLock::new();
-        static PAPER_BRUSH: OnceLock<isize> = OnceLock::new();
-
-        let slot = match spec.brush_kind {
-            ThemeBrushKind::Paper => &PAPER_BRUSH,
-            ThemeBrushKind::Light => &LIGHT_BRUSH,
-            ThemeBrushKind::Dark => &DARK_BRUSH,
-        };
-        *slot.get_or_init(|| unsafe { CreateSolidBrush(COLORREF(spec.colorref)).0 as isize })
-    }
+    use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 
     pub fn apply_dwm_window_theme_inner(window: &Window, theme: &str, include_backdrop: bool) {
-        let hwnd = HWND(window.hwnd() as *mut _);
+        let raw_hwnd = window.hwnd();
+        let hwnd = HWND(raw_hwnd as *mut _);
         if hwnd.is_invalid() {
             return;
         }
@@ -100,13 +118,10 @@ mod imp {
             spec.corner_preference
         };
         let backdrop = spec.backdrop_type;
-        let brush = theme_background_brush(spec);
+        super::set_window_bg_colorref(raw_hwnd, spec.colorref);
         unsafe {
-            if brush != 0 {
-                SetClassLongPtrW(hwnd, GCLP_HBRBACKGROUND, brush);
-                if IsWindowVisible(hwnd).as_bool() {
-                    let _ = InvalidateRect(Some(hwnd), None, true);
-                }
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = InvalidateRect(Some(hwnd), None, true);
             }
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -237,5 +252,17 @@ mod tests {
         assert_eq!(DWM_BACKDROP_MAINWINDOW, DWMSBT_MAINWINDOW.0);
         assert_eq!(DWM_CORNER_DONOTROUND, DWMWCP_DONOTROUND.0);
         assert_eq!(DWM_CORNER_ROUND, DWMWCP_ROUND.0);
+    }
+
+    #[test]
+    fn per_window_bg_colorrefs_are_isolated_and_cleaned_up() {
+        super::set_window_bg_colorref(101, 0x0016_100E);
+        super::set_window_bg_colorref(202, 0x00E0_EDF3);
+        assert_eq!(super::get_window_bg_colorref(101), Some(0x0016_100E));
+        assert_eq!(super::get_window_bg_colorref(202), Some(0x00E0_EDF3));
+        super::clear_window_bg_colorref(101);
+        assert_eq!(super::get_window_bg_colorref(101), None);
+        assert_eq!(super::get_window_bg_colorref(202), Some(0x00E0_EDF3));
+        super::clear_window_bg_colorref(202);
     }
 }
