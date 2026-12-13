@@ -661,6 +661,12 @@ mod tests {
         let html_path = sandbox.join("page.html");
         std::fs::write(&html_path, b"<h1>hi</h1>").unwrap();
         let html_uri = url::Url::from_file_path(&html_path).unwrap().to_string();
+        let expected_html_uri = crate::installer::resolve_startup_arg_to_url(&html_uri)
+            .expect("existing local html file should resolve");
+        assert!(
+            expected_html_uri.starts_with("file:///") && expected_html_uri.ends_with("/page.html"),
+            "unexpected canonical file URI: {expected_html_uri}"
+        );
 
         let sanitized = sanitize_single_instance_urls(vec![
             "https://example.com/path?q=1".to_string(),
@@ -674,7 +680,7 @@ mod tests {
             "https://example.com/\x00nul".to_string(),
             "https://".to_string(),
             "".to_string(),
-            html_uri.clone(),
+            html_uri,
         ]);
 
         assert_eq!(
@@ -682,7 +688,7 @@ mod tests {
             vec![
                 "https://example.com/path?q=1".to_string(),
                 "aether://settings".to_string(),
-                html_uri,
+                expected_html_uri,
             ]
         );
 
