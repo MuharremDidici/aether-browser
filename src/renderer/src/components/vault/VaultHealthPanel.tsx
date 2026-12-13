@@ -61,7 +61,10 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
   const shortIdSet = useMemo(() => {
     const set = new Set<string>();
     for (const issue of health?.issues ?? []) {
-      if (issue.issue === 'weak' && issue.detail?.toLowerCase().includes('short')) {
+      if (
+        (issue.issue as string) === 'short' ||
+        (issue.issue === 'weak' && issue.detail?.toLowerCase().includes('short'))
+      ) {
         set.add(issue.entryId);
       }
     }
@@ -90,9 +93,9 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
         }
         if (weakSet.has(entry.id)) {
           tags.push({ kind: 'weak', label: t('vault.healthWeak'), tone: 'rose' });
-          if (shortIdSet.has(entry.id)) {
-            tags.push({ kind: 'short', label: t('vault.healthShort'), tone: 'amber' });
-          }
+        }
+        if (shortIdSet.has(entry.id)) {
+          tags.push({ kind: 'short', label: t('vault.healthShort'), tone: 'amber' });
         }
         if (reusedSet.has(entry.id)) {
           tags.push({ kind: 'reused', label: t('vault.healthReused'), tone: 'amber' });
@@ -111,11 +114,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
   const filteredIssues = useMemo(() => {
     if (activeFilter === 'all') return healthIssueItems;
     if (activeFilter === 'short') {
-      return healthIssueItems.filter(
-        (item) =>
-          item.tags.some((tag) => tag.kind === 'short') ||
-          (shortIdSet.size === 0 && item.tags.some((tag) => tag.kind === 'weak'))
-      );
+      return healthIssueItems.filter((item) => shortIdSet.has(item.entry.id));
     }
     return healthIssueItems.filter((item) => item.tags.some((tag) => tag.kind === activeFilter));
   }, [healthIssueItems, activeFilter, shortIdSet]);

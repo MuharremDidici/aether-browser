@@ -32,8 +32,23 @@ function loadSavedMessages(): AiChatMessage[] {
   try {
     const raw = sessionStorage.getItem(AI_CHAT_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(-50) : [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is AiChatMessage => {
+        if (!item || typeof item !== 'object') return false;
+        const candidate = item as Record<string, unknown>;
+        if (candidate.role !== 'user' && candidate.role !== 'assistant') return false;
+        if (typeof candidate.content !== 'string') return false;
+        if (
+          candidate.timestamp !== undefined &&
+          (typeof candidate.timestamp !== 'number' || !Number.isFinite(candidate.timestamp))
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .slice(-50);
   } catch {
     return [];
   }

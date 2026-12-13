@@ -546,10 +546,16 @@ export const BrowserImporterSection: React.FC = () => {
     return () => window.removeEventListener('focus', onFocus);
   }, [importPasswordsCsv, refreshVaultStatus]);
 
+  const MAX_CSV_FILE_BYTES = 10 * 1024 * 1024;
+
   const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      if (file.size > MAX_CSV_FILE_BYTES) {
+        showToast(`${t('common.actionFailed')} (max 10 MB)`, 'error');
+        return;
+      }
       const text = await file.text();
       setPasswordsCsvText(text);
       setPasswordsCsvName(file.name);
@@ -585,6 +591,8 @@ export const BrowserImporterSection: React.FC = () => {
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     } finally {
+      setPasswordsCsvText('');
+      setPasswordsCsvName('');
       setImportingBrowserId(null);
     }
   };
@@ -616,7 +624,13 @@ export const BrowserImporterSection: React.FC = () => {
               />
               <Checkbox
                 checked={importPasswordsCsv}
-                onChange={setImportPasswordsCsv}
+                onChange={(checked) => {
+                  setImportPasswordsCsv(checked);
+                  if (!checked) {
+                    setPasswordsCsvText('');
+                    setPasswordsCsvName('');
+                  }
+                }}
                 label={t('importer.passwordsCsv')}
               />
             </div>

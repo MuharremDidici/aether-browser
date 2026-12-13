@@ -199,6 +199,12 @@ export const ShortcutsSection: React.FC = () => {
 
   const handleKeyDown = (actionId: ShortcutActionId, e: React.KeyboardEvent<HTMLButtonElement>) => {
     if (recordingId !== actionId) return;
+    if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      setRecordingId(null);
+      setConflictInfo(null);
+      void api.shortcuts?.setRecording?.(false);
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
 

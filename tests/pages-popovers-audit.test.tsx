@@ -5,6 +5,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { BrowserSettings, Tab } from '../src/shared/types';
+import type {
+  VaultEntrySummary,
+  VaultHealthIssue,
+  VaultHealthReport,
+} from '../src/shared/security-types';
 import {
   BrowserProvider,
   DEFAULT_SHIELD_STATS,
@@ -25,7 +30,9 @@ import { ShieldPopover } from '../src/renderer/src/components/popovers/ShieldPop
 import { SiteInfoPopover } from '../src/renderer/src/components/popovers/SiteInfoPopover';
 import { ariaLabelButtonSelector } from '../src/renderer/src/components/popovers/usePopoverAnchor';
 import { VaultEntryCard } from '../src/renderer/src/components/vault/VaultEntryCard';
+import { VaultHealthPanel } from '../src/renderer/src/components/vault/VaultHealthPanel';
 import { AiAssistantPanel } from '../src/renderer/src/components/panels/AiAssistantPanel';
+import { ShortcutsSection } from '../src/renderer/src/components/settings/ShortcutsSection';
 import { CommandPalette } from '../src/renderer/src/components/CommandPalette';
 
 const ROOT = process.cwd();
@@ -485,5 +492,203 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
 
     const aiImportSrc = readComponent(path.join('settings', 'AiImportSection.tsx'));
     expect(aiImportSrc).toContain("window.addEventListener('focus'");
+  });
+
+  it('WPP-01: attaches short tags independently of weakIds and filters short strictly by shortIdSet in VaultHealthPanel', () => {
+    const entries: VaultEntrySummary[] = [
+      {
+        id: 'e-short-only',
+        title: 'Short Only Entry',
+        origin: 'https://short.example',
+        username: 'short@example.com',
+        hasTotp: true,
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+      {
+        id: 'e-weak-only',
+        title: 'Weak Only Entry',
+        origin: 'https://weak.example',
+        username: 'weak@example.com',
+        hasTotp: true,
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ];
+    const health: VaultHealthReport = {
+      score: 60,
+      totalEntries: 2,
+      weakCount: 1,
+      shortCount: 1,
+      reusedCount: 0,
+      oldCount: 0,
+      missingTotpCount: 0,
+      weakIds: ['e-weak-only'],
+      reusedIds: [],
+      oldIds: [],
+      totpEnabledCount: 2,
+      issues: [
+        {
+          entryId: 'e-short-only',
+          title: 'Short Only Entry',
+          origin: 'https://short.example',
+          username: 'short@example.com',
+          issue: 'short' as VaultHealthIssue['issue'],
+          detail: 'Password is shorter than 8 chars',
+        },
+        {
+          entryId: 'e-weak-only',
+          title: 'Weak Only Entry',
+          origin: 'https://weak.example',
+          username: 'weak@example.com',
+          issue: 'weak',
+          detail: 'Common password',
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(VaultHealthPanel, {
+            entries,
+            health,
+            scoreColor: 'text-amber-400',
+            onEditEntry: () => {},
+          })
+        )
+      )
+    );
+
+    expect(html).toContain('Short Only Entry');
+    expect(html).toContain(TRANSLATIONS.tr['vault.healthShort']);
+
+    const healthSrc = readComponent(path.join('vault', 'VaultHealthPanel.tsx'));
+    expect(healthSrc).toContain("=== 'short'");
+    expect(healthSrc).toContain("issue.issue === 'weak' && issue.detail?.toLowerCase().includes('short')");
+    expect(healthSrc).toContain("return healthIssueItems.filter((item) => shortIdSet.has(item.entry.id));");
+    expect(healthSrc).not.toContain("shortIdSet.size === 0 && item.tags.some((tag) => tag.kind === 'weak')");
+  });
+
+  it('WPP-03: isolates 1s TOTP countdown into memoized TotpCodeDisplay, tracks per-entry expiration, and pauses polling off entries view', () => {
+    const vaultSrc = readComponent(path.join('pages', 'VaultPage.tsx'));
+    expect(vaultSrc).toContain('const TotpCodeDisplay');
+    expect(vaultSrc).toContain('React.memo(');
+    expect(vaultSrc).toContain('totpExpiresAtRef');
+    expect(vaultSrc).toContain('fetchedAt + remaining * 1000');
+    expect(vaultSrc).toContain("if (!status?.unlocked || view !== 'entries' || !hasTotpEntries) return;");
+    expect(vaultSrc).toContain("viewRef.current === 'entries'");
+    expect(vaultSrc).not.toContain('Math.floor(nowSec / 30)');
+  });
+
+  it('WPP-04: clears VaultPage form secrets on cancel/close, caps & clears CSV import in AiImportSection, and validates sessionStorage in AiAssistantPanel', () => {
+    const vaultSrc = readComponent(path.join('pages', 'VaultPage.tsx'));
+    expect(vaultSrc).toContain('const closeForm = useCallback(() => {');
+    expect(vaultSrc).toContain('onCancel={closeForm}');
+    expect(vaultSrc).not.toContain('onCancel={() => setShowForm(false)}');
+
+    const aiImportSrc = readComponent(path.join('settings', 'AiImportSection.tsx'));
+    expect(aiImportSrc).toContain('10 * 1024 * 1024');
+    expect(aiImportSrc).toContain('file.size > MAX_CSV_FILE_BYTES');
+    expect(aiImportSrc).toMatch(/finally\s*\{\s*setPasswordsCsvText\(''\)/);
+    expect(aiImportSrc).toMatch(/if\s*\(!checked\)\s*\{\s*setPasswordsCsvText\(''\)/);
+
+    const origStorage = (globalThis as { sessionStorage?: Storage }).sessionStorage;
+    const store = new Map<string, string>();
+    store.set(
+      'aether.ai.chatHistory',
+      JSON.stringify([
+        null,
+        123,
+        { role: 'assistant' },
+        { role: 'user', content: 999 },
+        { role: 'system', content: 'should be filtered' },
+        { role: 'assistant', content: 'bad ts', timestamp: 'not-a-number' },
+        { role: 'user', content: 'valid user prompt' },
+        { role: 'assistant', content: '**valid assistant markdown**', timestamp: 1700000000000 },
+      ])
+    );
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+        clear: () => {
+          store.clear();
+        },
+      },
+    });
+    try {
+      const html = renderToStaticMarkup(
+        React.createElement(
+          BrowserProvider,
+          null,
+          React.createElement(
+            I18nProvider,
+            null,
+            React.createElement(
+              SettingsContext.Provider,
+              { value: makeSettingsValue({ aiProvider: 'ollama', aiEnabled: true }) },
+              React.createElement(
+                OverlayContext.Provider,
+                { value: makeOverlayValue({ sidebarPanel: 'ai' }) },
+                React.createElement(AiAssistantPanel)
+              )
+            )
+          )
+        )
+      );
+      expect(html).toContain('valid user prompt');
+      expect(html).toContain('valid assistant markdown');
+      expect(html).not.toContain('should be filtered');
+      expect(html).not.toContain('bad ts');
+    } finally {
+      if (origStorage === undefined) {
+        delete (globalThis as { sessionStorage?: Storage }).sessionStorage;
+      } else {
+        Object.defineProperty(globalThis, 'sessionStorage', {
+          configurable: true,
+          value: origStorage,
+        });
+      }
+    }
+  });
+
+  it('WPP-05: cancels shortcut recording on unmodified Tab before preventDefault in ShortcutsSection', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        BrowserProvider,
+        null,
+        React.createElement(
+          I18nProvider,
+          null,
+          React.createElement(
+            SettingsContext.Provider,
+            { value: makeSettingsValue() },
+            React.createElement(ShortcutsSection)
+          )
+        )
+      )
+    );
+    expect(html).toContain(TRANSLATIONS.tr['settings.shortcuts']);
+
+    const shortcutsSrc = readComponent(path.join('settings', 'ShortcutsSection.tsx'));
+    const tabIdx = shortcutsSrc.indexOf("e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey");
+    const preventIdx = shortcutsSrc.indexOf('e.preventDefault();', tabIdx);
+    expect(tabIdx).toBeGreaterThan(-1);
+    expect(preventIdx).toBeGreaterThan(tabIdx);
+    const tabBlock = shortcutsSrc.slice(tabIdx, preventIdx);
+    expect(tabBlock).toContain('setRecordingId(null)');
+    expect(tabBlock).toContain('api.shortcuts?.setRecording?.(false)');
+    expect(tabBlock).toContain('return;');
   });
 });
