@@ -1,6 +1,6 @@
 # Aether Browser v2 — Product Requirements Document (PRD)
 
-**Version:** 2.6.5 (Native Rust + System WebView2 Architecture)  
+**Version:** 2.6.6 (Native Rust + System WebView2 Architecture)  
 **Status:** Implemented & Verified Specification  
 **Target Platform:** Windows 10 / 11 (x64)  
 **Runtime Stack:** Native Rust (`stable-x86_64-pc-windows-msvc` · `tao` + `wry` + `webview2-com` + `adblock-rust`) · System WebView2 · React 19 + TypeScript + Pure Vite + Tailwind Chrome UI
