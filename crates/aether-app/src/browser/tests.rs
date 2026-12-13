@@ -862,3 +862,190 @@
             ]
         );
     }
+
+    #[test]
+    fn validate_split_pair_rejects_cross_workspace_private_mismatch_self_and_missing() {
+        use super::fullscreen_split::validate_split_pair;
+
+        let t1 = dummy_tab("t1", "ws-a", false, 1);
+        let t2 = dummy_tab("t2", "ws-a", false, 2);
+        let t_other_ws = dummy_tab("t3", "ws-b", false, 3);
+        let mut t_priv = dummy_tab("t4", "ws-a", false, 4);
+        t_priv.is_private = true;
+        let mut t_priv_2 = dummy_tab("t5", "ws-a", false, 5);
+        t_priv_2.is_private = true;
+
+        let tabs = vec![t1, t2, t_other_ws, t_priv, t_priv_2];
+
+        assert!(validate_split_pair(&tabs, "t1", "t2"));
+        assert!(validate_split_pair(&tabs, "t4", "t5"));
+        assert!(!validate_split_pair(&tabs, "t1", "t1"));
+        assert!(!validate_split_pair(&tabs, "t1", "t3"));
+        assert!(!validate_split_pair(&tabs, "t1", "t4"));
+        assert!(!validate_split_pair(&tabs, "t1", "missing"));
+        assert!(!validate_split_pair(&tabs, "missing", "t2"));
+    }
+
+    #[test]
+    fn split_swap_keeps_active_pane_synchronized_with_active_tab() {
+        use super::fullscreen_split::swap_split_panes;
+        use aether_core::models::SplitViewState;
+
+        let mut sv = SplitViewState {
+            enabled: true,
+            left_tab_id: Some("tab-a".into()),
+            right_tab_id: Some("tab-b".into()),
+            active_pane: "left".into(),
+            ratio: 0.5,
+        };
+        swap_split_panes(&mut sv, Some("tab-a"));
+        assert_eq!(sv.left_tab_id.as_deref(), Some("tab-b"));
+        assert_eq!(sv.right_tab_id.as_deref(), Some("tab-a"));
+        assert_eq!(sv.active_pane, "right");
+
+        swap_split_panes(&mut sv, Some("tab-a"));
+        assert_eq!(sv.left_tab_id.as_deref(), Some("tab-a"));
+        assert_eq!(sv.right_tab_id.as_deref(), Some("tab-b"));
+        assert_eq!(sv.active_pane, "left");
+
+        // Fallback flip when active_tab_id is absent
+        swap_split_panes(&mut sv, None);
+        assert_eq!(sv.active_pane, "right");
+        swap_split_panes(&mut sv, None);
+        assert_eq!(sv.active_pane, "left");
+    }
+
+    #[test]
+    fn session_restore_split_view_validates_workspace_privacy_and_clamps_ratio() {
+        use super::fullscreen_split::restore_validated_split_view;
+        use aether_core::models::SplitViewState;
+
+        let t1 = dummy_tab("t1", "ws-a", false, 1);
+        let t2 = dummy_tab("t2", "ws-a", false, 2);
+        let t3_other = dummy_tab("t3", "ws-b", false, 3);
+        let mut t4_priv = dummy_tab("t4", "ws-a", false, 4);
+        t4_priv.is_private = true;
+        let tabs = vec![t1, t2, t3_other, t4_priv];
+
+        let restored = restore_validated_split_view(
+            &SplitViewState {
+                enabled: true,
+                left_tab_id: Some("t1".into()),
+                right_tab_id: Some("t2".into()),
+                active_pane: "right".into(),
+                ratio: 0.95,
+            },
+            &tabs,
+        );
+        assert!(restored.enabled);
+        assert_eq!(restored.left_tab_id.as_deref(), Some("t1"));
+        assert_eq!(restored.right_tab_id.as_deref(), Some("t2"));
+        assert_eq!(restored.active_pane, "right");
+        assert!((restored.ratio - 0.8).abs() < 1e-6);
+
+        // Cross-workspace rejected
+        let bad_ws = restore_validated_split_view(
+            &SplitViewState {
+                enabled: true,
+                left_tab_id: Some("t1".into()),
+                right_tab_id: Some("t3".into()),
+                active_pane: "left".into(),
+                ratio: 0.05,
+            },
+            &tabs,
+        );
+        assert!(!bad_ws.enabled);
+        assert!(bad_ws.left_tab_id.is_none());
+        assert!((bad_ws.ratio - 0.2).abs() < 1e-6);
+
+        // Private tab rejected
+        let bad_priv = restore_validated_split_view(
+            &SplitViewState {
+                enabled: true,
+                left_tab_id: Some("t1".into()),
+                right_tab_id: Some("t4".into()),
+                active_pane: "left".into(),
+                ratio: 0.5,
+            },
+            &tabs,
+        );
+        assert!(!bad_priv.enabled);
+
+        // Self-split rejected
+        let bad_self = restore_validated_split_view(
+            &SplitViewState {
+                enabled: true,
+                left_tab_id: Some("t1".into()),
+                right_tab_id: Some("t1".into()),
+                active_pane: "left".into(),
+                ratio: 0.5,
+            },
+            &tabs,
+        );
+        assert!(!bad_self.enabled);
+    }
+
+    #[test]
+    fn global_shield_enabled_hint_is_driven_solely_by_config_not_cosmetic_scripts() {
+        use crate::webview2_hooks::resource_filter::{
+            set_shield_enabled_hint, shield_enabled_hint,
+        };
+
+        let cfg = ShieldConfig {
+            enabled: true,
+            custom_whitelist: vec!["whitelisted.example".into()],
+            ..Default::default()
+        };
+        let shield = ShieldEngine::new(cfg);
+
+        set_shield_enabled_hint(shield.config().enabled);
+        assert!(shield_enabled_hint());
+        // Whitelisted site returns empty cosmetic script, yet global Shield remains enabled.
+        assert!(shield.cosmetic_script("https://whitelisted.example/").is_empty());
+        assert!(shield_enabled_hint());
+
+        set_shield_enabled_hint(false);
+        assert!(!shield_enabled_hint());
+        // Restore default true so parallel tests in same process see enabled Shield.
+        set_shield_enabled_hint(true);
+    }
+
+    #[test]
+    fn eco_throttle_memo_skips_unchanged_params_and_updates_on_change() {
+        use crate::webview2_hooks::theme_eco::{should_apply_eco_throttle_memo, EcoScriptSlot};
+
+        let mut cache: HashMap<String, EcoScriptSlot> = HashMap::new();
+        assert!(should_apply_eco_throttle_memo(&mut cache, "tab-1", (true, true, 5)));
+        assert!(!should_apply_eco_throttle_memo(&mut cache, "tab-1", (true, true, 5)));
+        assert!(should_apply_eco_throttle_memo(&mut cache, "tab-1", (false, false, 60)));
+        assert!(!should_apply_eco_throttle_memo(&mut cache, "tab-1", (false, false, 60)));
+        assert!(should_apply_eco_throttle_memo(&mut cache, "tab-1", (true, false, 15)));
+    }
+
+    #[test]
+    fn aggressive_gc_wires_low_memory_target_and_30s_cooldown() {
+        use super::tab_suspension::{should_apply_low_memory_target, should_run_aggressive_gc};
+        use aether_core::models::{EcoMode, EcoPolicy};
+
+        let mut policy = EcoPolicy::for_mode(EcoMode::Balanced);
+        assert!(!policy.memory_usage_target_low);
+        assert!(!policy.aggressive_gc);
+        assert!(!should_apply_low_memory_target(&policy));
+        assert!(!should_run_aggressive_gc(&policy, 0, 60_000, true));
+
+        policy.aggressive_gc = true;
+        assert!(should_apply_low_memory_target(&policy));
+        assert!(!should_run_aggressive_gc(&policy, 10_000, 39_999, true));
+        assert!(!should_run_aggressive_gc(&policy, 10_000, 40_000, false));
+        assert!(should_run_aggressive_gc(&policy, 10_000, 40_000, true));
+    }
+
+    #[test]
+    fn download_progress_throttle_respects_150ms_and_immediate_completion() {
+        use crate::webview2_hooks::downloads::should_emit_download_progress;
+
+        assert!(!should_emit_download_progress(50, 500, 1000, false));
+        assert!(should_emit_download_progress(150, 500, 1000, false));
+        assert!(should_emit_download_progress(10, 1000, 1000, false));
+        assert!(should_emit_download_progress(5, 100, 1000, true));
+    }

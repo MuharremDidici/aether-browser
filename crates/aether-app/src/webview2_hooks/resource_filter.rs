@@ -9,8 +9,13 @@ use wry::WebView;
 
 static GLOBAL_SHIELD_ENABLED: AtomicBool = AtomicBool::new(true);
 
-pub(crate) fn set_shield_enabled_hint(enabled: bool) {
+pub fn set_shield_enabled_hint(enabled: bool) {
     GLOBAL_SHIELD_ENABLED.store(enabled, Ordering::Release);
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn shield_enabled_hint() -> bool {
+    GLOBAL_SHIELD_ENABLED.load(Ordering::Acquire)
 }
 
 /// Returns `true` for `data:`, `blob:`, and `about:` URIs that never hit the network
@@ -73,8 +78,9 @@ mod imp {
     use super::*;
     use std::cell::RefCell;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, ICoreWebView2Environment, ICoreWebView2HttpRequestHeaders, ICoreWebView2_2,
-        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        ICoreWebView2, ICoreWebView2Environment, ICoreWebView2HttpRequestHeaders,
+        ICoreWebView2WebResourceRequest, ICoreWebView2WebResourceRequestedEventArgs,
+        ICoreWebView2_2, COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
@@ -96,7 +102,6 @@ mod imp {
     struct ScriptSlot {
         generation: u64,
         script_id: Option<String>,
-        has_script: bool,
     }
 
     thread_local! {
@@ -171,18 +176,12 @@ mod imp {
                 return;
             };
             let active = !cosmetic_js.trim().is_empty();
-            let (my_gen, prev_id, any_active) = TAB_GENERIC_SCRIPTS.with(|m| {
+            let (my_gen, prev_id) = TAB_GENERIC_SCRIPTS.with(|m| {
                 let mut map = m.borrow_mut();
-                let (gen, prev) = {
-                    let slot = map.entry(tab_id.to_string()).or_default();
-                    slot.generation = slot.generation.wrapping_add(1);
-                    slot.has_script = active;
-                    (slot.generation, slot.script_id.take())
-                };
-                let any = map.values().any(|s| s.has_script);
-                (gen, prev, any)
+                let slot = map.entry(tab_id.to_string()).or_default();
+                slot.generation = slot.generation.wrapping_add(1);
+                (slot.generation, slot.script_id.take())
             });
-            set_shield_enabled_hint(active || any_active);
             if let Some(old_id) = prev_id {
                 let _ = core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old_id));
             }
@@ -279,9 +278,58 @@ mod imp {
                     return Ok(());
                 }
 
+                let is_http = uri.starts_with("http://");
+                let is_http_or_https = is_http || uri.starts_with("https://");
+                if !is_http_or_https {
+                    return Ok(());
+                }
+
                 let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                 let _ = args.ResourceContext(&mut ctx);
                 let res_type = resource_context_to_str(ctx);
+
+                let send_204_blocked =
+                    |env_ref: &ICoreWebView2Environment,
+                     req_ref: &ICoreWebView2WebResourceRequest,
+                     args_ref: &ICoreWebView2WebResourceRequestedEventArgs,
+                     hdr_cache: &mut Option<Option<ICoreWebView2HttpRequestHeaders>>| {
+                        let req_origin = hdr_cache
+                            .get_or_insert_with(|| req_ref.Headers().ok())
+                            .as_ref()
+                            .and_then(|hdrs| {
+                                let mut orig_raw = PWSTR::null();
+                                hdrs.GetHeader(w!("Origin"), &mut orig_raw)
+                                    .ok()
+                                    .map(|_| take_pwstr(orig_raw))
+                            })
+                            .filter(|s| !s.is_empty() && !s.contains('\r') && !s.contains('\n'));
+                        let headers_str = if let Some(origin) = req_origin {
+                            format!(
+                                "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nCache-Control: no-store"
+                            )
+                        } else {
+                            "Access-Control-Allow-Origin: *\r\nCache-Control: no-store".to_string()
+                        };
+                        let headers_h = HSTRING::from(headers_str);
+                        if let Ok(resp) = env_ref.CreateWebResourceResponse(
+                            None,
+                            204,
+                            w!("No Content"),
+                            &headers_h,
+                        ) {
+                            let _ = args_ref.SetResponse(&resp);
+                        }
+                    };
+
+                if !shield_enabled {
+                    if heavy_media_enabled && is_heavy_media_request(res_type, &uri) {
+                        if let Some(ref env) = env {
+                            let mut hdr_cache = None;
+                            send_204_blocked(env, &request, &args, &mut hdr_cache);
+                        }
+                    }
+                    return Ok(());
+                }
 
                 let nav_top = top_url_req
                     .lock()
@@ -372,8 +420,6 @@ mod imp {
                     }
                 };
 
-                let is_http = uri.starts_with("http://");
-                let is_http_or_https = is_http || uri.starts_with("https://");
                 let is_heavy_media = heavy_media_enabled
                     && !is_main_frame
                     && is_heavy_media_request(res_type, &uri);
@@ -382,9 +428,7 @@ mod imp {
                     .lock()
                     .ok()
                     .map(|mut s| {
-                        let gpc = res_type == "document"
-                            && is_http_or_https
-                            && s.should_send_gpc_for(&uri);
+                        let gpc = res_type == "document" && s.should_send_gpc_for(&uri);
                         if is_main_frame && is_http && s.is_https_only_for(&uri) {
                             let allow_upgrade = https_loop_guard
                                 .lock()
@@ -424,37 +468,6 @@ mod imp {
                     }
                 }
 
-                let send_204_blocked =
-                    |env_ref: &ICoreWebView2Environment,
-                     hdr_cache: &mut Option<Option<ICoreWebView2HttpRequestHeaders>>| {
-                        let req_origin = hdr_cache
-                            .get_or_insert_with(|| request.Headers().ok())
-                            .as_ref()
-                            .and_then(|hdrs| {
-                                let mut orig_raw = PWSTR::null();
-                                hdrs.GetHeader(w!("Origin"), &mut orig_raw)
-                                    .ok()
-                                    .map(|_| take_pwstr(orig_raw))
-                            })
-                            .filter(|s| !s.is_empty() && !s.contains('\r') && !s.contains('\n'));
-                        let headers_str = if let Some(origin) = req_origin {
-                            format!(
-                                "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nCache-Control: no-store"
-                            )
-                        } else {
-                            "Access-Control-Allow-Origin: *\r\nCache-Control: no-store".to_string()
-                        };
-                        let headers_h = HSTRING::from(headers_str);
-                        if let Ok(resp) = env_ref.CreateWebResourceResponse(
-                            None,
-                            204,
-                            w!("No Content"),
-                            &headers_h,
-                        ) {
-                            let _ = args.SetResponse(&resp);
-                        }
-                    };
-
                 match action {
                     ReqAction::Allow => {}
                     ReqAction::HttpsUpgrade => {
@@ -476,7 +489,7 @@ mod imp {
                     }
                     ReqAction::HeavyMediaBlock => {
                         if let Some(ref env) = env {
-                            send_204_blocked(env, &mut req_headers_cache);
+                            send_204_blocked(env, &request, &args, &mut req_headers_cache);
                         }
                     }
                     ReqAction::Block(dec) => {
@@ -501,7 +514,7 @@ mod imp {
                                 }
                             }
                             if !served_surrogate {
-                                send_204_blocked(env, &mut req_headers_cache);
+                                send_204_blocked(env, &request, &args, &mut req_headers_cache);
                             }
                         }
                         let _ = proxy_req.send_event(UserEvent::ShieldBlockedRequest {

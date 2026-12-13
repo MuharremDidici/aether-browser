@@ -763,7 +763,14 @@ impl BrowserEngine {
             "history:delete" => Ok(json!(self.storage_lock().delete_history(&arg_str(args, 0)))),
             "history:delete-domain" => {
                 let domain = arg_str(args, 0);
-                Ok(json!(self.storage_lock().delete_history_by_domain(&domain)))
+                let workspace_id = args
+                    .get(1)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "all");
+                Ok(json!(self
+                    .storage_lock()
+                    .delete_history_by_domain_in_workspace(&domain, workspace_id)))
             }
             "history:delete-batch" => {
                 let ids: Vec<String> = args

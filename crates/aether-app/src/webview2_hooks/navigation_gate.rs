@@ -47,6 +47,53 @@ pub fn build_aether_error_url(failed_url: &str, kind: &str, code: &str) -> Strin
     format!("{INTERNAL_ERROR_URL}?url={enc_url}&kind={enc_kind}&code={enc_code}")
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn is_file_scheme_uri(uri: &str) -> bool {
+    uri.split(':')
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case("file"))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn is_allowed_local_file_uri(uri: &str, expected_slot: Option<&str>) -> bool {
+    let uri_base = uri.split('#').next().unwrap_or(uri);
+    expected_slot.is_some_and(|expected| {
+        let exp_base = expected.split('#').next().unwrap_or(expected);
+        exp_base.eq_ignore_ascii_case(uri_base) && aether_shield::is_safe_local_file_url(uri)
+    })
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Wraps per-site Shield cosmetic/scriptlet delta JS with host verification and a per-window
+/// deduplication key so `AddScriptToExecuteOnDocumentCreated` and `DOMContentLoaded` /
+/// `SourceChanged` fallback never double-inject on the same document.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn wrap_site_delta_script(url: &str, site_js: &str) -> String {
+    if site_js.trim().is_empty() {
+        return String::new();
+    }
+    let host = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()));
+    let Some(host) = host else {
+        return site_js.to_string();
+    };
+    let key = format!("{host}:{:016x}", fnv1a_64(site_js.as_bytes()));
+    let host_json = serde_json::to_string(&host).unwrap_or_else(|_| "\"\"".into());
+    let key_json = serde_json::to_string(&key).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        "(() => {{ try {{ const h = (location.hostname || '').toLowerCase(); if (h !== {host_json}) return; const k = {key_json}; if (window.__aetherSiteDeltaKey === k) return; window.__aetherSiteDeltaKey = k; {site_js} }} catch (_) {{}} }})();"
+    )
+}
+
 /// Decides how `NewWindowRequested` should route a popup/new-window request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NewWindowPolicy {
@@ -172,84 +219,84 @@ pub(super) unsafe fn attach_navigation_handlers(
                 *pending = (nav_id, uri.clone());
             }
 
-            // Allow user-initiated safe local file:// URL (and #fragment / reloads on that same file) without opening arbitrary file:// targets
-            if uri.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) {
-                let uri_base = uri.split('#').next().unwrap_or(&uri);
+            // Allow ONLY user-initiated safe local file:// URL (and #fragment / reloads on that same file);
+            // explicitly disallow any other file: URI rather than falling through to is_url_allowed.
+            let outcome = if is_file_scheme_uri(&uri) {
                 let allowed_local = local_file_slot
                     .lock()
                     .ok()
-                    .map(|g| {
-                        g.as_deref().is_some_and(|expected| {
-                            let exp_base = expected.split('#').next().unwrap_or(expected);
-                            exp_base.eq_ignore_ascii_case(uri_base)
-                                && aether_shield::is_safe_local_file_url(&uri)
-                        })
-                    })
+                    .map(|g| is_allowed_local_file_uri(&uri, g.as_deref()))
                     .unwrap_or(false);
                 if allowed_local {
-                    return Ok(());
-                }
-            }
-
-            let is_http = uri.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-                || uri.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-            let is_oauth = is_http && is_trusted_oauth_popup_url(&uri);
-
-            let outcome = shield_nav
-                .lock()
-                .map(|mut g| {
-                    super::resource_filter::set_shield_enabled_hint(g.config().enabled);
-                    if !g.is_url_allowed(&uri) {
-                        return NavOutcome::Disallow;
-                    }
-                    if is_http {
-                        if let Some(t) = g.check_main_frame_threat(&uri) {
-                            return NavOutcome::Threat {
-                                kind: t.kind,
-                                rule: t.rule,
-                            };
-                        }
-                        if !is_oauth && g.config().enabled {
-                            let (clean, stripped) = g.sanitize_url_with_count(&uri);
-                            let upgraded_https = uri
-                                .get(..7)
-                                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-                                && clean
-                                    .get(..8)
-                                    .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-                            if upgraded_https {
-                                let allow_upgrade = https_guard
-                                    .lock()
-                                    .map(|mut hg| hg.allow_upgrade_at(&uri, std::time::Instant::now()))
-                                    .unwrap_or(true);
-                                if !allow_upgrade {
-                                    // Loop breaker triggered: let original http:// load without upgrading back to https://.
-                                    let site_js = g.site_cosmetic_delta_script(&uri);
-                                    return NavOutcome::Allow {
-                                        is_http: true,
-                                        site_js,
-                                    };
-                                }
-                            }
-                            if (stripped > 0 || upgraded_https)
-                                && clean != uri
-                                && clean != "about:blank"
-                            {
-                                return NavOutcome::Redirect(clean);
-                            }
-                        }
-                        let site_js = g.site_cosmetic_delta_script(&uri);
-                        return NavOutcome::Allow {
-                            is_http: true,
-                            site_js,
-                        };
-                    }
                     NavOutcome::Allow {
                         is_http: false,
                         site_js: String::new(),
                     }
-                })
-                .unwrap_or(NavOutcome::Disallow);
+                } else {
+                    NavOutcome::Disallow
+                }
+            } else {
+                let is_http = uri.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                    || uri.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+                let is_oauth = is_http && is_trusted_oauth_popup_url(&uri);
+
+                shield_nav
+                    .lock()
+                    .map(|mut g| {
+                        if !g.is_url_allowed(&uri) {
+                            return NavOutcome::Disallow;
+                        }
+                        if is_http {
+                            if let Some(t) = g.check_main_frame_threat(&uri) {
+                                return NavOutcome::Threat {
+                                    kind: t.kind,
+                                    rule: t.rule,
+                                };
+                            }
+                            if !is_oauth && g.config().enabled {
+                                let (clean, stripped) = g.sanitize_url_with_count(&uri);
+                                let upgraded_https = uri
+                                    .get(..7)
+                                    .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                                    && clean
+                                        .get(..8)
+                                        .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+                                if upgraded_https {
+                                    let allow_upgrade = https_guard
+                                        .lock()
+                                        .map(|mut hg| {
+                                            hg.allow_upgrade_at(&uri, std::time::Instant::now())
+                                        })
+                                        .unwrap_or(true);
+                                    if !allow_upgrade {
+                                        // Loop breaker triggered: let original http:// load without upgrading back to https://.
+                                        let site_js = g.site_cosmetic_delta_script(&uri);
+                                        return NavOutcome::Allow {
+                                            is_http: true,
+                                            site_js,
+                                        };
+                                    }
+                                }
+                                if (stripped > 0 || upgraded_https)
+                                    && clean != uri
+                                    && clean != "about:blank"
+                                {
+                                    return NavOutcome::Redirect(clean);
+                                }
+                            }
+                            let site_js = g.site_cosmetic_delta_script(&uri);
+                            return NavOutcome::Allow {
+                                is_http: true,
+                                site_js,
+                            };
+                        }
+                        NavOutcome::Allow {
+                            is_http: false,
+                            site_js: String::new(),
+                        }
+                    })
+                    .unwrap_or(NavOutcome::Disallow)
+            };
 
             match outcome {
                 NavOutcome::Disallow => {
@@ -281,7 +328,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                 NavOutcome::Allow { is_http, site_js } => {
                     if is_http {
                         if let Ok(mut top) = top_url_nav.lock() {
-                            *top = uri;
+                            *top = uri.clone();
                         }
                         let (my_gen, old_id) = nav_script_state
                             .lock()
@@ -293,8 +340,9 @@ pub(super) unsafe fn attach_navigation_handlers(
                         if let Some(old) = old_id {
                             let _ = sender.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old));
                         }
-                        if !site_js.trim().is_empty() {
-                            let h = HSTRING::from(site_js);
+                        let wrapped_js = wrap_site_delta_script(&uri, &site_js);
+                        if !wrapped_js.is_empty() {
+                            let h = HSTRING::from(wrapped_js);
                             let st_cb = nav_script_state.clone();
                             let sender_cb = sender.clone();
                             let done =
@@ -325,6 +373,10 @@ pub(super) unsafe fn attach_navigation_handlers(
                             let _ = sender.AddScriptToExecuteOnDocumentCreated(&h, &done);
                         }
                     }
+                    let _ = proxy_nav.send_event(UserEvent::TabNavigated {
+                        tab_id: tab_id_nav.clone(),
+                        url: uri,
+                    });
                 }
             }
             Ok(())
@@ -460,13 +512,11 @@ pub(super) unsafe fn attach_navigation_handlers(
                     }
                     let site_js = shield_src
                         .lock()
-                        .map(|g| {
-                            super::resource_filter::set_shield_enabled_hint(g.config().enabled);
-                            g.site_cosmetic_delta_script(&current_url)
-                        })
+                        .map(|g| g.site_cosmetic_delta_script(&current_url))
                         .unwrap_or_default();
-                    if !site_js.is_empty() {
-                        let _ = sender.ExecuteScript(&HSTRING::from(site_js), None);
+                    let wrapped_js = wrap_site_delta_script(&current_url, &site_js);
+                    if !wrapped_js.is_empty() {
+                        let _ = sender.ExecuteScript(&HSTRING::from(wrapped_js), None);
                     }
                 }
             }
@@ -489,10 +539,10 @@ pub(super) unsafe fn attach_navigation_handlers(
                 let current_url = take_pwstr(src_raw);
                 if !current_url.is_empty() {
                     if let Ok(guard) = shield_dom.lock() {
-                        super::resource_filter::set_shield_enabled_hint(guard.config().enabled);
                         let site_js = guard.site_cosmetic_delta_script(&current_url);
-                        if !site_js.is_empty() {
-                            let _ = sender.ExecuteScript(&HSTRING::from(site_js), None);
+                        let wrapped_js = wrap_site_delta_script(&current_url, &site_js);
+                        if !wrapped_js.is_empty() {
+                            let _ = sender.ExecuteScript(&HSTRING::from(wrapped_js), None);
                         }
                     }
                     if let Ok(parsed) = url::Url::parse(&current_url) {
@@ -692,5 +742,38 @@ mod tests {
             ),
             NewWindowPolicy::AllowOAuthOpener
         );
+    }
+
+    #[test]
+    fn file_scheme_gate_requires_matching_local_file_slot() {
+        assert!(is_file_scheme_uri("file:///C:/Users/test/doc.html"));
+        assert!(is_file_scheme_uri("FILE:/C:/Windows/win.ini"));
+        assert!(!is_file_scheme_uri("https://example.com/file://test"));
+
+        assert!(!is_allowed_local_file_uri(
+            "file:///C:/Users/test/doc.html",
+            None
+        ));
+        assert!(!is_allowed_local_file_uri(
+            "file:///C:/Users/test/other.html",
+            Some("file:///C:/Users/test/doc.html")
+        ));
+        assert!(is_allowed_local_file_uri(
+            "file:///C:/Users/test/doc.html#section2",
+            Some("file:///C:/Users/test/doc.html")
+        ));
+    }
+
+    #[test]
+    fn wrap_site_delta_script_guards_host_and_deduplicates_window() {
+        assert!(wrap_site_delta_script("https://example.com", "   ").is_empty());
+        let wrapped = wrap_site_delta_script("https://WWW.Example.com/watch?v=1", "console.log(1);");
+        assert!(wrapped.contains("if (h !== \"www.example.com\") return;"));
+        assert!(wrapped.contains("if (window.__aetherSiteDeltaKey === k) return;"));
+        assert!(wrapped.contains("window.__aetherSiteDeltaKey = k;"));
+        assert!(wrapped.contains("console.log(1);"));
+
+        let same_again = wrap_site_delta_script("https://www.example.com/other", "console.log(1);");
+        assert_eq!(wrapped, same_again);
     }
 }

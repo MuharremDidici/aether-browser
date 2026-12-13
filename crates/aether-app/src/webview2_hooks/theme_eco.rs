@@ -220,6 +220,31 @@ pub fn apply_background_eco_throttle(
     let _ = webview.evaluate_script(&script);
 }
 
+#[derive(Debug, Default, Clone)]
+pub(crate) struct EcoScriptSlot {
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub generation: u64,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub script_id: Option<String>,
+    pub last_params: Option<(bool, bool, u32)>,
+}
+
+/// Returns `true` and updates `last_params` when `(throttle, suspend_media, max_fps)` changed
+/// for `tab_id` (or was never applied yet); returns `false` when unchanged so callers skip
+/// redundant `evaluate_script` and COM `Remove/AddScript` churn.
+pub(crate) fn should_apply_eco_throttle_memo(
+    map: &mut std::collections::HashMap<String, EcoScriptSlot>,
+    tab_id: &str,
+    params: (bool, bool, u32),
+) -> bool {
+    let slot = map.entry(tab_id.to_string()).or_default();
+    if slot.last_params == Some(params) {
+        return false;
+    }
+    slot.last_params = Some(params);
+    true
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
@@ -246,12 +271,6 @@ mod imp {
     use windows::core::{w, Interface, HSTRING};
     use wry::WebViewExtWindows;
 
-    #[derive(Default)]
-    struct EcoScriptSlot {
-        generation: u64,
-        script_id: Option<String>,
-    }
-
     thread_local! {
         static TAB_ECO_SCRIPTS: RefCell<HashMap<String, EcoScriptSlot>> = RefCell::new(HashMap::new());
     }
@@ -271,6 +290,15 @@ mod imp {
         suspend_audioless_media: bool,
         max_fps: u32,
     ) {
+        let params = (is_background, suspend_audioless_media, max_fps);
+        let should_apply = TAB_ECO_SCRIPTS.with(|m| {
+            let mut map = m.borrow_mut();
+            should_apply_eco_throttle_memo(&mut map, tab_id, params)
+        });
+        if !should_apply {
+            return;
+        }
+
         let script =
             build_background_eco_throttle_script(is_background, suspend_audioless_media, max_fps);
         let _ = webview.evaluate_script(&script);

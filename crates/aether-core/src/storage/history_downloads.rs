@@ -360,21 +360,36 @@ impl StorageManager {
         }
     }
 
-    /// Removes all history entries whose URL host matches `domain` (case-insensitive normalized host).
-    pub fn delete_history_by_domain(&mut self, domain: &str) -> usize {
+    /// Removes history entries whose URL host matches `domain` (case-insensitive normalized host),
+    /// scoped to `workspace_id` when `Some(ws)` or globally across all workspaces when `None`.
+    pub fn delete_history_by_domain_in_workspace(
+        &mut self,
+        domain: &str,
+        workspace_id: Option<&str>,
+    ) -> usize {
         let target_host = normalize_host(domain);
         if target_host.is_empty() {
             return 0;
         }
         let before = self.history.len();
-        self.history
-            .retain(|h| normalize_host(&h.url) != target_host);
+        self.history.retain(|h| {
+            let in_target_ws = match workspace_id {
+                Some(target_ws) => Self::matches_workspace(h.workspace_id.as_deref(), target_ws),
+                None => true,
+            };
+            !(in_target_ws && normalize_host(&h.url) == target_host)
+        });
         let removed = before - self.history.len();
         if removed > 0 {
             self.writer
                 .schedule(self.data_dir.join("history.json"), &self.history, false);
         }
         removed
+    }
+
+    /// Removes all history entries whose URL host matches `domain` (case-insensitive normalized host).
+    pub fn delete_history_by_domain(&mut self, domain: &str) -> usize {
+        self.delete_history_by_domain_in_workspace(domain, None)
     }
 
     /// Removes all history entries whose URL host equals `domain` or is a subdomain of `domain`
@@ -827,6 +842,63 @@ mod tests {
 
         assert_eq!(store.all_history().len(), 1);
         assert_eq!(store.all_history()[0].url, "https://safe.example/");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_history_by_domain_in_workspace_scopes_deletions_cleanly() {
+        let dir = std::env::temp_dir().join(format!("aether-hist-ws-dom-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        store.record_history("https://example.com/p1", "Default", None, None);
+        store.record_history(
+            "https://example.com/w1",
+            "Work",
+            None,
+            Some("ws-work".into()),
+        );
+        store.record_history(
+            "https://example.com/r1",
+            "Research",
+            None,
+            Some("ws-research".into()),
+        );
+        store.record_history(
+            "https://other.org/w2",
+            "Other Work",
+            None,
+            Some("ws-work".into()),
+        );
+
+        let removed_work =
+            store.delete_history_by_domain_in_workspace("https://example.com", Some("ws-work"));
+        assert_eq!(removed_work, 1);
+
+        let work_left =
+            store.query_history_for_workspace("", 10, Some("ws-work"), &HashSet::new());
+        assert_eq!(work_left.len(), 1);
+        assert_eq!(work_left[0].url, "https://other.org/w2");
+
+        // Default and Research entries for example.com remain intact
+        assert_eq!(
+            store
+                .query_history_for_workspace("", 10, Some("ws-default"), &HashSet::new())
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .query_history_for_workspace("", 10, Some("ws-research"), &HashSet::new())
+                .len(),
+            1
+        );
+
+        // None deletes globally across all remaining workspaces
+        let removed_global = store.delete_history_by_domain_in_workspace("example.com", None);
+        assert_eq!(removed_global, 2);
+        assert_eq!(store.all_history().len(), 1);
+        assert_eq!(store.all_history()[0].url, "https://other.org/w2");
 
         let _ = fs::remove_dir_all(&dir);
     }

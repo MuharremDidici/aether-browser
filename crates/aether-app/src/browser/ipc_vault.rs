@@ -298,11 +298,24 @@ fn zeroize_pending_prompt(mut prompt: PendingPasswordPrompt) {
 }
 
 impl BrowserEngine {
-    pub(super) fn build_autofill_state_payload(&mut self, tab_id: Option<&str>) -> Value {
-        let (auto_locked, status) = {
-            let mut vault = self.vault_lock();
+    pub(super) fn try_build_autofill_state_payload(&mut self, tab_id: Option<&str>) -> Option<Value> {
+        let target_tab = tab_id
+            .or(self.active_tab_id.as_deref())
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
+            .cloned();
+        let origin = target_tab
+            .as_ref()
+            .and_then(|tab| extract_origin_strict(&tab.url));
+
+        let (auto_locked, status, entries) = {
+            let mut vault = self.try_vault_lock()?;
             let locked_now = vault.check_auto_lock(now_millis());
-            (locked_now, vault.status())
+            let st = vault.status();
+            let list = match (st.unlocked, target_tab.as_ref(), origin.as_ref()) {
+                (true, Some(tab), Some(orig)) if !tab.is_private => vault.list(Some(orig)),
+                _ => Vec::new(),
+            };
+            (locked_now, st, list)
         };
         if auto_locked {
             if let Some(p) = self.pending_password_prompt.take() {
@@ -312,13 +325,8 @@ impl BrowserEngine {
             self.emit("event:vault-status", json!(status));
         }
 
-        let target_tab = tab_id
-            .or(self.active_tab_id.as_deref())
-            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-            .cloned();
-
         let Some(tab) = target_tab else {
-            return json!({
+            return Some(json!({
                 "tabId": Value::Null,
                 "origin": Value::Null,
                 "hasForm": false,
@@ -328,22 +336,11 @@ impl BrowserEngine {
                 "entries": [],
                 "autoFilled": false,
                 "showPicker": false,
-            });
+            }));
         };
 
-        let origin = extract_origin_strict(&tab.url);
         let has_form = self.password_form_tabs.contains(&tab.id);
-        let entries = if status.unlocked && !tab.is_private {
-            if let Some(ref orig) = origin {
-                self.vault_lock().list(Some(orig))
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
-
-        json!({
+        Some(json!({
             "tabId": tab.id,
             "origin": origin,
             "hasForm": has_form,
@@ -353,16 +350,39 @@ impl BrowserEngine {
             "entries": entries,
             "autoFilled": false,
             "showPicker": false,
+        }))
+    }
+
+    pub(super) fn build_autofill_state_payload(&mut self, tab_id: Option<&str>) -> Value {
+        if let Some(payload) = self.try_build_autofill_state_payload(tab_id) {
+            return payload;
+        }
+        let target_tab = tab_id
+            .or(self.active_tab_id.as_deref())
+            .and_then(|id| self.tabs.iter().find(|t| t.id == id));
+        let origin = target_tab.and_then(|t| extract_origin_strict(&t.url));
+        json!({
+            "tabId": target_tab.map(|t| t.id.as_str()),
+            "origin": origin,
+            "hasForm": target_tab.is_some_and(|t| self.password_form_tabs.contains(&t.id)),
+            "locked": true,
+            "initialized": true,
+            "hasAnyEntries": false,
+            "entries": [],
+            "autoFilled": false,
+            "showPicker": false,
         })
     }
 
     /// Checks idle auto-lock; when transitioning unlocked -> locked, clears pending prompts
     /// and notifies the Chrome UI so its lock badge stays synced even when the Vault tab is closed.
+    /// Uses `try_vault_lock()` so background UI-thread sweeps never block on Scrypt KDF.
     pub fn check_vault_auto_lock(&mut self) -> bool {
-        let (locked_now, status) = {
-            let mut vault = self.vault_lock();
+        let Some((locked_now, status)) = self.try_vault_lock().map(|mut vault| {
             let locked = vault.check_auto_lock_monotonic();
             (locked, vault.status())
+        }) else {
+            return false;
         };
         if locked_now {
             if let Some(p) = self.pending_password_prompt.take() {
@@ -379,8 +399,9 @@ impl BrowserEngine {
 
     pub fn emit_autofill_state_for_active_tab(&mut self, _auto_fill_if_single: bool) {
         let active_id = self.active_tab_id.clone();
-        let payload = self.build_autofill_state_payload(active_id.as_deref());
-        self.emit("event:vault-autofill-state", payload);
+        if let Some(payload) = self.try_build_autofill_state_payload(active_id.as_deref()) {
+            self.emit("event:vault-autofill-state", payload);
+        }
     }
 
     pub fn on_password_form_detected(&mut self, tab_id: String, origin: String, focused: bool) {
@@ -394,8 +415,7 @@ impl BrowserEngine {
             return;
         }
         self.password_form_tabs.insert(tab_id.clone());
-        let (auto_locked, status, entries) = {
-            let mut vault = self.vault_lock();
+        let Some((auto_locked, status, entries)) = self.try_vault_lock().map(|mut vault| {
             let locked_now = vault.check_auto_lock_monotonic();
             let st = vault.status();
             let list = if st.unlocked && !tab.is_private {
@@ -404,6 +424,8 @@ impl BrowserEngine {
                 Vec::new()
             };
             (locked_now, st, list)
+        }) else {
+            return;
         };
         if auto_locked {
             if let Some(p) = self.pending_password_prompt.take() {

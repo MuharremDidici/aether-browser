@@ -145,7 +145,38 @@ impl BrowserEngine {
                                 }
                             }
                         }
+                        self.split_view = super::fullscreen_split::restore_validated_split_view(
+                            &saved.split_view,
+                            &self.tabs,
+                        );
+                        if self.split_view.enabled {
+                            let split_ids: Vec<String> = self
+                                .split_view
+                                .left_tab_id
+                                .iter()
+                                .chain(self.split_view.right_tab_id.iter())
+                                .cloned()
+                                .collect();
+                            for id in split_ids {
+                                let url_opt = if let Some(t) =
+                                    self.tabs.iter_mut().find(|t| t.id == id)
+                                {
+                                    t.is_hibernated = false;
+                                    Some(t.url.clone())
+                                } else {
+                                    None
+                                };
+                                if let Some(url) = url_opt {
+                                    if !url.starts_with(INTERNAL_PROTOCOL) {
+                                        self.ensure_tab_webview(&id, &url, window);
+                                    }
+                                }
+                            }
+                        }
                         self.layout_webviews(window);
+                        if self.split_view.enabled {
+                            self.emit("event:split-view-updated", json!(self.split_view));
+                        }
                         self.sync_window_title(window);
                         self.emit("event:groups-updated", json!(self.tab_groups));
                         self.emit(

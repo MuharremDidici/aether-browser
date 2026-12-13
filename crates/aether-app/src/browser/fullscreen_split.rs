@@ -5,6 +5,101 @@ use aether_core::models::{now_millis, SplitViewState, Tab, Workspace};
 use serde_json::{json, Value};
 use tao::window::{Fullscreen, Window};
 
+/// Validates that `left_id` and `right_id` are distinct tabs in `tabs` belonging to
+/// the same workspace and matching `is_private` isolation parity.
+pub fn validate_split_pair(tabs: &[Tab], left_id: &str, right_id: &str) -> bool {
+    if left_id == right_id {
+        return false;
+    }
+    let Some(left) = tabs.iter().find(|t| t.id == left_id) else {
+        return false;
+    };
+    let Some(right) = tabs.iter().find(|t| t.id == right_id) else {
+        return false;
+    };
+    left.workspace_id == right.workspace_id && left.is_private == right.is_private
+}
+
+/// Swaps `left_tab_id` and `right_tab_id` while keeping `active_pane` synchronized with
+/// `active_tab_id` (or flipping `"left"` <-> `"right"` when `active_tab_id` is absent).
+pub fn swap_split_panes(split_view: &mut SplitViewState, active_tab_id: Option<&str>) {
+    std::mem::swap(&mut split_view.left_tab_id, &mut split_view.right_tab_id);
+    if let Some(active_id) = active_tab_id {
+        if split_view.left_tab_id.as_deref() == Some(active_id) {
+            split_view.active_pane = "left".into();
+            return;
+        }
+        if split_view.right_tab_id.as_deref() == Some(active_id) {
+            split_view.active_pane = "right".into();
+            return;
+        }
+    }
+    split_view.active_pane = if split_view.active_pane == "right" {
+        "left".into()
+    } else {
+        "right".into()
+    };
+}
+
+/// Restores a validated non-private `SplitViewState` from persisted session data.
+pub fn restore_validated_split_view(
+    saved: &SplitViewState,
+    restored_tabs: &[Tab],
+) -> SplitViewState {
+    let ratio = if saved.ratio.is_finite() {
+        saved.ratio.clamp(0.2, 0.8)
+    } else {
+        0.5
+    };
+    if !saved.enabled {
+        return SplitViewState {
+            enabled: false,
+            left_tab_id: None,
+            right_tab_id: None,
+            active_pane: "left".into(),
+            ratio,
+        };
+    }
+    let (Some(left_id), Some(right_id)) = (&saved.left_tab_id, &saved.right_tab_id) else {
+        return SplitViewState {
+            enabled: false,
+            left_tab_id: None,
+            right_tab_id: None,
+            active_pane: "left".into(),
+            ratio,
+        };
+    };
+    let both_non_private = restored_tabs
+        .iter()
+        .find(|t| t.id == *left_id)
+        .is_some_and(|t| !t.is_private)
+        && restored_tabs
+            .iter()
+            .find(|t| t.id == *right_id)
+            .is_some_and(|t| !t.is_private);
+    if !both_non_private || !validate_split_pair(restored_tabs, left_id, right_id) {
+        return SplitViewState {
+            enabled: false,
+            left_tab_id: None,
+            right_tab_id: None,
+            active_pane: "left".into(),
+            ratio,
+        };
+    }
+    let active_pane = if saved.active_pane == "right" {
+        "right".into()
+    } else {
+        "left".into()
+    };
+    SplitViewState {
+        enabled: true,
+        left_tab_id: Some(left_id.clone()),
+        right_tab_id: Some(right_id.clone()),
+        active_pane,
+        ratio,
+    }
+}
+
 /// Resolves `(left_workspace_id, left_is_private, fallback_right_tab_id)` for `split:enable`,
 /// excluding `left_id` itself so a tab can never split against itself.
 pub fn resolve_split_fallback_right(
@@ -234,38 +329,50 @@ impl BrowserEngine {
                 if self.html_fullscreen {
                     self.exit_html_fullscreen_if_active(window);
                 }
-                let left = args
+                let requested_left = args
                     .first()
                     .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .or_else(|| self.active_tab_id.clone());
+                    .filter(|s| !s.is_empty());
+                let left_id = if let Some(req_l) = requested_left {
+                    self.tabs
+                        .iter()
+                        .find(|t| t.id == req_l)
+                        .map(|t| t.id.clone())
+                } else {
+                    self.active_tab_id
+                        .as_ref()
+                        .filter(|id| self.tabs.iter().any(|t| t.id == **id))
+                        .cloned()
+                };
+                let Some(left_id) = left_id else {
+                    return Some(Err("Invalid left tab for split view".into()));
+                };
                 let (left_ws, left_private, fallback_right) = resolve_split_fallback_right(
                     &self.tabs,
                     &self.workspaces,
-                    left.as_deref(),
+                    Some(&left_id),
                     &self.active_workspace_id,
                 );
                 let requested_right = args
                     .get(1)
                     .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .filter(|r| Some(r.as_str()) != left.as_deref());
-                let right = requested_right.or(fallback_right).or_else(|| {
-                    Some(
-                        self.create_tab(
-                            None,
-                            Some(left_ws),
-                            None,
-                            false,
-                            false,
-                            Some(left_private),
-                            None,
-                            window,
-                        )
-                        .id,
+                    .filter(|s| !s.is_empty())
+                    .filter(|r| validate_split_pair(&self.tabs, &left_id, r))
+                    .map(String::from);
+                let right_id = requested_right.or(fallback_right).unwrap_or_else(|| {
+                    self.create_tab(
+                        None,
+                        Some(left_ws),
+                        None,
+                        false,
+                        false,
+                        Some(left_private),
+                        None,
+                        window,
                     )
+                    .id
                 });
-                for id in left.iter().chain(right.iter()) {
+                for id in [&left_id, &right_id] {
                     let needs_wake = self
                         .tabs
                         .iter()
@@ -276,11 +383,16 @@ impl BrowserEngine {
                         self.wake_tab(id, window);
                     }
                 }
+                let active_pane = if self.active_tab_id.as_deref() == Some(right_id.as_str()) {
+                    "right".into()
+                } else {
+                    "left".into()
+                };
                 self.split_view = SplitViewState {
-                    enabled: left.is_some() && right.is_some() && left != right,
-                    left_tab_id: left,
-                    right_tab_id: right,
-                    active_pane: "left".into(),
+                    enabled: validate_split_pair(&self.tabs, &left_id, &right_id),
+                    left_tab_id: Some(left_id),
+                    right_tab_id: Some(right_id),
+                    active_pane,
                     ratio: self.split_view.ratio,
                 };
                 self.layout_webviews(window);
@@ -309,10 +421,7 @@ impl BrowserEngine {
                 Ok(json!(self.split_view))
             }
             "split:swap" => {
-                std::mem::swap(
-                    &mut self.split_view.left_tab_id,
-                    &mut self.split_view.right_tab_id,
-                );
+                swap_split_panes(&mut self.split_view, self.active_tab_id.as_deref());
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
                 self.emit("event:split-view-updated", json!(self.split_view));

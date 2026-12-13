@@ -114,10 +114,8 @@ impl BrowserEngine {
         let size: LogicalSize<i32> = window.inner_size().to_logical(scale);
         let rect = compute_single_bounds(size.width, size.height, self.insets);
         let tab_id_title = tab_id.to_string();
-        let tab_id_nav = tab_id.to_string();
         let tab_id_load = tab_id.to_string();
         let proxy_title = self.proxy.clone();
-        let proxy_nav = self.proxy.clone();
         let proxy_load = self.proxy.clone();
 
         let (is_private, ws_id, initial_scroll_y, zoom_factor, is_muted) = self
@@ -179,17 +177,10 @@ impl BrowserEngine {
                 {
                     return false;
                 }
-                let allowed = shield_nav_gate
+                shield_nav_gate
                     .lock()
                     .map(|sh| sh.is_url_allowed(&nav_url))
-                    .unwrap_or(true);
-                if allowed && !nav_url.eq_ignore_ascii_case("about:blank") {
-                    let _ = proxy_nav.send_event(UserEvent::TabNavigated {
-                        tab_id: tab_id_nav.clone(),
-                        url: nav_url,
-                    });
-                }
-                allowed
+                    .unwrap_or(true)
             })
             .with_on_page_load_handler(move |event, _url| {
                 let loading = matches!(event, wry::PageLoadEvent::Started);

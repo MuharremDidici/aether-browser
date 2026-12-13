@@ -67,6 +67,19 @@ fn resolve_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
     candidate
 }
 
+pub(crate) const DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS: u64 = 150;
+
+pub(crate) fn should_emit_download_progress(
+    elapsed_ms: u64,
+    received_bytes: u64,
+    total_bytes: u64,
+    state_changed: bool,
+) -> bool {
+    state_changed
+        || (total_bytes > 0 && received_bytes >= total_bytes)
+        || elapsed_ms >= DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
@@ -474,28 +487,44 @@ mod imp {
         let item_bytes = item.clone();
         let proxy_bytes = proxy.clone();
         let tab_id_bytes = tab_id.clone();
-        let last_sample = Arc::new(Mutex::new((0u64, now_millis())));
+        let last_sample = Arc::new(Mutex::new((
+            0u64,
+            std::time::Instant::now(),
+            std::time::Instant::now(),
+        )));
         let bytes_handler = BytesReceivedChangedEventHandler::create(Box::new(move |op_opt, _| {
             if let Some(op) = op_opt {
                 let mut rec = 0i64;
                 let mut tot = 0i64;
                 let _ = op.BytesReceived(&mut rec);
                 let _ = op.TotalBytesToReceive(&mut tot);
-                let now = now_millis();
+                let mut st = COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                let _ = op.State(&mut st);
                 let rec_u = rec.max(0) as u64;
-                let speed = last_sample
-                    .lock()
-                    .map(|mut s| {
-                        let dt = (now.saturating_sub(s.1)).max(100) as f64 / 1000.0;
-                        let spd = (rec_u.saturating_sub(s.0) as f64 / dt) as u64;
-                        *s = (rec_u, now);
-                        spd
-                    })
-                    .unwrap_or(0);
+                let state_changed = st != COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                let now_inst = std::time::Instant::now();
                 if let Ok(mut g) = item_bytes.lock() {
                     if g.state != "progressing" {
                         return Ok(());
                     }
+                    let total_u = if tot > 0 { tot as u64 } else { g.total_bytes };
+                    let speed_opt = last_sample.lock().ok().and_then(|mut s| {
+                        let elapsed_ms = now_inst.saturating_duration_since(s.2).as_millis() as u64;
+                        if !should_emit_download_progress(elapsed_ms, rec_u, total_u, state_changed)
+                        {
+                            return None;
+                        }
+                        let dt = now_inst
+                            .saturating_duration_since(s.1)
+                            .as_secs_f64()
+                            .max(0.1);
+                        let spd = (rec_u.saturating_sub(s.0) as f64 / dt) as u64;
+                        *s = (rec_u, now_inst, now_inst);
+                        Some(spd)
+                    });
+                    let Some(speed) = speed_opt else {
+                        return Ok(());
+                    };
                     g.received_bytes = rec_u;
                     if tot > 0 {
                         g.total_bytes = tot as u64;

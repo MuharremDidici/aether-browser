@@ -336,6 +336,7 @@ pub struct BrowserEngine {
     pub(super) tab_nav_history: HashMap<String, TabNavStack>,
     pub(super) last_selection_open: Instant,
     pub(super) last_ram_enforce: Instant,
+    pub(super) last_aggressive_gc_ms: u64,
 }
 
 impl BrowserEngine {
@@ -362,6 +363,12 @@ impl BrowserEngine {
         }
         let now = Instant::now();
         let effective_proxy_port = runtime.effective_proxy_port.load(Ordering::Relaxed);
+        let shield_enabled = runtime
+            .shield
+            .lock()
+            .map(|s| s.config().enabled)
+            .unwrap_or(true);
+        webview2_hooks::resource_filter::set_shield_enabled_hint(shield_enabled);
 
         Self {
             shield: runtime.shield.clone(),
@@ -455,6 +462,7 @@ impl BrowserEngine {
             tab_nav_history: HashMap::new(),
             last_selection_open: now - SELECTION_OPEN_COOLDOWN,
             last_ram_enforce: now,
+            last_aggressive_gc_ms: 0,
         }
     }
 
@@ -464,6 +472,14 @@ impl BrowserEngine {
 
     pub fn vault_lock(&self) -> MutexGuard<'_, PasswordVault> {
         self.runtime.vault.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn try_vault_lock(&self) -> Option<MutexGuard<'_, PasswordVault>> {
+        match self.runtime.vault.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
 
     pub fn hibernation_lock(&self) -> MutexGuard<'_, HibernationEngine> {

@@ -121,7 +121,8 @@ impl BrowserEngine {
     }
 
     pub(super) fn apply_memory_target_all(&mut self) {
-        let low_bg = self.hibernation_lock().policy().memory_usage_target_low;
+        let policy = self.hibernation_lock().policy();
+        let low_bg = should_apply_low_memory_target(&policy);
         let visible = self.visible_tab_ids();
         let tab_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
         for tid in tab_ids {
@@ -329,17 +330,40 @@ impl BrowserEngine {
         self.check_vault_auto_lock();
         let now = now_millis();
         let active_ref = self.active_tab_id.clone();
-        let to_hibernate = self.hibernation_lock().find_tabs_to_hibernate(
-            &self.tabs,
-            active_ref.as_deref(),
-            &self.split_view,
-            now,
-        );
+        let (policy, to_hibernate) = {
+            let hib = self.hibernation_lock();
+            (
+                hib.policy(),
+                hib.find_tabs_to_hibernate(&self.tabs, active_ref.as_deref(), &self.split_view, now),
+            )
+        };
         for id in to_hibernate {
             self.hibernate_tab(&id, window);
         }
+        let visible = self.visible_tab_ids();
+        let has_background_tabs = self
+            .tabs
+            .iter()
+            .any(|t| !t.is_hibernated && !visible.iter().any(|v| v == &t.id));
+        if should_run_aggressive_gc(&policy, self.last_aggressive_gc_ms, now, has_background_tabs) {
+            let _ = limiter::trim_process_memory(&self.tracked_pids);
+            self.last_aggressive_gc_ms = now;
+        }
         let _ = self.runtime.block_heavy_media.load(Ordering::Relaxed);
     }
+}
+
+pub(super) fn should_apply_low_memory_target(policy: &aether_core::models::EcoPolicy) -> bool {
+    policy.memory_usage_target_low || policy.aggressive_gc
+}
+
+pub(super) fn should_run_aggressive_gc(
+    policy: &aether_core::models::EcoPolicy,
+    last_gc_ms: u64,
+    now_ms: u64,
+    has_background_tabs: bool,
+) -> bool {
+    policy.aggressive_gc && has_background_tabs && now_ms.saturating_sub(last_gc_ms) >= 30_000
 }
 
 fn now_instant_age_ok(ts: Instant) -> bool {

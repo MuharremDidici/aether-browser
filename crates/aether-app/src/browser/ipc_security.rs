@@ -362,6 +362,7 @@ impl BrowserEngine {
                             .lock()
                             .map(|mut s| s.update_config(next.clone()))
                             .unwrap_or(next);
+                        webview2_hooks::resource_filter::set_shield_enabled_hint(applied.enabled);
                         self.refresh_all_tab_shields();
                         let safe_saved = {
                             let mut storage = self.storage_lock();
