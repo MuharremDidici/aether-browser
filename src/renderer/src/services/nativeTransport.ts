@@ -71,6 +71,7 @@ import type {
   VaultPasswordPromptPayload,
   VaultStatus,
 } from '@shared/security-types';
+import { registerNativeClipboardBridge } from '../utils/clipboard';
 import { hasUnsafeUrlScheme } from '../utils/format';
 import { normalizeBoostConfig } from './boostUtils';
 
@@ -305,7 +306,8 @@ export function stripTrackingParamsLocal(rawUrl: string): string {
       'vero_id',
     ]);
     for (const key of Array.from(u.searchParams.keys())) {
-      if (stripKeys.has(key) || key.startsWith('utm_')) {
+      const lowerKey = key.toLowerCase();
+      if (stripKeys.has(lowerKey) || lowerKey.startsWith('utm_')) {
         u.searchParams.delete(key);
       }
     }
@@ -368,6 +370,7 @@ export function getNativeSubscribeRef():
 export function resetNativeTransportRefs(): void {
   nativeInvokeRef = null;
   nativeSubscribeRef = null;
+  registerNativeClipboardBridge(null);
 }
 
 export function isNativeRustBridgeAvailable(): boolean {
@@ -539,6 +542,36 @@ export function createNativeRustAPI(
 
   nativeInvokeRef = invoke;
   nativeSubscribeRef = subscribe;
+
+  const clipboardApi = {
+    writeSensitive: async (text: string): Promise<boolean> => {
+      if (!text) return false;
+      try {
+        const raw = await invoke<{ ok?: unknown } | boolean>(
+          IPC_INVOKE.CLIPBOARD_WRITE_SENSITIVE,
+          text
+        );
+        if (typeof raw === 'boolean') return raw;
+        return Boolean(raw?.ok);
+      } catch {
+        return false;
+      }
+    },
+    clearIfMatches: async (expected: string): Promise<boolean> => {
+      if (!expected) return false;
+      try {
+        const raw = await invoke<{ cleared?: unknown } | boolean>(
+          IPC_INVOKE.CLIPBOARD_CLEAR_IF_MATCHES,
+          expected
+        );
+        if (typeof raw === 'boolean') return raw;
+        return Boolean(raw?.cleared);
+      } catch {
+        return false;
+      }
+    },
+  };
+  registerNativeClipboardBridge(clipboardApi);
 
   return {
     app: {
@@ -717,6 +750,7 @@ export function createNativeRustAPI(
         return normalizeContextActionResult(raw);
       },
       copyCleanUrl: async (tabId: string, fallbackUrl = '') => {
+        let fallbackClean = '';
         try {
           const res = await invoke<string | { ok?: boolean; url?: string }>(
             IPC_INVOKE.TAB_COPY_CLEAN_URL,
@@ -724,16 +758,19 @@ export function createNativeRustAPI(
           );
           if (typeof res === 'string' && res && !hasUnsafeUrlScheme(res)) return res;
           if (res && typeof res === 'object' && res.url && !hasUnsafeUrlScheme(res.url)) {
-            return res.url;
+            if (res.ok !== false) return res.url;
+            fallbackClean = res.url;
           }
         } catch {
           // fallback below
         }
-        const clean = stripTrackingParamsLocal(fallbackUrl);
-        if (clean && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-          await navigator.clipboard.writeText(clean).catch(() => {});
+        const clean = fallbackClean || stripTrackingParamsLocal(fallbackUrl);
+        if (!clean) return '';
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(clean);
+          return clean;
         }
-        return clean;
+        throw new Error('Clipboard write unavailable');
       },
       viewSource: (tabId: string) => invoke<void>(IPC_INVOKE.TAB_VIEW_SOURCE, tabId),
     },
@@ -1178,6 +1215,7 @@ export function createNativeRustAPI(
         await invoke<void>(IPC_INVOKE.SHORTCUTS_SET_RECORDING, recording);
       },
     },
+    clipboard: clipboardApi,
     on: {
       tabsUpdated: (cb) =>
         subscribe<{ tabs: Tab[]; activeTabId: string | null; activeWorkspaceId?: string }>(

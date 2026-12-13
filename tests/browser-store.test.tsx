@@ -12,6 +12,7 @@ import {
   TabsCoreContext,
   TranslateStatesContext,
   WindowStateContext,
+  executeSiteSecurityRefresh,
   resolveEffectiveThemeAndAccent,
   useBookmarks,
   useDownloads,
@@ -327,5 +328,91 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       effectiveAccentId: 'custom',
       effectiveCustomHex: '#ff0077',
     });
+  });
+
+  it('clears activeSiteSecurity immediately on tab/URL change and never keeps stale secure state on lookup error', async () => {
+    type SecState = import('../src/shared/security-types').SiteSecurityInfo | null;
+    let currentSecurity: SecState = {
+      url: 'https://bank.example',
+      origin: 'https://bank.example',
+      state: 'secure',
+      isHttps: true,
+      isWhitelisted: false,
+      blockedOnPage: 0,
+      permissions: [],
+      mixedContent: false,
+    };
+    const transitions: SecState[] = [];
+    const setSiteSecurity: React.Dispatch<React.SetStateAction<SecState>> = (updater) => {
+      currentSecurity = typeof updater === 'function' ? updater(currentSecurity) : updater;
+      transitions.push(currentSecurity);
+    };
+
+    const lastTargetRef = {
+      current: { tabId: 'tab-1' as string | null, url: 'https://bank.example' as string | null },
+    };
+    let seq = 0;
+
+    // 1. Switching to tab-2 whose lookup rejects: must clear to null BEFORE getSiteInfo resolves, and stay null on error
+    let rejectTab2!: (err: Error) => void;
+    const tab2Promise = executeSiteSecurityRefresh({
+      tabId: 'tab-2',
+      url: 'http://insecure.example',
+      lastTargetRef,
+      nextSeq: () => ++seq,
+      getCurrentSeq: () => seq,
+      isMounted: () => true,
+      getSiteInfo: () =>
+        new Promise((_, reject) => {
+          rejectTab2 = reject;
+        }),
+      setSiteSecurity,
+    });
+
+    // Cleared synchronously during IPC flight
+    expect(currentSecurity).toBeNull();
+    expect(transitions).toEqual([null]);
+
+    rejectTab2(new Error('IPC lookup failed'));
+    await tab2Promise;
+    expect(currentSecurity).toBeNull();
+
+    // 2. Navigating to tab-3 with valid security info updates state cleanly
+    await executeSiteSecurityRefresh({
+      tabId: 'tab-3',
+      url: 'https://docs.example',
+      lastTargetRef,
+      nextSeq: () => ++seq,
+      getCurrentSeq: () => seq,
+      isMounted: () => true,
+      getSiteInfo: async (url) => ({
+        url,
+        origin: 'https://docs.example',
+        state: 'secure',
+        isHttps: true,
+        isWhitelisted: false,
+        blockedOnPage: 1,
+        permissions: [],
+        mixedContent: false,
+      }),
+      setSiteSecurity,
+    });
+    expect(currentSecurity?.url).toBe('https://docs.example');
+    expect(currentSecurity?.state).toBe('secure');
+
+    // 3. Same-tab transient error preserves matching-URL state
+    await executeSiteSecurityRefresh({
+      tabId: 'tab-3',
+      url: 'https://docs.example',
+      lastTargetRef,
+      nextSeq: () => ++seq,
+      getCurrentSeq: () => seq,
+      isMounted: () => true,
+      getSiteInfo: async () => {
+        throw new Error('transient');
+      },
+      setSiteSecurity,
+    });
+    expect(currentSecurity?.url).toBe('https://docs.example');
   });
 });

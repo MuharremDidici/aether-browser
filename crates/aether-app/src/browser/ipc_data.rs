@@ -1414,6 +1414,32 @@ impl BrowserEngine {
                 Ok(json!({ "ok": ok, "url": clean }))
             }
 
+            // Sensitive Clipboard Write & Match-Conditional Scrub (Vault / TOTP auto-clear)
+            "clipboard:write-sensitive" => {
+                const MAX_SENSITIVE_CLIPBOARD_BYTES: usize = 64 * 1024;
+                let Some(text) = args.first().and_then(|v| v.as_str()) else {
+                    return Some(Err("Sensitive clipboard text must be a string".into()));
+                };
+                if text.is_empty() || text.len() > MAX_SENSITIVE_CLIPBOARD_BYTES {
+                    return Some(Err(
+                        "Sensitive clipboard text must be non-empty and at most 64KB".into(),
+                    ));
+                }
+                let ok = webview2_hooks::ipc_bridge::write_text_to_clipboard(text);
+                Ok(json!({ "ok": ok }))
+            }
+            "clipboard:clear-if-matches" => {
+                const MAX_SENSITIVE_CLIPBOARD_BYTES: usize = 64 * 1024;
+                let expected = args.first().and_then(|v| v.as_str()).unwrap_or("");
+                let cleared = if expected.is_empty() || expected.len() > MAX_SENSITIVE_CLIPBOARD_BYTES
+                {
+                    false
+                } else {
+                    webview2_hooks::ipc_bridge::clear_clipboard_if_matches(expected)
+                };
+                Ok(json!({ "cleared": cleared }))
+            }
+
             // Named Session Snapshots & Crash Recovery
             "sessions:list" => Ok(json!(self.storage_lock().list_session_snapshots())),
             "sessions:save" => {

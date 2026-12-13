@@ -13,6 +13,7 @@ import {
 import {
   cancelClipboardAutoClear,
   clipboardAutoClear,
+  registerNativeClipboardBridge,
   scheduleClipboardAutoClear,
 } from '../src/renderer/src/utils/clipboard';
 import { getGroupColorHex } from '../src/renderer/src/utils/theme';
@@ -23,6 +24,7 @@ import {
 import {
   createNativeRustAPI,
   getChannelTimeoutMs,
+  resetNativeTransportRefs,
   type NativeIpcWindow,
 } from '../src/renderer/src/services/nativeTransport';
 import { ErrorBoundary } from '../src/renderer/src/components/ErrorBoundary';
@@ -81,12 +83,14 @@ describe('Wave 1 Frontend Contracts: IPC Registry & Timeouts', () => {
       unsub2();
     } finally {
       errSpy.mockRestore();
+      resetNativeTransportRefs();
     }
   });
 });
 
 describe('Wave 1 Frontend Contracts: Shared Notes & Flush Controller', () => {
   beforeEach(() => {
+    registerNativeClipboardBridge(null);
     vi.useFakeTimers();
   });
 
@@ -159,10 +163,12 @@ describe('Wave 1 Frontend Contracts: Clipboard Auto-Clear', () => {
   const origDocument = globalThis.document;
 
   beforeEach(() => {
+    registerNativeClipboardBridge(null);
     vi.useFakeTimers();
   });
 
   afterEach(() => {
+    registerNativeClipboardBridge(null);
     cancelClipboardAutoClear();
     vi.useRealTimers();
     Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true });
@@ -216,6 +222,39 @@ describe('Wave 1 Frontend Contracts: Clipboard Auto-Clear', () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(readText).not.toHaveBeenCalled();
     expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it('scrubs via native bridge while blurred without DOM clipboard-read and falls back if bridge write fails', async () => {
+    let domClip = '';
+    const writeText = vi.fn(async (txt: string) => {
+      domClip = txt;
+    });
+    const readText = vi.fn(async () => domClip);
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText, readText } },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: { hasFocus: () => false },
+      configurable: true,
+    });
+
+    const writeSensitive = vi.fn(async () => false);
+    const clearIfMatches = vi.fn(async () => true);
+    registerNativeClipboardBridge({ writeSensitive, clearIfMatches });
+
+    // Native write returns false -> falls back to navigator.clipboard.writeText, then schedules clear
+    const ok = await clipboardAutoClear('fallback-secret', 500);
+    expect(ok).toBe(true);
+    expect(writeSensitive).toHaveBeenCalledWith('fallback-secret');
+    expect(writeText).toHaveBeenCalledWith('fallback-secret');
+    expect(domClip).toBe('fallback-secret');
+
+    // Timer fires while still blurred -> native clearIfMatches runs without navigator.clipboard.readText
+    await vi.advanceTimersByTimeAsync(500);
+    expect(clearIfMatches).toHaveBeenCalledWith('fallback-secret');
+    expect(readText).not.toHaveBeenCalled();
   });
 });
 

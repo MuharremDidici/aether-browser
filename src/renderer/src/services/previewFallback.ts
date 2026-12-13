@@ -2300,6 +2300,36 @@ export function createPreviewFallbackAPI(): AetherAPI {
         // Preview fallback no-op
       },
     },
+    clipboard: {
+      async writeSensitive(text: string): Promise<boolean> {
+        if (!text || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+          return false;
+        }
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      async clearIfMatches(expected: string): Promise<boolean> {
+        if (!expected || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+          return false;
+        }
+        try {
+          if (typeof navigator.clipboard.readText === 'function') {
+            const current = await navigator.clipboard.readText();
+            if (current !== expected) {
+              return false;
+            }
+          }
+          await navigator.clipboard.writeText('');
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    },
     on: {
       tabsUpdated(cb) {
         listeners.tabs.add(cb);

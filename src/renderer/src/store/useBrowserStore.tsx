@@ -647,6 +647,10 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   const activeTabIdForSec = activeTab?.id ?? null;
   const activeTabUrlForSec = activeTab?.url ?? null;
   const secReqSeqRef = useRef(0);
+  const lastSecTargetRef = useRef<{ tabId: string | null; url: string | null }>({
+    tabId: null,
+    url: null,
+  });
   const autofillReqSeqRef = useRef(0);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -670,21 +674,20 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     setBootstrapAttempt((n) => n + 1);
   }, []);
 
-  const refreshSiteSecurity = useCallback(async () => {
-    const seq = ++secReqSeqRef.current;
-    if (!activeTabIdForSec || !activeTabUrlForSec) {
-      setActiveSiteSecurity(null);
-      return;
-    }
-    try {
-      const info = await api.security.getSiteInfo(activeTabUrlForSec, activeTabIdForSec);
-      if (mountedRef.current && secReqSeqRef.current === seq) {
-        setActiveSiteSecurity(info);
-      }
-    } catch {
-      // keep previous state on transient lookup error
-    }
-  }, [api, activeTabIdForSec, activeTabUrlForSec]);
+  const refreshSiteSecurity = useCallback(
+    () =>
+      executeSiteSecurityRefresh({
+        tabId: activeTabIdForSec,
+        url: activeTabUrlForSec,
+        lastTargetRef: lastSecTargetRef,
+        nextSeq: () => ++secReqSeqRef.current,
+        getCurrentSeq: () => secReqSeqRef.current,
+        isMounted: () => mountedRef.current,
+        getSiteInfo: (url, tabId) => api.security.getSiteInfo(url, tabId),
+        setSiteSecurity: setActiveSiteSecurity,
+      }),
+    [api, activeTabIdForSec, activeTabUrlForSec]
+  );
 
   // Initial bootstrap & IPC subscriptions for core browser state
   useEffect(() => {
@@ -950,7 +953,8 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
   // Refresh site security info and vault autofill state when active tab ID or URL changes
   useEffect(() => {
     let active = true;
-    refreshSiteSecurity();
+    setActiveSiteSecurity(null);
+    void refreshSiteSecurity();
     const seq = ++autofillReqSeqRef.current;
     if (!activeTabIdForSec) {
       overlayDispatch.setAutofillState(null);
@@ -1103,6 +1107,50 @@ const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
     </DownloadsContext.Provider>
   );
 };
+
+/**
+ * Refreshes `SiteSecurityInfo` for the active tab/URL, clearing stale security state
+ * immediately before IPC dispatch whenever the active tab or URL changes and never
+ * retaining a previous tab's security state on lookup failure.
+ */
+export async function executeSiteSecurityRefresh(params: {
+  tabId: string | null;
+  url: string | null;
+  lastTargetRef: { current: { tabId: string | null; url: string | null } };
+  nextSeq: () => number;
+  getCurrentSeq: () => number;
+  isMounted: () => boolean;
+  getSiteInfo: (url: string, tabId: string) => Promise<SiteSecurityInfo>;
+  setSiteSecurity: React.Dispatch<React.SetStateAction<SiteSecurityInfo | null>>;
+}): Promise<void> {
+  const { tabId, url, lastTargetRef, nextSeq, getCurrentSeq, isMounted, getSiteInfo, setSiteSecurity } =
+    params;
+  const seq = nextSeq();
+  const prev = lastTargetRef.current;
+  const targetChanged = prev.tabId !== tabId || prev.url !== url;
+  if (targetChanged) {
+    lastTargetRef.current = { tabId, url };
+    setSiteSecurity(null);
+  }
+  if (!tabId || !url) {
+    setSiteSecurity(null);
+    return;
+  }
+  try {
+    const info = await getSiteInfo(url, tabId);
+    if (isMounted() && getCurrentSeq() === seq) {
+      setSiteSecurity(info);
+    }
+  } catch {
+    if (isMounted() && getCurrentSeq() === seq) {
+      if (targetChanged) {
+        setSiteSecurity(null);
+      } else {
+        setSiteSecurity((prevSec) => (prevSec && prevSec.url === url ? prevSec : null));
+      }
+    }
+  }
+}
 
 export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const api = useMemo(() => getAetherAPI(), []);

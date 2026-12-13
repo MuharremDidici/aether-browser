@@ -293,6 +293,10 @@ export const IPC_INVOKE = {
   TUNNEL_UPDATE_CONFIG: 'tunnel:update-config',
   TUNNEL_NEW_TOR_CIRCUIT: 'tunnel:new-tor-circuit',
   TUNNEL_TEST_CONNECTION: 'tunnel:test-connection',
+
+  // Sensitive Clipboard
+  CLIPBOARD_WRITE_SENSITIVE: 'clipboard:write-sensitive',
+  CLIPBOARD_CLEAR_IF_MATCHES: 'clipboard:clear-if-matches',
 } as const;
 
 export const IPC_EVENTS = {
@@ -631,6 +635,10 @@ export interface AetherAPI {
   };
   shortcuts?: {
     setRecording(recording: boolean): Promise<void>;
+  };
+  clipboard?: {
+    writeSensitive(text: string): Promise<boolean>;
+    clearIfMatches(expected: string): Promise<boolean>;
   };
   on: {
     tabsUpdated(

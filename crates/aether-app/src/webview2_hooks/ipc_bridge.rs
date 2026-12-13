@@ -47,7 +47,9 @@ mod imp {
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
     };
-    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    };
     use wry::{WebView, WebViewExtWindows};
 
     /// Posts a JSON string directly to a WebView2 page via `ICoreWebView2::PostWebMessageAsJson`.
@@ -93,30 +95,74 @@ mod imp {
         }
     }
 
-    /// Reads UTF-16 text (`CF_UNICODETEXT`) from the Windows clipboard, capped at 1M UTF-16 code units.
-    pub fn read_text_from_clipboard() -> Option<String> {
+    /// Returns the bounded prefix of `units` up to the first NUL or `max_units` / `byte_size / 2`.
+    pub(super) fn bounded_utf16_nul_slice(
+        units: &[u16],
+        byte_size: usize,
+        max_units: usize,
+    ) -> &[u16] {
+        let cap = (byte_size / std::mem::size_of::<u16>())
+            .min(max_units)
+            .min(units.len());
+        let mut len = 0usize;
+        while len < cap && units[len] != 0 {
+            len += 1;
+        }
+        &units[..len]
+    }
+
+    /// Reads bounded `CF_UNICODETEXT` from an already-open Windows clipboard.
+    unsafe fn read_open_clipboard_text() -> Option<String> {
         const CF_UNICODETEXT: u32 = 13;
         const MAX_U16_UNITS: usize = 1024 * 1024;
+        let Ok(handle) = GetClipboardData(CF_UNICODETEXT) else {
+            return None;
+        };
+        let hmem = windows::Win32::Foundation::HGLOBAL(handle.0);
+        let byte_size = GlobalSize(hmem);
+        let max_units = (byte_size / std::mem::size_of::<u16>()).min(MAX_U16_UNITS);
+        if max_units == 0 {
+            return None;
+        }
+        let ptr = GlobalLock(hmem) as *const u16;
+        if ptr.is_null() {
+            return None;
+        }
+        let raw_units = std::slice::from_raw_parts(ptr, max_units);
+        let nul_bounded = bounded_utf16_nul_slice(raw_units, byte_size, MAX_U16_UNITS);
+        let text = String::from_utf16_lossy(nul_bounded);
+        let _ = GlobalUnlock(hmem);
+        Some(text)
+    }
+
+    /// Reads UTF-16 text (`CF_UNICODETEXT`) from the Windows clipboard, bounded by `GlobalSize` and 1M UTF-16 code units.
+    pub fn read_text_from_clipboard() -> Option<String> {
         unsafe {
             if OpenClipboard(None).is_err() {
                 return None;
             }
-            let mut result = None;
-            if let Ok(handle) = GetClipboardData(CF_UNICODETEXT) {
-                let hmem = windows::Win32::Foundation::HGLOBAL(handle.0);
-                let ptr = GlobalLock(hmem) as *const u16;
-                if !ptr.is_null() {
-                    let mut len = 0usize;
-                    while len < MAX_U16_UNITS && *ptr.add(len) != 0 {
-                        len += 1;
-                    }
-                    let slice = std::slice::from_raw_parts(ptr, len);
-                    result = Some(String::from_utf16_lossy(slice));
-                    let _ = GlobalUnlock(hmem);
-                }
-            }
+            let result = read_open_clipboard_text();
             let _ = CloseClipboard();
             result
+        }
+    }
+
+    /// Clears the Windows clipboard (`EmptyClipboard`) only if its `CF_UNICODETEXT` matches `expected`.
+    /// Opens the clipboard once so the read-compare-empty sequence is atomic against other clipboard writers.
+    pub fn clear_clipboard_if_matches(expected: &str) -> bool {
+        if expected.is_empty() {
+            return false;
+        }
+        unsafe {
+            if OpenClipboard(None).is_err() {
+                return false;
+            }
+            let cleared = match read_open_clipboard_text() {
+                Some(current) if current == expected => EmptyClipboard().is_ok(),
+                _ => false,
+            };
+            let _ = CloseClipboard();
+            cleared
         }
     }
 
@@ -1046,6 +1092,9 @@ mod imp {
     pub fn read_text_from_clipboard() -> Option<String> {
         None
     }
+    pub fn clear_clipboard_if_matches(_expected: &str) -> bool {
+        false
+    }
     pub fn paste_text_in_tab(_webview: &WebView) {}
     pub fn show_selection_translation(_webview: &WebView, _translated: &str) {}
     pub fn update_selection_toolbar_locale(
@@ -1060,15 +1109,39 @@ mod imp {
 #[cfg(target_os = "windows")]
 pub(super) use imp::attach_page_webmessage_bridge;
 pub use imp::{
-    fill_credentials_in_tab, fill_credentials_in_tab_if_empty, paste_text_in_tab, post_chrome_json,
-    read_text_from_clipboard, show_selection_translation, update_selection_toolbar_locale,
-    write_text_to_clipboard,
+    clear_clipboard_if_matches, fill_credentials_in_tab, fill_credentials_in_tab_if_empty,
+    paste_text_in_tab, post_chrome_json, read_text_from_clipboard, show_selection_translation,
+    update_selection_toolbar_locale, write_text_to_clipboard,
 };
 
 #[cfg(all(test, target_os = "windows"))]
 mod tests {
-    use super::imp::{build_media_and_scroll_monitor_js, build_selection_mini_toolbar_js};
+    use super::imp::{
+        bounded_utf16_nul_slice, build_media_and_scroll_monitor_js, build_selection_mini_toolbar_js,
+    };
     use crate::app_runtime::LocaleStrings;
+
+    #[test]
+    fn bounded_utf16_nul_slice_stops_at_global_size_without_nul_terminator() {
+        let non_nul = [b'a' as u16, b'b' as u16, b'c' as u16, b'd' as u16];
+        // Simulate GlobalSize returning 6 bytes (3 u16 units) on an un-terminated block
+        let bounded = bounded_utf16_nul_slice(&non_nul, 6, 1024);
+        assert_eq!(String::from_utf16_lossy(bounded), "abc");
+
+        // Odd byte size truncates cleanly to whole UTF-16 units
+        let odd_bounded = bounded_utf16_nul_slice(&non_nul, 5, 1024);
+        assert_eq!(String::from_utf16_lossy(odd_bounded), "ab");
+
+        // Zero byte size yields empty slice
+        assert!(bounded_utf16_nul_slice(&non_nul, 0, 1024).is_empty());
+
+        // NUL before GlobalSize stops at NUL
+        let with_nul = [b'x' as u16, 0, b'y' as u16, b'z' as u16];
+        assert_eq!(
+            String::from_utf16_lossy(bounded_utf16_nul_slice(&with_nul, 8, 1024)),
+            "x"
+        );
+    }
 
     #[test]
     fn selection_toolbar_blocks_fullscreen_and_editable_and_supports_toast_translation() {

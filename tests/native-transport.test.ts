@@ -1,6 +1,6 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_BOOST_CONFIG,
   compileBoostCss,
@@ -484,5 +484,80 @@ describe('Wave 2 IPC channels, previewFallback & workspace overrides', () => {
     await api.vault.lock();
     expect(await api.vault.unlock('OldMaster!234')).toBe(false);
     expect(await api.vault.unlock('NewMaster!234')).toBe(true);
+  });
+
+  it('falls back to navigator.clipboard.writeText when tab:copy-clean-url returns ok:false and wires native clipboard IPC', async () => {
+    const origNavigator = globalThis.navigator;
+    const writeText = vi.fn(async (_txt: string) => {});
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText } },
+      configurable: true,
+    });
+
+    try {
+      const mock = createMockWebViewWindow();
+      const sent: Array<{ id: string; channel: string; args: unknown[] }> = [];
+      let copyCleanOk = false;
+
+      const api = createNativeRustAPI(
+        {
+          postMessage(raw: string) {
+            const parsed = JSON.parse(raw) as { id: string; channel: string; args: unknown[] };
+            sent.push(parsed);
+            queueMicrotask(() => {
+              if (parsed.channel === IPC_INVOKE.TAB_COPY_CLEAN_URL) {
+                mock.dispatchMessage({
+                  t: 'res',
+                  id: parsed.id,
+                  ok: true,
+                  p: { ok: copyCleanOk, url: 'https://example.com/item?id=42' },
+                });
+              } else if (parsed.channel === IPC_INVOKE.CLIPBOARD_WRITE_SENSITIVE) {
+                mock.dispatchMessage({ t: 'res', id: parsed.id, ok: true, p: { ok: true } });
+              } else if (parsed.channel === IPC_INVOKE.CLIPBOARD_CLEAR_IF_MATCHES) {
+                mock.dispatchMessage({ t: 'res', id: parsed.id, ok: true, p: { cleared: true } });
+              } else {
+                mock.dispatchMessage({ t: 'res', id: parsed.id, ok: true, p: null });
+              }
+            });
+          },
+        },
+        mock.win
+      );
+
+      // 1. Rust returns { ok: false, url } -> falls back to navigator.clipboard.writeText
+      const cleanFallback = await api.tabs.copyCleanUrl(
+        'tab-1',
+        'https://example.com/item?id=42&UTM_SOURCE=newsletter&FBCLID=fb1'
+      );
+      expect(cleanFallback).toBe('https://example.com/item?id=42');
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText).toHaveBeenCalledWith('https://example.com/item?id=42');
+
+      // 2. If fallback clipboard write also fails, reject rather than returning clean URL
+      writeText.mockRejectedValueOnce(new Error('Document not focused'));
+      await expect(
+        api.tabs.copyCleanUrl('tab-1', 'https://example.com/item?id=42&GCLID=gc1')
+      ).rejects.toThrow('Document not focused');
+
+      // 3. Rust returns { ok: true, url } -> returns directly without DOM clipboard write
+      copyCleanOk = true;
+      const cleanNative = await api.tabs.copyCleanUrl('tab-1', 'https://example.com/item?id=42');
+      expect(cleanNative).toBe('https://example.com/item?id=42');
+      expect(writeText).toHaveBeenCalledTimes(2);
+
+      // 4. Native sensitive clipboard IPC methods
+      expect(await api.clipboard?.writeSensitive('pw-123')).toBe(true);
+      expect(
+        sent.find((m) => m.channel === IPC_INVOKE.CLIPBOARD_WRITE_SENSITIVE)?.args
+      ).toEqual(['pw-123']);
+
+      expect(await api.clipboard?.clearIfMatches('pw-123')).toBe(true);
+      expect(
+        sent.find((m) => m.channel === IPC_INVOKE.CLIPBOARD_CLEAR_IF_MATCHES)?.args
+      ).toEqual(['pw-123']);
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true });
+    }
   });
 });

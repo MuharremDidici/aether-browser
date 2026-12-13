@@ -21,6 +21,8 @@ import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 import { getTabIslandKey } from '../src/renderer/src/store/tabIslands';
 import {
   cancelClipboardAutoClear,
+  clipboardAutoClear,
+  registerNativeClipboardBridge,
   scheduleClipboardAutoClear,
 } from '../src/renderer/src/utils/clipboard';
 import {
@@ -71,16 +73,19 @@ describe('Frontend Core Security Hardening', () => {
     expect(isSafeChromeImageSrc('aether://favicon/github.com')).toBe(true);
   });
 
-  it('strips tracking parameters including utm_* variants and rejects unsafe URLs in stripTrackingParamsLocal', () => {
+  it('strips tracking parameters case-insensitively and rejects unsafe URLs in stripTrackingParamsLocal', () => {
     expect(stripTrackingParamsLocal('javascript:alert(1)')).toBe('');
     expect(stripTrackingParamsLocal('java\tscript:alert(1)')).toBe('');
     const cleaned = stripTrackingParamsLocal(
-      'https://example.com/?a=1&utm_id=99&yclid=abc&_hsenc=xyz&b=2'
+      'https://example.com/?a=1&utm_id=99&UTM_SOURCE=mail&FBCLID=fb123&GCLID=gc456&yclid=abc&_hsenc=xyz&b=2'
     );
     const parsed = new URL(cleaned);
     expect(parsed.searchParams.get('a')).toBe('1');
     expect(parsed.searchParams.get('b')).toBe('2');
     expect(parsed.searchParams.get('utm_id')).toBeNull();
+    expect(parsed.searchParams.get('UTM_SOURCE')).toBeNull();
+    expect(parsed.searchParams.get('FBCLID')).toBeNull();
+    expect(parsed.searchParams.get('GCLID')).toBeNull();
     expect(parsed.searchParams.get('yclid')).toBeNull();
     expect(parsed.searchParams.get('_hsenc')).toBeNull();
   });
@@ -174,10 +179,12 @@ describe('Clipboard Blur-to-Focus Auto-Clear', () => {
   const origWindow = globalThis.window;
 
   beforeEach(() => {
+    registerNativeClipboardBridge(null);
     vi.useFakeTimers();
   });
 
   afterEach(() => {
+    registerNativeClipboardBridge(null);
     cancelClipboardAutoClear();
     vi.useRealTimers();
     Object.defineProperty(globalThis, 'navigator', { value: origNavigator, configurable: true });
@@ -233,6 +240,46 @@ describe('Clipboard Blur-to-Focus Auto-Clear', () => {
     expect(readText).toHaveBeenCalledTimes(1);
     expect(writeText).toHaveBeenCalledWith('');
     expect(clip).toBe('');
+  });
+
+  it('uses registered native clipboard bridge to write and scrub immediately even while blurred without navigator.clipboard.readText', async () => {
+    let nativeClip = '';
+    const readText = vi.fn(async () => nativeClip);
+    const writeText = vi.fn(async (next: string) => {
+      nativeClip = next;
+    });
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { readText, writeText } },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: { hasFocus: () => false },
+      configurable: true,
+    });
+
+    const writeSensitive = vi.fn(async (text: string) => {
+      nativeClip = text;
+      return true;
+    });
+    const clearIfMatches = vi.fn(async (expected: string) => {
+      if (nativeClip === expected) {
+        nativeClip = '';
+        return true;
+      }
+      return false;
+    });
+    registerNativeClipboardBridge({ writeSensitive, clearIfMatches });
+
+    const ok = await clipboardAutoClear('vault-secret-999', 500);
+    expect(ok).toBe(true);
+    expect(writeSensitive).toHaveBeenCalledWith('vault-secret-999');
+    expect(writeText).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(clearIfMatches).toHaveBeenCalledWith('vault-secret-999');
+    expect(readText).not.toHaveBeenCalled();
+    expect(nativeClip).toBe('');
   });
 });
 

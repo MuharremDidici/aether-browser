@@ -1,6 +1,20 @@
+export interface NativeClipboardBridge {
+  writeSensitive(text: string): Promise<boolean>;
+  clearIfMatches(expected: string): Promise<boolean>;
+}
+
 let activeClearTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingExpectedValue: string | null = null;
 let pendingFocusCleanup: (() => void) | null = null;
+let nativeClipboardBridge: NativeClipboardBridge | null = null;
+
+/**
+ * Registers (or clears with `null`) the native OS clipboard bridge used for
+ * blur-safe sensitive writes and atomic match-conditional scrubs.
+ */
+export function registerNativeClipboardBridge(bridge: NativeClipboardBridge | null): void {
+  nativeClipboardBridge = bridge;
+}
 
 function clearPendingFocusListener(): void {
   if (pendingFocusCleanup) {
@@ -9,7 +23,15 @@ function clearPendingFocusListener(): void {
   }
 }
 
-async function scrubClipboardIfUnchanged(expected: string): Promise<void> {
+export async function scrubClipboardIfUnchanged(expected: string): Promise<void> {
+  if (nativeClipboardBridge) {
+    try {
+      await nativeClipboardBridge.clearIfMatches(expected);
+    } catch {
+      // Ignore native IPC / clipboard contention errors silently
+    }
+    return;
+  }
   if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
     return;
   }
@@ -37,9 +59,8 @@ export function cancelClipboardAutoClear(): void {
 
 /**
  * Schedules clearing the clipboard after `delayMs` (default 30s) ONLY if the clipboard
- * still contains `value`. Never throws when the document is blurred/unfocused, and keeps
- * its timer at module scope so component unmount never cancels the pending scrub.
- * If the window is blurred when the timer fires, defers the scrub until focus returns.
+ * still contains `value`. When a native clipboard bridge is registered, scrubs directly
+ * via Win32 even while the window is blurred; otherwise defers DOM clipboard scrub until focus.
  */
 export function scheduleClipboardAutoClear(value: string, delayMs = 30_000): void {
   if (activeClearTimer !== null) {
@@ -59,11 +80,18 @@ export function scheduleClipboardAutoClear(value: string, delayMs = 30_000): voi
     activeClearTimer = null;
     pendingExpectedValue = null;
 
-    if (expected === null || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+    if (expected === null) {
+      return;
+    }
+    if (nativeClipboardBridge) {
+      void scrubClipboardIfUnchanged(expected);
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
       return;
     }
     if (typeof document !== 'undefined' && typeof document.hasFocus === 'function' && !document.hasFocus()) {
-      // Do not attempt clipboard read/write while blurred (avoids phantom NotAllowedError);
+      // Do not attempt DOM clipboard read/write while blurred (avoids phantom NotAllowedError);
       // instead scrub once the window regains focus.
       if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         const onFocus = () => {
@@ -86,9 +114,20 @@ export function scheduleClipboardAutoClear(value: string, delayMs = 30_000): voi
 
 /**
  * Copies `value` to clipboard and schedules auto-clear after `delayMs`.
- * Returns `true` if `writeText` succeeded, `false` otherwise (without throwing).
+ * Uses the native clipboard bridge when registered, falling back to `navigator.clipboard.writeText`.
  */
 export async function clipboardAutoClear(value: string, delayMs = 30_000): Promise<boolean> {
+  if (nativeClipboardBridge) {
+    try {
+      const ok = await nativeClipboardBridge.writeSensitive(value);
+      if (ok) {
+        scheduleClipboardAutoClear(value, delayMs);
+        return true;
+      }
+    } catch {
+      // Fall back to DOM clipboard below
+    }
+  }
   if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
     return false;
   }
