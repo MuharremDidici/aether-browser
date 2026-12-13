@@ -921,3 +921,155 @@ fn proxy_auth_token_enforces_407_and_accepts_valid_basic_credentials() {
     mgr.shutdown();
     let _ = std::fs::remove_dir_all(&data_dir);
 }
+
+#[test]
+fn doh_and_fast_dpi_route_lan_hosts_directly_without_external_doh() {
+    let data_dir = unique_temp_dir("lan-doh-bypass");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Doh,
+        TunnelRuntimeConfig::default(),
+        "custom",
+        "https://doh.invalid.example/dns-query",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+
+    for mode in [TunnelMode::Doh, TunnelMode::FastDpi] {
+        mgr.set_mode(mode).expect("set_mode");
+
+        let http_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_handle = std::thread::spawn(move || {
+            let (mut conn, _) = http_listener.accept().unwrap();
+            let req = read_http_response_head(&mut conn);
+            assert!(req.contains("GET /lan-ok HTTP/1.1"));
+            assert!(
+                req.contains(&format!("Host: localhost:{http_port}")),
+                "expected canonical Host header, got: {req}"
+            );
+            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                .unwrap();
+            conn.flush().unwrap();
+        });
+
+        let mut client =
+            TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], mgr.proxy_port()))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            client,
+            "GET http://localhost:{http_port}/lan-ok HTTP/1.1\r\nHost: evil.attacker\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        assert!(resp.ends_with("\r\n\r\nOK"), "mode {mode:?} got: {resp}");
+        http_handle.join().unwrap();
+    }
+
+    // Must never have sent localhost/LAN queries to external DoH
+    assert_eq!(mgr.status().doh_queries_total, 0);
+
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn plain_http_proxy_rewrites_mismatched_host_and_rejects_http10_transfer_encoding() {
+    let data_dir = unique_temp_dir("host-te-check");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+    let proxy_port = mgr.proxy_port();
+
+    // 1. Mismatched Host header rewritten to dialed authority
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server_port = server.local_addr().unwrap().port();
+    let server_handle = std::thread::spawn(move || {
+        let (mut conn, _) = server.accept().unwrap();
+        let req = read_http_response_head(&mut conn);
+        assert!(
+            req.contains(&format!("Host: 127.0.0.1:{server_port}")),
+            "expected rewritten Host header, got: {req}"
+        );
+        assert!(!req.contains("evil.host"), "mismatched Host leaked: {req}");
+        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+            .unwrap();
+        conn.flush().unwrap();
+    });
+
+    let mut client = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        client,
+        "GET http://127.0.0.1:{server_port}/check HTTP/1.1\r\nHost: evil.host\r\n\r\n"
+    )
+    .unwrap();
+    let mut body = String::new();
+    client.read_to_string(&mut body).unwrap();
+    assert!(body.ends_with("\r\n\r\nOK"));
+    server_handle.join().unwrap();
+
+    // 2. HTTP/1.0 with Transfer-Encoding must be rejected with 400 Bad Request
+    let mut bad_te = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    bad_te
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        bad_te,
+        "POST http://127.0.0.1:{server_port}/ HTTP/1.0\r\nHost: 127.0.0.1:{server_port}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_http_response_head(&mut bad_te);
+    assert!(head.starts_with("HTTP/1.1 400 "), "got: {head}");
+
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn test_connection_safe_inside_and_outside_tokio_runtime() {
+    let data_dir = unique_temp_dir("test-conn-runtime-safe");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "custom",
+        "https://doh.invalid.example/dns-query",
+        Arc::new(|_| {}),
+    )
+    .expect("TunnelManager::start");
+
+    // Outside Tokio runtime
+    let sync_res = mgr.test_connection();
+    assert!(sync_res.ok);
+    assert!(sync_res.proxy_reachable);
+
+    // Inside Tokio runtime: neither test_connection() nor test_connection_async() may panic
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let in_rt_sync = mgr.test_connection();
+        assert!(in_rt_sync.ok);
+        assert!(in_rt_sync.proxy_reachable);
+
+        let async_res = mgr.test_connection_async().await;
+        assert!(async_res.ok);
+        assert!(async_res.proxy_reachable);
+    });
+
+    mgr.shutdown();
+    let _ = std::fs::remove_dir_all(&data_dir);
+}

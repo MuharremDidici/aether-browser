@@ -191,10 +191,18 @@ const PUBLIC_SUFFIXES: &[&str] = &[
     "tv.tr",
 ];
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedLockoutState {
+    failed_attempts: u32,
+    locked_until_ms: Option<u64>,
+}
+
 pub struct PasswordVault {
     vault_file_path: PathBuf,
     auto_lock_minutes: u32,
     initialized: bool,
+    load_error: Option<String>,
     persisted: Option<PersistedVaultFile>,
     derived_key: Option<[u8; KEY_LEN]>,
     entries: HashMap<String, VaultEntry>,
@@ -229,6 +237,7 @@ impl PasswordVault {
             vault_file_path,
             auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
             initialized: false,
+            load_error: None,
             persisted: None,
             derived_key: None,
             entries: HashMap::new(),
@@ -238,11 +247,25 @@ impl PasswordVault {
             locked_until_ms: None,
         };
         vault.load_persisted_header();
+        vault.load_lockout_state();
         vault
     }
 
     pub fn is_unlocked(&self) -> bool {
-        self.derived_key.is_some()
+        if self.derived_key.is_none() {
+            return false;
+        }
+        if self.auto_lock_minutes > 0 {
+            if let Some(last) = self.last_activity_mono {
+                let timeout = std::time::Duration::from_secs(
+                    (self.auto_lock_minutes as u64).saturating_mul(60),
+                );
+                if last.elapsed() >= timeout {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     pub fn auto_lock_minutes(&self) -> u32 {
@@ -255,15 +278,16 @@ impl PasswordVault {
 
     /// Updates last activity timestamp when the user interacts with the unlocked vault.
     pub fn touch(&mut self, now_ms: u64) {
-        if self.is_unlocked() {
-            self.last_activity_ms = now_ms;
-            self.last_activity_mono = Some(Instant::now());
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+            return;
         }
+        self.last_activity_ms = now_ms;
+        self.last_activity_mono = Some(Instant::now());
     }
 
     /// Checks whether the idle auto-lock timeout has elapsed using monotonic `Instant`.
     pub fn check_auto_lock_monotonic(&mut self) -> bool {
-        if !self.is_unlocked() || self.auto_lock_minutes == 0 {
+        if self.derived_key.is_none() || self.auto_lock_minutes == 0 {
             return false;
         }
         let Some(last) = self.last_activity_mono else {
@@ -281,7 +305,7 @@ impl PasswordVault {
     /// Checks whether the idle auto-lock timeout has elapsed; if so, locks & zeroizes memory.
     /// Returns `true` if the vault was automatically locked by this call.
     pub fn check_auto_lock(&mut self, now_ms: u64) -> bool {
-        if !self.is_unlocked() || self.auto_lock_minutes == 0 {
+        if self.derived_key.is_none() || self.auto_lock_minutes == 0 {
             return false;
         }
         let timeout_ms = (self.auto_lock_minutes as u64).saturating_mul(60_000);
@@ -328,6 +352,7 @@ impl PasswordVault {
         self.lock();
         self.failed_attempts = 0;
         self.locked_until_ms = None;
+        self.clear_lockout_state();
         self.initialize_fresh_vault(new_master_password)
     }
 
@@ -352,8 +377,10 @@ impl PasswordVault {
         self.lock();
         self.derived_key = Some(key);
         self.initialized = true;
+        self.load_error = None;
         self.failed_attempts = 0;
         self.locked_until_ms = None;
+        self.clear_lockout_state();
         self.last_activity_ms = now_millis();
         self.last_activity_mono = Some(Instant::now());
         self.persisted = Some(persisted);
@@ -373,6 +400,9 @@ impl PasswordVault {
         if self.persisted.is_none() {
             self.load_persisted_header();
         }
+        if let Some(ref err) = self.load_error {
+            return Err(err.clone());
+        }
         let persisted = match self.persisted.as_ref() {
             Some(p) => p.clone(),
             None => return Ok(false),
@@ -389,17 +419,49 @@ impl PasswordVault {
             return Ok(false);
         };
 
-        let Ok(decrypted_entries) = decrypt_persisted_entries(&persisted, &candidate_key, is_v2) else {
-            candidate_key.zeroize();
-            return Ok(false);
+        let decrypted_entries = match decrypt_persisted_entries(&persisted, &candidate_key, is_v2) {
+            Ok(entries) => entries,
+            Err(err) => {
+                candidate_key.zeroize();
+                return Err(err);
+            }
         };
 
+        let mut migrated_persisted = None;
+        if !is_v2 {
+            let upgraded = match build_persisted_vault(
+                &decrypted_entries,
+                &candidate_key,
+                persisted.kdf.clone(),
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    candidate_key.zeroize();
+                    let mut to_zero = decrypted_entries;
+                    zeroize_entries_map(&mut to_zero);
+                    return Err(err);
+                }
+            };
+            if let Err(err) = persist_vault_atomic(&self.vault_file_path, &upgraded) {
+                candidate_key.zeroize();
+                let mut to_zero = decrypted_entries;
+                zeroize_entries_map(&mut to_zero);
+                return Err(err);
+            }
+            migrated_persisted = Some(upgraded);
+        }
+
         self.lock();
+        if let Some(upgraded) = migrated_persisted {
+            self.persisted = Some(upgraded);
+        }
         self.derived_key = Some(candidate_key);
         self.entries = decrypted_entries;
         self.initialized = true;
+        self.load_error = None;
         self.failed_attempts = 0;
         self.locked_until_ms = None;
+        self.clear_lockout_state();
         self.last_activity_ms = now_ms;
         self.last_activity_mono = Some(Instant::now());
         Ok(true)
@@ -427,6 +489,9 @@ impl PasswordVault {
         if self.persisted.is_none() {
             self.load_persisted_header();
         }
+        if let Some(ref err) = self.load_error {
+            return Err(err.clone());
+        }
         let persisted = self
             .persisted
             .as_ref()
@@ -445,6 +510,7 @@ impl PasswordVault {
         // Current password verified: clear failed attempt counters.
         self.failed_attempts = 0;
         self.locked_until_ms = None;
+        self.clear_lockout_state();
 
         if new_password.chars().count() < MIN_MASTER_PASSWORD_LEN {
             old_key.zeroize();
@@ -453,6 +519,7 @@ impl PasswordVault {
             ));
         }
 
+        self.check_auto_lock_monotonic();
         let was_unlocked = self.is_unlocked();
         let mut temp_entries = if was_unlocked {
             HashMap::new()
@@ -577,7 +644,7 @@ impl PasswordVault {
     /// AAD binding its ID, and re-computing the whole-vault HMAC-SHA256 integrity MAC.
     /// Stages and persists atomically BEFORE mutating `self.entries`.
     pub fn save(&mut self, mut entry: VaultEntry) -> Result<VaultEntrySummary, String> {
-        if !self.is_unlocked() {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
             zeroize_entry(&mut entry);
             return Err("Password vault is locked".to_string());
         }
@@ -629,7 +696,7 @@ impl PasswordVault {
     /// passwords and exact `(origin, username, password)` duplicates. Returns count imported.
     /// Stages and persists atomically BEFORE mutating `self.entries`.
     pub fn save_batch(&mut self, mut entries: Vec<VaultEntry>) -> Result<usize, String> {
-        if !self.is_unlocked() {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
             for entry in &mut entries {
                 zeroize_entry(entry);
             }
@@ -703,7 +770,7 @@ impl PasswordVault {
 
     /// Updates `last_used_at` for an entry without modifying `updated_at` or `password_updated_at`.
     pub fn touch_last_used(&mut self, id: &str, now_ms: u64) -> Result<bool, String> {
-        if !self.is_unlocked() {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
             return Err("Password vault is locked".to_string());
         }
         if !self.entries.contains_key(id) {
@@ -727,7 +794,7 @@ impl PasswordVault {
     /// Deletes a vault entry by ID, zeroizing its removed copy, and persists the updated vault.
     /// Stages and persists atomically BEFORE mutating `self.entries`.
     pub fn delete(&mut self, id: &str) -> Result<bool, String> {
-        if !self.is_unlocked() {
+        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
             return Err("Password vault is locked".to_string());
         }
         self.last_activity_ms = now_millis();
@@ -830,6 +897,47 @@ impl PasswordVault {
         Ok(())
     }
 
+    fn lockout_file_path(&self) -> PathBuf {
+        match self.vault_file_path.parent() {
+            Some(parent) => parent.join("vault.lockout.json"),
+            None => PathBuf::from("vault.lockout.json"),
+        }
+    }
+
+    fn load_lockout_state(&mut self) {
+        if let Ok(raw) = fs::read_to_string(self.lockout_file_path()) {
+            if let Ok(state) = serde_json::from_str::<PersistedLockoutState>(&raw) {
+                self.failed_attempts = state.failed_attempts;
+                self.locked_until_ms = state.locked_until_ms;
+            }
+        }
+    }
+
+    fn persist_lockout_state(&self) {
+        let state = PersistedLockoutState {
+            failed_attempts: self.failed_attempts,
+            locked_until_ms: self.locked_until_ms,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&state) {
+            let _ = aether_core::storage::write_bytes_atomic(&self.lockout_file_path(), &bytes);
+        }
+    }
+
+    fn clear_lockout_state(&self) {
+        let path = self.lockout_file_path();
+        if let Err(err) = fs::remove_file(&path) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                let zeroed = PersistedLockoutState {
+                    failed_attempts: 0,
+                    locked_until_ms: None,
+                };
+                if let Ok(bytes) = serde_json::to_vec(&zeroed) {
+                    let _ = aether_core::storage::write_bytes_atomic(&path, &bytes);
+                }
+            }
+        }
+    }
+
     fn record_failed_attempt(&mut self, now_ms: u64) {
         self.failed_attempts = self.failed_attempts.saturating_add(1);
         if self.failed_attempts >= LOCKOUT_THRESHOLD {
@@ -839,6 +947,7 @@ impl PasswordVault {
                 .min(MAX_LOCKOUT_MS);
             self.locked_until_ms = Some(now_ms.saturating_add(backoff));
         }
+        self.persist_lockout_state();
     }
 
     fn zero_key(&mut self) {
@@ -848,14 +957,39 @@ impl PasswordVault {
     }
 
     fn load_persisted_header(&mut self) {
-        if let Ok(raw) = fs::read_to_string(&self.vault_file_path) {
-            if let Ok(parsed) = serde_json::from_str::<PersistedVaultFile>(&raw) {
-                if (parsed.version == 1 || parsed.version == VAULT_VERSION)
-                    && !parsed.kdf.salt.is_empty()
-                {
-                    self.persisted = Some(parsed);
-                    self.initialized = true;
+        self.load_error = None;
+        match fs::read_to_string(&self.vault_file_path) {
+            Ok(raw) => match serde_json::from_str::<PersistedVaultFile>(&raw) {
+                Ok(parsed) => {
+                    if (parsed.version == 1 || parsed.version == VAULT_VERSION)
+                        && !parsed.kdf.salt.is_empty()
+                    {
+                        self.persisted = Some(parsed);
+                        self.initialized = true;
+                    } else {
+                        self.persisted = None;
+                        self.initialized = true;
+                        self.load_error = Some(format!(
+                            "Vault file has unsupported version ({}) or empty salt",
+                            parsed.version
+                        ));
+                    }
                 }
+                Err(err) => {
+                    self.persisted = None;
+                    self.initialized = true;
+                    self.load_error = Some(format!("Vault file is corrupted or unreadable: {err}"));
+                }
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.persisted = None;
+                self.initialized = false;
+                self.load_error = None;
+            }
+            Err(err) => {
+                self.persisted = None;
+                self.initialized = true;
+                self.load_error = Some(format!("Failed to read vault file: {err}"));
             }
         }
     }
@@ -1410,7 +1544,179 @@ pub(crate) mod tests {
         .unwrap();
 
         let mut reloaded = PasswordVault::new(dir.clone());
-        assert!(!reloaded.unlock("MasterDupCheck#2026").unwrap());
+        assert!(reloaded.unlock("MasterDupCheck#2026").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persists_lockout_across_restarts_and_clears_on_unlock_and_reset() {
+        let dir = temp_dir("persist-lockout");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("MasterLockout#2026").unwrap();
+        vault.lock();
+
+        let mut t = 5_000_000u64;
+        for _ in 0..5 {
+            assert!(!vault.unlock_at("WrongPass!", t).unwrap());
+            t += 1000;
+        }
+        assert!(vault.lockout_file_path().exists());
+        drop(vault);
+
+        // Restarting PasswordVault must retain failed_attempts and locked_until_ms
+        let mut restarted = PasswordVault::new(dir.clone());
+        assert_eq!(restarted.status().failed_attempts, 5);
+        assert!(restarted.status().locked_until.is_some());
+        assert!(restarted.unlock_at("MasterLockout#2026", t).is_err());
+
+        // After lockout window expires, successful unlock clears persisted lockout file
+        assert!(restarted.unlock_at("MasterLockout#2026", t + 31_000).unwrap());
+        assert_eq!(restarted.status().failed_attempts, 0);
+        assert!(restarted.status().locked_until.is_none());
+        let restarted_after_unlock = PasswordVault::new(dir.clone());
+        assert_eq!(restarted_after_unlock.status().failed_attempts, 0);
+        assert!(restarted_after_unlock.status().locked_until.is_none());
+
+        // Trigger lockout again and verify reset_vault clears persisted lockout
+        let mut locked_again = PasswordVault::new(dir.clone());
+        for _ in 0..5 {
+            assert!(!locked_again.unlock_at("WrongAgain!", t + 40_000).unwrap());
+        }
+        assert_eq!(locked_again.status().failed_attempts, 5);
+        assert!(locked_again.reset_vault("ResetMaster#2027").unwrap());
+        let after_reset = PasswordVault::new(dir.clone());
+        assert_eq!(after_reset.status().failed_attempts, 0);
+        assert!(after_reset.status().locked_until.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn monotonic_auto_lock_enforces_expiry_on_read_and_mutating_methods() {
+        let dir = temp_dir("mono-autolock");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("MasterAutoLock#2026").unwrap();
+        let saved = vault
+            .save(sample_entry(
+                "GitHub",
+                "https://github.com",
+                "octocat",
+                "SecretToken#1234",
+            ))
+            .unwrap();
+        vault.set_auto_lock_minutes(1);
+
+        // Simulate 61 seconds elapsed on monotonic clock
+        if let Some(expired) = Instant::now().checked_sub(std::time::Duration::from_secs(61)) {
+            vault.last_activity_mono = Some(expired);
+            assert!(!vault.is_unlocked());
+            assert!(!vault.status().unlocked);
+            assert!(vault.list(None).is_empty());
+            assert!(vault.get(&saved.id).is_none());
+            assert!(vault.entry_password_sha1_hashes().is_err());
+
+            // Re-unlock and test &mut self entry gates reject before refreshing activity
+            assert!(vault.unlock("MasterAutoLock#2026").unwrap());
+            vault.last_activity_mono = Some(expired);
+            assert!(vault
+                .save(sample_entry("New", "https://new.example", "u", "Pass#12345"))
+                .is_err());
+            assert!(!vault.is_unlocked());
+
+            assert!(vault.unlock("MasterAutoLock#2026").unwrap());
+            vault.last_activity_mono = Some(expired);
+            assert!(vault
+                .save_batch(vec![sample_entry(
+                    "Batch",
+                    "https://batch.example",
+                    "u",
+                    "Pass#12345"
+                )])
+                .is_err());
+
+            assert!(vault.unlock("MasterAutoLock#2026").unwrap());
+            vault.last_activity_mono = Some(expired);
+            assert!(vault.touch_last_used(&saved.id, 999_999).is_err());
+
+            assert!(vault.unlock("MasterAutoLock#2026").unwrap());
+            vault.last_activity_mono = Some(expired);
+            assert!(vault.delete(&saved.id).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupted_vault_keeps_initialized_true_and_returns_error_on_unlock() {
+        let dir = temp_dir("corrupt-vault");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("MasterCorrupt#2026").unwrap();
+        vault.lock();
+
+        fs::write(vault.vault_file_path(), "{ not valid json !!!").unwrap();
+
+        let mut corrupted = PasswordVault::new(dir.clone());
+        assert!(corrupted.status().initialized);
+        assert!(!corrupted.status().unlocked);
+        assert!(corrupted.setup("NewMaster#2027").is_err());
+        assert!(corrupted.unlock("MasterCorrupt#2026").is_err());
+        assert_eq!(corrupted.status().failed_attempts, 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_migrates_legacy_v1_vault_to_v2_on_unlock() {
+        let dir = temp_dir("v1-migrate");
+        let vault_path = dir.join("vault.enc.json");
+
+        let salt = crypto::random_salt();
+        let kdf = KdfMeta::new_scrypt(&salt);
+        let key = crypto::derive_key("LegacyMaster#2026", &salt, kdf.log_n, kdf.r, kdf.p).unwrap();
+
+        let entry = VaultEntry {
+            id: "legacy-1".into(),
+            title: "Legacy Site".into(),
+            origin: "https://legacy.example".into(),
+            username: "alice".into(),
+            password: "LegacyPassword!99".into(),
+            notes: None,
+            created_at: 1000,
+            updated_at: 1000,
+            last_used_at: None,
+            totp_secret: None,
+            password_updated_at: 1000,
+        };
+        let entry_json = serde_json::to_vec(&entry).unwrap();
+        let v1_persisted = PersistedVaultFile {
+            version: 1,
+            kdf,
+            verifier: crypto::encrypt_bytes_with_aad(b"aether-vault-v2-verified", &key, b"").unwrap(),
+            entries: vec![crypto::PersistedVaultEntry {
+                id: "legacy-1".into(),
+                encrypted: crypto::encrypt_bytes_with_aad(&entry_json, &key, b"").unwrap(),
+            }],
+            updated_at: 1000,
+            integrity_mac: None,
+        };
+        crypto::persist_vault_atomic(&vault_path, &v1_persisted).unwrap();
+
+        let mut vault = PasswordVault::new(dir.clone());
+        assert!(vault.status().initialized);
+        assert!(vault.unlock("LegacyMaster#2026").unwrap());
+        assert_eq!(vault.get("legacy-1").unwrap().password, "LegacyPassword!99");
+
+        // Disk file must now be upgraded to v2 with integrityMac
+        let upgraded_raw = fs::read_to_string(&vault_path).unwrap();
+        let upgraded: PersistedVaultFile = serde_json::from_str(&upgraded_raw).unwrap();
+        assert_eq!(upgraded.version, VAULT_VERSION);
+        assert!(upgraded.integrity_mac.is_some());
+
+        // Reloading and unlocking the migrated v2 vault succeeds cleanly
+        let mut reloaded = PasswordVault::new(dir.clone());
+        assert!(reloaded.unlock("LegacyMaster#2026").unwrap());
+        assert_eq!(reloaded.get("legacy-1").unwrap().password, "LegacyPassword!99");
 
         let _ = fs::remove_dir_all(&dir);
     }

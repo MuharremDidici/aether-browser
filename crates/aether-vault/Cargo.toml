@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 aether-core = { path = "../aether-core" }
-aes-gcm = "0.10"
+aes-gcm = { version = "0.10", features = ["zeroize"] }
 base64 = "0.22"
 rand = "0.8"
 scrypt = "0.11"

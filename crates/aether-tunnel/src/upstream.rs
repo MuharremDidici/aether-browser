@@ -1,10 +1,12 @@
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{compiler_fence, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
@@ -23,13 +25,54 @@ pub enum UpstreamProxyScheme {
     Https,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UpstreamProxyConfig {
     pub scheme: UpstreamProxyScheme,
     pub host: String,
     pub port: u16,
     pub username: Option<String>,
     pub password: Option<String>,
+}
+
+impl fmt::Debug for UpstreamProxyConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpstreamProxyConfig")
+            .field("scheme", &self.scheme)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username.as_ref().map(|_| "<redacted>"))
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for b in bytes.iter_mut() {
+        // SAFETY: `b` is a valid mutable reference to an initialized byte.
+        unsafe {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+fn zeroize_string(s: &mut String) {
+    // SAFETY: Writing `0u8` keeps every byte valid ASCII/UTF-8 before `clear()`.
+    unsafe {
+        zeroize_bytes(s.as_bytes_mut());
+    }
+    s.clear();
+}
+
+impl Drop for UpstreamProxyConfig {
+    fn drop(&mut self) {
+        if let Some(ref mut user) = self.username {
+            zeroize_string(user);
+        }
+        if let Some(ref mut pass) = self.password {
+            zeroize_string(pass);
+        }
+    }
 }
 
 impl UpstreamProxyConfig {
@@ -145,9 +188,33 @@ pub fn sanitize_upstream_proxy_url(raw: &str) -> String {
     }
 }
 
-pub enum UpstreamStream {
+enum UpstreamTransport {
     Plain(TcpStream),
     Tls(Box<TlsStream<TcpStream>>),
+}
+
+pub struct UpstreamStream {
+    inner: UpstreamTransport,
+    buffered: Vec<u8>,
+    buffered_pos: usize,
+}
+
+impl UpstreamStream {
+    fn plain(stream: TcpStream) -> Self {
+        Self {
+            inner: UpstreamTransport::Plain(stream),
+            buffered: Vec::new(),
+            buffered_pos: 0,
+        }
+    }
+
+    fn tls(stream: TlsStream<TcpStream>) -> Self {
+        Self {
+            inner: UpstreamTransport::Tls(Box::new(stream)),
+            buffered: Vec::new(),
+            buffered_pos: 0,
+        }
+    }
 }
 
 impl AsyncRead for UpstreamStream {
@@ -156,9 +223,21 @@ impl AsyncRead for UpstreamStream {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        match &mut *self {
-            Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
-            Self::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
+        if self.buffered_pos < self.buffered.len() {
+            let avail = &self.buffered[self.buffered_pos..];
+            let take = avail.len().min(buf.remaining());
+            buf.put_slice(&avail[..take]);
+            self.buffered_pos += take;
+            if self.buffered_pos >= self.buffered.len() {
+                self.buffered.clear();
+                self.buffered.shrink_to_fit();
+                self.buffered_pos = 0;
+            }
+            return Poll::Ready(Ok(()));
+        }
+        match &mut self.inner {
+            UpstreamTransport::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            UpstreamTransport::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
         }
     }
 }
@@ -169,23 +248,23 @@ impl AsyncWrite for UpstreamStream {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        match &mut *self {
-            Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
-            Self::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
+        match &mut self.inner {
+            UpstreamTransport::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            UpstreamTransport::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
         }
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        match &mut *self {
-            Self::Plain(s) => Pin::new(s).poll_flush(cx),
-            Self::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
+        match &mut self.inner {
+            UpstreamTransport::Plain(s) => Pin::new(s).poll_flush(cx),
+            UpstreamTransport::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
         }
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        match &mut *self {
-            Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
-            Self::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
+        match &mut self.inner {
+            UpstreamTransport::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            UpstreamTransport::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
         }
     }
 }
@@ -229,9 +308,9 @@ pub async fn connect_via_upstream(
                 .await
                 .map_err(|_| "HTTPS proxy TLS handshake timeout".to_string())?
                 .map_err(|e| format!("HTTPS proxy TLS handshake failed: {e}"))?;
-            UpstreamStream::Tls(Box::new(tls))
+            UpstreamStream::tls(tls)
         }
-        UpstreamProxyScheme::Socks5 | UpstreamProxyScheme::Http => UpstreamStream::Plain(tcp),
+        UpstreamProxyScheme::Socks5 | UpstreamProxyScheme::Http => UpstreamStream::plain(tcp),
     };
 
     tokio::time::timeout(UPSTREAM_IO_TIMEOUT, async {
@@ -267,14 +346,18 @@ async fn connect_proxy_tcp(
     }
 
     if !is_lan_or_local_host(&cfg.host) && doh.is_enabled() {
-        if let Ok(ips) = doh.resolve_host(&cfg.host).await {
-            if !ips.is_empty() {
-                if let Ok(stream) = connect_ips_happy_eyeballs(&ips, cfg.port).await {
-                    let _ = stream.set_nodelay(true);
-                    return Ok(stream);
-                }
-            }
+        let ips = doh
+            .resolve_host(&cfg.host)
+            .await
+            .map_err(|e| format!("DoH resolution failed for upstream proxy: {e}"))?;
+        if ips.is_empty() {
+            return Err("DoH resolution returned no IPs for upstream proxy".into());
         }
+        let stream = connect_ips_happy_eyeballs(&ips, cfg.port)
+            .await
+            .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
+        let _ = stream.set_nodelay(true);
+        return Ok(stream);
     }
 
     let stream = tokio::time::timeout(
@@ -333,10 +416,9 @@ async fn socks5_handshake(
             auth_buf.extend_from_slice(user);
             auth_buf.push(pass.len() as u8);
             auth_buf.extend_from_slice(pass);
-            stream
-                .write_all(&auth_buf)
-                .await
-                .map_err(|e| format!("SOCKS5 auth write failed: {e}"))?;
+            let write_res = stream.write_all(&auth_buf).await;
+            zeroize_bytes(&mut auth_buf);
+            write_res.map_err(|e| format!("SOCKS5 auth write failed: {e}"))?;
             stream
                 .flush()
                 .await
@@ -435,38 +517,63 @@ async fn http_connect_handshake(
     if cfg.username.is_some() || cfg.password.is_some() {
         let user = cfg.username.as_deref().unwrap_or("");
         let pass = cfg.password.as_deref().unwrap_or("");
-        let encoded = encode_base64(format!("{user}:{pass}").as_bytes());
+        let mut creds = format!("{user}:{pass}");
+        let mut encoded = encode_base64(creds.as_bytes());
+        zeroize_string(&mut creds);
         req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+        zeroize_string(&mut encoded);
     }
     req.push_str("\r\n");
 
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .map_err(|e| format!("HTTP proxy CONNECT write failed: {e}"))?;
+    let write_res = stream.write_all(req.as_bytes()).await;
+    zeroize_string(&mut req);
+    write_res.map_err(|e| format!("HTTP proxy CONNECT write failed: {e}"))?;
     stream
         .flush()
         .await
         .map_err(|e| format!("HTTP proxy CONNECT flush failed: {e}"))?;
 
-    // Read one byte at a time until \r\n\r\n so no tunneled TLS bytes are buffered away.
+    // Buffered read via `BufReader`; any bytes already read past `\r\n\r\n` are preserved
+    // in `stream.buffered` so tunneled TLS bytes are never dropped.
     let mut resp_head = Vec::with_capacity(256);
-    let mut byte = [0u8; 1];
-    loop {
-        if resp_head.len() >= MAX_CONNECT_REPLY_BYTES {
-            return Err("HTTP proxy CONNECT header exceeded limit".into());
+    let leftover = {
+        let mut reader = BufReader::with_capacity(2048, &mut *stream);
+        loop {
+            let chunk = reader
+                .fill_buf()
+                .await
+                .map_err(|e| format!("HTTP proxy CONNECT read failed: {e}"))?;
+            if chunk.is_empty() {
+                return Err("HTTP proxy closed connection before CONNECT response".into());
+            }
+            let prev_len = resp_head.len();
+            let remaining_cap = MAX_CONNECT_REPLY_BYTES.saturating_sub(prev_len);
+            if remaining_cap == 0 {
+                return Err("HTTP proxy CONNECT header exceeded limit".into());
+            }
+            let take = chunk.len().min(remaining_cap);
+            resp_head.extend_from_slice(&chunk[..take]);
+
+            let search_start = prev_len.saturating_sub(3);
+            if let Some(rel_end) = resp_head[search_start..]
+                .windows(4)
+                .position(|w| w == b"\r\n\r\n")
+            {
+                let header_total = search_start + rel_end + 4;
+                let consumed_from_chunk = header_total - prev_len;
+                resp_head.truncate(header_total);
+                reader.consume(consumed_from_chunk);
+                break reader.buffer().to_vec();
+            }
+            reader.consume(take);
+            if resp_head.len() >= MAX_CONNECT_REPLY_BYTES {
+                return Err("HTTP proxy CONNECT header exceeded limit".into());
+            }
         }
-        let n = stream
-            .read(&mut byte)
-            .await
-            .map_err(|e| format!("HTTP proxy CONNECT read failed: {e}"))?;
-        if n == 0 {
-            return Err("HTTP proxy closed connection before CONNECT response".into());
-        }
-        resp_head.push(byte[0]);
-        if resp_head.ends_with(b"\r\n\r\n") {
-            break;
-        }
+    };
+    if !leftover.is_empty() {
+        stream.buffered = leftover;
+        stream.buffered_pos = 0;
     }
 
     let head_str =
@@ -671,5 +778,50 @@ mod tests {
         let mut out = [0u8; 3];
         stream.read_exact(&mut out).await.unwrap();
         assert_eq!(&out, b"ACK");
+    }
+
+    #[tokio::test]
+    async fn upstream_config_redacts_debug_fails_closed_on_doh_and_buffers_connect_reply() {
+        // 1. Debug output redacts username & password
+        let cfg = parse_upstream_proxy_url("socks5://alice:SuperSecret!@proxy.example:1080").unwrap();
+        let dbg = format!("{cfg:?}");
+        assert!(dbg.contains("<redacted>"), "expected redacted debug: {dbg}");
+        assert!(!dbg.contains("alice"), "username leaked in debug: {dbg}");
+        assert!(!dbg.contains("SuperSecret!"), "password leaked in debug: {dbg}");
+
+        // 2. Buffered HTTP CONNECT preserves pipelined bytes sent in the same TCP segment
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let _ = sock.read(&mut buf).await.unwrap();
+            sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\nPIPELINED")
+                .await
+                .unwrap();
+            sock.flush().await.unwrap();
+        });
+        let local_cfg = parse_upstream_proxy_url(&format!("http://127.0.0.1:{port}")).unwrap();
+        let doh = DohResolver::new("cloudflare", "");
+        let mut stream = connect_via_upstream(&local_cfg, "example.com", 443, &doh, 47189)
+            .await
+            .unwrap();
+        let mut pipelined = [0u8; 9];
+        stream.read_exact(&mut pipelined).await.unwrap();
+        assert_eq!(&pipelined, b"PIPELINED");
+
+        // 3. Public upstream proxy host fails closed when DoH fails (no clearnet OS DNS fallback)
+        let bad_doh = DohResolver::new("custom", "https://nonexistent.invalid/dns-query");
+        // Point custom DoH bootstrap cache at a closed local port? No, custom DoH host itself
+        // fails DoH bootstrap; either way `resolve_host` fails and `connect_proxy_tcp` must fail closed.
+        let public_cfg = parse_upstream_proxy_url("socks5://proxy.nonexistent.invalid:1080").unwrap();
+        let err = connect_via_upstream(&public_cfg, "example.com", 443, &bad_doh, 47189)
+            .await
+            .err()
+            .expect("expected fail-closed DoH error");
+        assert!(
+            err.contains("DoH resolution failed"),
+            "expected DoH failure (no OS DNS fallback), got: {err}"
+        );
     }
 }

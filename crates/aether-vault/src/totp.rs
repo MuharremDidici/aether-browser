@@ -128,6 +128,14 @@ fn parse_totp_input(secret_or_uri: &str) -> Result<ParsedTotpParams, String> {
     })
 }
 
+fn dynamic_truncate(mac: &[u8]) -> u32 {
+    let offset = (mac[mac.len() - 1] & 0x0f) as usize;
+    ((u32::from(mac[offset] & 0x7f)) << 24)
+        | ((u32::from(mac[offset + 1])) << 16)
+        | ((u32::from(mac[offset + 2])) << 8)
+        | u32::from(mac[offset + 3])
+}
+
 /// Generates an RFC 6238 TOTP code from either a raw Base32 secret or a full `otpauth://totp/...`
 /// URI (supporting `SHA1`/`SHA256`/`SHA512`, `6`/`8` digits, and custom `period`).
 pub(crate) fn generate_totp(secret_or_uri: &str, now_secs: u64) -> Result<TotpCode, String> {
@@ -141,26 +149,33 @@ pub(crate) fn generate_totp(secret_or_uri: &str, now_secs: u64) -> Result<TotpCo
 
     let counter = now_secs / params.period;
     let counter_bytes = counter.to_be_bytes();
-    let mut mac: Vec<u8> = match params.algorithm {
-        TotpAlgorithm::Sha1 => hmac_sha1(&key, &counter_bytes).to_vec(),
-        TotpAlgorithm::Sha256 => hmac_sha256(&key, &counter_bytes).to_vec(),
-        TotpAlgorithm::Sha512 => hmac_sha512(&key, &counter_bytes).to_vec(),
+    let mut binary = match params.algorithm {
+        TotpAlgorithm::Sha1 => {
+            let mut mac = hmac_sha1(&key, &counter_bytes);
+            let val = dynamic_truncate(&mac);
+            mac.zeroize();
+            val
+        }
+        TotpAlgorithm::Sha256 => {
+            let mut mac = hmac_sha256(&key, &counter_bytes);
+            let val = dynamic_truncate(&mac);
+            mac.zeroize();
+            val
+        }
+        TotpAlgorithm::Sha512 => {
+            let mut mac = hmac_sha512(&key, &counter_bytes);
+            let val = dynamic_truncate(&mac);
+            mac.zeroize();
+            val
+        }
     };
     key.zeroize();
 
-    let offset = (mac[mac.len() - 1] & 0x0f) as usize;
-    let binary = ((u32::from(mac[offset] & 0x7f)) << 24)
-        | ((u32::from(mac[offset + 1])) << 16)
-        | ((u32::from(mac[offset + 2])) << 8)
-        | u32::from(mac[offset + 3]);
-    mac.zeroize();
-
     let modulus = 10u32.pow(params.digits);
-    let code = format!(
-        "{:0width$}",
-        binary % modulus,
-        width = params.digits as usize
-    );
+    let mut otp_val = binary % modulus;
+    binary.zeroize();
+    let code = format!("{:0width$}", otp_val, width = params.digits as usize);
+    otp_val.zeroize();
     let remaining_secs = params.period - (now_secs % params.period);
     Ok(TotpCode {
         code,
@@ -515,13 +530,14 @@ fn decode_base32(input: &str) -> Result<Vec<u8>, String> {
     let mut buffer: u32 = 0;
     let mut bits_left: u32 = 0;
 
-    for ch in cleaned.bytes() {
+    let mut bad_char: Option<char> = None;
+    for ch in cleaned.chars() {
         let val = match ch {
-            b'A'..=b'Z' => (ch - b'A') as u32,
-            b'2'..=b'7' => (ch - b'2') as u32 + 26,
+            'A'..='Z' => (ch as u32) - ('A' as u32),
+            '2'..='7' => (ch as u32) - ('2' as u32) + 26,
             _ => {
-                cleaned.zeroize();
-                return Err(format!("Invalid Base32 character: '{}'", ch as char));
+                bad_char = Some(ch);
+                break;
             }
         };
         buffer = (buffer << 5) | val;
@@ -532,6 +548,10 @@ fn decode_base32(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     cleaned.zeroize();
+    if let Some(ch) = bad_char {
+        out.zeroize();
+        return Err(format!("Invalid Base32 character: '{ch}'"));
+    }
     Ok(out)
 }
 
@@ -541,8 +561,9 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     const BLOCK_LEN: usize = 64;
     let mut key_block = [0u8; BLOCK_LEN];
     if key.len() > BLOCK_LEN {
-        let digest = sha1(key);
+        let mut digest = sha1(key);
         key_block[..20].copy_from_slice(&digest);
+        digest.zeroize();
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
@@ -557,7 +578,7 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     let mut inner_buf = Vec::with_capacity(BLOCK_LEN + data.len());
     inner_buf.extend_from_slice(&ipad);
     inner_buf.extend_from_slice(data);
-    let inner_hash = sha1(&inner_buf);
+    let mut inner_hash = sha1(&inner_buf);
 
     let mut outer_buf = Vec::with_capacity(BLOCK_LEN + 20);
     outer_buf.extend_from_slice(&opad);
@@ -568,6 +589,7 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     ipad.zeroize();
     opad.zeroize();
     inner_buf.zeroize();
+    inner_hash.zeroize();
     outer_buf.zeroize();
     out
 }
@@ -576,8 +598,9 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     const BLOCK_LEN: usize = 64;
     let mut key_block = [0u8; BLOCK_LEN];
     if key.len() > BLOCK_LEN {
-        let digest = Sha256::digest(key);
+        let mut digest: [u8; 32] = Sha256::digest(key).into();
         key_block[..32].copy_from_slice(&digest);
+        digest.zeroize();
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
@@ -610,8 +633,9 @@ fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
     const BLOCK_LEN: usize = 128;
     let mut key_block = [0u8; BLOCK_LEN];
     if key.len() > BLOCK_LEN {
-        let digest = Sha512::digest(key);
+        let mut digest: [u8; 64] = Sha512::digest(key).into();
         key_block[..64].copy_from_slice(&digest);
+        digest.zeroize();
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
@@ -775,5 +799,12 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decode_base32_formats_non_ascii_utf8_characters_accurately() {
+        let err = PasswordVault::generate_totp("JBSWé3DP", 59).unwrap_err();
+        assert!(err.contains("'É'") || err.contains("'é'"), "unexpected error: {err}");
+        assert!(!err.contains('Ã'), "must not cast raw UTF-8 byte: {err}");
     }
 }

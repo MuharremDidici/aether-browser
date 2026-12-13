@@ -29,7 +29,7 @@ pub(crate) const SCRYPT_P: u32 = 1;
 const MIN_SCRYPT_LOG_N: u8 = 12;
 const MAX_SCRYPT_LOG_N: u8 = 20;
 const MIN_SCRYPT_R: u32 = 1;
-const MAX_SCRYPT_R: u32 = 16;
+const MAX_SCRYPT_R: u32 = 8;
 const MIN_SCRYPT_P: u32 = 1;
 const MAX_SCRYPT_P: u32 = 4;
 
@@ -361,6 +361,7 @@ pub(crate) fn compute_vault_mac(
     msg.extend_from_slice(&persisted.kdf.r.to_le_bytes());
     msg.extend_from_slice(&persisted.kdf.p.to_le_bytes());
     msg.extend_from_slice(&(persisted.kdf.key_len as u64).to_le_bytes());
+    msg.extend_from_slice(&persisted.updated_at.to_le_bytes());
     msg.extend_from_slice(persisted.verifier.iv.as_bytes());
     msg.push(0);
     msg.extend_from_slice(persisted.verifier.ciphertext.as_bytes());
@@ -378,17 +379,21 @@ pub(crate) fn compute_vault_mac(
         msg.push(0);
     }
 
-    let tag = hmac_sha256(&mac_key, &msg);
+    let mut tag = hmac_sha256(&mac_key, &msg);
     mac_key.zeroize();
-    B64.encode(tag)
+    msg.zeroize();
+    let encoded = B64.encode(tag);
+    tag.zeroize();
+    encoded
 }
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     const BLOCK_LEN: usize = 64;
     let mut key_block = [0u8; BLOCK_LEN];
     if key.len() > BLOCK_LEN {
-        let digest = Sha256::digest(key);
+        let mut digest: [u8; 32] = Sha256::digest(key).into();
         key_block[..32].copy_from_slice(&digest);
+        digest.zeroize();
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
@@ -463,7 +468,7 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
                 40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC_u32),
                 _ => (b ^ c ^ d, 0xCA62_C1D6u32),
             };
-            let temp = a
+            let mut temp = a
                 .rotate_left(5)
                 .wrapping_add(f)
                 .wrapping_add(e)
@@ -474,6 +479,7 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
             c = b.rotate_left(30);
             b = a;
             a = temp;
+            temp.zeroize();
         }
 
         h0 = h0.wrapping_add(a);
@@ -481,6 +487,11 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
         h2 = h2.wrapping_add(c);
         h3 = h3.wrapping_add(d);
         h4 = h4.wrapping_add(e);
+        a.zeroize();
+        b.zeroize();
+        c.zeroize();
+        d.zeroize();
+        e.zeroize();
     }
     w.zeroize();
     padded.zeroize();
@@ -491,6 +502,11 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     out[8..12].copy_from_slice(&h2.to_be_bytes());
     out[12..16].copy_from_slice(&h3.to_be_bytes());
     out[16..20].copy_from_slice(&h4.to_be_bytes());
+    h0.zeroize();
+    h1.zeroize();
+    h2.zeroize();
+    h3.zeroize();
+    h4.zeroize();
     out
 }
 
@@ -591,5 +607,30 @@ mod tests {
             sha1_upper_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "84983E441C3BD26EBAAE4AA1F95129E5E54670F1"
         );
+    }
+
+    #[test]
+    fn rejects_scrypt_r_above_8_and_updated_at_tampering() {
+        let dir = temp_dir("rsec18-crypto");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("MasterKey#9999").unwrap();
+        vault.lock();
+
+        let raw = fs::read_to_string(vault.vault_file_path()).unwrap();
+        let mut bad_r: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
+        bad_r.kdf.r = 9;
+        assert!(validate_kdf_meta(&bad_r.kdf).is_err());
+
+        let mut bad_ts: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
+        bad_ts.updated_at = bad_ts.updated_at.saturating_add(1);
+        fs::write(
+            vault.vault_file_path(),
+            serde_json::to_string_pretty(&bad_ts).unwrap(),
+        )
+        .unwrap();
+        let mut reloaded = PasswordVault::new(dir.clone());
+        assert!(!reloaded.unlock("MasterKey#9999").unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -11,9 +11,9 @@ use tokio::task::JoinSet;
 use crate::doh::DohResolver;
 use crate::dpi::{read_tls_client_hello, write_initial_flight, write_initial_http_request};
 use crate::security::{
-    check_resolved_socket_addr, is_cloud_metadata_target, is_self_loop_target,
-    parse_connect_target, parse_http_proxy_target, SecurityError, MAX_CONCURRENT_CONNECTIONS,
-    MAX_HEADER_BYTES,
+    check_resolved_socket_addr, is_cloud_metadata_target, is_lan_or_local_host,
+    is_self_loop_target, parse_connect_target, parse_http_proxy_target, SecurityError,
+    MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_BYTES,
 };
 use crate::tor::{TorConnectError, TorEngine};
 use crate::upstream::{connect_via_upstream, parse_upstream_proxy_url};
@@ -139,13 +139,19 @@ pub fn spawn_listener_accept_loop(
                     match accept_res {
                         Ok((stream, _peer)) => {
                             let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
-                                let mut s = stream;
-                                let _ = write_http_error(
-                                    &mut s,
-                                    503,
-                                    "Service Unavailable",
-                                    "Too many concurrent connections",
-                                ).await;
+                                tokio::spawn(async move {
+                                    let mut s = stream;
+                                    let _ = tokio::time::timeout(
+                                        Duration::from_secs(2),
+                                        write_http_error(
+                                            &mut s,
+                                            503,
+                                            "Service Unavailable",
+                                            "Too many concurrent connections",
+                                        ),
+                                    )
+                                    .await;
+                                });
                                 continue;
                             };
 
@@ -378,6 +384,62 @@ async fn write_connect_error(
     }
 }
 
+enum TunnelConnectErr {
+    DohFailed,
+    Connect(ConnectError),
+}
+
+async fn connect_doh_or_direct(
+    host: &str,
+    port: u16,
+    local_port: u16,
+    doh: &DohResolver,
+    use_doh_if_public: bool,
+) -> Result<TcpStream, TunnelConnectErr> {
+    if use_doh_if_public && !is_lan_or_local_host(host) {
+        let ips = doh
+            .resolve_host(host)
+            .await
+            .map_err(|_| TunnelConnectErr::DohFailed)?;
+        connect_via_addrs(&ips, port, local_port)
+            .await
+            .map_err(TunnelConnectErr::Connect)
+    } else {
+        connect_direct(host, port, local_port)
+            .await
+            .map_err(TunnelConnectErr::Connect)
+    }
+}
+
+async fn write_tunnel_connect_error(
+    client: &mut TcpStream,
+    state: &ProxySharedState,
+    err: TunnelConnectErr,
+) -> std::io::Result<()> {
+    match err {
+        TunnelConnectErr::DohFailed => {
+            write_http_error(client, 502, "Bad Gateway", "DoH resolution failed").await
+        }
+        TunnelConnectErr::Connect(e) => write_connect_error(client, state, e).await,
+    }
+}
+
+async fn write_with_handshake_timeout<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    bytes: &[u8],
+    flush: bool,
+) -> std::io::Result<()> {
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        stream.write_all(bytes).await?;
+        if flush {
+            stream.flush().await?;
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy handshake write timeout"))?
+}
+
 async fn handle_connect(
     mut client: TcpStream,
     target: &str,
@@ -416,11 +478,14 @@ async fn handle_connect(
                     return Ok(());
                 }
             };
-            client
-                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                .await?;
+            write_with_handshake_timeout(
+                &mut client,
+                b"HTTP/1.1 200 Connection Established\r\n\r\n",
+                false,
+            )
+            .await?;
             if !leftover.is_empty() {
-                upstream.write_all(&leftover).await?;
+                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
                 state
                     .bytes_proxied
                     .fetch_add(leftover.len() as u64, Ordering::Relaxed);
@@ -436,26 +501,22 @@ async fn handle_connect(
             .await
         }
         TunnelMode::Doh => {
-            let ips = match state.doh.resolve_host(&host).await {
-                Ok(ips) => ips,
-                Err(_) => {
-                    write_http_error(&mut client, 502, "Bad Gateway", "DoH resolution failed")
-                        .await?;
-                    return Ok(());
-                }
-            };
-            let mut upstream = match connect_via_addrs(&ips, port, local_port).await {
-                Ok(s) => s,
-                Err(e) => {
-                    write_connect_error(&mut client, &state, e).await?;
-                    return Ok(());
-                }
-            };
-            client
-                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                .await?;
+            let mut upstream =
+                match connect_doh_or_direct(&host, port, local_port, &state.doh, true).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        write_tunnel_connect_error(&mut client, &state, e).await?;
+                        return Ok(());
+                    }
+                };
+            write_with_handshake_timeout(
+                &mut client,
+                b"HTTP/1.1 200 Connection Established\r\n\r\n",
+                false,
+            )
+            .await?;
             if !leftover.is_empty() {
-                upstream.write_all(&leftover).await?;
+                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
                 state
                     .bytes_proxied
                     .fetch_add(leftover.len() as u64, Ordering::Relaxed);
@@ -471,58 +532,58 @@ async fn handle_connect(
             .await
         }
         TunnelMode::FastDpi => {
-            let mut upstream = if state.doh.is_enabled() {
-                let ips = match state.doh.resolve_host(&host).await {
-                    Ok(ips) => ips,
-                    Err(_) => {
-                        write_http_error(&mut client, 502, "Bad Gateway", "DoH resolution failed")
-                            .await?;
-                        return Ok(());
-                    }
-                };
-                match connect_via_addrs(&ips, port, local_port).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        write_connect_error(&mut client, &state, e).await?;
-                        return Ok(());
-                    }
-                }
-            } else {
-                match connect_direct(&host, port, local_port).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        write_connect_error(&mut client, &state, e).await?;
-                        return Ok(());
-                    }
+            let mut upstream = match connect_doh_or_direct(
+                &host,
+                port,
+                local_port,
+                &state.doh,
+                state.doh.is_enabled(),
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    write_tunnel_connect_error(&mut client, &state, e).await?;
+                    return Ok(());
                 }
             };
             let _ = upstream.set_nodelay(true);
 
-            client
-                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                .await?;
+            write_with_handshake_timeout(
+                &mut client,
+                b"HTTP/1.1 200 Connection Established\r\n\r\n",
+                false,
+            )
+            .await?;
 
             if cfg.dpi_split_sni {
                 // Capture the full initial TLS ClientHello record (up to 16 KiB + 5) so SNI record splitting applies.
+                // If idle preconnect times out with an empty buffer, fall through directly to relay.
                 let initial_buf =
-                    match read_tls_client_hello(&mut client, leftover, HANDSHAKE_TIMEOUT).await {
-                        Ok(buf) if buf.is_empty() => return Ok(()),
-                        Ok(buf) => buf,
-                        Err(e) => return Err(e),
-                    };
-
-                write_initial_flight(
-                    &mut upstream,
-                    &initial_buf,
-                    cfg.dpi_split_sni,
-                    cfg.dpi_chunk_size,
-                )
-                .await?;
-                state
-                    .bytes_proxied
-                    .fetch_add(initial_buf.len() as u64, Ordering::Relaxed);
+                    read_tls_client_hello(&mut client, leftover, HANDSHAKE_TIMEOUT).await?;
+                if !initial_buf.is_empty() {
+                    tokio::time::timeout(
+                        HANDSHAKE_TIMEOUT,
+                        write_initial_flight(
+                            &mut upstream,
+                            &initial_buf,
+                            cfg.dpi_split_sni,
+                            cfg.dpi_chunk_size,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "proxy handshake write timeout",
+                        )
+                    })??;
+                    state
+                        .bytes_proxied
+                        .fetch_add(initial_buf.len() as u64, Ordering::Relaxed);
+                }
             } else if !leftover.is_empty() {
-                upstream.write_all(&leftover).await?;
+                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
                 state
                     .bytes_proxied
                     .fetch_add(leftover.len() as u64, Ordering::Relaxed);
@@ -577,12 +638,14 @@ async fn handle_connect(
                 }
             };
 
-            client
-                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                .await?;
+            write_with_handshake_timeout(
+                &mut client,
+                b"HTTP/1.1 200 Connection Established\r\n\r\n",
+                false,
+            )
+            .await?;
             if !leftover.is_empty() {
-                tor_stream.write_all(&leftover).await?;
-                tor_stream.flush().await?;
+                write_with_handshake_timeout(&mut tor_stream, &leftover, true).await?;
                 state
                     .bytes_proxied
                     .fetch_add(leftover.len() as u64, Ordering::Relaxed);
@@ -642,12 +705,14 @@ async fn handle_connect(
                 }
             };
 
-            client
-                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                .await?;
+            write_with_handshake_timeout(
+                &mut client,
+                b"HTTP/1.1 200 Connection Established\r\n\r\n",
+                false,
+            )
+            .await?;
             if !leftover.is_empty() {
-                upstream.write_all(&leftover).await?;
-                upstream.flush().await?;
+                write_with_handshake_timeout(&mut upstream, &leftover, true).await?;
                 state
                     .bytes_proxied
                     .fetch_add(leftover.len() as u64, Ordering::Relaxed);
@@ -697,7 +762,7 @@ async fn handle_plain_http(
         return Ok(());
     }
 
-    if validate_forwarded_headers(header_lines).is_err() {
+    if validate_forwarded_headers(version, header_lines).is_err() {
         write_http_error(&mut client, 400, "Bad Request", "Malformed or smuggled HTTP headers").await?;
         return Ok(());
     }
@@ -725,9 +790,9 @@ async fn handle_plain_http(
                     return Ok(());
                 }
             };
-            upstream.write_all(outgoing_req.as_bytes()).await?;
+            write_with_handshake_timeout(&mut upstream, outgoing_req.as_bytes(), false).await?;
             if !leftover.is_empty() {
-                upstream.write_all(&leftover).await?;
+                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
             }
             state.bytes_proxied.fetch_add(
                 (outgoing_req.len() + leftover.len()) as u64,
@@ -744,24 +809,19 @@ async fn handle_plain_http(
             .await
         }
         TunnelMode::Doh => {
-            let ips = match state.doh.resolve_host(&parsed.host).await {
-                Ok(ips) => ips,
-                Err(_) => {
-                    write_http_error(&mut client, 502, "Bad Gateway", "DoH resolution failed")
-                        .await?;
-                    return Ok(());
-                }
-            };
-            let mut upstream = match connect_via_addrs(&ips, parsed.port, local_port).await {
-                Ok(s) => s,
-                Err(e) => {
-                    write_connect_error(&mut client, &state, e).await?;
-                    return Ok(());
-                }
-            };
-            upstream.write_all(outgoing_req.as_bytes()).await?;
+            let mut upstream =
+                match connect_doh_or_direct(&parsed.host, parsed.port, local_port, &state.doh, true)
+                    .await
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        write_tunnel_connect_error(&mut client, &state, e).await?;
+                        return Ok(());
+                    }
+                };
+            write_with_handshake_timeout(&mut upstream, outgoing_req.as_bytes(), false).await?;
             if !leftover.is_empty() {
-                upstream.write_all(&leftover).await?;
+                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
             }
             state.bytes_proxied.fetch_add(
                 (outgoing_req.len() + leftover.len()) as u64,
@@ -778,40 +838,39 @@ async fn handle_plain_http(
             .await
         }
         TunnelMode::FastDpi => {
-            let mut upstream = if state.doh.is_enabled() {
-                let ips = match state.doh.resolve_host(&parsed.host).await {
-                    Ok(ips) => ips,
-                    Err(_) => {
-                        write_http_error(&mut client, 502, "Bad Gateway", "DoH resolution failed")
-                            .await?;
-                        return Ok(());
-                    }
-                };
-                match connect_via_addrs(&ips, parsed.port, local_port).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        write_connect_error(&mut client, &state, e).await?;
-                        return Ok(());
-                    }
-                }
-            } else {
-                match connect_direct(&parsed.host, parsed.port, local_port).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        write_connect_error(&mut client, &state, e).await?;
-                        return Ok(());
-                    }
+            let mut upstream = match connect_doh_or_direct(
+                &parsed.host,
+                parsed.port,
+                local_port,
+                &state.doh,
+                state.doh.is_enabled(),
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    write_tunnel_connect_error(&mut client, &state, e).await?;
+                    return Ok(());
                 }
             };
-            write_initial_http_request(
-                &mut upstream,
-                outgoing_req.as_bytes(),
-                cfg.dpi_split_sni,
-                cfg.dpi_chunk_size,
+            tokio::time::timeout(
+                HANDSHAKE_TIMEOUT,
+                write_initial_http_request(
+                    &mut upstream,
+                    outgoing_req.as_bytes(),
+                    cfg.dpi_split_sni,
+                    cfg.dpi_chunk_size,
+                ),
             )
-            .await?;
+            .await
+            .map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "proxy handshake write timeout",
+                )
+            })??;
             if !leftover.is_empty() {
-                upstream.write_all(&leftover).await?;
+                write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
             }
             state.bytes_proxied.fetch_add(
                 (outgoing_req.len() + leftover.len()) as u64,
@@ -869,11 +928,10 @@ async fn handle_plain_http(
                         return Ok(());
                     }
                 };
-            tor_stream.write_all(outgoing_req.as_bytes()).await?;
+            write_with_handshake_timeout(&mut tor_stream, outgoing_req.as_bytes(), leftover.is_empty()).await?;
             if !leftover.is_empty() {
-                tor_stream.write_all(&leftover).await?;
+                write_with_handshake_timeout(&mut tor_stream, &leftover, true).await?;
             }
-            tor_stream.flush().await?;
             state.bytes_proxied.fetch_add(
                 (outgoing_req.len() + leftover.len()) as u64,
                 Ordering::Relaxed,
@@ -932,11 +990,10 @@ async fn handle_plain_http(
                     return Ok(());
                 }
             };
-            upstream.write_all(outgoing_req.as_bytes()).await?;
+            write_with_handshake_timeout(&mut upstream, outgoing_req.as_bytes(), leftover.is_empty()).await?;
             if !leftover.is_empty() {
-                upstream.write_all(&leftover).await?;
+                write_with_handshake_timeout(&mut upstream, &leftover, true).await?;
             }
-            upstream.flush().await?;
             state.bytes_proxied.fetch_add(
                 (outgoing_req.len() + leftover.len()) as u64,
                 Ordering::Relaxed,
@@ -1498,8 +1555,7 @@ async fn write_http_error(
          Connection: close\r\n\r\n{body}",
         body.len()
     );
-    stream.write_all(resp.as_bytes()).await?;
-    stream.flush().await
+    write_with_handshake_timeout(stream, resp.as_bytes(), true).await
 }
 
 async fn write_proxy_auth_required(stream: &mut TcpStream) -> std::io::Result<()> {
@@ -1512,8 +1568,7 @@ async fn write_proxy_auth_required(stream: &mut TcpStream) -> std::io::Result<()
          Connection: close\r\n\r\n{body}",
         body.len()
     );
-    stream.write_all(resp.as_bytes()).await?;
-    stream.flush().await
+    write_with_handshake_timeout(stream, resp.as_bytes(), true).await
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1611,9 +1666,12 @@ pub(crate) fn verify_proxy_auth_header(header_lines: &[&str], expected_token: &s
     exact_match | pass_match
 }
 
-pub(crate) fn validate_forwarded_headers(header_lines: &[&str]) -> Result<(), &'static str> {
+pub(crate) fn validate_forwarded_headers(
+    version: &str,
+    header_lines: &[&str],
+) -> Result<(), &'static str> {
     let mut content_length: Option<u64> = None;
-    let mut has_transfer_encoding = false;
+    let mut te_count = 0usize;
     let mut host_count = 0usize;
 
     for line in header_lines {
@@ -1642,7 +1700,42 @@ pub(crate) fn validate_forwarded_headers(header_lines: &[&str]) -> Result<(), &'
                 return Err("duplicate Host header");
             }
         } else if name_lc == "transfer-encoding" {
-            has_transfer_encoding = true;
+            if version.eq_ignore_ascii_case("HTTP/1.0") {
+                return Err("Transfer-Encoding is not allowed on HTTP/1.0 requests");
+            }
+            te_count += 1;
+            if te_count > 1 {
+                return Err("duplicate Transfer-Encoding header");
+            }
+            let tokens: Vec<String> = val
+                .split(',')
+                .map(|t| t.trim().to_ascii_lowercase())
+                .collect();
+            if tokens.is_empty() || tokens.iter().any(|t| t.is_empty()) {
+                return Err("invalid Transfer-Encoding value");
+            }
+            let mut seen_codings: Vec<&str> = Vec::new();
+            for (idx, tok) in tokens.iter().enumerate() {
+                let is_last = idx + 1 == tokens.len();
+                match tok.as_str() {
+                    "chunked" => {
+                        if !is_last || seen_codings.contains(&"chunked") {
+                            return Err("invalid chunked Transfer-Encoding placement");
+                        }
+                        seen_codings.push("chunked");
+                    }
+                    "gzip" | "x-gzip" | "deflate" | "compress" => {
+                        if seen_codings.contains(&tok.as_str()) {
+                            return Err("duplicate Transfer-Encoding coding");
+                        }
+                        seen_codings.push(tok.as_str());
+                    }
+                    _ => return Err("non-standard Transfer-Encoding coding"),
+                }
+            }
+            if seen_codings.last() != Some(&"chunked") {
+                return Err("Transfer-Encoding must end with chunked");
+            }
         } else if name_lc == "content-length" {
             let trimmed = val.trim();
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
@@ -1659,7 +1752,7 @@ pub(crate) fn validate_forwarded_headers(header_lines: &[&str]) -> Result<(), &'
         }
     }
 
-    if has_transfer_encoding && content_length.is_some() {
+    if te_count > 0 && content_length.is_some() {
         return Err("ambiguous Transfer-Encoding with Content-Length");
     }
     Ok(())
@@ -1701,8 +1794,19 @@ pub(crate) fn build_forwarded_http_request(
     }
     let preserve_upgrade = has_upgrade_header && is_websocket_upgrade;
 
+    let host_disp = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let canonical_host = if port == 80 {
+        format!("Host: {host_disp}\r\n")
+    } else {
+        format!("Host: {host_disp}:{port}\r\n")
+    };
+
     let mut outgoing_req = format!("{method} {origin_form} {version}\r\n");
-    let mut has_host = false;
+    let mut emitted_host = false;
     for line in header_lines {
         if let Some((name, _)) = line.split_once(':') {
             let name_lc = name.trim().to_ascii_lowercase();
@@ -1722,23 +1826,18 @@ pub(crate) fn build_forwarded_http_request(
                 continue;
             }
             if name_lc == "host" {
-                has_host = true;
+                if !emitted_host {
+                    outgoing_req.push_str(&canonical_host);
+                    emitted_host = true;
+                }
+                continue;
             }
         }
         outgoing_req.push_str(line);
         outgoing_req.push_str("\r\n");
     }
-    if !has_host {
-        let host_disp = if host.contains(':') && !host.starts_with('[') {
-            format!("[{host}]")
-        } else {
-            host.to_string()
-        };
-        if port == 80 {
-            outgoing_req.push_str(&format!("Host: {host_disp}\r\n"));
-        } else {
-            outgoing_req.push_str(&format!("Host: {host_disp}:{port}\r\n"));
-        }
+    if !emitted_host {
+        outgoing_req.push_str(&canonical_host);
     }
     if preserve_upgrade {
         outgoing_req.push_str("Connection: Upgrade\r\n\r\n");
@@ -1826,21 +1925,27 @@ mod tests {
 
     #[test]
     fn rejects_smuggled_headers_and_protects_framing_headers_from_connection_stripping() {
-        assert!(validate_forwarded_headers(&[
-            "Host: example.com",
-            "Content-Length: 5",
-            "Transfer-Encoding: chunked",
-        ])
+        assert!(validate_forwarded_headers(
+            "HTTP/1.1",
+            &[
+                "Host: example.com",
+                "Content-Length: 5",
+                "Transfer-Encoding: chunked",
+            ]
+        )
         .is_err());
-        assert!(validate_forwarded_headers(&[
-            "Host: example.com",
-            "Content-Length: 5",
-            "Content-Length: 10",
-        ])
+        assert!(validate_forwarded_headers(
+            "HTTP/1.1",
+            &[
+                "Host: example.com",
+                "Content-Length: 5",
+                "Content-Length: 10",
+            ]
+        )
         .is_err());
-        assert!(validate_forwarded_headers(&["Host: a", "Host: b"]).is_err());
-        assert!(validate_forwarded_headers(&["Content-Length : 5"]).is_err());
-        assert!(validate_forwarded_headers(&["X-Bad: foo\nInjected: bar"]).is_err());
+        assert!(validate_forwarded_headers("HTTP/1.1", &["Host: a", "Host: b"]).is_err());
+        assert!(validate_forwarded_headers("HTTP/1.1", &["Content-Length : 5"]).is_err());
+        assert!(validate_forwarded_headers("HTTP/1.1", &["X-Bad: foo\nInjected: bar"]).is_err());
 
         // `Connection: Content-Length, Host` must NOT strip framing/Host headers
         let headers = [
@@ -1849,7 +1954,7 @@ mod tests {
             "Content-Length: 4",
             "X-Drop: bye",
         ];
-        assert!(validate_forwarded_headers(&headers).is_ok());
+        assert!(validate_forwarded_headers("HTTP/1.1", &headers).is_ok());
         let out = build_forwarded_http_request("POST", "/api", "HTTP/1.1", "example.com", 80, &headers);
         assert!(out.contains("Host: example.com\r\n"));
         assert!(out.contains("Content-Length: 4\r\n"));
@@ -1945,5 +2050,58 @@ mod tests {
         assert_ne!(port1, port2);
         drop(listener2);
         drop(listener1);
+    }
+
+    #[test]
+    fn rewrites_mismatched_host_and_rejects_http10_or_invalid_transfer_encoding() {
+        // Mismatched Host header must be rewritten to match dialed authority
+        let req = build_forwarded_http_request(
+            "GET",
+            "/admin",
+            "HTTP/1.1",
+            "victim.example",
+            8443,
+            &["Host: attacker.evil", "Accept: */*"],
+        );
+        assert!(req.contains("Host: victim.example:8443\r\n"));
+        assert!(!req.contains("attacker.evil"));
+
+        // HTTP/1.0 must reject Transfer-Encoding
+        assert!(validate_forwarded_headers(
+            "HTTP/1.0",
+            &["Host: example.com", "Transfer-Encoding: chunked"],
+        )
+        .is_err());
+
+        // Duplicate or non-standard Transfer-Encoding must be rejected
+        assert!(validate_forwarded_headers(
+            "HTTP/1.1",
+            &[
+                "Host: example.com",
+                "Transfer-Encoding: chunked",
+                "Transfer-Encoding: chunked",
+            ],
+        )
+        .is_err());
+        assert!(validate_forwarded_headers(
+            "HTTP/1.1",
+            &["Host: example.com", "Transfer-Encoding: xchunked"],
+        )
+        .is_err());
+        assert!(validate_forwarded_headers(
+            "HTTP/1.1",
+            &["Host: example.com", "Transfer-Encoding: identity"],
+        )
+        .is_err());
+        assert!(validate_forwarded_headers(
+            "HTTP/1.1",
+            &["Host: example.com", "Transfer-Encoding: chunked, gzip"],
+        )
+        .is_err());
+        assert!(validate_forwarded_headers(
+            "HTTP/1.1",
+            &["Host: example.com", "Transfer-Encoding: gzip, chunked"],
+        )
+        .is_ok());
     }
 }

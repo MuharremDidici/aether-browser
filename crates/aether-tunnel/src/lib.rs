@@ -10,11 +10,14 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
+use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 
-use crate::doh::{ensure_rustls_ring_provider, DohResolver};
+use crate::doh::{
+    build_strict_tls_connector, decode_chunked_body, ensure_rustls_ring_provider, DohResolver,
+};
 use crate::proxy::{
     bind_std_loopback_listener, spawn_listener_accept_loop, spawn_standby_port_adoption,
     ProxySharedState,
@@ -688,6 +691,8 @@ impl TunnelManager {
         Ok(())
     }
 
+    /// Runs a connectivity & exit probe test synchronously, safely spawning a helper OS thread
+    /// if invoked from inside an active Tokio runtime thread.
     pub fn test_connection(&self) -> TunnelTestResult {
         let mode = self.state.current_mode();
         let doh_provider = self.state.doh.provider_id();
@@ -703,8 +708,6 @@ impl TunnelManager {
                 proxy_reachable: false,
             };
         }
-        let port = self.proxy_port();
-        let state = Arc::clone(&self.state);
         let rt_handle = match self.slot.ensure_runtime_handle() {
             Ok(h) => h,
             Err(err) => {
@@ -721,208 +724,305 @@ impl TunnelManager {
             }
         };
 
-        rt_handle.block_on(async move {
-            let started_proxy = Instant::now();
-            let proxy_reachable = tokio::time::timeout(
-                Duration::from_secs(2),
-                TcpStream::connect(("127.0.0.1", port)),
-            )
-            .await
-            .map(|r| r.is_ok())
-            .unwrap_or(false);
-            let proxy_latency = started_proxy.elapsed().as_millis() as u64;
+        let port = self.proxy_port();
+        let state = Arc::clone(&self.state);
+        let shutdown_called = Arc::clone(&self.shutdown_called);
 
-            match mode {
-                TunnelMode::Off => {
-                    let doh_res = state.doh.health_check().await;
-                    let (doh_ok, doh_latency_ms) = match doh_res {
-                        Ok(ms) => (true, Some(ms)),
-                        Err(_) => (false, None),
-                    };
-                    TunnelTestResult {
-                        ok: proxy_reachable,
+        if tokio::runtime::Handle::try_current().is_ok() {
+            match std::thread::Builder::new()
+                .name("aether-tunnel-test".into())
+                .spawn(move || {
+                    rt_handle.block_on(Self::run_test_connection(state, shutdown_called, port))
+                }) {
+                Ok(join) => match join.join() {
+                    Ok(res) => res,
+                    Err(_) => TunnelTestResult {
+                        ok: false,
                         mode,
-                        latency_ms: if proxy_reachable {
-                            Some(proxy_latency)
-                        } else {
-                            None
-                        },
-                        doh_ok,
-                        message: if proxy_reachable {
-                            "Direct loopback proxy ready".into()
-                        } else {
-                            "Local proxy unreachable".into()
-                        },
-                        doh_latency_ms,
+                        latency_ms: None,
+                        doh_ok: false,
+                        message: "Connection test thread panicked".into(),
+                        doh_latency_ms: None,
                         doh_provider,
-                        proxy_reachable,
-                    }
+                        proxy_reachable: false,
+                    },
+                },
+                Err(err) => TunnelTestResult {
+                    ok: false,
+                    mode,
+                    latency_ms: None,
+                    doh_ok: false,
+                    message: format!("Failed to spawn connection test thread: {err}"),
+                    doh_latency_ms: None,
+                    doh_provider,
+                    proxy_reachable: false,
+                },
+            }
+        } else {
+            rt_handle.block_on(Self::run_test_connection(state, shutdown_called, port))
+        }
+    }
+
+    /// Async variant of `test_connection` for callers already executing inside a Tokio runtime.
+    pub async fn test_connection_async(&self) -> TunnelTestResult {
+        let mode = self.state.current_mode();
+        let doh_provider = self.state.doh.provider_id();
+        if self.shutdown_called.load(Ordering::Acquire) {
+            return TunnelTestResult {
+                ok: false,
+                mode,
+                latency_ms: None,
+                doh_ok: false,
+                message: "Tunnel manager has been shut down".into(),
+                doh_latency_ms: None,
+                doh_provider,
+                proxy_reachable: false,
+            };
+        }
+        if let Err(err) = self.slot.ensure_runtime_handle() {
+            return TunnelTestResult {
+                ok: false,
+                mode,
+                latency_ms: None,
+                doh_ok: false,
+                message: err,
+                doh_latency_ms: None,
+                doh_provider,
+                proxy_reachable: false,
+            };
+        }
+        Self::run_test_connection(
+            Arc::clone(&self.state),
+            Arc::clone(&self.shutdown_called),
+            self.proxy_port(),
+        )
+        .await
+    }
+
+    async fn run_test_connection(
+        state: Arc<ProxySharedState>,
+        shutdown_called: Arc<AtomicBool>,
+        port: u16,
+    ) -> TunnelTestResult {
+        let mode = state.current_mode();
+        let doh_provider = state.doh.provider_id();
+        if shutdown_called.load(Ordering::Acquire) {
+            return TunnelTestResult {
+                ok: false,
+                mode,
+                latency_ms: None,
+                doh_ok: false,
+                message: "Tunnel manager has been shut down".into(),
+                doh_latency_ms: None,
+                doh_provider,
+                proxy_reachable: false,
+            };
+        }
+
+        let started_proxy = Instant::now();
+        let proxy_reachable = tokio::time::timeout(
+            Duration::from_secs(2),
+            TcpStream::connect(("127.0.0.1", port)),
+        )
+        .await
+        .map(|r| r.is_ok())
+        .unwrap_or(false);
+        let proxy_latency = started_proxy.elapsed().as_millis() as u64;
+
+        match mode {
+            TunnelMode::Off => {
+                let doh_res = state.doh.health_check().await;
+                let (doh_ok, doh_latency_ms) = match doh_res {
+                    Ok(ms) => (true, Some(ms)),
+                    Err(_) => (false, None),
+                };
+                TunnelTestResult {
+                    ok: proxy_reachable,
+                    mode,
+                    latency_ms: if proxy_reachable {
+                        Some(proxy_latency)
+                    } else {
+                        None
+                    },
+                    doh_ok,
+                    message: if proxy_reachable {
+                        "Direct loopback proxy ready".into()
+                    } else {
+                        "Local proxy unreachable".into()
+                    },
+                    doh_latency_ms,
+                    doh_provider,
+                    proxy_reachable,
                 }
-                TunnelMode::Doh => match state.doh.health_check().await {
-                    Ok(ms) => TunnelTestResult {
+            }
+            TunnelMode::Doh => match state.doh.health_check().await {
+                Ok(ms) => TunnelTestResult {
+                    ok: proxy_reachable,
+                    mode,
+                    latency_ms: Some(ms),
+                    doh_ok: true,
+                    message: if proxy_reachable {
+                        format!("Secure DNS ({doh_provider}) healthy")
+                    } else {
+                        "Local proxy unreachable".into()
+                    },
+                    doh_latency_ms: Some(ms),
+                    doh_provider,
+                    proxy_reachable,
+                },
+                Err(e) => TunnelTestResult {
+                    ok: false,
+                    mode,
+                    latency_ms: None,
+                    doh_ok: false,
+                    message: format!("DoH check failed: {e}"),
+                    doh_latency_ms: None,
+                    doh_provider,
+                    proxy_reachable,
+                },
+            },
+            TunnelMode::FastDpi => match state.doh.health_check().await {
+                Ok(ms) => TunnelTestResult {
+                    ok: proxy_reachable,
+                    mode,
+                    latency_ms: Some(ms),
+                    doh_ok: true,
+                    message: if proxy_reachable {
+                        "Fast DPI + Bootstrapped DoH healthy".into()
+                    } else {
+                        "Local proxy unreachable".into()
+                    },
+                    doh_latency_ms: Some(ms),
+                    doh_provider,
+                    proxy_reachable,
+                },
+                Err(e) => TunnelTestResult {
+                    ok: false,
+                    mode,
+                    latency_ms: None,
+                    doh_ok: false,
+                    message: format!("DoH check failed: {e}"),
+                    doh_latency_ms: None,
+                    doh_provider,
+                    proxy_reachable,
+                },
+            },
+            TunnelMode::Tor => {
+                if !state.tor.is_ready() {
+                    return TunnelTestResult {
+                        ok: false,
+                        mode,
+                        latency_ms: None,
+                        doh_ok: false,
+                        message: "Tor is still bootstrapping (fail-closed)".into(),
+                        doh_latency_ms: None,
+                        doh_provider,
+                        proxy_reachable,
+                    };
+                }
+                let block_lan = state.current_config().block_lan_in_tor;
+                let started = Instant::now();
+                if let Some((ip, cc, name)) = probe_tor_exit_info(&state.tor, block_lan).await {
+                    let ms = started.elapsed().as_millis() as u64;
+                    let msg = match (cc, name) {
+                        (Some(c), Some(n)) => format!("Tor exit: {ip} ({c} · {n})"),
+                        (Some(c), None) => format!("Tor exit: {ip} ({c})"),
+                        _ => format!("Tor exit IP: {ip}"),
+                    };
+                    return TunnelTestResult {
                         ok: proxy_reachable,
                         mode,
                         latency_ms: Some(ms),
                         doh_ok: true,
                         message: if proxy_reachable {
-                            format!("Secure DNS ({doh_provider}) healthy")
+                            msg
                         } else {
                             "Local proxy unreachable".into()
                         },
-                        doh_latency_ms: Some(ms),
-                        doh_provider,
-                        proxy_reachable,
-                    },
-                    Err(e) => TunnelTestResult {
-                        ok: false,
-                        mode,
-                        latency_ms: None,
-                        doh_ok: false,
-                        message: format!("DoH check failed: {e}"),
                         doh_latency_ms: None,
                         doh_provider,
                         proxy_reachable,
-                    },
-                },
-                TunnelMode::FastDpi => match state.doh.health_check().await {
-                    Ok(ms) => TunnelTestResult {
+                    };
+                }
+                if let Some(ip) = probe_tor_exit_ip(&state.tor, block_lan).await {
+                    let ms = started.elapsed().as_millis() as u64;
+                    return TunnelTestResult {
                         ok: proxy_reachable,
                         mode,
                         latency_ms: Some(ms),
                         doh_ok: true,
                         message: if proxy_reachable {
-                            "Fast DPI + Bootstrapped DoH healthy".into()
+                            format!("Tor exit IP: {ip}")
                         } else {
                             "Local proxy unreachable".into()
                         },
-                        doh_latency_ms: Some(ms),
-                        doh_provider,
-                        proxy_reachable,
-                    },
-                    Err(e) => TunnelTestResult {
-                        ok: false,
-                        mode,
-                        latency_ms: None,
-                        doh_ok: false,
-                        message: format!("DoH check failed: {e}"),
                         doh_latency_ms: None,
                         doh_provider,
                         proxy_reachable,
-                    },
-                },
-                TunnelMode::Tor => {
-                    if !state.tor.is_ready() {
-                        return TunnelTestResult {
-                            ok: false,
-                            mode,
-                            latency_ms: None,
-                            doh_ok: false,
-                            message: "Tor is still bootstrapping (fail-closed)".into(),
-                            doh_latency_ms: None,
-                            doh_provider,
-                            proxy_reachable,
-                        };
-                    }
-                    let block_lan = state.current_config().block_lan_in_tor;
-                    let started = Instant::now();
-                    if let Some((ip, cc, name)) = probe_tor_exit_info(&state.tor, block_lan).await {
+                    };
+                }
+                match state.tor.connect("example.com", 443, block_lan).await {
+                    Ok(_) => {
                         let ms = started.elapsed().as_millis() as u64;
-                        let msg = match (cc, name) {
-                            (Some(c), Some(n)) => format!("Tor exit: {ip} ({c} · {n})"),
-                            (Some(c), None) => format!("Tor exit: {ip} ({c})"),
-                            _ => format!("Tor exit IP: {ip}"),
-                        };
-                        return TunnelTestResult {
+                        TunnelTestResult {
                             ok: proxy_reachable,
                             mode,
                             latency_ms: Some(ms),
                             doh_ok: true,
                             message: if proxy_reachable {
-                                msg
+                                "Tor circuit and remote DNS healthy".into()
                             } else {
                                 "Local proxy unreachable".into()
                             },
                             doh_latency_ms: None,
                             doh_provider,
                             proxy_reachable,
-                        };
-                    }
-                    if let Some(ip) = probe_tor_exit_ip(&state.tor, block_lan).await {
-                        let ms = started.elapsed().as_millis() as u64;
-                        return TunnelTestResult {
-                            ok: proxy_reachable,
-                            mode,
-                            latency_ms: Some(ms),
-                            doh_ok: true,
-                            message: if proxy_reachable {
-                                format!("Tor exit IP: {ip}")
-                            } else {
-                                "Local proxy unreachable".into()
-                            },
-                            doh_latency_ms: None,
-                            doh_provider,
-                            proxy_reachable,
-                        };
-                    }
-                    match state.tor.connect("example.com", 443, block_lan).await {
-                        Ok(_) => {
-                            let ms = started.elapsed().as_millis() as u64;
-                            TunnelTestResult {
-                                ok: proxy_reachable,
-                                mode,
-                                latency_ms: Some(ms),
-                                doh_ok: true,
-                                message: if proxy_reachable {
-                                    "Tor circuit and remote DNS healthy".into()
-                                } else {
-                                    "Local proxy unreachable".into()
-                                },
-                                doh_latency_ms: None,
-                                doh_provider,
-                                proxy_reachable,
-                            }
                         }
-                        Err(e) => TunnelTestResult {
+                    }
+                    Err(e) => TunnelTestResult {
+                        ok: false,
+                        mode,
+                        latency_ms: None,
+                        doh_ok: false,
+                        message: format!("Tor connection check failed: {e}"),
+                        doh_latency_ms: None,
+                        doh_provider,
+                        proxy_reachable,
+                    },
+                }
+            }
+            TunnelMode::Proxy => {
+                let raw_proxy = state.current_config().custom_proxy_url;
+                let upstream_cfg = match parse_upstream_proxy_url(&raw_proxy) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        return TunnelTestResult {
                             ok: false,
                             mode,
                             latency_ms: None,
                             doh_ok: false,
-                            message: format!("Tor connection check failed: {e}"),
+                            message: e,
                             doh_latency_ms: None,
                             doh_provider,
                             proxy_reachable,
-                        },
+                        };
                     }
-                }
-                TunnelMode::Proxy => {
-                    let raw_proxy = state.current_config().custom_proxy_url;
-                    let upstream_cfg = match parse_upstream_proxy_url(&raw_proxy) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            return TunnelTestResult {
-                                ok: false,
-                                mode,
-                                latency_ms: None,
-                                doh_ok: false,
-                                message: e,
-                                doh_latency_ms: None,
-                                doh_provider,
-                                proxy_reachable,
-                            };
-                        }
-                    };
-                    let started = Instant::now();
-                    let local_port = state.local_proxy_port.load(Ordering::Acquire);
-                    if let Ok(stream) = connect_via_upstream(
-                        &upstream_cfg,
-                        "ip-api.com",
-                        80,
-                        &state.doh,
-                        local_port,
-                    )
-                    .await
-                    {
-                        if let Some((ip, cc, name)) = probe_ip_api_stream(stream).await {
+                };
+                let started = Instant::now();
+                let local_port = state.local_proxy_port.load(Ordering::Acquire);
+                if let Ok(stream) = connect_via_upstream(
+                    &upstream_cfg,
+                    "ipwho.is",
+                    443,
+                    &state.doh,
+                    local_port,
+                )
+                .await
+                {
+                    if let Some(tls) = connect_tls_probe(stream, "ipwho.is").await {
+                        if let Some((ip, cc, name)) =
+                            probe_geo_stream(tls, "ipwho.is", "/").await
+                        {
                             let ms = started.elapsed().as_millis() as u64;
                             let msg = match (cc, name) {
                                 (Some(c), Some(n)) => format!("Proxy exit: {ip} ({c} · {n})"),
@@ -945,16 +1045,18 @@ impl TunnelManager {
                             };
                         }
                     }
-                    if let Ok(stream) = connect_via_upstream(
-                        &upstream_cfg,
-                        "api.ipify.org",
-                        80,
-                        &state.doh,
-                        local_port,
-                    )
-                    .await
-                    {
-                        if let Some(ip) = probe_ipify_stream(stream).await {
+                }
+                if let Ok(stream) = connect_via_upstream(
+                    &upstream_cfg,
+                    "api.ipify.org",
+                    443,
+                    &state.doh,
+                    local_port,
+                )
+                .await
+                {
+                    if let Some(tls) = connect_tls_probe(stream, "api.ipify.org").await {
+                        if let Some(ip) = probe_ipify_stream(tls, "api.ipify.org").await {
                             let ms = started.elapsed().as_millis() as u64;
                             return TunnelTestResult {
                                 ok: proxy_reachable,
@@ -972,49 +1074,49 @@ impl TunnelManager {
                             };
                         }
                     }
-                    match connect_via_upstream(
-                        &upstream_cfg,
-                        "example.com",
-                        443,
-                        &state.doh,
-                        local_port,
-                    )
-                    .await
-                    {
-                        Ok(_) => {
-                            let ms = started.elapsed().as_millis() as u64;
-                            TunnelTestResult {
-                                ok: proxy_reachable,
-                                mode,
-                                latency_ms: Some(ms),
-                                doh_ok: true,
-                                message: if proxy_reachable {
-                                    format!(
-                                        "Upstream proxy healthy ({})",
-                                        upstream_cfg.redacted_display()
-                                    )
-                                } else {
-                                    "Local proxy unreachable".into()
-                                },
-                                doh_latency_ms: None,
-                                doh_provider,
-                                proxy_reachable,
-                            }
-                        }
-                        Err(e) => TunnelTestResult {
-                            ok: false,
+                }
+                match connect_via_upstream(
+                    &upstream_cfg,
+                    "example.com",
+                    443,
+                    &state.doh,
+                    local_port,
+                )
+                .await
+                {
+                    Ok(_) => {
+                        let ms = started.elapsed().as_millis() as u64;
+                        TunnelTestResult {
+                            ok: proxy_reachable,
                             mode,
-                            latency_ms: None,
-                            doh_ok: false,
-                            message: format!("Upstream proxy check failed: {e}"),
+                            latency_ms: Some(ms),
+                            doh_ok: true,
+                            message: if proxy_reachable {
+                                format!(
+                                    "Upstream proxy healthy ({})",
+                                    upstream_cfg.redacted_display()
+                                )
+                            } else {
+                                "Local proxy unreachable".into()
+                            },
                             doh_latency_ms: None,
                             doh_provider,
                             proxy_reachable,
-                        },
+                        }
                     }
+                    Err(e) => TunnelTestResult {
+                        ok: false,
+                        mode,
+                        latency_ms: None,
+                        doh_ok: false,
+                        message: format!("Upstream proxy check failed: {e}"),
+                        doh_latency_ms: None,
+                        doh_provider,
+                        proxy_reachable,
+                    },
                 }
             }
-        })
+        }
     }
 
     pub fn shutdown(&self) {
@@ -1061,64 +1163,139 @@ impl Drop for TunnelManager {
     }
 }
 
-async fn probe_tor_exit_info(
-    tor: &TorEngine,
-    block_lan: bool,
-) -> Option<(String, Option<String>, Option<String>)> {
-    let stream = tor.connect("ip-api.com", 80, block_lan).await.ok()?;
-    probe_ip_api_stream(stream).await
-}
-
-async fn probe_ip_api_stream<S>(
-    mut stream: S,
-) -> Option<(String, Option<String>, Option<String>)>
+async fn connect_tls_probe<S>(
+    stream: S,
+    host: &str,
+) -> Option<tokio_rustls::client::TlsStream<S>>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    use std::net::IpAddr;
+    let connector = build_strict_tls_connector();
+    let server_name = ServerName::try_from(host.to_string()).ok()?;
+    tokio::time::timeout(Duration::from_secs(8), connector.connect(server_name, stream))
+        .await
+        .ok()?
+        .ok()
+}
+
+async fn read_https_200_body<S>(
+    stream: &mut S,
+    host: &str,
+    path: &str,
+    accept: &str,
+    max_bytes: usize,
+) -> Option<String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let req = b"GET /json/?fields=status,countryCode,country,query HTTP/1.1\r\nHost: ip-api.com\r\nUser-Agent: AetherBrowser\r\nConnection: close\r\n\r\n";
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: AetherBrowser\r\nAccept: {accept}\r\nConnection: close\r\n\r\n"
+    );
     tokio::time::timeout(Duration::from_secs(8), async {
-        stream.write_all(req).await?;
+        stream.write_all(req.as_bytes()).await?;
         stream.flush().await
     })
     .await
     .ok()?
     .ok()?;
 
-    let mut buf = Vec::with_capacity(2048);
-    let mut chunk = [0u8; 512];
+    let mut buf = Vec::with_capacity(max_bytes.min(4096));
+    let mut chunk = [0u8; 1024];
     let _ = tokio::time::timeout(Duration::from_secs(8), async {
-        while buf.len() < 2048 {
+        while buf.len() < max_bytes {
             let n = stream.read(&mut chunk).await?;
             if n == 0 {
                 break;
             }
-            let take = n.min(2048 - buf.len());
+            let take = n.min(max_bytes - buf.len());
             buf.extend_from_slice(&chunk[..take]);
         }
         Ok::<(), std::io::Error>(())
     })
     .await;
 
-    let text = std::str::from_utf8(&buf).ok()?;
-    let (_, body) = text.split_once("\r\n\r\n")?;
+    parse_http_200_body(&buf)
+}
+
+fn parse_http_200_body(raw: &[u8]) -> Option<String> {
+    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = std::str::from_utf8(&raw[..header_end]).ok()?;
+    let status_line = head.split("\r\n").next()?;
+    let mut parts = status_line.split_whitespace();
+    let proto = parts.next()?;
+    if !proto.starts_with("HTTP/1.") {
+        return None;
+    }
+    let code: u16 = parts.next()?.parse().ok()?;
+    if code != 200 {
+        return None;
+    }
+
+    let is_chunked = head.split("\r\n").skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(name, val)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && val.to_ascii_lowercase().contains("chunked")
+        })
+    });
+    let body_raw = &raw[header_end + 4..];
+    if is_chunked {
+        let decoded = decode_chunked_body(body_raw).ok()?;
+        String::from_utf8(decoded).ok()
+    } else {
+        std::str::from_utf8(body_raw).ok().map(str::to_string)
+    }
+}
+
+async fn probe_tor_exit_info(
+    tor: &TorEngine,
+    block_lan: bool,
+) -> Option<(String, Option<String>, Option<String>)> {
+    let stream = tor.connect("ipwho.is", 443, block_lan).await.ok()?;
+    let tls = connect_tls_probe(stream, "ipwho.is").await?;
+    probe_geo_stream(tls, "ipwho.is", "/").await
+}
+
+async fn probe_geo_stream<S>(
+    mut stream: S,
+    host: &str,
+    path: &str,
+) -> Option<(String, Option<String>, Option<String>)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let body = read_https_200_body(&mut stream, host, path, "application/json", 4096).await?;
+    parse_geo_probe_json(&body)
+}
+
+fn parse_geo_probe_json(body: &str) -> Option<(String, Option<String>, Option<String>)> {
+    use std::net::IpAddr;
+
     let json_start = body.find('{')?;
     let json_end = body.rfind('}')?;
     if json_end < json_start {
         return None;
     }
     let val: serde_json::Value = serde_json::from_str(&body[json_start..=json_end]).ok()?;
-    let query = val.get("query")?.as_str()?.trim();
+    if val.get("success").and_then(|v| v.as_bool()) == Some(false) {
+        return None;
+    }
+    let query = val
+        .get("ip")
+        .or_else(|| val.get("query"))?
+        .as_str()?
+        .trim();
     let ip = query.parse::<IpAddr>().ok()?.to_string();
     let cc = val
-        .get("countryCode")
+        .get("country_code")
+        .or_else(|| val.get("countryCode"))
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_uppercase())
         .filter(|s| !s.is_empty());
     let country = val
         .get("country")
+        .or_else(|| val.get("country_name"))
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
@@ -1126,43 +1303,46 @@ where
 }
 
 async fn probe_tor_exit_ip(tor: &TorEngine, block_lan: bool) -> Option<String> {
-    let stream = tor.connect("api.ipify.org", 80, block_lan).await.ok()?;
-    probe_ipify_stream(stream).await
+    let stream = tor.connect("api.ipify.org", 443, block_lan).await.ok()?;
+    let tls = connect_tls_probe(stream, "api.ipify.org").await?;
+    probe_ipify_stream(tls, "api.ipify.org").await
 }
 
-async fn probe_ipify_stream<S>(mut stream: S) -> Option<String>
+async fn probe_ipify_stream<S>(mut stream: S, host: &str) -> Option<String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     use std::net::IpAddr;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let req = b"GET / HTTP/1.1\r\nHost: api.ipify.org\r\nUser-Agent: AetherBrowser\r\nConnection: close\r\n\r\n";
-    tokio::time::timeout(Duration::from_secs(8), async {
-        stream.write_all(req).await?;
-        stream.flush().await
-    })
-    .await
-    .ok()?
-    .ok()?;
-
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 512];
-    let _ = tokio::time::timeout(Duration::from_secs(8), async {
-        while buf.len() < 1024 {
-            let n = stream.read(&mut chunk).await?;
-            if n == 0 {
-                break;
-            }
-            let take = n.min(1024 - buf.len());
-            buf.extend_from_slice(&chunk[..take]);
-        }
-        Ok::<(), std::io::Error>(())
-    })
-    .await;
-
-    let text = std::str::from_utf8(&buf).ok()?;
-    let (_, body) = text.split_once("\r\n\r\n")?;
+    let body = read_https_200_body(&mut stream, host, "/", "text/plain", 1024).await?;
     let candidate = body.trim();
     candidate.parse::<IpAddr>().ok().map(|ip| ip.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn https_probe_parsers_require_http_200_and_handle_chunked() {
+        // Non-200 HTTP responses must be rejected
+        assert!(parse_http_200_body(b"HTTP/1.1 403 Forbidden\r\n\r\n1.2.3.4").is_none());
+        assert!(parse_http_200_body(b"HTTP/1.1 502 Bad Gateway\r\n\r\n{\"ip\":\"1.2.3.4\"}").is_none());
+
+        // Chunked 200 OK response decodes cleanly
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n1.2.3.4\r\n0\r\n\r\n";
+        let body = parse_http_200_body(chunked).unwrap();
+        assert_eq!(body, "1.2.3.4");
+
+        // Geo JSON parser handles ipwho.is & ip-api schemas and rejects success:false
+        assert_eq!(
+            parse_geo_probe_json(r#"{"ip":"93.184.216.34","success":true,"country_code":"us","country":"United States"}"#),
+            Some((
+                "93.184.216.34".to_string(),
+                Some("US".to_string()),
+                Some("United States".to_string()),
+            ))
+        );
+        assert!(parse_geo_probe_json(r#"{"ip":"93.184.216.34","success":false}"#).is_none());
+    }
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -12,9 +12,12 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 
-use crate::security::{is_blocked_ip, is_valid_hostname, validate_custom_doh_url};
+use crate::security::{
+    is_blocked_ip, is_lan_or_local_host, is_valid_hostname, validate_custom_doh_url,
+};
 
 pub const DNS_RECORD_TYPE_A: u16 = 1;
+pub const DNS_RECORD_TYPE_CNAME: u16 = 5;
 pub const DNS_RECORD_TYPE_AAAA: u16 = 28;
 const DNS_CLASS_IN: u16 = 1;
 
@@ -469,6 +472,11 @@ impl DohResolver {
         if !is_valid_hostname(&normalized) {
             return Err(DohError::InvalidHost("malformed hostname".into()));
         }
+        if is_lan_or_local_host(&normalized) || normalized.ends_with(".onion") {
+            return Err(DohError::InvalidHost(
+                "local/LAN or onion hostnames must not be sent to DoH".into(),
+            ));
+        }
 
         self.queries_total.fetch_add(1, Ordering::Relaxed);
 
@@ -674,6 +682,8 @@ impl DohResolver {
         ips.extend(v4_out);
         ips.extend(v6_out);
 
+        filter_endpoint_ips(&endpoint.provider_id, &mut ips);
+
         if ips.is_empty() {
             return Err(last_err.unwrap_or(DohError::NoRecords));
         }
@@ -702,7 +712,7 @@ impl DohResolver {
             let wire_resp = self
                 .send_doh_with_fallback(ip, endpoint.port, &endpoint.hostname, &endpoint.path, &wire_query)
                 .await?;
-            return decode_dns_response_doh(&wire_resp, tx_id);
+            return decode_dns_response_doh(&wire_resp, tx_id, host);
         }
 
         // Staggered dual-stack racing across bootstrap IPs (250ms stagger so primary wins normally
@@ -721,9 +731,10 @@ impl DohResolver {
                 let sni = endpoint.hostname.clone();
                 let path = endpoint.path.clone();
                 let q = wire_query.clone();
+                let host_owned = host.to_string();
                 set.spawn(async move {
                     let wire_resp = send_doh_with_fallback_inner(&tls, ip, port, &sni, &path, &q).await?;
-                    decode_dns_response_doh(&wire_resp, tx_id)
+                    decode_dns_response_doh(&wire_resp, tx_id, &host_owned)
                 });
             }
 
@@ -986,7 +997,7 @@ fn parse_http_doh_response(raw: &[u8]) -> Result<Vec<u8>, DohError> {
     }
 }
 
-fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> {
+pub(crate) fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> {
     let mut out = Vec::new();
     loop {
         let crlf = data
@@ -1038,13 +1049,26 @@ fn base64url_encode_no_pad(input: &[u8]) -> String {
     out
 }
 
-/// Decodes a DoH wire response accepting either the echoed `tx_id` or `0` (RFC 8484 §4.1).
-fn decode_dns_response_doh(packet: &[u8], expected_tx_id: u16) -> Result<(Vec<IpAddr>, u32), DohError> {
-    if packet.len() >= 2 && u16::from_be_bytes([packet[0], packet[1]]) == 0 {
-        decode_dns_response(packet, Some(0))
-    } else {
-        decode_dns_response(packet, Some(expected_tx_id))
+/// Filters private/loopback/metadata IPs from answers returned by custom DoH endpoints.
+fn filter_endpoint_ips(provider_id: &str, ips: &mut Vec<IpAddr>) {
+    if provider_id == "custom" {
+        ips.retain(|ip| !is_blocked_ip(*ip));
     }
+}
+
+/// Decodes a DoH wire response accepting either the echoed `tx_id` or `0` (RFC 8484 §4.1),
+/// validating answer RR names against `expected_host` and its CNAME chain.
+fn decode_dns_response_doh(
+    packet: &[u8],
+    expected_tx_id: u16,
+    expected_host: &str,
+) -> Result<(Vec<IpAddr>, u32), DohError> {
+    let tx_id = if packet.len() >= 2 && u16::from_be_bytes([packet[0], packet[1]]) == 0 {
+        Some(0)
+    } else {
+        Some(expected_tx_id)
+    };
+    decode_dns_response_for_host(packet, tx_id, Some(expected_host))
 }
 
 /// Encodes an RFC 1035 DNS wire query for `(host, record_type)` with recursion desired (RD=1).
@@ -1078,10 +1102,29 @@ pub fn encode_dns_query(host: &str, record_type: u16, tx_id: u16) -> Result<Vec<
     Ok(buf)
 }
 
-/// Decodes an RFC 1035 DNS wire response, extracting `A` and `AAAA` IP addresses and the minimum TTL.
+/// Decodes an RFC 1035 DNS wire response, validating answer RR names against the queried
+/// domain (and any CNAME chain) and extracting `A` and `AAAA` IP addresses and the minimum TTL.
 pub fn decode_dns_response(
     packet: &[u8],
     expected_tx_id: Option<u16>,
+) -> Result<(Vec<IpAddr>, u32), DohError> {
+    decode_dns_response_for_host(packet, expected_tx_id, None)
+}
+
+struct ParsedAnswer {
+    owner: String,
+    rtype: u16,
+    rclass: u16,
+    ttl: u32,
+    rdata_start: usize,
+    rdata_len: usize,
+    cname_target: Option<String>,
+}
+
+fn decode_dns_response_for_host(
+    packet: &[u8],
+    expected_tx_id: Option<u16>,
+    expected_host: Option<&str>,
 ) -> Result<(Vec<IpAddr>, u32), DohError> {
     if packet.len() < 12 {
         return Err(DohError::WireFormat("DNS response shorter than 12 bytes".into()));
@@ -1111,20 +1154,35 @@ pub fn decode_dns_response(
     let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
     let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
 
+    let mut allowed_names: HashSet<String> = HashSet::new();
+    let expected_norm = expected_host.map(normalize_dns_key);
+    if let Some(ref exp) = expected_norm {
+        allowed_names.insert(exp.clone());
+    } else if qdcount == 0 {
+        return Err(DohError::WireFormat("DNS response missing question section".into()));
+    }
+
     let mut pos = 12usize;
     for _ in 0..qdcount {
-        pos = skip_dns_name(packet, pos)?;
+        let (qname, next_pos) = read_dns_name(packet, pos)?;
+        pos = next_pos;
         if pos + 4 > packet.len() {
             return Err(DohError::WireFormat("truncated DNS question".into()));
         }
         pos += 4; // QTYPE + QCLASS
+        if let Some(ref exp) = expected_norm {
+            if &qname != exp {
+                return Err(DohError::WireFormat("DNS question name mismatch".into()));
+            }
+        } else {
+            allowed_names.insert(qname);
+        }
     }
 
-    let mut ips = Vec::new();
-    let mut min_ttl = u32::MAX;
-
+    let mut answers = Vec::with_capacity(ancount);
     for _ in 0..ancount {
-        pos = skip_dns_name(packet, pos)?;
+        let (owner, next_pos) = read_dns_name(packet, pos)?;
+        pos = next_pos;
         if pos + 10 > packet.len() {
             return Err(DohError::WireFormat("truncated DNS answer header".into()));
         }
@@ -1142,22 +1200,78 @@ pub fn decode_dns_response(
         if pos + rdlength > packet.len() {
             return Err(DohError::WireFormat("truncated DNS answer RDATA".into()));
         }
-        let rdata = &packet[pos..pos + rdlength];
+        let rdata_start = pos;
         pos += rdlength;
 
-        if rclass == DNS_CLASS_IN {
-            match rtype {
-                DNS_RECORD_TYPE_A if rdlength == 4 => {
+        let cname_target = if rclass == DNS_CLASS_IN && rtype == DNS_RECORD_TYPE_CNAME {
+            let (target, end_pos) = read_dns_name(packet, rdata_start)?;
+            if end_pos > rdata_start + rdlength {
+                return Err(DohError::WireFormat("DNS CNAME RDATA overflows record length".into()));
+            }
+            Some(target)
+        } else {
+            None
+        };
+
+        answers.push(ParsedAnswer {
+            owner,
+            rtype,
+            rclass,
+            ttl,
+            rdata_start,
+            rdata_len: rdlength,
+            cname_target,
+        });
+    }
+
+    // Follow valid CNAME chains rooted at the queried domain (handles out-of-order CNAMEs).
+    for _ in 0..answers.len() {
+        let mut grew = false;
+        for ans in &answers {
+            if let Some(ref target) = ans.cname_target {
+                if allowed_names.contains(&ans.owner) && allowed_names.insert(target.clone()) {
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let mut ips = Vec::new();
+    let mut min_ttl = u32::MAX;
+
+    for ans in &answers {
+        if ans.rclass == DNS_CLASS_IN {
+            let rdata = &packet[ans.rdata_start..ans.rdata_start + ans.rdata_len];
+            match ans.rtype {
+                DNS_RECORD_TYPE_A if ans.rdata_len == 4 => {
+                    if !allowed_names.contains(&ans.owner) {
+                        return Err(DohError::WireFormat(
+                            "DNS answer RR name does not match queried domain".into(),
+                        ));
+                    }
                     ips.push(IpAddr::V4(Ipv4Addr::new(
                         rdata[0], rdata[1], rdata[2], rdata[3],
                     )));
-                    min_ttl = min_ttl.min(ttl);
+                    min_ttl = min_ttl.min(ans.ttl);
                 }
-                DNS_RECORD_TYPE_AAAA if rdlength == 16 => {
+                DNS_RECORD_TYPE_AAAA if ans.rdata_len == 16 => {
+                    if !allowed_names.contains(&ans.owner) {
+                        return Err(DohError::WireFormat(
+                            "DNS answer RR name does not match queried domain".into(),
+                        ));
+                    }
                     let mut octets = [0u8; 16];
                     octets.copy_from_slice(rdata);
                     ips.push(IpAddr::V6(Ipv6Addr::from(octets)));
-                    min_ttl = min_ttl.min(ttl);
+                    min_ttl = min_ttl.min(ans.ttl);
+                }
+                DNS_RECORD_TYPE_CNAME if !allowed_names.contains(&ans.owner) => {
+                    return Err(DohError::WireFormat(
+                        "DNS CNAME RR name does not match queried domain".into(),
+                    ));
                 }
                 _ => {}
             }
@@ -1170,8 +1284,11 @@ pub fn decode_dns_response(
     Ok((ips, min_ttl))
 }
 
-fn skip_dns_name(packet: &[u8], mut pos: usize) -> Result<usize, DohError> {
+fn read_dns_name(packet: &[u8], mut pos: usize) -> Result<(String, usize), DohError> {
+    let mut labels: Vec<String> = Vec::new();
+    let mut end_pos: Option<usize> = None;
     let mut jumps = 0u8;
+
     loop {
         if pos >= packet.len() {
             return Err(DohError::WireFormat("DNS name out of bounds".into()));
@@ -1181,20 +1298,39 @@ fn skip_dns_name(packet: &[u8], mut pos: usize) -> Result<usize, DohError> {
             if pos + 1 >= packet.len() {
                 return Err(DohError::WireFormat("truncated DNS compression pointer".into()));
             }
+            let ptr = (((len & 0x3F) as usize) << 8) | (packet[pos + 1] as usize);
+            if ptr >= packet.len() {
+                return Err(DohError::WireFormat("DNS compression pointer out of bounds".into()));
+            }
+            if end_pos.is_none() {
+                end_pos = Some(pos + 2);
+            }
             jumps += 1;
             if jumps > 16 {
                 return Err(DohError::WireFormat("DNS compression pointer loop".into()));
             }
-            return Ok(pos + 2);
+            pos = ptr;
         } else if (len & 0xC0) != 0 {
             return Err(DohError::WireFormat("invalid DNS label prefix".into()));
         } else if len == 0 {
-            return Ok(pos + 1);
+            let final_pos = end_pos.unwrap_or(pos + 1);
+            return Ok((labels.join("."), final_pos));
         } else {
-            pos += 1 + (len as usize);
-            if pos > packet.len() {
+            let label_len = len as usize;
+            let start = pos + 1;
+            let next = start + label_len;
+            if next > packet.len() {
                 return Err(DohError::WireFormat("DNS label extends past packet".into()));
             }
+            let label_str = std::str::from_utf8(&packet[start..next])
+                .map_err(|_| DohError::WireFormat("non-UTF8 DNS label".into()))?
+                .to_ascii_lowercase();
+            let total_len: usize = labels.iter().map(|s| s.len() + 1).sum::<usize>() + label_str.len();
+            if total_len > 255 {
+                return Err(DohError::WireFormat("DNS name exceeds 255 bytes".into()));
+            }
+            labels.push(label_str);
+            pos = next;
         }
     }
 }
@@ -1294,7 +1430,7 @@ mod tests {
         let mut resp_zero_id = resp.clone();
         resp_zero_id[0] = 0;
         resp_zero_id[1] = 0;
-        let (ips_zero, _) = decode_dns_response_doh(&resp_zero_id, 0x1234).unwrap();
+        let (ips_zero, _) = decode_dns_response_doh(&resp_zero_id, 0x1234, "example.com").unwrap();
         assert_eq!(ips_zero, ips);
     }
 
@@ -1351,5 +1487,89 @@ mod tests {
         // Must resolve from DnsCache without touching external network
         let resolved = resolver.resolve_bootstrap_ips(&endpoint).await.unwrap();
         assert_eq!(resolved, vec![expected_ip]);
+    }
+
+    #[tokio::test]
+    async fn resolve_host_rejects_lan_local_and_onion_hostnames() {
+        let resolver = DohResolver::new("cloudflare", "");
+        for host in [
+            "printer.local",
+            "router.lan",
+            "server.internal",
+            "nas.home.arpa",
+            "intranet",
+            "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion",
+        ] {
+            let err = resolver.resolve_host(host).await.unwrap_err();
+            assert!(
+                matches!(err, DohError::InvalidHost(_)),
+                "expected InvalidHost for {host}, got: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_dns_response_validates_cname_chain_rejects_mismatched_rr_and_filters_custom() {
+        let encode_labels = |name: &str| -> Vec<u8> {
+            let mut out = Vec::new();
+            for label in name.split('.') {
+                out.push(label.len() as u8);
+                out.extend_from_slice(label.as_bytes());
+            }
+            out.push(0);
+            out
+        };
+
+        // 1. Valid CNAME chain: www.example.com -> edge.cdn.example -> A 93.184.216.34
+        let mut cname_resp = encode_dns_query("www.example.com", DNS_RECORD_TYPE_A, 0x4242).unwrap();
+        cname_resp[2] = 0x81;
+        cname_resp[3] = 0x80;
+        cname_resp[6..8].copy_from_slice(&2u16.to_be_bytes());
+        // Answer 1: www.example.com CNAME edge.cdn.example
+        let target_wire = encode_labels("edge.cdn.example");
+        cname_resp.extend_from_slice(&[0xC0, 0x0C]);
+        cname_resp.extend_from_slice(&DNS_RECORD_TYPE_CNAME.to_be_bytes());
+        cname_resp.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+        cname_resp.extend_from_slice(&120u32.to_be_bytes());
+        cname_resp.extend_from_slice(&(target_wire.len() as u16).to_be_bytes());
+        let cname_rdata_offset = cname_resp.len();
+        cname_resp.extend_from_slice(&target_wire);
+        // Answer 2: pointer to edge.cdn.example at cname_rdata_offset, A 93.184.216.34
+        let ptr = 0xC000u16 | (cname_rdata_offset as u16);
+        cname_resp.extend_from_slice(&ptr.to_be_bytes());
+        cname_resp.extend_from_slice(&DNS_RECORD_TYPE_A.to_be_bytes());
+        cname_resp.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+        cname_resp.extend_from_slice(&90u32.to_be_bytes());
+        cname_resp.extend_from_slice(&4u16.to_be_bytes());
+        cname_resp.extend_from_slice(&[93, 184, 216, 34]);
+
+        let (ips, ttl) = decode_dns_response(&cname_resp, Some(0x4242)).unwrap();
+        assert_eq!(ttl, 90);
+        assert_eq!(ips, vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))]);
+
+        // 2. Unrelated answer RR name (attacker.com) must be rejected
+        let mut spoofed = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x5555).unwrap();
+        spoofed[2] = 0x81;
+        spoofed[3] = 0x80;
+        spoofed[6..8].copy_from_slice(&1u16.to_be_bytes());
+        spoofed.extend_from_slice(&encode_labels("attacker.com"));
+        spoofed.extend_from_slice(&DNS_RECORD_TYPE_A.to_be_bytes());
+        spoofed.extend_from_slice(&DNS_CLASS_IN.to_be_bytes());
+        spoofed.extend_from_slice(&60u32.to_be_bytes());
+        spoofed.extend_from_slice(&4u16.to_be_bytes());
+        spoofed.extend_from_slice(&[1, 2, 3, 4]);
+        assert!(matches!(
+            decode_dns_response(&spoofed, Some(0x5555)),
+            Err(DohError::WireFormat(_))
+        ));
+
+        // 3. Custom DoH endpoint filters blocked IPs from answer set
+        let mut custom_ips = vec![
+            "127.0.0.1".parse().unwrap(),
+            "169.254.169.254".parse().unwrap(),
+            "93.184.216.34".parse().unwrap(),
+        ];
+        filter_endpoint_ips("custom", &mut custom_ips);
+        assert_eq!(custom_ips, vec!["93.184.216.34".parse::<IpAddr>().unwrap()]);
     }
 }
