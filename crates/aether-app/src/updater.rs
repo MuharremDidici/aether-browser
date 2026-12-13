@@ -5,8 +5,8 @@ use aether_core::models::{now_millis, AppUpdateState};
 use aether_core::storage::StorageManager;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -315,13 +315,16 @@ pub fn is_allowed_release_url(raw: &str) -> bool {
     else {
         return false;
     };
-    matches!(
-        host.as_str(),
-        "github.com"
-            | "api.github.com"
-            | "objects.githubusercontent.com"
-            | "release-assets.githubusercontent.com"
-    ) || (host.ends_with(".githubusercontent.com") && host.len() > ".githubusercontent.com".len())
+    let path_lower = parsed.path().to_ascii_lowercase();
+    match host.as_str() {
+        "github.com" => path_lower.starts_with("/muharremdidici/aether-browser/releases/"),
+        "api.github.com" => {
+            path_lower == "/repos/muharremdidici/aether-browser/releases"
+                || path_lower.starts_with("/repos/muharremdidici/aether-browser/releases/")
+        }
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => true,
+        _ => false,
+    }
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -665,8 +668,10 @@ pub fn check_for_updates(current_version: &str) -> AppUpdateState {
     err
 }
 
-pub fn verify_staged_binary(path: &Path, expected_sha256: Option<&str>) -> Result<bool, String> {
-    let mut file = File::open(path).map_err(|e| format!("Failed to open downloaded file: {e}"))?;
+fn verify_open_staged_binary(
+    file: &mut File,
+    expected_sha256: Option<&str>,
+) -> Result<bool, String> {
     let mut magic = [0u8; 2];
     file.read_exact(&mut magic)
         .map_err(|_| "Downloaded update is not a valid Windows executable".to_string())?;
@@ -697,6 +702,11 @@ pub fn verify_staged_binary(path: &Path, expected_sha256: Option<&str>) -> Resul
         ));
     }
     Ok(true)
+}
+
+pub fn verify_staged_binary(path: &Path, expected_sha256: Option<&str>) -> Result<bool, String> {
+    let mut file = File::open(path).map_err(|e| format!("Failed to open downloaded file: {e}"))?;
+    verify_open_staged_binary(&mut file, expected_sha256)
 }
 
 fn fetch_expected_sha256(
@@ -762,10 +772,9 @@ where
         (Some(url), true) => fetch_fn(url, asset_name)
             .map(Some)
             .map_err(|e| format!("Strict signature verification failed: {e}")),
-        (Some(url), false) => match fetch_fn(url, asset_name) {
-            Ok(hash) => Ok(Some(hash)),
-            Err(_) => Ok(None),
-        },
+        (Some(url), false) => fetch_fn(url, asset_name)
+            .map(Some)
+            .map_err(|e| format!("Failed fetching/parsing SHA256SUMS.txt: {e}")),
     }
 }
 
@@ -1041,16 +1050,116 @@ fn format_win32_cmdline_arg(arg: &str) -> String {
     out
 }
 
+/// Validates that `staged_exe` exists as a file and canonicalizes inside `updates_root`.
+pub fn validate_staged_path_in_dir(
+    staged_exe: &Path,
+    updates_root: &Path,
+) -> Result<PathBuf, String> {
+    let canon_updates = updates_root
+        .canonicalize()
+        .map_err(|_| "Updates staging directory does not exist".to_string())?;
+    let canon_staged = staged_exe
+        .canonicalize()
+        .map_err(|_| "Staged update executable no longer exists on disk".to_string())?;
+    if !canon_staged.is_file() {
+        return Err("Staged update binary path is not a file".into());
+    }
+    let in_dir = {
+        #[cfg(target_os = "windows")]
+        {
+            let mut root_s = canon_updates.to_string_lossy().to_ascii_lowercase();
+            if !root_s.ends_with(std::path::MAIN_SEPARATOR) {
+                root_s.push(std::path::MAIN_SEPARATOR);
+            }
+            let staged_s = canon_staged.to_string_lossy().to_ascii_lowercase();
+            staged_s.starts_with(&root_s)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            canon_staged.starts_with(&canon_updates) && canon_staged != canon_updates
+        }
+    };
+    if !in_dir {
+        return Err("Staged update binary path is outside the updates staging directory".into());
+    }
+    Ok(canon_staged)
+}
+
+/// Validates native apply-update paths: `staged_exe` must canonicalize inside `updates_root` and
+/// `target_exe` must be an existing `.exe` file.
+pub fn validate_native_apply_update_paths(
+    staged_exe: &Path,
+    target_exe: &Path,
+    updates_root: &Path,
+) -> Result<PathBuf, String> {
+    let canon_staged = validate_staged_path_in_dir(staged_exe, updates_root)?;
+    let canon_target = target_exe
+        .canonicalize()
+        .map_err(|_| "Target executable does not exist on disk".to_string())?;
+    if !canon_target.is_file() {
+        return Err("Target executable path is not a file".into());
+    }
+    let is_exe = canon_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("exe"))
+        .unwrap_or(false);
+    if !is_exe {
+        return Err("Target executable path must have a .exe extension".into());
+    }
+    Ok(canon_staged)
+}
+
+#[cfg(target_os = "windows")]
+pub fn resolve_system_explorer_exe() -> PathBuf {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetWindowsDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
+    }
+
+    let mut buf = [0u16; 1024];
+    let len = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+    if len > 0 && (len as usize) < buf.len() {
+        let win_dir = String::from_utf16_lossy(&buf[..len as usize]);
+        let path = PathBuf::from(win_dir);
+        if path.is_absolute() {
+            return path.join("explorer.exe");
+        }
+    }
+    let fallback = std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("WINDIR"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    fallback.join("explorer.exe")
+}
+
 /// Replaces `args.target_exe` with `args.staged_exe` after post-elevation SHA-256 verification.
 pub fn apply_staged_update_to_target(args: &ApplyUpdateArgs) -> Result<(), String> {
     let sha_trimmed = args.sha256.trim();
     if sha_trimmed.len() != 64 || !sha_trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("Post-elevation update requires a valid 64-char SHA-256 checksum".into());
     }
-    let verified = verify_staged_binary(&args.staged_exe, Some(sha_trimmed))?;
+
+    let mut open_opts = OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ (1): allow concurrent reads while blocking writers/rename-replace.
+        open_opts.share_mode(1);
+    }
+    let mut staged_file = open_opts
+        .open(&args.staged_exe)
+        .map_err(|e| format!("Failed opening staged update executable: {e}"))?;
+
+    let verified = verify_open_staged_binary(&mut staged_file, Some(sha_trimmed))?;
     if !verified {
         return Err("Post-elevation SHA-256 verification returned false".into());
     }
+    staged_file
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| format!("Failed rewinding verified staged executable: {e}"))?;
 
     let old_path = PathBuf::from(format!("{}.old", args.target_exe.to_string_lossy()));
     let _ = fs::remove_file(&old_path);
@@ -1067,11 +1176,19 @@ pub fn apply_staged_update_to_target(args: &ApplyUpdateArgs) -> Result<(), Strin
         return Err("Timed out waiting to move previous executable aside".into());
     }
 
-    if let Err(copy_err) = fs::copy(&args.staged_exe, &args.target_exe) {
+    let write_res: io::Result<()> = (|| {
+        let mut target_file = File::create(&args.target_exe)?;
+        io::copy(&mut staged_file, &mut target_file)?;
+        target_file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(copy_err) = write_res {
+        let _ = fs::remove_file(&args.target_exe);
         let _ = fs::rename(&old_path, &args.target_exe);
-        return Err(format!("Failed copying staged update into target: {copy_err}"));
+        return Err(format!("Failed writing staged update into target: {copy_err}"));
     }
 
+    drop(staged_file);
     let _ = fs::remove_file(&args.staged_exe);
     let _ = fs::remove_file(&old_path);
     Ok(())
@@ -1160,17 +1277,22 @@ fn update_uninstall_display_version(elevated: bool, version: &str) {
 
 #[cfg(target_os = "windows")]
 pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
-    wait_for_parent_exit(args.pid);
-    apply_staged_update_to_target(args)?;
-    if let Some(ver) = sanitize_update_version(args.new_version.as_deref()) {
-        update_uninstall_display_version(args.elevated, &ver);
+    let canon_staged =
+        validate_native_apply_update_paths(&args.staged_exe, &args.target_exe, &updates_dir())?;
+    let mut validated_args = args.clone();
+    validated_args.staged_exe = canon_staged;
+
+    wait_for_parent_exit(validated_args.pid);
+    apply_staged_update_to_target(&validated_args)?;
+    if let Some(ver) = sanitize_update_version(validated_args.new_version.as_deref()) {
+        update_uninstall_display_version(validated_args.elevated, &ver);
     }
-    if args.elevated {
-        let _ = std::process::Command::new("explorer.exe")
-            .arg(&args.target_exe)
+    if validated_args.elevated {
+        let _ = std::process::Command::new(resolve_system_explorer_exe())
+            .arg(&validated_args.target_exe)
             .spawn();
     } else {
-        let _ = std::process::Command::new(&args.target_exe).spawn();
+        let _ = std::process::Command::new(&validated_args.target_exe).spawn();
     }
     Ok(())
 }
@@ -1193,26 +1315,7 @@ pub fn spawn_windows_self_updater(
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let updates_root = updates_dir();
-    let Ok(canon_updates) = updates_root.canonicalize() else {
-        return Err("Updates staging directory does not exist".into());
-    };
-    let Ok(canon_staged) = staged_exe.canonicalize() else {
-        return Err("Staged update executable no longer exists on disk".into());
-    };
-    let mut updates_prefix = canon_updates.as_os_str().to_os_string();
-    let updates_s = canon_updates.to_string_lossy();
-    if !updates_s.ends_with(std::path::MAIN_SEPARATOR) {
-        updates_prefix.push(std::path::MAIN_SEPARATOR.to_string());
-    }
-    if !canon_staged.is_file()
-        || !canon_staged
-            .as_os_str()
-            .to_string_lossy()
-            .starts_with(&*updates_prefix.to_string_lossy())
-    {
-        return Err("Staged update binary path is outside the updates staging directory".into());
-    }
+    let canon_staged = validate_staged_path_in_dir(staged_exe, &updates_dir())?;
 
     if strict_signature && expected_sha256.map(str::trim).filter(|s| !s.is_empty()).is_none() {
         return Err("Strict update verification requires a verified SHA-256 checksum".into());
@@ -1343,8 +1446,20 @@ mod tests {
         assert!(is_allowed_release_url(
             "https://objects.githubusercontent.com/github-production-release-asset-123/test.exe"
         ));
+        assert!(is_allowed_release_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset-123/test.exe"
+        ));
         assert!(!is_allowed_release_url("http://github.com/test.exe"));
         assert!(!is_allowed_release_url("https://evil.example.com/test.exe"));
+        assert!(!is_allowed_release_url(
+            "https://github.com/evil/repo/releases/download/v1/x.exe"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://raw.githubusercontent.com/evil/repo/main/x.exe"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://api.github.com/repos/evil/repo/releases/latest"
+        ));
     }
 
     #[test]
@@ -1506,7 +1621,7 @@ mod tests {
         );
         assert_eq!(nonstrict_missing, Ok(None));
 
-        // 2. Fetch / parse failure: strict rejects, non-strict falls back to None
+        // 2. Fetch / parse failure when sha256_url is advertised: BOTH strict and non-strict fail closed
         let sha_url = Some("https://github.com/MuharremDidici/aether-browser/releases/download/v2.1.1/SHA256SUMS.txt");
         let strict_fetch_err = resolve_expected_sha256_with(
             sha_url,
@@ -1522,7 +1637,9 @@ mod tests {
             false,
             |_, _| Err("404 Not Found".to_string()),
         );
-        assert_eq!(nonstrict_fetch_err, Ok(None));
+        assert!(nonstrict_fetch_err
+            .unwrap_err()
+            .contains("Failed fetching/parsing SHA256SUMS.txt"));
 
         // 3. Valid hash succeeds in both modes
         assert_eq!(
@@ -1675,5 +1792,52 @@ mod tests {
         assert!(resolve_netloc_ipv4_first("example.com").is_err());
         assert!(resolve_netloc_ipv4_first("[::1").is_err());
         assert!(resolve_host_port_ipv4_first("", 443).is_err());
+    }
+
+    #[test]
+    fn validate_native_apply_update_paths_enforces_updates_dir_and_exe_target() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "aether-allowlist-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let updates = tmp_dir.join("updates");
+        let outside = tmp_dir.join("outside");
+        fs::create_dir_all(&updates).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let good_staged = updates.join("aether-browser-v2.6.5.exe");
+        let evil_staged = outside.join("evil.exe");
+        let good_target = outside.join("aether-browser.exe");
+        let bad_target = outside.join("readme.txt");
+        fs::write(&good_staged, b"MZ\x90\x00").unwrap();
+        fs::write(&evil_staged, b"MZ\x90\x00").unwrap();
+        fs::write(&good_target, b"MZ\x90\x00").unwrap();
+        fs::write(&bad_target, b"not-exe").unwrap();
+
+        assert!(validate_native_apply_update_paths(&good_staged, &good_target, &updates).is_ok());
+        assert!(validate_native_apply_update_paths(&evil_staged, &good_target, &updates).is_err());
+        let traversal = updates.join("..").join("outside").join("evil.exe");
+        assert!(validate_native_apply_update_paths(&traversal, &good_target, &updates).is_err());
+        assert!(validate_native_apply_update_paths(&good_staged, &bad_target, &updates).is_err());
+        assert!(validate_native_apply_update_paths(
+            &good_staged,
+            &outside.join("missing.exe"),
+            &updates
+        )
+        .is_err());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn resolve_system_explorer_exe_returns_absolute_explorer_path() {
+        let explorer = resolve_system_explorer_exe();
+        assert!(explorer.is_absolute());
+        assert!(explorer
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.eq_ignore_ascii_case("explorer.exe"))
+            .unwrap_or(false));
     }
 }

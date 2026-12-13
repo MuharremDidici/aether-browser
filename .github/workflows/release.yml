@@ -18,6 +18,9 @@ jobs:
   release-windows:
     name: Build & Release (Windows x64)
     runs-on: windows-latest
+    env:
+      WINDOWS_SIGN_PFX: ${{ secrets.WINDOWS_SIGN_PFX }}
+      WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -160,20 +163,92 @@ jobs:
             Write-Output "Verified artifact: $artifact ($size bytes)"
           }
 
-          $hashLines = Get-ChildItem "release-assets" -File |
-            Where-Object { $_.Extension -eq ".exe" } |
-            Sort-Object Name |
-            ForEach-Object {
-              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-              "$hash  $($_.Name)"
-            }
-          $hashLines | Out-File -FilePath "release-assets/SHA256SUMS.txt" -Encoding ascii
-          Write-Output "--- SHA256SUMS.txt ---"
-          Get-Content "release-assets/SHA256SUMS.txt"
-
           "tag_name=$tagName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "portable_name=$portableName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "setup_name=$setupBase.exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Authenticode sign Windows release binaries (optional)
+        if: env.WINDOWS_SIGN_PFX != ''
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $signtool) {
+            $cmd = Get-Command signtool -ErrorAction SilentlyContinue
+            if ($cmd) { $signtool = Get-Item $cmd.Source }
+          }
+          if (-not $signtool) {
+            throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
+          }
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP "aether-authenticode.pfx"
+          try {
+            $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
+            [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+            $exeFiles = Get-ChildItem "release-assets" -File |
+              Where-Object { $_.Extension -eq ".exe" } |
+              Sort-Object Name
+            if (-not $exeFiles -or $exeFiles.Count -eq 0) {
+              throw "No .exe artifacts found in release-assets to sign"
+            }
+            foreach ($exe in $exeFiles) {
+              $signArgs = @("sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "/f", $pfxPath)
+              if (-not [string]::IsNullOrEmpty($env:WINDOWS_SIGN_PASSWORD)) {
+                $signArgs += @("/p", $env:WINDOWS_SIGN_PASSWORD)
+              }
+              $signArgs += $exe.FullName
+              & $signtool.FullName @signArgs
+              if ($LASTEXITCODE -ne 0) {
+                throw "signtool failed for $($exe.Name) with exit code $LASTEXITCODE"
+              }
+              Write-Output "Signed artifact: $($exe.Name)"
+            }
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Generate and verify SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $portableName = "${{ steps.package.outputs.portable_name }}"
+          $setupName = "${{ steps.package.outputs.setup_name }}"
+          foreach ($expected in @($portableName, $setupName)) {
+            if ([string]::IsNullOrWhiteSpace($expected) -or -not (Test-Path "release-assets/$expected")) {
+              throw "Expected release artifact missing for SHA256SUMS.txt: $expected"
+            }
+          }
+
+          $exeFiles = Get-ChildItem "release-assets" -File |
+            Where-Object { $_.Extension -eq ".exe" } |
+            Sort-Object Name
+          if (-not $exeFiles -or $exeFiles.Count -lt 2) {
+            throw "Expected at least 2 .exe release artifacts in release-assets"
+          }
+
+          $hashLines = $exeFiles | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+            if ($hash -notmatch '^[0-9A-Fa-f]{64}$') {
+              throw "Invalid SHA-256 digest generated for $($_.Name)"
+            }
+            "$hash  $($_.Name)"
+          }
+          if (-not $hashLines -or $hashLines.Count -eq 0) {
+            throw "SHA256SUMS.txt generation produced no entries"
+          }
+
+          $hashLines | Out-File -FilePath "release-assets/SHA256SUMS.txt" -Encoding ascii
+          $sumsContent = Get-Content "release-assets/SHA256SUMS.txt" -Raw
+          if ([string]::IsNullOrWhiteSpace($sumsContent)) {
+            throw "SHA256SUMS.txt is empty"
+          }
+          foreach ($exe in $exeFiles) {
+            if ($sumsContent -notmatch [regex]::Escape($exe.Name)) {
+              throw "SHA256SUMS.txt is missing checksum for $($exe.Name)"
+            }
+          }
+          Write-Output "--- SHA256SUMS.txt ---"
+          Write-Output $sumsContent
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4

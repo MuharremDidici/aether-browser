@@ -117,9 +117,9 @@ var
   ResultCode: Integer;
 begin
   Result := '';
-  if Exec('taskkill.exe', '/IM aether-browser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM aether-browser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
   begin
     Sleep(1500);
-    Exec('taskkill.exe', '/F /IM aether-browser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM aether-browser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
 end;

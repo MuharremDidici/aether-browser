@@ -6,7 +6,7 @@ use crate::limiter;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -83,11 +83,34 @@ fn cache_put(lang: &str, text: &str, translated: String) {
     }
 }
 
+struct SsrfSafePublicResolver;
+
+impl ureq::Resolver for SsrfSafePublicResolver {
+    fn resolve(&self, netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+        let addrs = crate::updater::resolve_netloc_ipv4_first(netloc)?;
+        if addrs.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrNotAvailable,
+                "Host resolved to no IP addresses",
+            ));
+        }
+        for sock in &addrs {
+            if is_forbidden_ssrf_ip(sock.ip()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Blocked private/loopback/link-local destination IP",
+                ));
+            }
+        }
+        Ok(addrs)
+    }
+}
+
 fn translate_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
-            .resolver(crate::updater::Ipv4FirstResolver)
+            .resolver(SsrfSafePublicResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(6))
             .timeout_read(Duration::from_secs(12))
@@ -101,7 +124,7 @@ fn image_download_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
-            .resolver(crate::updater::Ipv4FirstResolver)
+            .resolver(SsrfSafePublicResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_secs(20))
@@ -114,7 +137,7 @@ fn ai_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
-            .resolver(crate::updater::Ipv4FirstResolver)
+            .resolver(SsrfSafePublicResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_secs(60))
@@ -128,6 +151,7 @@ fn ai_local_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
+            .resolver(crate::updater::Ipv4FirstResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(8))
             .timeout_read(Duration::from_secs(115))
@@ -142,6 +166,20 @@ fn ai_tags_agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
             .resolver(crate::updater::Ipv4FirstResolver)
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(3))
+            .timeout_read(Duration::from_secs(5))
+            .timeout_write(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5))
+            .build()
+    })
+}
+
+fn ai_public_tags_agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .resolver(SsrfSafePublicResolver)
             .redirects(0)
             .timeout_connect(Duration::from_secs(3))
             .timeout_read(Duration::from_secs(5))
@@ -469,6 +507,17 @@ fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
         || host_lower.ends_with(".local")
         || host_lower.ends_with(".internal")
         || host_lower.ends_with(".arpa")
+        || matches!(
+            host_lower.as_str(),
+            "metadata.google.internal"
+                | "metadata.goog"
+                | "instance-data"
+                | "metadata.azure.com"
+        )
+        || host_lower.ends_with(".metadata.google.internal")
+        || host_lower.ends_with(".metadata.goog")
+        || host_lower.ends_with(".instance-data")
+        || host_lower.ends_with(".metadata.azure.com")
     {
         return Err("Blocked private/local host".into());
     }
@@ -968,7 +1017,7 @@ pub fn list_ollama_models_sync(endpoint: &str) -> Result<Vec<String>, String> {
     } else if let Some(p) = active_proxy_url() {
         build_proxy_ureq_agent(Some(&p), 5, 0)
     } else {
-        ai_tags_agent().clone()
+        ai_public_tags_agent().clone()
     };
 
     let response = agent
@@ -1152,6 +1201,34 @@ mod tests {
         assert!(validate_public_http_url("http://[fc00::1]/a.png").is_err());
         assert!(!is_forbidden_ssrf_ip("8.8.8.8".parse().unwrap()));
         assert!(!is_forbidden_ssrf_ip("64:ff9b::0808:0808".parse().unwrap()));
+        // Cloud metadata hostnames must be blocked explicitly before proxy check
+        assert!(validate_public_http_url("http://metadata.google.internal/computeMetadata/v1/").is_err());
+        assert!(validate_public_http_url("http://metadata.goog/computeMetadata/v1/").is_err());
+        assert!(validate_public_http_url("http://instance-data/latest/meta-data/").is_err());
+        assert!(validate_public_http_url("https://metadata.azure.com/metadata/instance").is_err());
+    }
+
+    #[test]
+    fn ssrf_safe_public_resolver_blocks_private_loopback_and_allows_public_ip() {
+        use ureq::Resolver;
+        let resolver = SsrfSafePublicResolver;
+
+        for blocked in [
+            "127.0.0.1:443",
+            "169.254.169.254:80",
+            "[::1]:443",
+            "localhost:80",
+        ] {
+            let err = resolver
+                .resolve(blocked)
+                .expect_err("expected private/loopback target to be rejected");
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+
+        let allowed = resolver
+            .resolve("93.184.216.34:443")
+            .expect("public IP literal should resolve");
+        assert_eq!(allowed, vec!["93.184.216.34:443".parse::<SocketAddr>().unwrap()]);
     }
 
     #[test]

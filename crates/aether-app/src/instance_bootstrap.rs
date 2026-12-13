@@ -130,30 +130,71 @@ pub fn try_forward_to_running_instance(
     false
 }
 
+/// Validates incoming single-instance launch URLs via `resolve_startup_arg_to_url`,
+/// discarding disallowed schemes, control characters, and malformed URLs.
+pub fn sanitize_single_instance_urls(raw_urls: Vec<String>) -> Vec<String> {
+    raw_urls
+        .into_iter()
+        .filter_map(|raw| {
+            if raw.chars().any(|c| c.is_control()) {
+                return None;
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let resolved = crate::installer::resolve_startup_arg_to_url(trimmed)?;
+            if resolved.chars().any(|c| c.is_control()) {
+                return None;
+            }
+            let parsed = url::Url::parse(&resolved).ok()?;
+            match parsed.scheme() {
+                "http" | "https" | "aether" | "file" => Some(resolved),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 #[cfg(target_os = "windows")]
 pub fn start_single_instance_pipe_server(
     proxy: EventLoopProxy<UserEvent>,
     custom_data_dir: Option<&Path>,
 ) {
     use windows::core::HSTRING;
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
-    use windows::Win32::Storage::FileSystem::{ReadFile, PIPE_ACCESS_INBOUND};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
+        WAIT_OBJECT_0,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        ReadFile, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND,
+    };
+    use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+    use windows::Win32::System::Threading::{
+        CreateEventW, ResetEvent, WaitForSingleObject, INFINITE,
     };
 
     let pipe_name = single_instance_pipe_name_for_data_dir(custom_data_dir);
     let _ = std::thread::Builder::new()
         .name("aether-single-instance-pipe".into())
         .spawn(move || {
+            let Ok(event) = (unsafe { CreateEventW(None, true, false, None) }) else {
+                return;
+            };
             let pipe_h = HSTRING::from(&pipe_name);
             loop {
                 let h = unsafe {
                     CreateNamedPipeW(
                         &pipe_h,
-                        PIPE_ACCESS_INBOUND,
-                        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
+                        PIPE_TYPE_BYTE
+                            | PIPE_READMODE_BYTE
+                            | PIPE_WAIT
+                            | PIPE_REJECT_REMOTE_CLIENTS,
                         PIPE_UNLIMITED_INSTANCES,
                         4096,
                         8192,
@@ -166,34 +207,109 @@ pub fn start_single_instance_pipe_server(
                     continue;
                 }
 
-                let connected = unsafe { ConnectNamedPipe(h, None) }.is_ok()
-                    || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+                let _ = unsafe { ResetEvent(event) };
+                let mut connect_ov = OVERLAPPED {
+                    hEvent: event,
+                    ..Default::default()
+                };
+                let connected = match unsafe { ConnectNamedPipe(h, Some(&mut connect_ov)) } {
+                    Ok(()) => true,
+                    Err(_) => {
+                        let err = unsafe { GetLastError() };
+                        if err == ERROR_PIPE_CONNECTED {
+                            true
+                        } else if err == ERROR_IO_PENDING {
+                            let wait = unsafe { WaitForSingleObject(event, INFINITE) };
+                            if wait == WAIT_OBJECT_0 {
+                                let mut transferred = 0u32;
+                                unsafe {
+                                    GetOverlappedResult(h, &connect_ov, &mut transferred, false)
+                                }
+                                .is_ok()
+                            } else {
+                                let _ = unsafe { CancelIo(h) };
+                                let mut transferred = 0u32;
+                                let _ = unsafe {
+                                    GetOverlappedResult(h, &connect_ov, &mut transferred, true)
+                                };
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                };
+
                 if connected {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 4096];
+                    let mut timed_out = false;
                     while buf.len() < 32 * 1024 {
+                        let _ = unsafe { ResetEvent(event) };
+                        let mut read_ov = OVERLAPPED {
+                            hEvent: event,
+                            ..Default::default()
+                        };
                         let mut read_n = 0u32;
-                        if unsafe { ReadFile(h, Some(&mut chunk), Some(&mut read_n), None) }.is_err()
-                            || read_n == 0
-                        {
-                            break;
-                        }
-                        buf.extend_from_slice(&chunk[..read_n as usize]);
-                    }
-                    if let Ok(cmd) = serde_json::from_slice::<SingleInstanceCommand>(&buf) {
-                        if proxy
-                            .send_event(UserEvent::ExternalLaunch {
-                                urls: cmd.urls,
-                                new_window: cmd.new_window,
-                                focus: cmd.focus,
-                            })
-                            .is_err()
-                        {
-                            unsafe {
-                                let _ = DisconnectNamedPipe(h);
-                                let _ = CloseHandle(h);
+                        let read_res = unsafe {
+                            ReadFile(h, Some(&mut chunk), Some(&mut read_n), Some(&mut read_ov))
+                        };
+                        match read_res {
+                            Ok(()) => {
+                                if read_n == 0 {
+                                    break;
+                                }
+                                buf.extend_from_slice(&chunk[..read_n as usize]);
                             }
-                            break;
+                            Err(_) => {
+                                let err = unsafe { GetLastError() };
+                                if err == ERROR_IO_PENDING {
+                                    let wait = unsafe { WaitForSingleObject(event, 1500) };
+                                    if wait == WAIT_OBJECT_0 {
+                                        let mut transferred = 0u32;
+                                        if unsafe {
+                                            GetOverlappedResult(h, &read_ov, &mut transferred, false)
+                                        }
+                                        .is_err()
+                                            || transferred == 0
+                                        {
+                                            break;
+                                        }
+                                        buf.extend_from_slice(&chunk[..transferred as usize]);
+                                    } else {
+                                        let _ = unsafe { CancelIo(h) };
+                                        let mut transferred = 0u32;
+                                        let _ = unsafe {
+                                            GetOverlappedResult(h, &read_ov, &mut transferred, true)
+                                        };
+                                        timed_out = true;
+                                        break;
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if !timed_out {
+                        if let Ok(cmd) = serde_json::from_slice::<SingleInstanceCommand>(&buf) {
+                            let urls = sanitize_single_instance_urls(cmd.urls);
+                            if proxy
+                                .send_event(UserEvent::ExternalLaunch {
+                                    urls,
+                                    new_window: cmd.new_window,
+                                    focus: cmd.focus,
+                                })
+                                .is_err()
+                            {
+                                unsafe {
+                                    let _ = DisconnectNamedPipe(h);
+                                    let _ = CloseHandle(h);
+                                    let _ = CloseHandle(event);
+                                }
+                                break;
+                            }
                         }
                     }
                 }
@@ -478,6 +594,48 @@ mod tests {
                 .contains(&format!("-pid-{}", std::process::id())));
             drop(held);
         }
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn sanitize_single_instance_urls_filters_unsafe_and_allows_valid_urls() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "aether-pipe-urls-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let exe_path = sandbox.join("evil.exe");
+        std::fs::write(&exe_path, b"MZ").unwrap();
+        let exe_uri = url::Url::from_file_path(&exe_path).unwrap().to_string();
+
+        let html_path = sandbox.join("page.html");
+        std::fs::write(&html_path, b"<h1>hi</h1>").unwrap();
+        let html_uri = url::Url::from_file_path(&html_path).unwrap().to_string();
+
+        let sanitized = sanitize_single_instance_urls(vec![
+            "https://example.com/path?q=1".to_string(),
+            "aether://settings".to_string(),
+            "javascript:alert(1)".to_string(),
+            "data:text/html,<script>alert(1)</script>".to_string(),
+            "vbscript:msgbox(1)".to_string(),
+            exe_uri,
+            "file:///C:/nonexistent-aether-missing.html".to_string(),
+            "https://example.com/\nnewline".to_string(),
+            "https://example.com/\x00nul".to_string(),
+            "https://".to_string(),
+            "".to_string(),
+            html_uri.clone(),
+        ]);
+
+        assert_eq!(
+            sanitized,
+            vec![
+                "https://example.com/path?q=1".to_string(),
+                "aether://settings".to_string(),
+                html_uri,
+            ]
+        );
 
         let _ = std::fs::remove_dir_all(&sandbox);
     }
