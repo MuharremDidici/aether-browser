@@ -33,9 +33,6 @@ export default defineConfig({
           if (localeMatch) {
             return `i18n-${localeMatch[1]}`;
           }
-          if (normalized.includes('i18n/translations')) {
-            return 'i18n';
-          }
           return undefined;
         },
       },

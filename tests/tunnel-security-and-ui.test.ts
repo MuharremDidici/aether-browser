@@ -14,7 +14,7 @@ import {
   type OverlayContextValue,
   type TunnelContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
-import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
+import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import {
   createNativeRustAPI,
   createPreviewFallbackAPI,
@@ -262,8 +262,9 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
 });
 
 describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     resetLocaleCache();
+    await loadLocale('tr');
   });
 
   afterEach(() => {

@@ -9,10 +9,17 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
+const activeTrapStack: symbol[] = [];
+
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   return nodes.filter((el) => {
-    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.hasAttribute('disabled') || el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('inert')) {
+      return false;
+    }
+    if (typeof el.closest === 'function' && el.closest('[aria-hidden="true"], [inert]')) {
+      return false;
+    }
     if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
       const style = window.getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden') return false;
@@ -54,6 +61,9 @@ export function useFocusTrap(
   useEffect(() => {
     if (!isOpen) return;
 
+    const trapId = Symbol('focus-trap');
+    activeTrapStack.push(trapId);
+
     if (restoreRafIdRef.current) {
       window.cancelAnimationFrame(restoreRafIdRef.current);
       restoreRafIdRef.current = 0;
@@ -86,6 +96,7 @@ export function useFocusTrap(
     }
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (activeTrapStack[activeTrapStack.length - 1] !== trapId) return;
       if (e.isComposing) return;
       const container = containerRef.current;
       if (!container) return;
@@ -128,6 +139,10 @@ export function useFocusTrap(
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
+      const stackIdx = activeTrapStack.lastIndexOf(trapId);
+      if (stackIdx !== -1) {
+        activeTrapStack.splice(stackIdx, 1);
+      }
       if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', onKeyDown, true);
       const prev = previousFocusRef.current;

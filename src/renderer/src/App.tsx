@@ -38,7 +38,7 @@ import { VerticalTabBar } from './components/VerticalTabBar';
 import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
 import { InternalPageRouter } from './components/pages/InternalPageRouter';
-import type { ChromeLayoutInsets } from '@shared/types';
+import type { ChromeLayoutInsets, OverlayCutoutRect } from '@shared/types';
 import { isInternalUrl } from './utils/format';
 
 const TabContextMenu = lazy(() =>
@@ -407,15 +407,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           }
         }
 
-        const rects: Array<{
-          x: number;
-          y: number;
-          width: number;
-          height: number;
-          radius: number;
-          persistent?: boolean;
-          kind?: string;
-        }> = [];
+        const rects: OverlayCutoutRect[] = [];
         let interactive = false;
         const vpRect = (current.viewportEl ?? viewportRef.current)?.getBoundingClientRect() ?? null;
 
@@ -631,11 +623,8 @@ const BrowserShell: React.FC = () => {
 
   // Sync exact native WebView2 insets whenever chrome geometry changes
   const syncInsets = useCallback(() => {
-    type ChromeLayoutInsetsWithMaxButton = ChromeLayoutInsets & {
-      maxButtonRect?: { x: number; y: number; width: number; height: number } | null;
-    };
     if (isFullScreenRef.current) {
-      const fsPayload: ChromeLayoutInsetsWithMaxButton = {
+      const fsPayload: ChromeLayoutInsets = {
         top: 0,
         left: 0,
         right: 0,
@@ -670,7 +659,7 @@ const BrowserShell: React.FC = () => {
         break;
       }
     }
-    const payload: ChromeLayoutInsetsWithMaxButton = {
+    const payload: ChromeLayoutInsets = {
       top,
       left,
       right,
@@ -1144,7 +1133,7 @@ const BrowserShell: React.FC = () => {
       if (e.getModifierState?.('AltGraph')) {
         return;
       }
-      if (isEditableTarget && !ctrl && !isFunctionKey) {
+      if (isEditableTarget && !ctrl && !e.altKey && !isFunctionKey) {
         return;
       }
 

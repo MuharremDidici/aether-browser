@@ -132,6 +132,7 @@ export interface ChromeLayoutInsets {
   right: number;
   bottom: number;
   cornerRadius?: number;
+  maxButtonRect?: { x: number; y: number; width: number; height: number } | null;
 }
 
 export interface OverlayCutoutRect {
@@ -140,6 +141,8 @@ export interface OverlayCutoutRect {
   width: number;
   height: number;
   radius?: number;
+  persistent?: boolean;
+  kind?: string;
 }
 
 export interface ResourceLimiterConfig {

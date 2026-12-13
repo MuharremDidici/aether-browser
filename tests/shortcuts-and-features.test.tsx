@@ -1,6 +1,6 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_SHORTCUT_BINDINGS,
   eventToKeyCombo,
@@ -15,7 +15,7 @@ import {
   resetAetherAPICache,
 } from '../src/renderer/src/services/aetherClient';
 import { BrowserProvider } from '../src/renderer/src/store/useBrowserStore';
-import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
+import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import tr from '../src/renderer/src/i18n/locales/tr';
 import {
   ErrorPage,
@@ -112,6 +112,10 @@ describe('Shared Keyboard Shortcuts (src/shared/shortcuts.ts)', () => {
 });
 
 describe('ErrorPage SSR rendering across error kinds', () => {
+  beforeEach(async () => {
+    await loadLocale('tr');
+  });
+
   afterEach(() => {
     resetLocaleCache();
     resetAetherAPICache();

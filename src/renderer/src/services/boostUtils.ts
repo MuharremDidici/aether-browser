@@ -22,12 +22,24 @@ function clampFontScale(raw: unknown): number {
   return Math.min(MAX_BOOST_FONT_SCALE, Math.max(MIN_BOOST_FONT_SCALE, pct));
 }
 
-function sanitizeBoostCustomCss(raw: string): string {
-  return raw
-    .trim()
-    .replace(/<\/?style\b[^>]*>/gi, '')
-    .replace(/expression\s*\(/gi, '/* blocked */(')
-    .replace(/javascript\s*:/gi, '/* blocked */:');
+/** Sanitizes user-supplied Boost CSS using a converged multi-pass neutralization loop. */
+export function sanitizeBoostCustomCss(raw: string): string {
+  let prev = raw.trim();
+  for (let i = 0; i < 10; i++) {
+    const next = prev
+      .replace(/<[^>]*>/g, '')
+      .replace(/@import\b[^;\n]*;?/gi, '')
+      .replace(/expression\s*\(/gi, '/* blocked */(')
+      .replace(/javascript\s*:/gi, '/* blocked */:')
+      .replace(/vbscript\s*:/gi, '/* blocked */:')
+      .replace(/behavior\s*:/gi, '/* blocked */:')
+      .replace(/-moz-binding\s*:/gi, '/* blocked */:');
+    if (next === prev) {
+      return next.trim();
+    }
+    prev = next;
+  }
+  return prev.trim();
 }
 
 /** Compiles a `SiteBoostConfig` into an injected CSS stylesheet string. */

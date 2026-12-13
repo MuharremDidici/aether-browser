@@ -35,7 +35,7 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
     );
   });
 
-  it('renders default tr synchronously without English flash and falls back to English for unloaded lazy locales', () => {
+  it('falls back synchronously to English for unloaded tr/de/fr/es before loadLocale resolves', () => {
     function Probe() {
       const { lang, t, languages } = useI18n();
       const repeated = t('crash.restoredToast', { count: 4 });
@@ -48,26 +48,30 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
       });
     }
 
-    const trHtml = renderToStaticMarkup(
+    expect(getCachedLocale('en')).toBeDefined();
+    expect(getCachedLocale('tr')).toBeUndefined();
+    expect(translateCached('tr', 'crash.restoredToast', { count: 4 })).toBe('Restored 4 tabs');
+
+    const fallbackHtml = renderToStaticMarkup(
       React.createElement(
         BrowserProvider,
         null,
         React.createElement(I18nProvider, null, React.createElement(Probe))
       )
     );
-    expect(trHtml).toContain('data-lang="tr"');
-    expect(trHtml).toContain('data-locales="5"');
-    expect(trHtml).toContain('data-repeated="4 sekme geri yüklendi"');
-    expect(trHtml).toContain('data-unknown="missing.key.7"');
+    expect(fallbackHtml).toContain('data-lang="tr"');
+    expect(fallbackHtml).toContain('data-locales="5"');
+    expect(fallbackHtml).toContain('data-repeated="Restored 4 tabs"');
+    expect(fallbackHtml).toContain('data-unknown="missing.key.7"');
 
-    // Unloaded lazy locale ('de') falls back synchronously to English before loadLocale('de') completes
+    // Unloaded lazy locale ('de') also falls back synchronously to English before loadLocale('de') completes
     expect(getCachedLocale('de')).toBeUndefined();
     expect(translateCached('de', 'crash.restoredToast', { count: 4 })).toBe('Restored 4 tabs');
   });
 
-  it('preloads en and tr synchronously while lazily importing de, fr, es on demand', async () => {
+  it('preloads only en synchronously while lazily importing tr, de, fr, es on demand', async () => {
     expect(getCachedLocale('en')).toBeDefined();
-    expect(getCachedLocale('tr')).toBeDefined();
+    expect(getCachedLocale('tr')).toBeUndefined();
     expect(getCachedLocale('de')).toBeUndefined();
     expect(getCachedLocale('fr')).toBeUndefined();
     expect(getCachedLocale('es')).toBeUndefined();
@@ -99,7 +103,7 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
         React.createElement(I18nProvider, null, React.createElement(Probe))
       )
     );
-    expect(html).toContain('data-repeated="4');
+    expect(html).toContain('data-repeated="4 sekme geri yüklendi"');
   });
 
   it('replaces multiple identical placeholder occurrences in a single template', () => {

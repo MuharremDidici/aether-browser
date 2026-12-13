@@ -347,6 +347,11 @@ export const PermissionPromptProvider: React.FC<{ api?: AetherAPI; children: Rea
         });
       } catch (err) {
         console.warn('[useBrowserStore] Failed to respond to permission prompt:', err);
+        queueRef.current = [
+          prompt,
+          ...queueRef.current.filter((p) => p.requestId !== prompt.requestId),
+        ];
+        setQueue((prev) => [prompt, ...prev.filter((p) => p.requestId !== prompt.requestId)]);
         telemetryDispatch?.showToast(
           translateCached(langRef.current, 'common.actionFailed'),
           'error'

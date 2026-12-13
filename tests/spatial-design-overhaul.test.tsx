@@ -2,10 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from '../src/shared/constants';
 import { BrowserProvider, OverlayContext } from '../src/renderer/src/store/useBrowserStore';
-import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
+import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import { TRANSLATIONS, type LanguageCode } from '../src/renderer/src/i18n/translations';
 import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 import { StudioLayoutButton } from '../src/renderer/src/components/StudioLayoutButton';
@@ -17,6 +17,10 @@ import {
 } from '../src/renderer/src/components/pages/NewTabPage';
 
 describe('Aether Spatial Studio Design Overhaul', () => {
+  beforeEach(async () => {
+    await loadLocale('tr');
+  });
+
   afterEach(() => {
     resetLocaleCache();
     resetAetherAPICache();

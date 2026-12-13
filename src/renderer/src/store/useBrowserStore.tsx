@@ -146,6 +146,12 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   const [customAccentHex, setCustomAccentHexState] = useState<string>(() =>
     getSavedCustomAccentHex()
   );
+  const settingsRef = useRef<BrowserSettings>(settings);
+  settingsRef.current = settings;
+  const accentIdRef = useRef<string>(accentId);
+  accentIdRef.current = accentId;
+  const customAccentHexRef = useRef<string>(customAccentHex);
+  customAccentHexRef.current = customAccentHex;
   const [boosts, setBoosts] = useState<Record<string, SiteBoostConfig>>({});
   const boostsRef = useRef<Record<string, SiteBoostConfig>>(boosts);
   boostsRef.current = boosts;
@@ -179,10 +185,12 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
 
   const syncAccentFromSettings = useCallback((next: BrowserSettings) => {
     if (next.accentId) {
+      accentIdRef.current = next.accentId;
       setAccentIdState(next.accentId);
       saveAccentId(next.accentId);
     }
     if (typeof next.customAccentHex === 'string') {
+      customAccentHexRef.current = next.customAccentHex;
       setCustomAccentHexState(next.customAccentHex);
       saveCustomAccentHex(next.customAccentHex);
     }
@@ -190,11 +198,18 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
 
   const setAccentId = useCallback(
     (id: string) => {
+      const prevAccentId = accentIdRef.current;
+      const prevSettingsAccentId = settingsRef.current.accentId;
+      accentIdRef.current = id;
       setAccentIdState(id);
       saveAccentId(id);
       setSettings((prev) => ({ ...prev, accentId: id }));
       api.settings.update({ accentId: id }).catch((err) => {
         console.warn('[useBrowserStore] Failed to update accentId:', err);
+        accentIdRef.current = prevAccentId;
+        setAccentIdState(prevAccentId);
+        saveAccentId(prevAccentId);
+        setSettings((prev) => ({ ...prev, accentId: prevSettingsAccentId }));
         onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
       });
     },
@@ -203,11 +218,18 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
 
   const setCustomAccentHex = useCallback(
     (hex: string) => {
+      const prevCustomAccentHex = customAccentHexRef.current;
+      const prevSettingsCustomAccentHex = settingsRef.current.customAccentHex;
+      customAccentHexRef.current = hex;
       setCustomAccentHexState(hex);
       saveCustomAccentHex(hex);
       setSettings((prev) => ({ ...prev, customAccentHex: hex }));
       api.settings.update({ customAccentHex: hex }).catch((err) => {
         console.warn('[useBrowserStore] Failed to update customAccentHex:', err);
+        customAccentHexRef.current = prevCustomAccentHex;
+        setCustomAccentHexState(prevCustomAccentHex);
+        saveCustomAccentHex(prevCustomAccentHex);
+        setSettings((prev) => ({ ...prev, customAccentHex: prevSettingsCustomAccentHex }));
         onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
       });
     },
@@ -275,6 +297,14 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       highContrast,
       workspaceTintHex
     );
+
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('aether.theme', effectiveTheme);
+      }
+    } catch {
+      // ignore storage errors
+    }
 
     if (
       effectiveTheme !== 'system' ||

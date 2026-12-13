@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { BrowserSettings, Tab } from '../src/shared/types';
 import type {
@@ -21,7 +21,7 @@ import {
   type SettingsContextValue,
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
-import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
+import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 import { resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
@@ -157,6 +157,10 @@ function makeSettingsValue(
 }
 
 describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
+  beforeEach(async () => {
+    await loadLocale('tr');
+  });
+
   afterEach(() => {
     resetLocaleCache();
     resetAetherAPICache();

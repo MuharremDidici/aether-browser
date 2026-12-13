@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { Tab } from '../src/shared/types';
 import {
@@ -20,7 +20,7 @@ import {
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
-import { I18nProvider } from '../src/renderer/src/i18n';
+import { I18nProvider, loadLocale } from '../src/renderer/src/i18n';
 import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
 import { AuraCaptionBar } from '../src/renderer/src/components/AuraCaptionBar';
 import { Checkbox } from '../src/renderer/src/components/Checkbox';
@@ -127,6 +127,10 @@ function walkTsxFiles(dir: string): string[] {
 }
 
 describe('UI/UX, Security, Accessibility & Performance Audit', () => {
+  beforeEach(async () => {
+    await loadLocale('tr');
+  });
+
   it('validates bookmark URLs strictly in BookmarksBar (blocks javascript:/data:/file:)', () => {
     expect(validateBookmarkUrl('https://example.com/docs')).toBe('https://example.com/docs');
     expect(validateBookmarkUrl('http://localhost:3000/app')).toBe('http://localhost:3000/app');

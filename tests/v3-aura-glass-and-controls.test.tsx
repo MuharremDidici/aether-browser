@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_WORKSPACES } from '../src/shared/constants';
 import type { Tab } from '../src/shared/types';
 import {
@@ -12,7 +12,7 @@ import {
   type OverlayContextValue,
   type TabsCoreContextValue,
 } from '../src/renderer/src/store/useBrowserStore';
-import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
+import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
 import { IPC_INVOKE } from '../src/shared/ipc';
 import {
@@ -126,6 +126,10 @@ function makeTabsCoreValue(tabs: Tab[]): TabsCoreContextValue {
 }
 
 describe('Aether v3.0 Aura + Glass + Controls + Media & CSS Contracts', () => {
+  beforeEach(async () => {
+    await loadLocale('tr');
+  });
+
   afterEach(() => {
     resetLocaleCache();
     resetAetherAPICache();
