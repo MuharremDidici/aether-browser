@@ -6,6 +6,45 @@ use aether_core::models::{TabMediaInfo, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
 use tao::window::Window;
 
+pub(crate) fn is_external_ai_provider(provider: &str, endpoint: &str) -> bool {
+    let prov = provider.trim().to_ascii_lowercase();
+    let ep = endpoint.trim();
+    if ep.is_empty() {
+        return prov != "ollama";
+    }
+    let Ok(parsed) = url::Url::parse(ep) else {
+        return true;
+    };
+    let is_loopback = match parsed.host() {
+        Some(url::Host::Ipv4(v4)) => v4.is_loopback(),
+        Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+        Some(url::Host::Domain(dom)) => {
+            let d = dom.trim_end_matches('.').to_ascii_lowercase();
+            d == "localhost" || d.ends_with(".localhost")
+        }
+        None => false,
+    };
+    !is_loopback
+}
+
+pub(crate) fn check_ai_page_context_allowed(
+    tab_is_private: bool,
+    page_url: &str,
+    provider: &str,
+    endpoint: &str,
+    forgetful_domains: &[String],
+) -> Result<(), String> {
+    let sensitive =
+        tab_is_private || super::forgetful::is_url_forgetful(page_url, forgetful_domains);
+    if sensitive && is_external_ai_provider(provider, endpoint) {
+        return Err(
+            "Page context from private or forgetful tabs cannot be sent to external cloud AI providers. Use a local Ollama endpoint instead."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn build_google_translate_url(page_url: &str, target_lang: &str) -> String {
     let encoded_tl: String =
         url::form_urlencoded::byte_serialize(target_lang.as_bytes()).collect();
@@ -121,7 +160,34 @@ impl BrowserEngine {
         let endpoint = settings.ai_endpoint;
         let model = settings.ai_model;
         let api_key = settings.ai_api_key;
+        let forgetful_domains = settings.shield.forgetful_domains;
         let proxy = self.proxy.clone();
+
+        let has_context = summarize_lang.is_some() || !page_text.trim().is_empty();
+        if has_context {
+            let tab_is_private = self
+                .tabs
+                .iter()
+                .any(|t| t.is_private && t.url == page_url);
+            if let Err(err) = check_ai_page_context_allowed(
+                tab_is_private,
+                &page_url,
+                &provider,
+                &endpoint,
+                &forgetful_domains,
+            ) {
+                let _ = proxy.send_event(UserEvent::ResolveIpc {
+                    id: ipc_id,
+                    ok: true,
+                    payload: json!({
+                        "ok": false,
+                        "message": "",
+                        "error": err,
+                    }),
+                });
+                return;
+            }
+        }
 
         let excerpt: String = page_text.chars().take(12_000).collect();
         if let Some(lang) = summarize_lang {
@@ -332,14 +398,40 @@ impl BrowserEngine {
                     .map(String::from)
                     .or_else(|| self.active_tab_id.clone())
                     .unwrap_or_default();
-                let (page_title, page_url) = self
+                let (page_title, page_url, tab_is_private) = self
                     .tabs
                     .iter()
                     .find(|t| t.id == tab_id)
-                    .map(|t| (t.title.clone(), t.url.clone()))
+                    .map(|t| (t.title.clone(), t.url.clone(), t.is_private))
                     .unwrap_or_default();
 
                 if include_ctx {
+                    let (provider, endpoint, forgetful_domains) = {
+                        let storage = self.storage_lock();
+                        let s = storage.settings_ref();
+                        (
+                            s.ai_provider.clone(),
+                            s.ai_endpoint.clone(),
+                            s.shield.forgetful_domains.clone(),
+                        )
+                    };
+                    if let Err(err) = check_ai_page_context_allowed(
+                        tab_is_private,
+                        &page_url,
+                        &provider,
+                        &endpoint,
+                        &forgetful_domains,
+                    ) {
+                        return Some(IpcReply::Immediate(
+                            msg.id.clone(),
+                            true,
+                            json!({
+                                "ok": false,
+                                "message": "",
+                                "error": err,
+                            }),
+                        ));
+                    }
                     if let Some(wv) = self.tab_webviews.get(&tab_id) {
                         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.is_suspended) {
                             webview2_hooks::resume_webview(wv);
@@ -392,12 +484,39 @@ impl BrowserEngine {
                     .and_then(|v| v.as_str())
                     .map(String::from)
                     .unwrap_or_else(|| self.storage_lock().settings().language);
-                let (page_title, page_url) = self
+                let (page_title, page_url, tab_is_private) = self
                     .tabs
                     .iter()
                     .find(|t| t.id == tab_id)
-                    .map(|t| (t.title.clone(), t.url.clone()))
+                    .map(|t| (t.title.clone(), t.url.clone(), t.is_private))
                     .unwrap_or_default();
+
+                let (provider, endpoint, forgetful_domains) = {
+                    let storage = self.storage_lock();
+                    let s = storage.settings_ref();
+                    (
+                        s.ai_provider.clone(),
+                        s.ai_endpoint.clone(),
+                        s.shield.forgetful_domains.clone(),
+                    )
+                };
+                if let Err(err) = check_ai_page_context_allowed(
+                    tab_is_private,
+                    &page_url,
+                    &provider,
+                    &endpoint,
+                    &forgetful_domains,
+                ) {
+                    return Some(IpcReply::Immediate(
+                        msg.id.clone(),
+                        true,
+                        json!({
+                            "ok": false,
+                            "message": "",
+                            "error": err,
+                        }),
+                    ));
+                }
 
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.is_suspended) {
@@ -687,7 +806,9 @@ impl BrowserEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::build_google_translate_url;
+    use super::{
+        build_google_translate_url, check_ai_page_context_allowed, is_external_ai_provider,
+    };
 
     #[test]
     fn build_google_translate_url_encodes_target_lang_and_page_url() {
@@ -699,5 +820,66 @@ mod tests {
             "https://translate.google.com/translate?sl=auto&tl=zh-CN%26evil%3D1%23frag&u="
         ));
         assert!(out.contains("u=https%3A%2F%2Fexample.com%2Fa%3Fx%3D1%26y%3D2"));
+    }
+
+    #[test]
+    fn private_and_forgetful_ai_page_context_is_blocked_for_external_providers() {
+        assert!(!is_external_ai_provider("ollama", ""));
+        assert!(!is_external_ai_provider("ollama", "http://127.0.0.1:11434"));
+        assert!(!is_external_ai_provider("ollama", "http://localhost:11434"));
+        assert!(!is_external_ai_provider("ollama", "http://[::1]:11434"));
+        assert!(is_external_ai_provider(
+            "ollama",
+            "https://remote-ollama.example.com"
+        ));
+        assert!(is_external_ai_provider("openai", ""));
+        assert!(is_external_ai_provider("anthropic", ""));
+        assert!(is_external_ai_provider(
+            "openai",
+            "https://api.openai.com/v1"
+        ));
+        assert!(is_external_ai_provider("custom", "not-a-valid-url"));
+
+        let forgetful = vec!["bank.example".to_string()];
+
+        // Private tab + external provider => blocked
+        assert!(check_ai_page_context_allowed(
+            true,
+            "https://docs.example/notes",
+            "openai",
+            "https://api.openai.com/v1",
+            &forgetful
+        )
+        .is_err());
+
+        // Forgetful tab + external provider => blocked
+        assert!(check_ai_page_context_allowed(
+            false,
+            "https://portal.bank.example/balances",
+            "anthropic",
+            "",
+            &forgetful
+        )
+        .is_err());
+
+        // Private or forgetful tab + local loopback Ollama => allowed
+        assert!(check_ai_page_context_allowed(
+            true,
+            "https://portal.bank.example/balances",
+            "ollama",
+            "http://127.0.0.1:11434",
+            &forgetful
+        )
+        .is_ok());
+
+        // Normal non-forgetful tab + external provider => allowed
+        assert!(check_ai_page_context_allowed(
+            false,
+            "https://docs.example/notes",
+            "openai",
+            "https://api.openai.com/v1",
+            &forgetful
+        )
+        .is_ok());
     }
 }

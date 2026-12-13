@@ -1,6 +1,7 @@
 //! Live in-process tab tear-off (`detach_tab_to_window`) and redocking (`adopt_detached_live_tab`,
 //! `adopt_redocked_live_tab`) using safe Win32 reparenting without offscreen parking.
 
+use super::proxy_record::PrivateProfileHold;
 use super::tab_ops::{
     compute_redock_insert_index, prepare_adopted_live_tab, select_next_tab_in_workspace,
     stamp_outgoing_active_tab,
@@ -8,9 +9,35 @@ use super::tab_ops::{
 use super::{get_cursor_screen_pos, BrowserEngine, DetachedLiveTab};
 use crate::events::UserEvent;
 use crate::webview2_hooks;
-use aether_core::models::now_millis;
+use aether_core::models::{now_millis, Workspace};
 use serde_json::json;
+use std::sync::Arc;
 use tao::window::Window;
+
+pub(crate) fn resolve_redock_workspace_and_parity(
+    workspaces: &[Workspace],
+    active_workspace_id: &str,
+    tab_workspace_id: &str,
+    tab_is_private: bool,
+) -> (String, bool, bool) {
+    let target_ws_id = if workspaces.iter().any(|w| w.id == tab_workspace_id) {
+        tab_workspace_id.to_string()
+    } else {
+        workspaces
+            .iter()
+            .find(|w| w.id == active_workspace_id && w.is_private == tab_is_private)
+            .or_else(|| workspaces.iter().find(|w| w.is_private == tab_is_private))
+            .map(|w| w.id.clone())
+            .unwrap_or_else(|| active_workspace_id.to_string())
+    };
+    let target_is_private = workspaces
+        .iter()
+        .find(|w| w.id == target_ws_id)
+        .map(|w| w.is_private)
+        .unwrap_or(false);
+    let parity_mismatch = target_is_private != tab_is_private;
+    (target_ws_id, target_is_private, parity_mismatch)
+}
 
 impl BrowserEngine {
     pub fn detach_tab_to_window(
@@ -132,6 +159,22 @@ impl BrowserEngine {
             }
         }
 
+        // Acquire a transit reference on the shared private profile dir BEFORE
+        // wipe_private_context_if_empty() drops the source window's reference.
+        let (private_profile_dir, private_profile_hold) =
+            if removed.is_private && self.private_profile_dir.is_some() {
+                let dir = self.runtime.acquire_private_profile_dir();
+                (
+                    Some(dir.clone()),
+                    Some(PrivateProfileHold {
+                        dir,
+                        runtime: Arc::clone(&self.runtime),
+                    }),
+                )
+            } else {
+                (None, None)
+            };
+
         if !allow_last_tab {
             self.layout_webviews(window);
             self.apply_eco_throttle_all();
@@ -149,6 +192,8 @@ impl BrowserEngine {
             has_password_form,
             workspaces: self.workspaces.clone(),
             insets: self.insets,
+            private_profile_dir,
+            private_profile_hold,
         })
     }
 
@@ -171,9 +216,11 @@ impl BrowserEngine {
             }),
         );
 
+        let _transit_hold = detached.private_profile_hold;
         if tab.is_private {
             let _ = self.ensure_private_web_context();
         }
+        drop(_transit_hold);
         if let Some(cert) = detached.certificate {
             self.tab_certificates.insert(tab_id.clone(), cert);
         }
@@ -221,9 +268,14 @@ impl BrowserEngine {
         let tab_id = tab.id.clone();
         let url = tab.url.clone();
 
-        if !self.workspaces.iter().any(|w| w.id == tab.workspace_id) {
-            tab.workspace_id = self.active_workspace_id.clone();
-        }
+        let (chosen_ws, effective_private, parity_mismatch) = resolve_redock_workspace_and_parity(
+            &self.workspaces,
+            &self.active_workspace_id,
+            &tab.workspace_id,
+            tab.is_private,
+        );
+        tab.workspace_id = chosen_ws;
+        tab.is_private = effective_private;
         if self.active_workspace_id != tab.workspace_id {
             self.active_workspace_id = tab.workspace_id.clone();
             self.sync_scheduled_themes_if_changed();
@@ -236,9 +288,17 @@ impl BrowserEngine {
             );
         }
 
+        let mut webview = detached.webview;
+        let transit_hold = detached.private_profile_hold;
+        if parity_mismatch {
+            // Drop mismatched-container WebView before releasing private profile refcount so
+            // ensure_tab_webview creates a fresh WebView in the target workspace's WebContext.
+            drop(webview.take());
+        }
         if tab.is_private {
             let _ = self.ensure_private_web_context();
         }
+        drop(transit_hold);
         if let Some(cert) = detached.certificate {
             self.tab_certificates.insert(tab_id.clone(), cert);
         }
@@ -260,7 +320,7 @@ impl BrowserEngine {
         let now = now_millis();
         let was_suspended = tab.is_suspended;
         prepare_adopted_live_tab(&mut tab, now);
-        self.reattach_adopted_webview(&tab_id, detached.webview, was_suspended, window);
+        self.reattach_adopted_webview(&tab_id, webview, was_suspended, window);
 
         self.exit_html_fullscreen_if_active(window);
         self.overlay_cutouts

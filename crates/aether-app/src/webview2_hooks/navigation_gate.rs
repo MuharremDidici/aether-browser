@@ -639,7 +639,12 @@ pub(super) unsafe fn attach_navigation_handlers(
                                     size_is_logical: true,
                                     ..Default::default()
                                 },
-                                source_window_id: Some(window_id),
+                                source_window_id: Some(
+                                    crate::webview2_hooks::accelerators::window_id_for_tab(
+                                        &tab_id_nw,
+                                    )
+                                    .unwrap_or(window_id),
+                                ),
                             });
                         }
                         NewWindowPolicy::OpenInManagedTab { url, activate } => {

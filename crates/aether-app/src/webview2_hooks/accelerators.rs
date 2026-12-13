@@ -27,9 +27,13 @@ pub fn unregister_tab_window_id(tab_id: &str) {
     }
 }
 
+pub fn window_id_for_tab(tab_id: &str) -> Option<WindowId> {
+    TAB_WINDOW_MAP.lock().ok().and_then(|map| map.get(tab_id).copied())
+}
+
 #[cfg(target_os = "windows")]
 fn resolve_tab_window_id(tab_id: &str) -> Option<WindowId> {
-    TAB_WINDOW_MAP.lock().ok().and_then(|map| map.get(tab_id).copied())
+    window_id_for_tab(tab_id)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

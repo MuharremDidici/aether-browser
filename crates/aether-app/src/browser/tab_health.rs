@@ -138,18 +138,29 @@ impl BrowserEngine {
 
     pub fn on_tab_zoom_changed(&mut self, tab_id: String, factor: f64) {
         let clamped = (factor.clamp(0.25, 3.0) * 100.0).round() / 100.0;
-        let url_opt = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+        let tab_info = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             if (tab.zoom_factor - clamped).abs() <= 0.005 {
                 return;
             }
             tab.zoom_factor = clamped;
-            Some(tab.url.clone())
+            Some((tab.url.clone(), tab.is_private))
         } else {
             None
         };
-        if let Some(url) = url_opt {
-            if let Some(origin) = ipc_vault::extract_origin_strict(&url) {
-                let _ = self.runtime.set_origin_zoom(&origin, clamped);
+        if let Some((url, is_private)) = tab_info {
+            let forgetful_domains = if is_private {
+                Vec::new()
+            } else {
+                self.storage_lock()
+                    .settings_ref()
+                    .shield
+                    .forgetful_domains
+                    .clone()
+            };
+            if super::forgetful::should_persist_origin_zoom(is_private, &url, &forgetful_domains) {
+                if let Some(origin) = ipc_vault::extract_origin_strict(&url) {
+                    let _ = self.runtime.set_origin_zoom(&origin, clamped);
+                }
             }
             self.emit_tabs_now();
         }

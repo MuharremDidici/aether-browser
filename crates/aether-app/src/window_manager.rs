@@ -556,6 +556,8 @@ mod tests {
             has_password_form: false,
             workspaces: vec![ws],
             insets: ChromeLayoutInsets::default(),
+            private_profile_dir: None,
+            private_profile_hold: None,
         };
         assert_eq!(resolve_initial_window_theme(&settings, Some(&live)), "paper");
     }

@@ -735,8 +735,42 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
             "security:allow-cert-bypass" => {
-                let url = arg_str(args, 0);
-                let ok = webview2_hooks::allow_temp_cert_bypass(&url);
+                let (url, explicit_tab_id) =
+                    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                        (
+                            obj.get("url")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            obj.get("tabId")
+                                .and_then(|v| v.as_str())
+                                .map(String::from),
+                        )
+                    } else {
+                        (
+                            arg_str(args, 0),
+                            args.get(1).and_then(|v| v.as_str()).map(String::from),
+                        )
+                    };
+                let target_tab_id = explicit_tab_id.or_else(|| self.active_tab_id.clone());
+                let scope = if let Some(tab) = target_tab_id
+                    .as_deref()
+                    .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
+                {
+                    let part = self.workspace_partition(&tab.workspace_id);
+                    webview2_hooks::security_cert::cert_scope_for_tab(tab.is_private, &part)
+                } else {
+                    let active_ws_private = self
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == self.active_workspace_id)
+                        .map(|w| w.is_private)
+                        .unwrap_or(false);
+                    let part = self.workspace_partition(&self.active_workspace_id);
+                    webview2_hooks::security_cert::cert_scope_for_tab(active_ws_private, &part)
+                };
+                let ok =
+                    webview2_hooks::security_cert::allow_temp_cert_bypass_scoped(&scope, &url);
                 Ok(json!({ "ok": ok }))
             }
             "security:clear-browsing-data" | "privacy:clear-browsing-data" => {
@@ -841,6 +875,7 @@ impl BrowserEngine {
                 self.password_form_tabs.clear();
                 self.tab_nav_history.clear();
                 self.pending_allowed_local_files.clear();
+                webview2_hooks::security_cert::clear_all_temp_cert_bypasses();
 
                 // Cancel all active COM downloads before wiping download state.
                 webview2_hooks::cancel_all_downloads();

@@ -106,7 +106,7 @@ impl BrowserEngine {
             }
             "view.zoomIn" | "view.zoomOut" | "view.zoomReset" => {
                 if let Some(id) = self.active_tab_id.clone() {
-                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    let tab_info = if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         let next = match shortcut_id {
                             "view.zoomIn" => (tab.zoom_factor + 0.1).min(3.0),
                             "view.zoomOut" => (tab.zoom_factor - 0.1).max(0.25),
@@ -114,12 +114,31 @@ impl BrowserEngine {
                         };
                         let rounded = (next * 100.0).round() / 100.0;
                         tab.zoom_factor = rounded;
-                        let url = tab.url.clone();
+                        Some((tab.url.clone(), tab.is_private, rounded))
+                    } else {
+                        None
+                    };
+                    if let Some((url, is_private, rounded)) = tab_info {
                         if let Some(wv) = self.tab_webviews.get(&id) {
                             webview2_hooks::set_zoom_factor(wv, rounded);
                         }
-                        if let Some(origin) = ipc_vault::extract_origin_strict(&url) {
-                            let _ = self.runtime.set_origin_zoom(&origin, rounded);
+                        let forgetful_domains = if is_private {
+                            Vec::new()
+                        } else {
+                            self.storage_lock()
+                                .settings_ref()
+                                .shield
+                                .forgetful_domains
+                                .clone()
+                        };
+                        if super::forgetful::should_persist_origin_zoom(
+                            is_private,
+                            &url,
+                            &forgetful_domains,
+                        ) {
+                            if let Some(origin) = ipc_vault::extract_origin_strict(&url) {
+                                let _ = self.runtime.set_origin_zoom(&origin, rounded);
+                            }
                         }
                         self.emit_tabs_now();
                     }

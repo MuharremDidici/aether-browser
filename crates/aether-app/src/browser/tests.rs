@@ -748,3 +748,117 @@
             1
         );
     }
+
+    #[test]
+    fn private_and_forgetful_tabs_skip_persistent_origin_zoom() {
+        use super::forgetful::should_persist_origin_zoom;
+        let forgetful = vec!["bank.example".to_string()];
+
+        assert!(!should_persist_origin_zoom(
+            true,
+            "https://docs.example/page",
+            &forgetful
+        ));
+        assert!(!should_persist_origin_zoom(
+            false,
+            "https://app.bank.example/login",
+            &forgetful
+        ));
+        assert!(should_persist_origin_zoom(
+            false,
+            "https://docs.example/page",
+            &forgetful
+        ));
+    }
+
+    #[test]
+    fn private_screenshot_payload_returns_in_memory_data_url_without_disk_write() {
+        let mut fake_png = vec![0u8; 32];
+        fake_png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        fake_png[12..16].copy_from_slice(b"IHDR");
+        fake_png[16..20].copy_from_slice(&640u32.to_be_bytes());
+        fake_png[20..24].copy_from_slice(&360u32.to_be_bytes());
+
+        let payload = super::ipc_tabs::build_cdp_screenshot_payload(
+            "full",
+            "aether-priv-test",
+            Some(fake_png),
+            false,
+        );
+        assert_eq!(payload["ok"], json!(true));
+        assert_eq!(payload["savedPath"], json!(""));
+        assert_eq!(payload["path"], json!(""));
+        assert_eq!(payload["savedToDisk"], json!(false));
+        assert_eq!(payload["width"], json!(640));
+        assert_eq!(payload["height"], json!(360));
+        assert!(payload["dataUrl"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn redock_workspace_resolution_enforces_is_private_parity() {
+        use super::tab_transfer::resolve_redock_workspace_and_parity;
+        use aether_core::models::Workspace;
+
+        let base = default_workspaces().into_iter().next().unwrap();
+        let ws_normal = Workspace {
+            id: "ws-normal".into(),
+            is_private: false,
+            ..base.clone()
+        };
+        let ws_private = Workspace {
+            id: "ws-priv".into(),
+            is_private: true,
+            ..base
+        };
+
+        // Missing private workspace picks matching is_private workspace without dropping webview
+        let (ws, priv_flag, drop_wv) = resolve_redock_workspace_and_parity(
+            &[ws_normal.clone(), ws_private.clone()],
+            "ws-normal",
+            "ws-missing",
+            true,
+        );
+        assert_eq!(ws, "ws-priv");
+        assert!(priv_flag);
+        assert!(!drop_wv);
+
+        // Missing private workspace when Window B has only normal workspace falls back and drops webview
+        let (ws2, priv_flag2, drop_wv2) = resolve_redock_workspace_and_parity(
+            std::slice::from_ref(&ws_normal),
+            "ws-normal",
+            "ws-missing",
+            true,
+        );
+        assert_eq!(ws2, "ws-normal");
+        assert!(!priv_flag2);
+        assert!(drop_wv2);
+
+        // Normal tab redocked into private-only window flips to private and drops webview
+        let (ws3, priv_flag3, drop_wv3) =
+            resolve_redock_workspace_and_parity(&[ws_private], "ws-priv", "ws-normal", false);
+        assert_eq!(ws3, "ws-priv");
+        assert!(priv_flag3);
+        assert!(drop_wv3);
+    }
+
+    #[test]
+    fn open_startup_urls_filters_unsafe_or_unrecognized_args() {
+        let filtered = super::session_restore::filter_startup_urls(&[
+            "https://example.com/docs".into(),
+            "javascript:alert(1)".into(),
+            "data:text/html,<script>alert(1)</script>".into(),
+            "file:///C:/Windows/System32/cmd.exe".into(),
+            "aether://settings".into(),
+            "   ".into(),
+        ]);
+        assert_eq!(
+            filtered,
+            vec![
+                "https://example.com/docs".to_string(),
+                "aether://settings".to_string(),
+            ]
+        );
+    }

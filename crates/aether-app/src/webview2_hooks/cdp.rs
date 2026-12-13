@@ -722,8 +722,11 @@ mod imp {
         );
     }
 
-    pub fn capture_screenshot_with_done<F>(webview: &WebView, on_done: F)
-    where
+    pub fn capture_screenshot_with_done_opt<F>(
+        webview: &WebView,
+        save_to_disk: bool,
+        on_done: F,
+    ) where
         F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
     {
         let slot: std::sync::Arc<std::sync::Mutex<Option<F>>> =
@@ -755,16 +758,21 @@ mod imp {
                     if bytes.is_empty() {
                         Err("CapturePreview returned empty PNG stream".to_string())
                     } else {
-                        let dir = dirs::picture_dir()
-                            .or_else(dirs::download_dir)
-                            .unwrap_or_else(|| PathBuf::from("."))
-                            .join("AetherBrowser");
-                        let _ = std::fs::create_dir_all(&dir);
-                        let file_path = dir.join(format!(
-                            "aether-screenshot-{}.png",
-                            aether_core::models::now_millis()
-                        ));
-                        let _ = std::fs::write(&file_path, &bytes);
+                        let file_path = if save_to_disk {
+                            let dir = dirs::picture_dir()
+                                .or_else(dirs::download_dir)
+                                .unwrap_or_else(|| PathBuf::from("."))
+                                .join("AetherBrowser");
+                            let _ = std::fs::create_dir_all(&dir);
+                            let path = dir.join(format!(
+                                "aether-screenshot-{}.png",
+                                aether_core::models::now_millis()
+                            ));
+                            let _ = std::fs::write(&path, &bytes);
+                            path
+                        } else {
+                            PathBuf::new()
+                        };
                         let (width, height) = parse_png_dimensions(&bytes).unwrap_or((0, 0));
                         let data_url = format!(
                             "data:image/png;base64,{}",
@@ -789,20 +797,36 @@ mod imp {
         }
     }
 
-    pub fn capture_screenshot_async(
+    #[allow(dead_code)]
+    pub fn capture_screenshot_with_done<F>(webview: &WebView, on_done: F)
+    where
+        F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
+    {
+        capture_screenshot_with_done_opt(webview, true, on_done);
+    }
+
+    pub fn capture_screenshot_async_opt(
         webview: &WebView,
         ipc_id: String,
+        save_to_disk: bool,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        capture_screenshot_with_done(webview, move |res| match res {
+        capture_screenshot_with_done_opt(webview, save_to_disk, move |res| match res {
             Ok((file_path, data_url, width, height)) => {
+                let saved_path = if save_to_disk {
+                    file_path.to_string_lossy().to_string()
+                } else {
+                    String::new()
+                };
                 let _ = proxy.send_event(UserEvent::ResolveIpc {
                     id: ipc_id,
                     ok: true,
                     payload: json!({
                         "ok": true,
                         "mode": "visible",
-                        "savedPath": file_path.to_string_lossy().to_string(),
+                        "savedPath": saved_path,
+                        "path": saved_path,
+                        "savedToDisk": save_to_disk,
                         "dataUrl": data_url,
                         "width": width,
                         "height": height,
@@ -817,6 +841,15 @@ mod imp {
                 });
             }
         });
+    }
+
+    #[allow(dead_code)]
+    pub fn capture_screenshot_async(
+        webview: &WebView,
+        ipc_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        capture_screenshot_async_opt(webview, ipc_id, true, proxy);
     }
 
     /// XSS-safe Reader Mode extractor: extracts ONLY structured plain-text `{ tag, text }` blocks
@@ -1062,15 +1095,26 @@ mod imp {
     ) {
     }
     pub fn stop_find(_webview: &WebView) {}
-    pub fn capture_screenshot_with_done<F>(_webview: &WebView, on_done: F)
-    where
+    pub fn capture_screenshot_with_done_opt<F>(
+        _webview: &WebView,
+        _save_to_disk: bool,
+        on_done: F,
+    ) where
         F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
     {
         on_done(Err("CapturePreview is only supported on Windows".to_string()));
     }
-    pub fn capture_screenshot_async(
+    #[allow(dead_code)]
+    pub fn capture_screenshot_with_done<F>(_webview: &WebView, on_done: F)
+    where
+        F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
+    {
+        capture_screenshot_with_done_opt(_webview, true, on_done);
+    }
+    pub fn capture_screenshot_async_opt(
         _webview: &WebView,
         ipc_id: String,
+        _save_to_disk: bool,
         proxy: EventLoopProxy<UserEvent>,
     ) {
         let _ = proxy.send_event(UserEvent::ResolveIpc {
@@ -1078,6 +1122,14 @@ mod imp {
             ok: false,
             payload: Value::String("CapturePreview is only supported on Windows".to_string()),
         });
+    }
+    #[allow(dead_code)]
+    pub fn capture_screenshot_async(
+        _webview: &WebView,
+        ipc_id: String,
+        proxy: EventLoopProxy<UserEvent>,
+    ) {
+        capture_screenshot_async_opt(_webview, ipc_id, true, proxy);
     }
     pub fn extract_reader_content_async(
         _webview: &WebView,
@@ -1094,10 +1146,12 @@ mod imp {
     }
 }
 
+#[allow(unused_imports)]
 pub use imp::{
     apply_network_throttle_cdp, apply_translated_nodes, capture_fullpage_screenshot_cdp,
-    capture_region_screenshot_cdp, capture_screenshot_async, capture_screenshot_with_done,
-    clear_origin_storage_cdp, clear_origin_storage_cdp_with_done, extract_reader_content_async,
+    capture_region_screenshot_cdp, capture_screenshot_async, capture_screenshot_async_opt,
+    capture_screenshot_with_done, capture_screenshot_with_done_opt, clear_origin_storage_cdp,
+    clear_origin_storage_cdp_with_done, extract_reader_content_async,
     extract_translatable_nodes_async, find_in_page, print_to_pdf_async, print_to_pdf_with_done,
     restore_translated_nodes, stop_find,
 };

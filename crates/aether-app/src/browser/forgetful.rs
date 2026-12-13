@@ -303,6 +303,15 @@ pub(crate) fn is_url_forgetful(raw_url: &str, forgetful_domains: &[String]) -> b
     is_host_forgetful(&host, forgetful_domains)
 }
 
+/// Returns `true` only when per-origin zoom persistence is allowed (non-private, non-forgetful).
+pub(crate) fn should_persist_origin_zoom(
+    is_private: bool,
+    url: &str,
+    forgetful_domains: &[String],
+) -> bool {
+    !is_private && !is_url_forgetful(url, forgetful_domains)
+}
+
 /// Returns `true` when `h1` and `h2` belong to the same forgetful domain scope or share the same
 /// PSL-aware registrable domain (so closing `a.example.com` does not wipe `.example.com` / root
 /// `example.com` while `b.example.com` is still open, whereas `alice.github.io` vs `bob.github.io`
@@ -457,7 +466,7 @@ impl super::BrowserEngine {
         workspace_id: &str,
         preferred_tab_id: &str,
         closing_set: &HashSet<&str>,
-    ) -> Option<(&wry::WebView, String, bool)> {
+    ) -> Option<(String, bool)> {
         let mounted: HashSet<&str> = self.tab_webviews.keys().map(String::as_str).collect();
         let (tid, is_closing) = select_burn_webview_tab_id(
             &self.tabs,
@@ -466,10 +475,68 @@ impl super::BrowserEngine {
             preferred_tab_id,
             closing_set,
         )?;
-        let tid_owned = tid.to_string();
-        self.tab_webviews
-            .get(tid)
-            .map(|wv| (wv, tid_owned, is_closing))
+        Some((tid.to_string(), is_closing))
+    }
+
+    fn park_closing_webview_for_origin_burn(
+        &mut self,
+        picked_tid: &str,
+        part: &str,
+        origins: Vec<String>,
+    ) {
+        if origins.is_empty() {
+            return;
+        }
+        // Move the closing tab's WebView into pending_burn_webviews (hidden & muted) so
+        // remove_tab_webview does not drop the COM controller before CDP finishes.
+        let Some(wv) = self.tab_webviews.remove(picked_tid) else {
+            return;
+        };
+        let _ = wv.set_visible(false);
+        webview2_hooks::set_webview_muted(&wv, true);
+        self.cleanup_tab_metadata_and_hooks(picked_tid);
+
+        let burn_id = format!("burn-{}", Uuid::new_v4());
+        let remaining_count = Arc::new(AtomicUsize::new(origins.len()));
+        let mut dispatched_any = false;
+        for orig in origins {
+            let proxy = self.proxy.clone();
+            let part_c = part.to_string();
+            let orig_c = orig.clone();
+            let burn_id_c = burn_id.clone();
+            let rem_c = Arc::clone(&remaining_count);
+            let started = webview2_hooks::clear_origin_storage_cdp_with_done(
+                &wv,
+                &orig,
+                Box::new(move |ok| {
+                    let prev = rem_c.fetch_sub(1, Ordering::AcqRel);
+                    let release_id = if prev == 1 { burn_id_c } else { String::new() };
+                    let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                        burn_id: release_id,
+                        partition: part_c,
+                        origin: orig_c,
+                        ok,
+                    });
+                }),
+            );
+            if started {
+                dispatched_any = true;
+            }
+        }
+
+        if dispatched_any && remaining_count.load(Ordering::Acquire) > 0 {
+            self.pending_burn_webviews.insert(burn_id.clone(), wv);
+            let proxy_timeout = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let _ = proxy_timeout.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                    burn_id,
+                    partition: String::new(),
+                    origin: String::new(),
+                    ok: false,
+                });
+            });
+        }
     }
 
     pub(crate) fn on_forgetful_origin_burn_completed(
@@ -480,7 +547,21 @@ impl super::BrowserEngine {
         ok: bool,
     ) {
         if !burn_id.is_empty() {
-            self.pending_burn_webviews.remove(&burn_id);
+            if let Some(wv) = self.pending_burn_webviews.remove(&burn_id) {
+                webview2_hooks::invalidate_webview_region_cache(&wv);
+                let env_key = webview2_hooks::get_webview_env_key(&wv);
+                drop(wv);
+                if let Some(key) = env_key {
+                    webview2_hooks::evict_extended_cache_for_env(key);
+                }
+            }
+            if let Some((tid, url)) = self.pending_burn_navigations.remove(&burn_id) {
+                if self.tabs.iter().any(|t| t.id == tid && t.url == url) {
+                    if let Some(mounted) = self.tab_webviews.get(&tid) {
+                        let _ = mounted.load_url(&url);
+                    }
+                }
+            }
         }
         if ok && !partition.is_empty() && !origin.is_empty() {
             let data_dir = self.storage_lock().data_dir().to_path_buf();
@@ -488,30 +569,86 @@ impl super::BrowserEngine {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn flush_pending_forgetful_burns_for_partition(
-        &self,
+        &mut self,
         partition: &str,
         wv: &wry::WebView,
-    ) {
+        tab_id: &str,
+        target_url: &str,
+    ) -> bool {
         let data_dir = self.storage_lock().data_dir().to_path_buf();
         let pending = pending_origin_burns_for_partition(&data_dir, partition);
+        if pending.is_empty() {
+            return false;
+        }
+        let should_gate_nav = !target_url.is_empty() && target_url != "about:blank";
+        if !should_gate_nav {
+            for item in pending {
+                let proxy = self.proxy.clone();
+                let part = item.partition.clone();
+                let orig = item.origin.clone();
+                let _ = webview2_hooks::clear_origin_storage_cdp_with_done(
+                    wv,
+                    &item.origin,
+                    Box::new(move |ok| {
+                        let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                            burn_id: String::new(),
+                            partition: part,
+                            origin: orig,
+                            ok,
+                        });
+                    }),
+                );
+            }
+            return false;
+        }
+
+        let gate_id = format!("navgate-{}", Uuid::new_v4());
+        let remaining_count = Arc::new(AtomicUsize::new(pending.len()));
+        let mut dispatched_any = false;
         for item in pending {
             let proxy = self.proxy.clone();
             let part = item.partition.clone();
             let orig = item.origin.clone();
-            let _ = webview2_hooks::clear_origin_storage_cdp_with_done(
+            let gate_c = gate_id.clone();
+            let rem_c = Arc::clone(&remaining_count);
+            let started = webview2_hooks::clear_origin_storage_cdp_with_done(
                 wv,
                 &item.origin,
                 Box::new(move |ok| {
+                    let prev = rem_c.fetch_sub(1, Ordering::AcqRel);
+                    let release_id = if prev == 1 { gate_c } else { String::new() };
                     let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
-                        burn_id: String::new(),
+                        burn_id: release_id,
                         partition: part,
                         origin: orig,
                         ok,
                     });
                 }),
             );
+            if started {
+                dispatched_any = true;
+            }
+        }
+
+        if dispatched_any && remaining_count.load(Ordering::Acquire) > 0 {
+            self.pending_burn_navigations.insert(
+                gate_id.clone(),
+                (tab_id.to_string(), target_url.to_string()),
+            );
+            let proxy_timeout = self.proxy.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                let _ = proxy_timeout.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                    burn_id: gate_id,
+                    partition: String::new(),
+                    origin: String::new(),
+                    ok: false,
+                });
+            });
+            true
+        } else {
+            false
         }
     }
 
@@ -618,10 +755,10 @@ impl super::BrowserEngine {
         }
 
         for (ws_id, (part, origins, preferred_tid)) in burns_by_ws {
-            if origins.is_empty() {
+            if origins.is_empty() || self.shutdown_done {
                 continue;
             }
-            let Some((_, picked_tid, is_closing)) =
+            let Some((picked_tid, is_closing)) =
                 self.pick_webview_for_origin_burn(&ws_id, &preferred_tid, &closing_set)
             else {
                 // No mounted WebView in this workspace; pending-forgetful-burns.json will flush
@@ -629,59 +766,9 @@ impl super::BrowserEngine {
                 continue;
             };
 
-            if is_closing && !self.shutdown_done {
-                // Move the closing tab's WebView into pending_burn_webviews (hidden & muted) so
-                // remove_tab_webview does not drop the COM controller before CDP finishes!
-                if let Some(wv) = self.tab_webviews.remove(&picked_tid) {
-                    let _ = wv.set_visible(false);
-                    webview2_hooks::set_webview_muted(&wv, true);
-                    self.pending_suspend_tabs.remove(&picked_tid);
-                    self.tab_visual_state.remove(&picked_tid);
-                    webview2_hooks::cleanup_tab_hooks(&picked_tid);
-
-                    let burn_id = format!("burn-{}", Uuid::new_v4());
-                    let remaining_count = Arc::new(AtomicUsize::new(origins.len()));
-                    let mut dispatched_any = false;
-                    for orig in origins {
-                        let proxy = self.proxy.clone();
-                        let part_c = part.clone();
-                        let orig_c = orig.clone();
-                        let burn_id_c = burn_id.clone();
-                        let rem_c = Arc::clone(&remaining_count);
-                        let started = webview2_hooks::clear_origin_storage_cdp_with_done(
-                            &wv,
-                            &orig,
-                            Box::new(move |ok| {
-                                let prev = rem_c.fetch_sub(1, Ordering::AcqRel);
-                                let release_id = if prev == 1 { burn_id_c } else { String::new() };
-                                let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
-                                    burn_id: release_id,
-                                    partition: part_c,
-                                    origin: orig_c,
-                                    ok,
-                                });
-                            }),
-                        );
-                        if started {
-                            dispatched_any = true;
-                        }
-                    }
-
-                    if dispatched_any && remaining_count.load(Ordering::Acquire) > 0 {
-                        self.pending_burn_webviews.insert(burn_id.clone(), wv);
-                        let proxy_timeout = self.proxy.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_secs(2));
-                            let _ = proxy_timeout.send_event(UserEvent::ForgetfulOriginBurnCompleted {
-                                burn_id,
-                                partition: String::new(),
-                                origin: String::new(),
-                                ok: false,
-                            });
-                        });
-                    }
-                    continue;
-                }
+            if is_closing {
+                self.park_closing_webview_for_origin_burn(&picked_tid, &part, origins);
+                continue;
             }
 
             if let Some(wv) = self.tab_webviews.get(&picked_tid) {
@@ -720,6 +807,16 @@ impl super::BrowserEngine {
         tab_id: &str,
         old_url: &str,
         new_url: &str,
+    ) {
+        self.maybe_burn_origin_on_leave_with_closing(tab_id, old_url, new_url, false);
+    }
+
+    pub(crate) fn maybe_burn_origin_on_leave_with_closing(
+        &mut self,
+        tab_id: &str,
+        old_url: &str,
+        new_url: &str,
+        tab_is_closing: bool,
     ) {
         let Some((is_private, ws_id)) = self
             .tabs
@@ -769,24 +866,35 @@ impl super::BrowserEngine {
             .collect();
         enqueue_pending_origin_burns(&data_dir, &enqueue_items);
 
-        let empty = HashSet::new();
-        if let Some((wv, _, _)) = self.pick_webview_for_origin_burn(&ws_id, tab_id, &empty) {
-            for orig in origins {
-                let proxy = self.proxy.clone();
-                let part_c = part.clone();
-                let orig_c = orig.clone();
-                let _ = webview2_hooks::clear_origin_storage_cdp_with_done(
-                    wv,
-                    &orig,
-                    Box::new(move |ok| {
-                        let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
-                            burn_id: String::new(),
-                            partition: part_c,
-                            origin: orig_c,
-                            ok,
-                        });
-                    }),
-                );
+        if !self.shutdown_done {
+            let mut closing_set = HashSet::new();
+            if tab_is_closing {
+                closing_set.insert(tab_id);
+            }
+            if let Some((picked_tid, picked_is_closing)) =
+                self.pick_webview_for_origin_burn(&ws_id, tab_id, &closing_set)
+            {
+                if picked_is_closing {
+                    self.park_closing_webview_for_origin_burn(&picked_tid, &part, origins);
+                } else if let Some(wv) = self.tab_webviews.get(&picked_tid) {
+                    for orig in origins {
+                        let proxy = self.proxy.clone();
+                        let part_c = part.clone();
+                        let orig_c = orig.clone();
+                        let _ = webview2_hooks::clear_origin_storage_cdp_with_done(
+                            wv,
+                            &orig,
+                            Box::new(move |ok| {
+                                let _ = proxy.send_event(UserEvent::ForgetfulOriginBurnCompleted {
+                                    burn_id: String::new(),
+                                    partition: part_c,
+                                    origin: orig_c,
+                                    ok,
+                                });
+                            }),
+                        );
+                    }
+                }
             }
         }
 

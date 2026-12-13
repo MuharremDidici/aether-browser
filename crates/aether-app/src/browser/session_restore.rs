@@ -8,6 +8,12 @@ use serde_json::json;
 use tao::window::Window;
 use uuid::Uuid;
 
+pub(crate) fn filter_startup_urls(urls: &[String]) -> Vec<String> {
+    urls.iter()
+        .filter_map(|raw| crate::installer::resolve_startup_arg_to_url(raw))
+        .collect()
+}
+
 impl BrowserEngine {
     pub fn restore_or_create_initial_tab(&mut self, window: &Window) {
         let (restore_session, saved_opt, forgetful_domains, homepage) = {
@@ -165,13 +171,9 @@ impl BrowserEngine {
     }
 
     pub fn open_startup_urls(&mut self, window: &Window, urls: &[String]) {
-        for raw in urls {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
+        for clean_url in filter_startup_urls(urls) {
             self.create_tab(
-                Some(trimmed.to_string()),
+                Some(clean_url),
                 None,
                 None,
                 true,

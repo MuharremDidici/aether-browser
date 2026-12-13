@@ -3,13 +3,49 @@ use aether_core::models::CertificateSummary;
 use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tao::event_loop::EventLoopProxy;
 
-static TEMP_CERT_BYPASSES: LazyLock<Mutex<HashSet<String>>> =
+static TEMP_CERT_BYPASSES: LazyLock<Mutex<HashSet<(String, String)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
+static TAB_CERT_SCOPES: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn normalize_cert_scope(scope: &str) -> String {
+    let trimmed = scope.trim();
+    if trimmed.is_empty() {
+        "default".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn cert_scope_for_tab(is_private: bool, partition: &str) -> String {
+    if is_private {
+        "private".to_string()
+    } else {
+        let p = partition.trim();
+        if p.is_empty() {
+            "default".to_string()
+        } else {
+            format!("ws:{p}")
+        }
+    }
+}
+
+pub fn set_tab_cert_scope(tab_id: &str, scope: &str) {
+    if let Ok(mut guard) = TAB_CERT_SCOPES.lock() {
+        guard.insert(tab_id.to_string(), normalize_cert_scope(scope));
+    }
+}
+
+pub fn clear_tab_cert_scope(tab_id: &str) {
+    if let Ok(mut guard) = TAB_CERT_SCOPES.lock() {
+        guard.remove(tab_id);
+    }
+}
 
 pub(crate) fn canonical_cert_origin(raw_url: &str) -> Option<String> {
     let parsed = url::Url::parse(raw_url.trim()).ok()?;
@@ -28,21 +64,55 @@ pub(crate) fn canonical_cert_origin(raw_url: &str) -> Option<String> {
     })
 }
 
-/// Temporarily allows TLS certificate errors for `raw_url`'s canonical HTTPS origin in this session.
-pub fn allow_temp_cert_bypass(raw_url: &str) -> bool {
+/// Temporarily allows TLS certificate errors for `raw_url`'s canonical HTTPS origin within `scope`.
+pub fn allow_temp_cert_bypass_scoped(scope: &str, raw_url: &str) -> bool {
     let Some(origin) = canonical_cert_origin(raw_url) else {
         return false;
     };
+    let key = (normalize_cert_scope(scope), origin);
     let Ok(mut guard) = TEMP_CERT_BYPASSES.lock() else {
         return false;
     };
-    if guard.len() >= 64 && !guard.contains(&origin) {
+    if guard.len() >= 64 && !guard.contains(&key) {
         if let Some(first) = guard.iter().next().cloned() {
             guard.remove(&first);
         }
     }
-    guard.insert(origin);
+    guard.insert(key);
     true
+}
+
+/// Checks whether a temporary TLS certificate bypass is active for `(scope, raw_url)`.
+pub fn is_temp_cert_bypass_allowed_scoped(scope: &str, raw_url: &str) -> bool {
+    let Some(origin) = canonical_cert_origin(raw_url) else {
+        return false;
+    };
+    let key = (normalize_cert_scope(scope), origin);
+    TEMP_CERT_BYPASSES
+        .lock()
+        .map(|g| g.contains(&key))
+        .unwrap_or(false)
+}
+
+/// Clears all temporary TLS certificate bypasses recorded for `scope`.
+pub fn clear_temp_cert_bypasses_for_scope(scope: &str) {
+    let norm = normalize_cert_scope(scope);
+    if let Ok(mut guard) = TEMP_CERT_BYPASSES.lock() {
+        guard.retain(|(s, _)| s != &norm);
+    }
+}
+
+/// Clears all temporary TLS certificate bypasses across all scopes.
+pub fn clear_all_temp_cert_bypasses() {
+    if let Ok(mut guard) = TEMP_CERT_BYPASSES.lock() {
+        guard.clear();
+    }
+}
+
+/// Temporarily allows TLS certificate errors for `raw_url`'s canonical HTTPS origin in the default scope.
+#[allow(dead_code)]
+pub fn allow_temp_cert_bypass(raw_url: &str) -> bool {
+    allow_temp_cert_bypass_scoped("default", raw_url)
 }
 
 /// Returns `true` when `NavigationCompleted` reported `COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN` (`0`)
@@ -215,15 +285,14 @@ pub(super) unsafe fn attach_certificate_handlers(
                 } else {
                     String::new()
                 };
-                if let Some(origin) = canonical_cert_origin(&req_uri) {
-                    if TEMP_CERT_BYPASSES
-                        .lock()
-                        .map(|g| g.contains(&origin))
-                        .unwrap_or(false)
-                    {
-                        let _ = args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
-                        return Ok(());
-                    }
+                let tab_scope = TAB_CERT_SCOPES
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&tab_id_cert).cloned())
+                    .unwrap_or_else(|| "default".to_string());
+                if is_temp_cert_bypass_allowed_scoped(&tab_scope, &req_uri) {
+                    let _ = args.SetAction(COREWEBVIEW2_SERVER_CERTIFICATE_ERROR_ACTION_ALWAYS_ALLOW);
+                    return Ok(());
                 }
                 let error_code = map_web_error_status_code(status.0)
                     .map(|(_, c)| c.to_string())
@@ -407,9 +476,36 @@ mod tests {
         assert_eq!(canonical_cert_origin("http://example.com/"), None);
         assert!(!allow_temp_cert_bypass("http://example.com/"));
         assert!(allow_temp_cert_bypass("https://self-signed.local.test/login"));
-        assert!(TEMP_CERT_BYPASSES
-            .lock()
-            .unwrap()
-            .contains("https://self-signed.local.test:443"));
+        assert!(is_temp_cert_bypass_allowed_scoped(
+            "default",
+            "https://self-signed.local.test/other"
+        ));
+        clear_all_temp_cert_bypasses();
+    }
+
+    #[test]
+    fn scoped_cert_bypass_isolates_private_and_workspaces_and_clears_cleanly() {
+        clear_all_temp_cert_bypasses();
+        let url = "https://self-signed.example:8443/login";
+
+        // Private bypass does NOT leak into default or workspace partitions
+        assert!(allow_temp_cert_bypass_scoped("private", url));
+        assert!(is_temp_cert_bypass_allowed_scoped("private", url));
+        assert!(!is_temp_cert_bypass_allowed_scoped("ws:persist:personal", url));
+        assert!(!is_temp_cert_bypass_allowed_scoped("default", url));
+
+        // Workspace partition bypasses are isolated from each other
+        assert!(allow_temp_cert_bypass_scoped("ws:persist:work", url));
+        assert!(is_temp_cert_bypass_allowed_scoped("ws:persist:work", url));
+        assert!(!is_temp_cert_bypass_allowed_scoped("ws:persist:personal", url));
+
+        // Clearing private scope leaves workspace bypasses intact
+        clear_temp_cert_bypasses_for_scope("private");
+        assert!(!is_temp_cert_bypass_allowed_scoped("private", url));
+        assert!(is_temp_cert_bypass_allowed_scoped("ws:persist:work", url));
+
+        // Panic burn clears all scopes
+        clear_all_temp_cert_bypasses();
+        assert!(!is_temp_cert_bypass_allowed_scoped("ws:persist:work", url));
     }
 }

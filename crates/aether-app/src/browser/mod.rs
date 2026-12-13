@@ -292,6 +292,7 @@ pub struct BrowserEngine {
     pub(super) focus_owner: Cell<FocusOwner>,
     pub(super) tab_webviews: HashMap<String, WebView>,
     pub(super) pending_burn_webviews: HashMap<String, WebView>,
+    pub(super) pending_burn_navigations: HashMap<String, (String, String)>,
     pub(super) pending_allowed_local_files: HashMap<String, String>,
     pub(super) tab_visual_state: HashMap<String, WebViewVisualState>,
     pub(super) tab_certificates: HashMap<String, CertificateSummary>,
@@ -408,6 +409,7 @@ impl BrowserEngine {
             focus_owner: Cell::new(FocusOwner::ChromeUi),
             tab_webviews: HashMap::new(),
             pending_burn_webviews: HashMap::new(),
+            pending_burn_navigations: HashMap::new(),
             pending_allowed_local_files: HashMap::new(),
             tab_visual_state: HashMap::new(),
             tab_certificates: HashMap::new(),
@@ -487,7 +489,9 @@ impl BrowserEngine {
     }
 
     pub fn has_pending_burn(&self, burn_id: &str) -> bool {
-        !burn_id.is_empty() && self.pending_burn_webviews.contains_key(burn_id)
+        !burn_id.is_empty()
+            && (self.pending_burn_webviews.contains_key(burn_id)
+                || self.pending_burn_navigations.contains_key(burn_id))
     }
 
     pub fn has_tab(&self, tab_id: &str) -> bool {

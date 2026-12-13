@@ -77,24 +77,36 @@ pub(crate) fn parse_screenshot_request(
     (id, mode, clip)
 }
 
-fn build_cdp_screenshot_payload(mode: &str, file_prefix: &str, bytes_opt: Option<Vec<u8>>) -> Value {
+pub(crate) fn build_cdp_screenshot_payload(
+    mode: &str,
+    file_prefix: &str,
+    bytes_opt: Option<Vec<u8>>,
+    save_to_disk: bool,
+) -> Value {
     match bytes_opt {
         Some(bytes) if !bytes.is_empty() => {
             let (width, height) = webview2_hooks::parse_png_dimensions(&bytes).unwrap_or((0, 0));
-            let dir = dirs::picture_dir()
-                .or_else(dirs::download_dir)
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("AetherBrowser");
-            let _ = std::fs::create_dir_all(&dir);
-            let file_path = dir.join(format!("{file_prefix}-{}.png", now_millis()));
-            let _ = std::fs::write(&file_path, &bytes);
+            let saved_path = if save_to_disk {
+                let dir = dirs::picture_dir()
+                    .or_else(dirs::download_dir)
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join("AetherBrowser");
+                let _ = std::fs::create_dir_all(&dir);
+                let file_path = dir.join(format!("{file_prefix}-{}.png", now_millis()));
+                let _ = std::fs::write(&file_path, &bytes);
+                file_path.to_string_lossy().to_string()
+            } else {
+                String::new()
+            };
             let data_url = format!(
                 "data:image/png;base64,{}",
                 base64::engine::general_purpose::STANDARD.encode(&bytes)
             );
             json!({
                 "ok": true,
-                "savedPath": file_path.to_string_lossy().to_string(),
+                "savedPath": saved_path,
+                "path": saved_path,
+                "savedToDisk": save_to_disk,
                 "dataUrl": data_url,
                 "mode": mode,
                 "width": width,
@@ -1002,11 +1014,30 @@ impl BrowserEngine {
                     .map(|t| t.url.clone())
                     .unwrap_or_default();
                 let tab_id_owned = tab_id.clone();
+                let save_to_disk = self.should_save_tab_screenshot_to_disk(&tab_id);
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
                     webview2_hooks::capture_fullpage_screenshot_cdp(wv, move |bytes_opt| {
                         let Some(bytes) = bytes_opt else {
                             return;
                         };
+                        if !save_to_disk {
+                            if let Some(win_id) =
+                                webview2_hooks::accelerators::window_id_for_tab(&tab_id_owned)
+                            {
+                                let payload = build_cdp_screenshot_payload(
+                                    "full",
+                                    "aether-fullpage",
+                                    Some(bytes),
+                                    false,
+                                );
+                                let _ = proxy.send_event(UserEvent::EmitEvent {
+                                    window_id: win_id,
+                                    channel: "event:screenshot-captured".into(),
+                                    payload,
+                                });
+                            }
+                            return;
+                        }
                         let _ = std::fs::create_dir_all(&dl_dir);
                         let now = now_millis();
                         let filename = format!("aether-screenshot-{now}.png");
@@ -1069,11 +1100,32 @@ impl BrowserEngine {
         );
     }
 
+    pub(super) fn should_save_tab_screenshot_to_disk(&self, tab_id: &str) -> bool {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            return true;
+        };
+        let forgetful_domains = if tab.is_private {
+            Vec::new()
+        } else {
+            self.storage_lock()
+                .settings_ref()
+                .shield
+                .forgetful_domains
+                .clone()
+        };
+        super::forgetful::should_persist_origin_zoom(
+            tab.is_private,
+            &tab.url,
+            &forgetful_domains,
+        )
+    }
+
     pub(super) fn handle_ipc_tabs_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
         match msg.channel.as_str() {
             "tab:capture-screenshot" | "tab:screenshot" | "screenshot:capture" => {
                 let (id, mode, clip) =
                     parse_screenshot_request(&msg.args, self.active_tab_id.as_deref());
+                let save_to_disk = self.should_save_tab_screenshot_to_disk(&id);
                 if let Some(wv) = self.tab_webviews.get(&id) {
                     if mode == "region" {
                         let Some(c) = clip.filter(|c| c.width > 0 && c.height > 0) else {
@@ -1086,6 +1138,7 @@ impl BrowserEngine {
                                 "region",
                                 "aether-region",
                                 bytes_opt,
+                                save_to_disk,
                             );
                             let _ = proxy.send_event(UserEvent::ResolveIpc {
                                 id: ipc_id,
@@ -1101,6 +1154,7 @@ impl BrowserEngine {
                                 "full",
                                 "aether-fullpage",
                                 bytes_opt,
+                                save_to_disk,
                             );
                             let _ = proxy.send_event(UserEvent::ResolveIpc {
                                 id: ipc_id,
@@ -1109,9 +1163,10 @@ impl BrowserEngine {
                             });
                         });
                     } else {
-                        webview2_hooks::capture_screenshot_async(
+                        webview2_hooks::cdp::capture_screenshot_async_opt(
                             wv,
                             msg.id.clone(),
+                            save_to_disk,
                             self.proxy.clone(),
                         );
                     }
@@ -1539,13 +1594,30 @@ impl BrowserEngine {
                     .and_then(|v| v.as_f64())
                     .unwrap_or(1.0)
                     .clamp(0.25, 3.0);
-                let mut origin_to_persist = None;
+                let mut tab_info = None;
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
                     t.zoom_factor = factor;
-                    origin_to_persist = extract_origin_strict(&t.url);
+                    tab_info = Some((t.is_private, t.url.clone()));
                 }
-                if let Some(ref origin) = origin_to_persist {
-                    self.runtime.set_origin_zoom(origin, factor);
+                if let Some((is_private, tab_url)) = tab_info {
+                    let forgetful_domains = if is_private {
+                        Vec::new()
+                    } else {
+                        self.storage_lock()
+                            .settings_ref()
+                            .shield
+                            .forgetful_domains
+                            .clone()
+                    };
+                    if super::forgetful::should_persist_origin_zoom(
+                        is_private,
+                        &tab_url,
+                        &forgetful_domains,
+                    ) {
+                        if let Some(ref origin) = extract_origin_strict(&tab_url) {
+                            self.runtime.set_origin_zoom(origin, factor);
+                        }
+                    }
                 }
                 if let Some(wv) = self.tab_webviews.get(&id) {
                     webview2_hooks::set_zoom_factor(wv, factor);
@@ -1557,7 +1629,30 @@ impl BrowserEngine {
             "zoom:set" => (|| -> Result<Value, String> {
                 let (raw_origin, factor) = parse_zoom_set_args(args)?;
                 let origin = normalize_zoom_origin(&raw_origin)?;
-                self.runtime.set_origin_zoom(&origin, factor);
+                let active_private_for_origin = self
+                    .active_tab_id
+                    .as_deref()
+                    .and_then(|aid| self.tabs.iter().find(|t| t.id == aid))
+                    .is_some_and(|t| {
+                        t.is_private
+                            && extract_origin_strict(&t.url).as_deref() == Some(origin.as_str())
+                    });
+                let forgetful_domains = if active_private_for_origin {
+                    Vec::new()
+                } else {
+                    self.storage_lock()
+                        .settings_ref()
+                        .shield
+                        .forgetful_domains
+                        .clone()
+                };
+                if super::forgetful::should_persist_origin_zoom(
+                    active_private_for_origin,
+                    &origin,
+                    &forgetful_domains,
+                ) {
+                    self.runtime.set_origin_zoom(&origin, factor);
+                }
                 let mut matched_ids = Vec::new();
                 for tab in &mut self.tabs {
                     if extract_origin_strict(&tab.url).as_deref() == Some(origin.as_str()) {

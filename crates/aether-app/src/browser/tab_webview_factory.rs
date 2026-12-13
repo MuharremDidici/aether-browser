@@ -63,6 +63,9 @@ impl BrowserEngine {
             }
         }
         self.tab_visual_state.remove(tab_id);
+        self.pending_burn_navigations
+            .retain(|_, (tid, _)| tid != tab_id);
+        webview2_hooks::security_cert::clear_tab_cert_scope(tab_id);
         webview2_hooks::cleanup_tab_hooks(tab_id);
     }
 
@@ -99,6 +102,7 @@ impl BrowserEngine {
             self.runtime.release_private_profile_dir(&dir);
         }
         self.purge_private_downloads_if_empty();
+        webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope("private");
     }
 
     pub(super) fn ensure_tab_webview(&mut self, tab_id: &str, url: &str, window: &Window) {
@@ -206,6 +210,7 @@ impl BrowserEngine {
         match builder.build_as_child(window) {
             Ok(wv) => {
                 crate::window_subclass::subclass_tab_webview_child(&wv, window);
+                let mut defer_nav_until_burn = false;
                 if !is_private {
                     if let Some(wipe) =
                         consume_partition_wipe(&mut self.pending_partition_wipes, &partition)
@@ -222,8 +227,16 @@ impl BrowserEngine {
                             );
                         }
                     }
-                    self.flush_pending_forgetful_burns_for_partition(&partition, &wv);
+                    defer_nav_until_burn = self.flush_pending_forgetful_burns_for_partition(
+                        &partition,
+                        &wv,
+                        tab_id,
+                        &target_url,
+                    );
                 }
+                let cert_scope =
+                    webview2_hooks::security_cert::cert_scope_for_tab(is_private, &partition);
+                webview2_hooks::security_cert::set_tab_cert_scope(tab_id, &cert_scope);
                 webview2_hooks::attach_tab_hooks(
                     &wv,
                     tab_id.to_string(),
@@ -279,7 +292,7 @@ impl BrowserEngine {
                 }
                 self.tab_webviews.insert(tab_id.to_string(), wv);
                 self.apply_eco_throttle_for_tab(tab_id);
-                if !target_url.is_empty() && target_url != "about:blank" {
+                if !defer_nav_until_burn && !target_url.is_empty() && target_url != "about:blank" {
                     if let Some(mounted) = self.tab_webviews.get(tab_id) {
                         let _ = mounted.load_url(&target_url);
                     }

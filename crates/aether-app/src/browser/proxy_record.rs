@@ -2,9 +2,11 @@
 
 #[cfg(test)]
 use crate::limiter;
+use crate::app_runtime::AppRuntime;
 use aether_core::models::{CertificateSummary, ChromeLayoutInsets, Tab, Workspace};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use wry::WebView;
 
@@ -88,6 +90,17 @@ pub struct DetachedWindowPayload {
     pub size_is_logical: bool,
 }
 
+pub(crate) struct PrivateProfileHold {
+    pub(crate) dir: PathBuf,
+    pub(crate) runtime: Arc<AppRuntime>,
+}
+
+impl Drop for PrivateProfileHold {
+    fn drop(&mut self) {
+        self.runtime.release_private_profile_dir(&self.dir);
+    }
+}
+
 pub struct DetachedLiveTab {
     pub tab: Tab,
     pub webview: Option<WebView>,
@@ -96,6 +109,9 @@ pub struct DetachedLiveTab {
     pub has_password_form: bool,
     pub workspaces: Vec<Workspace>,
     pub insets: ChromeLayoutInsets,
+    #[allow(dead_code)]
+    pub private_profile_dir: Option<PathBuf>,
+    pub(crate) private_profile_hold: Option<PrivateProfileHold>,
 }
 
 /// Validates that a handed-off private WebView2 profile path stays strictly inside

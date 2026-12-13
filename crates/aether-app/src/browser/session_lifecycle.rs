@@ -60,6 +60,7 @@ impl BrowserEngine {
         self.tabs.clear();
         self.tab_webviews.clear();
         self.pending_burn_webviews.clear();
+        self.pending_burn_navigations.clear();
         self.workspace_contexts.clear();
         self.private_web_context = None;
         self.chrome_webview = None;
@@ -94,6 +95,7 @@ impl BrowserEngine {
         self.tabs.clear();
         self.tab_webviews.clear();
         self.pending_burn_webviews.clear();
+        self.pending_burn_navigations.clear();
         self.workspace_contexts.clear();
         self.private_web_context = None;
         self.chrome_webview = None;

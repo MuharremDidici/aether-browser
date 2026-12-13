@@ -276,7 +276,12 @@ impl BrowserEngine {
             );
             self.closed_tabs.truncate(25);
         }
-        self.maybe_burn_origin_on_leave(tab_id, &closing_tab.url, INTERNAL_NEW_TAB_URL);
+        self.maybe_burn_origin_on_leave_with_closing(
+            tab_id,
+            &closing_tab.url,
+            INTERNAL_NEW_TAB_URL,
+            true,
+        );
         webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
         if let Ok(mut sh) = self.shield.lock() {
             sh.prune_tab(tab_id);
