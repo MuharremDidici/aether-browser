@@ -68,7 +68,7 @@ pub(crate) fn handle_user_event(
                         };
                         emit_to_chrome(
                             &bw.chrome_webview,
-                            "event:tunnel-status",
+                            "event:tunnel-status-changed",
                             &serde_json::json!(status),
                         );
                     }
