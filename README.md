@@ -2,7 +2,7 @@
 
 **A next-generation, ultra-low CPU/GPU, maximum-security native desktop web browser** built with **Rust (`tao` + `wry` + `webview2-com`)**, **System WebView2**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / DPI bypass / embedded Arti Tor)**, and an **Aura Glass + Eco** **React 19 + TypeScript + Pure Vite + Tailwind** Chrome UI.
 
-> **~0.1% idle CPU · ~0% idle GPU · 60–75% lower RAM than Electron · ~10–15 MB native binary · Zero Electron dependencies · 4-engine `adblock-rust` + 37+ uBO scriptlets · `aether-tunnel` (DoH / Fast Access DPI / Tor) · GX+ CPU/RAM/Network Limiters · Pure-Rust Vault Pro (TOTP + Health + Breaches) · Multi-Account Containers · Privacy-First AI Assistant.**
+> **~0.1% idle CPU · ~0% idle GPU · 60–75% lower RAM than Electron · ~27–29 MB native binary · Zero Electron dependencies · 4-engine `adblock-rust` + 37+ uBO scriptlets · `aether-tunnel` (DoH / Fast Access DPI / Tor) · GX+ CPU/RAM/Network Limiters · Pure-Rust Vault Pro (TOTP + Health + Breaches) · Multi-Account Containers · Privacy-First AI Assistant.**
 
 ---
 
@@ -12,7 +12,7 @@
 | :--- | :--- | :--- |
 | **Host Runtime** | Node.js + V8 + Bundled Chromium | Pure compiled Rust (`aether-browser.exe`) |
 | **Frontend Bundler** | `electron-vite` + `electron` (~300 MB dev bloat) | **Pure Vite** (`vite.config.ts` → `out/renderer/`, zero Electron deps) |
-| **Binary Size** | ~180–220 MB | **~10–15 MB** (UI embedded via `rust-embed`) |
+| **Binary Size** | ~180–220 MB | **~27–29 MB** (UI embedded via `rust-embed`) |
 | **Idle CPU** | ~0.8%–2.0% | **~0.1%** (smart delayed `ICoreWebView2_3::TrySuspend()`) |
 | **RAM Footprint** | ~180–300 MB baseline | **60%–75% lower RAM** (shared OS WebView2 + `EmptyWorkingSet`) |
 | **Ad & Tracker Blocking** | JS domain matcher | **4-Engine `adblock-rust`** + `$redirect` surrogates + 37+ uBO scriptlets + `< 5 ms` binary snapshot cache |
@@ -52,7 +52,7 @@
 - **Page Snapshot (Visible & Full-Page CDP Screenshots):** Instant preview, Copy PNG to Clipboard, and Save PNG.
 - **Firefox-Grade Reader View + TTS Read Aloud:** XSS-safe structured block renderer (zero `dangerouslySetInnerHTML`), Serif/Sans/Mono/Dyslexic typography, line-height/width/theme controls, and Web Speech API **Read Aloud** (0.75x–2x speed).
 - **1-Click Browser Data Importer (`crates/aether-core/src/importer.rs`):** Detect and import bookmarks/profiles from **Chrome, Edge, Brave, Opera, Opera GX, and Firefox** without locking open browsers.
-- **Modern Tab Architecture:** Horizontal & Vertical Tabs (`Ctrl+Shift+V`), **Tab Groups**, **Auto Tab Islands**, **Pinned Tabs**, resizable **Split View (`Ctrl+\`)**, **Visual Tab Switcher (`Ctrl+Shift+Y`)**, **Mouse Gestures**, **Site Boosts**, **Focus Timer**, **Quick Notes**, **Reading List**, **Saved Sessions & Crash Recovery**, and 5 instant UI languages (`TR`, `EN`, `DE`, `FR`, `ES`).
+- **Modern Tab Architecture:** Horizontal & Vertical Tabs (`Alt+Shift+V`), **Tab Groups**, **Auto Tab Islands**, **Pinned Tabs**, resizable **Split View (`Ctrl+\`)**, **Visual Tab Switcher (`Ctrl+Shift+Y`)**, **Mouse Gestures**, **Site Boosts**, **Focus Timer**, **Quick Notes**, **Reading List**, **Saved Sessions & Crash Recovery**, and 5 instant UI languages (`TR`, `EN`, `DE`, `FR`, `ES`).
 
 ---
 
@@ -177,7 +177,7 @@ pnpm test
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 
-# 4. Build & launch the native Windows release binary (~10-15 MB)
+# 4. Build & launch the native Windows release binary (~27–29 MB)
 cargo build --release
 .\target\release\aether-browser.exe
 ```
@@ -186,7 +186,7 @@ cargo build --release
 
 ## Keyboard Shortcuts
 
-All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or inside a web page (`webview2_hooks.rs`):
+All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or inside a web page (`webview2_hooks/`):
 
 | Shortcut | Action |
 | :--- | :--- |
@@ -205,7 +205,7 @@ All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or
 | `Ctrl+\` | Toggle Split View |
 | `Ctrl+B` | Toggle Right Sidebar |
 | `Ctrl+Shift+B` | Toggle Bookmarks Bar |
-| `Ctrl+Shift+V` | Toggle Horizontal / Vertical tab layout |
+| `Alt+Shift+V` | Toggle Horizontal / Vertical tab layout |
 | `Ctrl+Alt+R` | Toggle Reader Mode (with Read Aloud TTS) |
 | `Ctrl+Shift+U` | Open Aether Shield Popover |
 | `Ctrl+Shift+S` | Open Page Snapshot / Screenshot Popover |

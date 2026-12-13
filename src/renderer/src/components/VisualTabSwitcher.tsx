@@ -11,7 +11,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { formatKB, fuzzyMatch, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
@@ -68,9 +68,9 @@ const SwitcherCardIcon: React.FC<{
 };
 
 export const VisualTabSwitcher: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { tabs, activeTabId, activeWorkspaceId, workspaces } = useTabsCore();
-  const { visualSwitcherOpen, setVisualSwitcherOpen } = useOverlay();
+  const { visualSwitcherOpen, setVisualSwitcherOpen } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -213,7 +213,9 @@ export const VisualTabSwitcher: React.FC = () => {
   const modalNode = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/45"
-      onClick={() => setVisualSwitcherOpen(false)}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) setVisualSwitcherOpen(false);
+      }}
     >
       <div
         ref={dialogRef}
@@ -448,74 +450,76 @@ export const VisualTabSwitcher: React.FC = () => {
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 shrink-0">
-                      <button
-                        type="button"
-                        aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
-                        title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void api.tabs
-                            .toggleMute(tab.id)
-                            .catch(() => showToast(t('common.actionFailed'), 'error'));
-                        }}
-                        className="p-1 rounded hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
-                      >
-                        {tab.isMuted ? (
-                          <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
-                        ) : (
-                          <Volume2 className="w-3 h-3" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
-                        title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const op = tab.isHibernated
-                            ? api.tabs.wake(tab.id)
-                            : api.tabs.hibernate(tab.id);
-                          void op.catch(() => showToast(t('common.actionFailed'), 'error'));
-                        }}
-                        className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
-                      >
-                        <Moon className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={t('tabs.openSplit')}
-                        title={t('tabs.openSplit')}
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          try {
-                            await api.splitView.enable(undefined, tab.id);
-                            setVisualSwitcherOpen(false);
-                          } catch {
-                            showToast(t('common.actionFailed'), 'error');
-                          }
-                        }}
-                        className="p-1 rounded hover:bg-chrome-surface text-accent"
-                      >
-                        <Columns2 className="w-3 h-3" />
-                      </button>
-                      {!tab.isPinned && (
+                    {selected && (
+                      <div className="flex items-center gap-0.5 opacity-85 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 shrink-0">
                         <button
                           type="button"
-                          aria-label={t('tabs.closeTab')}
-                          title={t('tabs.closeTab')}
+                          aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+                          title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                           onClick={(e) => {
                             e.stopPropagation();
                             void api.tabs
-                              .close(tab.id)
+                              .toggleMute(tab.id)
                               .catch(() => showToast(t('common.actionFailed'), 'error'));
                           }}
-                          className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
+                          className="p-1 rounded hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
                         >
-                          <X className="w-3 h-3" />
+                          {tab.isMuted ? (
+                            <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
+                          ) : (
+                            <Volume2 className="w-3 h-3" />
+                          )}
                         </button>
-                      )}
-                    </div>
+                        <button
+                          type="button"
+                          aria-label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
+                          title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const op = tab.isHibernated
+                              ? api.tabs.wake(tab.id)
+                              : api.tabs.hibernate(tab.id);
+                            void op.catch(() => showToast(t('common.actionFailed'), 'error'));
+                          }}
+                          className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
+                        >
+                          <Moon className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('tabs.openSplit')}
+                          title={t('tabs.openSplit')}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              await api.splitView.enable(undefined, tab.id);
+                              setVisualSwitcherOpen(false);
+                            } catch {
+                              showToast(t('common.actionFailed'), 'error');
+                            }
+                          }}
+                          className="p-1 rounded hover:bg-chrome-surface text-accent"
+                        >
+                          <Columns2 className="w-3 h-3" />
+                        </button>
+                        {!tab.isPinned && (
+                          <button
+                            type="button"
+                            aria-label={t('tabs.closeTab')}
+                            title={t('tabs.closeTab')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void api.tabs
+                                .close(tab.id)
+                                .catch(() => showToast(t('common.actionFailed'), 'error'));
+                            }}
+                            className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );

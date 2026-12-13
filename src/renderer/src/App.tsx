@@ -198,9 +198,25 @@ const UpdateBannerRegion: React.FC<{ isFullScreen: boolean }> = React.memo(({ is
       updateState.status === 'downloading' ||
       updateState.status === 'ready' ||
       updateState.status === 'error');
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+    }
+  }, [isFullScreen, showUpdateBanner]);
+
   return <>{!isFullScreen && showUpdateBanner && <UpdateBanner />}</>;
 });
 UpdateBannerRegion.displayName = 'UpdateBannerRegion';
+
+function hasChromeEditableFocus(): boolean {
+  if (typeof document === 'undefined') return false;
+  const el = document.activeElement as HTMLElement | null;
+  if (!el) return false;
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return true;
+  if (el.isContentEditable) return true;
+  const ce = el.getAttribute?.('contenteditable');
+  return ce !== null && ce !== 'false';
+}
 
 interface OverlayCutoutSyncProps {
   hasVisibleWebTab: boolean;
@@ -252,15 +268,8 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     const api = useApi();
     const { omniboxDropdownOpen } = useOmniboxOverlay();
     const { cutoutCacheVersion } = useCutoutVersion();
-    const { updateState, bannerDismissed } = useAppUpdate();
     const lastCutoutSigRef = useRef<string>('');
-    const showUpdateBanner =
-      !bannerDismissed &&
-      (updateState.status === 'available' ||
-        updateState.status === 'downloading' ||
-        updateState.status === 'ready' ||
-        updateState.status === 'error');
-    const hasActiveFloatingUi = hasStaticFloatingUi || showUpdateBanner || omniboxDropdownOpen;
+    const hasActiveFloatingUi = hasStaticFloatingUi || omniboxDropdownOpen;
 
     const stateRef = useRef({
       isFullScreen: isFullScreenProp,
@@ -373,16 +382,20 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         const { isFullScreen } = current;
 
         if (isFullScreen) {
-          if (lastCutoutSigRef.current !== 'empty-fs') {
-            lastCutoutSigRef.current = 'empty-fs';
-            api.window.setOverlayCutouts([], false).catch(() => {});
+          const preserveChromeFocus = hasChromeEditableFocus();
+          const fsSig = `empty-fs#${preserveChromeFocus ? 1 : 0}`;
+          if (lastCutoutSigRef.current !== fsSig) {
+            lastCutoutSigRef.current = fsSig;
+            api.window.setOverlayCutouts([], false, preserveChromeFocus).catch(() => {});
           }
           return;
         }
         if (!current.hasVisibleWebTab || current.hasReaderContent || current.hasRegionCapture) {
-          if (lastCutoutSigRef.current !== 'empty') {
-            lastCutoutSigRef.current = 'empty';
-            api.window.setOverlayCutouts([], false).catch(() => {});
+          const preserveChromeFocus = hasChromeEditableFocus();
+          const emptySig = `empty#${preserveChromeFocus ? 1 : 0}`;
+          if (lastCutoutSigRef.current !== emptySig) {
+            lastCutoutSigRef.current = emptySig;
+            api.window.setOverlayCutouts([], false, preserveChromeFocus).catch(() => {});
           }
           return;
         }
@@ -446,19 +459,20 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           }
         }
 
+        const preserveChromeFocus = hasChromeEditableFocus();
         const sig =
           rects.length === 0
-            ? 'empty'
+            ? `empty#${preserveChromeFocus ? 1 : 0}`
             : `${rects
                 .map(
                   (c) =>
                     `${c.x},${c.y},${c.width},${c.height},${c.radius},${c.persistent ? 1 : 0}`
                 )
-                .join('|')}#${interactive ? 1 : 0}`;
+                .join('|')}#${interactive ? 1 : 0}#${preserveChromeFocus ? 1 : 0}`;
 
         if (sig !== lastCutoutSigRef.current) {
           lastCutoutSigRef.current = sig;
-          api.window.setOverlayCutouts(rects, interactive).catch(() => {});
+          api.window.setOverlayCutouts(rects, interactive, preserveChromeFocus).catch(() => {});
         }
       }
 
@@ -624,6 +638,7 @@ const BrowserShell: React.FC = () => {
   // Sync exact native WebView2 insets whenever chrome geometry changes
   const syncInsets = useCallback(() => {
     if (isFullScreenRef.current) {
+      document.documentElement?.style?.setProperty?.('--aether-chrome-top', '0px');
       const fsPayload: ChromeLayoutInsets = {
         top: 0,
         left: 0,
@@ -641,6 +656,7 @@ const BrowserShell: React.FC = () => {
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const top = Math.round(rect.top);
+    document.documentElement?.style?.setProperty?.('--aether-chrome-top', `${top}px`);
     const left = Math.round(rect.left);
     const right = Math.max(0, Math.round(window.innerWidth - rect.right));
     const bottom = Math.max(0, Math.round(window.innerHeight - rect.bottom));
@@ -778,7 +794,6 @@ const BrowserShell: React.FC = () => {
     currentPrompt,
   };
   const splitDragCleanupRef = useRef<(() => void) | null>(null);
-  const [draggingSplitRatio, setDraggingSplitRatio] = useState<number | null>(null);
   const [internalResetKey, setInternalResetKey] = useState(0);
 
   useEffect(() => {
@@ -980,8 +995,8 @@ const BrowserShell: React.FC = () => {
             await openInternalPage('bookmarks');
             break;
           case 'tools.viewSource':
-            if (s.activeTab && !isInternalUrl(s.activeTab.url)) {
-              await api.tabs.create({ url: `view-source:${s.activeTab.url}`, activate: true });
+            if (s.activeTab && /^https?:\/\//i.test(s.activeTab.url)) {
+              await api.tabs.viewSource(s.activeTab.id);
             }
             break;
           case 'tools.bookmark': {
@@ -1031,8 +1046,12 @@ const BrowserShell: React.FC = () => {
             break;
           case 'nav.copy-clean-url':
             if (s.activeTab && s.activeTabId) {
-              await api.tabs.copyCleanUrl(s.activeTabId, s.activeTab.url);
-              showToast(tr('qr.copiedClean'), 'success');
+              const copied = await api.tabs.copyCleanUrl(s.activeTabId, s.activeTab.url);
+              if (copied) {
+                showToast(tr('qr.copiedClean'), 'success');
+              } else {
+                showToast(tr('common.actionFailed'), 'error');
+              }
             }
             break;
         }
@@ -1234,6 +1253,15 @@ const BrowserShell: React.FC = () => {
       return null;
     };
 
+    const resetGesture = () => {
+      const g = gestureRef.current;
+      if (!g.active && !g.suppressContext && !g.seq) return;
+      g.active = false;
+      g.seq = '';
+      g.suppressContext = false;
+      setGestureHud(null);
+    };
+
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 2) return;
       gestureRef.current = {
@@ -1248,6 +1276,10 @@ const BrowserShell: React.FC = () => {
     const onMouseMove = (e: MouseEvent) => {
       const g = gestureRef.current;
       if (!g.active) return;
+      if ((e.buttons & 2) !== 2) {
+        resetGesture();
+        return;
+      }
       const dx = e.clientX - g.startX;
       const dy = e.clientY - g.startY;
       if (Math.hypot(dx, dy) < THRESHOLD) return;
@@ -1270,6 +1302,7 @@ const BrowserShell: React.FC = () => {
       if (!g.active) return;
       g.active = false;
       const seq = g.seq;
+      g.seq = '';
       setGestureHud(null);
 
       if (seq === 'L') void runShortcutRef.current('nav.back');
@@ -1289,11 +1322,16 @@ const BrowserShell: React.FC = () => {
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('blur', resetGesture);
+    window.addEventListener('pointercancel', resetGesture);
     return () => {
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('blur', resetGesture);
+      window.removeEventListener('pointercancel', resetGesture);
+      resetGesture();
     };
   }, [settings.mouseGesturesEnabled]);
 
@@ -1357,18 +1395,7 @@ const BrowserShell: React.FC = () => {
     currentPrompt !== null ||
     gestureHud !== null;
 
-  const effectiveRatio = draggingSplitRatio ?? splitView.ratio;
-  const chromeTopOverride = useIslandHeader
-    ? settings.compactMode
-      ? '44px'
-      : '50px'
-    : useVerticalAura
-      ? '38px'
-      : settings.tabLayout === 'vertical'
-        ? settings.compactMode
-          ? '38px'
-          : '42px'
-        : undefined;
+  const splitRatio = splitView.ratio;
 
   const crashRecoveryBanner = !edgeToEdge && uncleanShutdown && (
     <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0">
@@ -1414,7 +1441,7 @@ const BrowserShell: React.FC = () => {
     >
       <div
         ref={bindViewportRef}
-        style={{ '--split-ratio': String(effectiveRatio) } as React.CSSProperties}
+        style={{ '--split-ratio': String(splitRatio) } as React.CSSProperties}
         className="relative flex-1 min-w-0 w-full h-full overflow-hidden"
       >
         {isSplitActive ? (
@@ -1487,21 +1514,21 @@ const BrowserShell: React.FC = () => {
             tabIndex={0}
             aria-orientation="vertical"
             aria-label={t('split.dragToResize')}
-            aria-valuenow={Math.round(effectiveRatio * 100)}
+            aria-valuenow={Math.round(splitRatio * 100)}
             aria-valuemin={20}
             aria-valuemax={80}
             title={t('split.dragToResize')}
             onDoubleClick={() => {
-              setDraggingSplitRatio(null);
+              viewportRef.current?.style.setProperty('--split-ratio', '0.5');
               void api.splitView.setRatio(0.5);
             }}
             onKeyDown={(e) => {
               if (e.key === 'ArrowLeft') {
                 e.preventDefault();
-                void api.splitView.setRatio(Math.max(0.2, Number((effectiveRatio - 0.05).toFixed(3))));
+                void api.splitView.setRatio(Math.max(0.2, Number((splitRatio - 0.05).toFixed(3))));
               } else if (e.key === 'ArrowRight') {
                 e.preventDefault();
-                void api.splitView.setRatio(Math.min(0.8, Number((effectiveRatio + 0.05).toFixed(3))));
+                void api.splitView.setRatio(Math.min(0.8, Number((splitRatio + 0.05).toFixed(3))));
               } else if (e.key === 'Home') {
                 e.preventDefault();
                 void api.splitView.setRatio(0.2);
@@ -1524,19 +1551,25 @@ const BrowserShell: React.FC = () => {
                 // ignore synthetic events
               }
               let raf = 0;
-              let pendingRatio = splitView.ratio;
-              const flushRatio = () => {
+              const initialRatio = splitView.ratio;
+              let pendingRatio = initialRatio;
+              let moved = false;
+              const applyRatioDom = () => {
                 raf = 0;
-                void api.splitView.setRatio(pendingRatio);
+                vp.style.setProperty('--split-ratio', String(pendingRatio));
+                dividerEl.setAttribute('aria-valuenow', String(Math.round(pendingRatio * 100)));
               };
               const onMove = (ev: PointerEvent) => {
                 const rect = vp.getBoundingClientRect();
                 if (rect.width <= 0) return;
                 const raw = (ev.clientX - rect.left) / rect.width;
-                pendingRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
-                setDraggingSplitRatio(pendingRatio);
+                const nextRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
+                if (nextRatio !== pendingRatio) {
+                  moved = true;
+                  pendingRatio = nextRatio;
+                }
                 if (!raf) {
-                  raf = window.requestAnimationFrame(flushRatio);
+                  raf = window.requestAnimationFrame(applyRatioDom);
                 }
               };
               const cleanup = () => {
@@ -1546,8 +1579,8 @@ const BrowserShell: React.FC = () => {
                 }
                 window.removeEventListener('pointermove', onMove, true);
                 window.removeEventListener('pointerup', onUp, true);
-                window.removeEventListener('pointercancel', onUp, true);
-                window.removeEventListener('blur', onUp);
+                window.removeEventListener('pointercancel', onCancel, true);
+                window.removeEventListener('blur', onCancel);
                 try {
                   if (dividerEl.hasPointerCapture?.(pointerId)) {
                     dividerEl.releasePointerCapture(pointerId);
@@ -1558,18 +1591,30 @@ const BrowserShell: React.FC = () => {
                 if (splitDragCleanupRef.current === cleanup) {
                   splitDragCleanupRef.current = null;
                 }
-                setDraggingSplitRatio(null);
               };
               const onUp = () => {
                 const finalR = pendingRatio;
+                const didMove = moved && finalR !== initialRatio;
                 cleanup();
-                void api.splitView.setRatio(finalR);
+                if (didMove) {
+                  vp.style.setProperty('--split-ratio', String(finalR));
+                  dividerEl.setAttribute('aria-valuenow', String(Math.round(finalR * 100)));
+                  void api.splitView.setRatio(finalR);
+                } else {
+                  vp.style.setProperty('--split-ratio', String(initialRatio));
+                  dividerEl.setAttribute('aria-valuenow', String(Math.round(initialRatio * 100)));
+                }
+              };
+              const onCancel = () => {
+                cleanup();
+                vp.style.setProperty('--split-ratio', String(initialRatio));
+                dividerEl.setAttribute('aria-valuenow', String(Math.round(initialRatio * 100)));
               };
               splitDragCleanupRef.current = cleanup;
               window.addEventListener('pointermove', onMove, true);
               window.addEventListener('pointerup', onUp, true);
-              window.addEventListener('pointercancel', onUp, true);
-              window.addEventListener('blur', onUp);
+              window.addEventListener('pointercancel', onCancel, true);
+              window.addEventListener('blur', onCancel);
             }}
             className="group absolute top-0 bottom-0 z-20 w-[6px] cursor-col-resize flex items-center justify-center bg-chrome-bg/80 hover:bg-accent/25 focus-visible:outline-none focus-visible:bg-accent/35 transition-colors"
             style={{
@@ -1588,11 +1633,6 @@ const BrowserShell: React.FC = () => {
 
   return (
     <div
-      style={
-        chromeTopOverride
-          ? ({ '--aether-chrome-top': chromeTopOverride } as React.CSSProperties)
-          : undefined
-      }
       className={`unified-frame flex flex-col w-full h-full text-chrome overflow-hidden ${
         settings.compactMode ? 'compact-mode' : ''
       }`}
@@ -1611,7 +1651,7 @@ const BrowserShell: React.FC = () => {
         chromeStyle={effectiveChromeStyle}
         zenMode={zenMode}
         splitViewEnabled={isSplitActive}
-        splitViewRatio={effectiveRatio}
+        splitViewRatio={splitRatio}
         isFullScreen={isFullScreen}
         viewportRef={viewportRef}
         viewportEl={viewportEl}

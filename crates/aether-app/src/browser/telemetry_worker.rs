@@ -25,7 +25,7 @@ pub fn spawn_telemetry_worker(proxy: EventLoopProxy<UserEvent>) -> Sender<Teleme
     let _ = std::thread::Builder::new()
         .name("aether-telemetry".into())
         .spawn(move || {
-            let mut collector = TelemetryCollector::new();
+            let mut collectors: HashMap<Option<WindowId>, TelemetryCollector> = HashMap::new();
             while let Ok(first) = rx.recv() {
                 // Keep the latest pending job PER WindowId so rapid multi-window ticks
                 // never starve earlier windows.
@@ -42,6 +42,7 @@ pub fn spawn_telemetry_worker(proxy: EventLoopProxy<UserEvent>) -> Sender<Teleme
                     }
                 }
                 for (wid_opt, job) in latest_by_win {
+                    let collector = collectors.entry(wid_opt).or_default();
                     if !job.roles.is_empty() {
                         collector.set_tracked_processes(job.roles, job.tab_map);
                     }

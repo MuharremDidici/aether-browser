@@ -20,13 +20,21 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
+import {
+  useApi,
+  useOverlayCore,
+  useSettingsCore,
+  useTabsCore,
+  useToast,
+} from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { getDisplayTabTitle, getHostname } from '../utils/format';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
 export const ZenCommandIsland: React.FC = React.memo(() => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const {
     tabs,
     workspaceTabs,
@@ -43,7 +51,8 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
     setSidebarPanel,
     activePopover,
     setActivePopover,
-  } = useOverlay();
+  } = useOverlayCore();
+  const { showToast } = useToast();
   const { t } = useI18n();
 
   const [expanded, setExpanded] = useState(false);
@@ -77,6 +86,19 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
       window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
     }
   }, [zenMode, isExpanded]);
+
+  useEffect(() => {
+    if (!zenMode || !isExpanded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && activePopover === 'none') {
+        clearCollapseTimer();
+        setPinned(false);
+        setExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zenMode, isExpanded, activePopover, clearCollapseTimer]);
 
   const activeIdx = useMemo(() => {
     if (!activeTabId) return -1;
@@ -161,7 +183,9 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
   const switchRelativeTab = (delta: number) => {
     if (workspaceTabs.length < 2 || activeIdx === -1) return;
     const next = workspaceTabs[(activeIdx + delta + workspaceTabs.length) % workspaceTabs.length];
-    if (next) void api.tabs.activate(next.id);
+    if (next) {
+      void api.tabs.activate(next.id).catch(() => showToast(t('common.actionFailed'), 'error'));
+    }
   };
 
   return (
@@ -216,7 +240,12 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               type="button"
               aria-label={t('toolbar.back')}
               disabled={!activeTab?.canGoBack}
-              onClick={() => activeTabId && void api.tabs.goBack(activeTabId)}
+              onClick={() =>
+                activeTabId &&
+                void Promise.resolve(api.tabs.goBack(activeTabId)).catch(() =>
+                  showToast(t('common.actionFailed'), 'error')
+                )
+              }
               className="btn-ghost w-7 h-7"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -225,7 +254,12 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               type="button"
               aria-label={t('toolbar.forward')}
               disabled={!activeTab?.canGoForward}
-              onClick={() => activeTabId && void api.tabs.goForward(activeTabId)}
+              onClick={() =>
+                activeTabId &&
+                void Promise.resolve(api.tabs.goForward(activeTabId)).catch(() =>
+                  showToast(t('common.actionFailed'), 'error')
+                )
+              }
               className="btn-ghost w-7 h-7"
             >
               <ArrowRight className="w-3.5 h-3.5" />
@@ -235,8 +269,12 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               aria-label={activeTab?.isLoading ? t('toolbar.stop') : t('toolbar.reload')}
               onClick={() => {
                 if (!activeTabId) return;
-                if (activeTab?.isLoading) void api.tabs.stop(activeTabId);
-                else void api.tabs.reload(activeTabId, false);
+                const op = activeTab?.isLoading
+                  ? api.tabs.stop(activeTabId)
+                  : api.tabs.reload(activeTabId, false);
+                void Promise.resolve(op).catch(() =>
+                  showToast(t('common.actionFailed'), 'error')
+                );
               }}
               className="btn-ghost w-7 h-7"
             >
@@ -292,10 +330,9 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                 aria-label={nowPlayingTab.mediaPaused ? t('media.play') : t('media.pause')}
                 title={nowPlayingTab.mediaPaused ? t('media.play') : t('media.pause')}
                 onClick={() =>
-                  void api.media.control(
-                    nowPlayingTab.id,
-                    nowPlayingTab.mediaPaused ? 'play' : 'pause'
-                  )
+                  void api.media
+                    .control(nowPlayingTab.id, nowPlayingTab.mediaPaused ? 'play' : 'pause')
+                    .catch(() => showToast(t('common.actionFailed'), 'error'))
                 }
                 className="btn-ghost w-7 h-7 bg-accent-soft text-accent"
               >
@@ -311,8 +348,10 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               aria-label={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
               title={splitView.enabled ? t('split.exit') : t('toolbar.splitView')}
               onClick={() => {
-                if (splitView.enabled) void api.splitView.disable();
-                else void api.splitView.enable();
+                const op = splitView.enabled
+                  ? api.splitView.disable()
+                  : api.splitView.enable();
+                void op.catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
               className={`btn-ghost w-7 h-7 ${splitView.enabled ? 'bg-accent-soft text-accent' : ''}`}
             >
@@ -329,12 +368,14 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
             </button>
             <button
               type="button"
+              data-control-center-anchor="zen"
               aria-label={t('controlCenter.title')}
               aria-expanded={activePopover === 'control-center'}
               title={t('controlCenter.title')}
-              onClick={() =>
-                setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center')
-              }
+              onClick={() => {
+                if (activePopover !== 'control-center') setControlCenterAnchorSource('zen');
+                setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
+              }}
               className={`btn-ghost w-7 h-7 ${
                 activePopover === 'control-center' ? 'bg-accent-soft text-accent' : ''
               }`}
@@ -354,10 +395,12 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
                   : t('controlCenter.switchToVertical')
               }
               onClick={() =>
-                void api.settings.update({
-                  tabLayout: isVerticalLayout ? 'horizontal' : 'vertical',
-                  chromeStyle: isVerticalLayout ? 'island' : 'spatial',
-                })
+                void api.settings
+                  .update({
+                    tabLayout: isVerticalLayout ? 'horizontal' : 'vertical',
+                    chromeStyle: isVerticalLayout ? 'island' : 'spatial',
+                  })
+                  .catch(() => showToast(t('common.actionFailed'), 'error'))
               }
               className="btn-ghost w-7 h-7"
             >

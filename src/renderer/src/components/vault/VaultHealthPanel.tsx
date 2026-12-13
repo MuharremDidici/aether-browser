@@ -5,7 +5,7 @@ import type {
   VaultEntrySummary,
   VaultHealthReport,
 } from '@shared/security-types';
-import { useSettings } from '../../store/useBrowserStore';
+import { useApi } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
 export type HealthFilterKind = 'all' | 'weak' | 'short' | 'reused' | 'old' | 'missingTotp';
@@ -25,7 +25,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
   scoreColor,
   onEditEntry,
 }) => {
-  const { api } = useSettings();
+  const api = useApi();
   const { t } = useI18n();
 
   const [checkingBreaches, setCheckingBreaches] = useState(false);

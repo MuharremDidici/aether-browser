@@ -145,6 +145,23 @@ pub fn resolve_omnibox_input(raw_input: &str, default_search_engine_id: &str) ->
 }
 
 /// Resolves Omnibox input while also honoring user-defined custom search engines and `@`/`!` keywords.
+fn format_custom_search_url(search_url: &str, query: &str) -> String {
+    let encoded = encode_query(query);
+    if search_url.contains("{query}") {
+        search_url.replace("{query}", &encoded)
+    } else if encoded.is_empty() {
+        search_url.to_string()
+    } else if search_url.contains('?') {
+        if search_url.ends_with('?') || search_url.ends_with('&') {
+            format!("{search_url}q={encoded}")
+        } else {
+            format!("{search_url}&q={encoded}")
+        }
+    } else {
+        format!("{search_url}?q={encoded}")
+    }
+}
+
 pub fn resolve_omnibox_input_with_custom(
     raw_input: &str,
     default_search_engine_id: &str,
@@ -180,7 +197,7 @@ pub fn resolve_omnibox_input_with_custom(
                     .eq_ignore_ascii_case(&key)
                     && is_safe_http_url(&e.search_url)
             }) {
-                return custom.search_url.replace("{query}", &encode_query(query));
+                return format_custom_search_url(&custom.search_url, query);
             }
         }
     }
@@ -217,7 +234,7 @@ pub fn resolve_omnibox_input_with_custom(
         .iter()
         .find(|e| e.id == default_search_engine_id && is_safe_http_url(&e.search_url))
     {
-        return custom.search_url.replace("{query}", &encode_query(trimmed));
+        return format_custom_search_url(&custom.search_url, trimmed);
     }
 
     let engine = SEARCH_ENGINES
@@ -850,9 +867,7 @@ pub fn build_omnibox_suggestions_with_workspace(
                         format!("Search {} for \"{rest_query}\"", custom.name)
                     },
                     subtitle: Some(badge),
-                    url: custom
-                        .search_url
-                        .replace("{query}", &encode_query(rest_query)),
+                    url: format_custom_search_url(&custom.search_url, rest_query),
                     favicon: None,
                     tab_id: None,
                     workspace_id: None,
@@ -1675,5 +1690,21 @@ mod tests {
             .any(|s| s.kind == "url" && s.url == "HTTPS://EXAMPLE.COM/docs"));
 
         assert!(contains_ascii_ci("🦀 Rust — Güncel Rehber", "rust"));
+
+        // Custom search engine without `{query}` placeholder appends encoded query cleanly
+        let no_placeholder = vec![CustomSearchEngine {
+            id: "kagi".into(),
+            name: "Kagi".into(),
+            keyword: "kg".into(),
+            search_url: "https://kagi.com/search".into(),
+        }];
+        assert_eq!(
+            resolve_omnibox_input_with_custom("!kg rust async", "duckduckgo", &no_placeholder),
+            "https://kagi.com/search?q=rust+async"
+        );
+        assert_eq!(
+            resolve_omnibox_input_with_custom("rust async", "kagi", &no_placeholder),
+            "https://kagi.com/search?q=rust+async"
+        );
     }
 }

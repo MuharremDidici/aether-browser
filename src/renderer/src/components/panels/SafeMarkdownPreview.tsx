@@ -1,6 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckSquare, Copy, Square } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import { translateCached } from '../../i18n/localeCache';
+
+function useOptionalI18n() {
+  try {
+    return useI18n();
+  } catch {
+    return null;
+  }
+}
 
 export function isSafeHttpUrl(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
@@ -46,7 +55,8 @@ function parseMarkdownLinkAt(
 
 export function renderInlineMarkdown(
   text: string,
-  onOpenLink?: (url: string) => void
+  onOpenLink?: (url: string) => void,
+  depth = 0
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
   let plainStart = 0;
@@ -119,9 +129,10 @@ export function renderInlineMarkdown(
       const closeIdx = text.indexOf(delim, i + 2);
       if (closeIdx > i + 2 && !text.slice(i + 2, closeIdx).includes('\n')) {
         flushPlain(i);
+        const inner = text.slice(i + 2, closeIdx);
         nodes.push(
           <strong key={`b-${keyIdx++}`} className="font-semibold text-chrome">
-            {text.slice(i + 2, closeIdx)}
+            {depth < 4 ? renderInlineMarkdown(inner, onOpenLink, depth + 1) : inner}
           </strong>
         );
         i = closeIdx + 2;
@@ -134,9 +145,10 @@ export function renderInlineMarkdown(
       const closeIdx = text.indexOf('~~', i + 2);
       if (closeIdx > i + 2 && !text.slice(i + 2, closeIdx).includes('\n')) {
         flushPlain(i);
+        const inner = text.slice(i + 2, closeIdx);
         nodes.push(
           <del key={`del-${keyIdx++}`} className="line-through opacity-75">
-            {text.slice(i + 2, closeIdx)}
+            {depth < 4 ? renderInlineMarkdown(inner, onOpenLink, depth + 1) : inner}
           </del>
         );
         i = closeIdx + 2;
@@ -149,9 +161,10 @@ export function renderInlineMarkdown(
       const closeIdx = text.indexOf(ch, i + 1);
       if (closeIdx > i + 1 && !text.slice(i + 1, closeIdx).includes('\n')) {
         flushPlain(i);
+        const inner = text.slice(i + 1, closeIdx);
         nodes.push(
           <em key={`i-${keyIdx++}`} className="italic">
-            {text.slice(i + 1, closeIdx)}
+            {depth < 4 ? renderInlineMarkdown(inner, onOpenLink, depth + 1) : inner}
           </em>
         );
         i = closeIdx + 1;
@@ -244,10 +257,16 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
   content,
   emptyPlaceholder = '',
   onOpenLink,
-  copyLabel = translateCached('en', 'markdown.copyCode'),
-  copiedLabel = translateCached('en', 'markdown.copied'),
+  copyLabel,
+  copiedLabel,
   className = '',
 }) => {
+  const i18n = useOptionalI18n();
+  const resolvedCopyLabel =
+    copyLabel ?? i18n?.t('markdown.copyCode') ?? translateCached('en', 'markdown.copyCode');
+  const resolvedCopiedLabel =
+    copiedLabel ?? i18n?.t('markdown.copied') ?? translateCached('en', 'markdown.copied');
+
   const blocks = useMemo(() => {
     const lines = content.replace(/\r\n/g, '\n').split('\n');
     const out: React.ReactNode[] = [];
@@ -277,8 +296,8 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
             key={`pre-${key++}`}
             language={language}
             code={codeLines.join('\n')}
-            copyLabel={copyLabel}
-            copiedLabel={copiedLabel}
+            copyLabel={resolvedCopyLabel}
+            copiedLabel={resolvedCopiedLabel}
           />
         );
         continue;
@@ -428,7 +447,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
     }
 
     return out;
-  }, [content, onOpenLink, copyLabel, copiedLabel]);
+  }, [content, onOpenLink, resolvedCopyLabel, resolvedCopiedLabel]);
 
   if (!content.trim()) {
     return (

@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { SessionSnapshot, TabGroupColor, ThemeMode, Workspace } from '@shared/types';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useApi, useOverlayCore, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatDate, formatTime } from '../../utils/format';
 import {
@@ -241,9 +241,9 @@ const WorkspaceThemeOverrideFields: React.FC<WorkspaceThemeOverrideFieldsProps> 
 };
 
 export const WorkspacePopover: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { workspaces, activeWorkspaceId, workspaceTabs, tabs } = useTabsCore();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
 
@@ -493,12 +493,39 @@ export const WorkspacePopover: React.FC = () => {
         <div
           role="tablist"
           aria-label={t('workspace.title')}
+          onKeyDown={(e) => {
+            if (
+              e.key !== 'ArrowLeft' &&
+              e.key !== 'ArrowRight' &&
+              e.key !== 'Home' &&
+              e.key !== 'End'
+            ) {
+              return;
+            }
+            e.preventDefault();
+            const nextMode: 'workspaces' | 'sessions' =
+              e.key === 'Home'
+                ? 'workspaces'
+                : e.key === 'End'
+                  ? 'sessions'
+                  : tabMode === 'workspaces'
+                    ? 'sessions'
+                    : 'workspaces';
+            setTabMode(nextMode);
+            const targetBtn = e.currentTarget.querySelector<HTMLButtonElement>(
+              `#aether-ws-tab-${nextMode}`
+            );
+            targetBtn?.focus();
+          }}
           className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-chrome-bg border border-chrome"
         >
           <button
+            id="aether-ws-tab-workspaces"
             type="button"
             role="tab"
+            tabIndex={tabMode === 'workspaces' ? 0 : -1}
             aria-selected={tabMode === 'workspaces'}
+            aria-controls="aether-ws-tabpanel-workspaces"
             onClick={() => setTabMode('workspaces')}
             className={`py-1.5 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
               tabMode === 'workspaces'
@@ -509,9 +536,12 @@ export const WorkspacePopover: React.FC = () => {
             {t('containers.title')} ({workspaces.length})
           </button>
           <button
+            id="aether-ws-tab-sessions"
             type="button"
             role="tab"
+            tabIndex={tabMode === 'sessions' ? 0 : -1}
             aria-selected={tabMode === 'sessions'}
+            aria-controls="aether-ws-tabpanel-sessions"
             onClick={() => setTabMode('sessions')}
             className={`py-1.5 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors whitespace-nowrap tabular-nums ${
               tabMode === 'sessions'
@@ -524,7 +554,12 @@ export const WorkspacePopover: React.FC = () => {
         </div>
 
         {tabMode === 'workspaces' ? (
-          <div className="space-y-2">
+          <div
+            id="aether-ws-tabpanel-workspaces"
+            role="tabpanel"
+            aria-labelledby="aether-ws-tab-workspaces"
+            className="space-y-2"
+          >
             <div className="space-y-1.5">
               {workspaces.map((ws) => {
                 const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
@@ -814,7 +849,12 @@ export const WorkspacePopover: React.FC = () => {
             )}
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div
+            id="aether-ws-tabpanel-sessions"
+            role="tabpanel"
+            aria-labelledby="aether-ws-tab-sessions"
+            className="space-y-2.5"
+          >
             <form onSubmit={(e) => void handleSaveSession(e)} className="flex gap-1.5">
               <input
                 aria-label={t('sessions.namePlaceholder')}

@@ -19,7 +19,7 @@ Mainstream browsers (Chrome, Edge, Firefox) and Electron shells routinely consum
 | :--- | :--- | :--- | :--- |
 | **Host Process Runtime** | Node.js + V8 + Bundled Chromium | Pure compiled Rust (`aether-browser.exe`) | **Zero Node.js / V8 host attack surface** |
 | **Frontend Toolchain** | `electron-vite` + `electron` | Pure Vite 6 + React 19 + Vitest | **Zero Electron dependency bloat** |
-| **Distributable Binary Size** | ~180–220 MB | **~10–15 MB** (`rust-embed` embeds `out/renderer/`) | **~92% smaller binary** |
+| **Distributable Binary Size** | ~180–220 MB | **~27–29 MB** (`rust-embed` embeds `out/renderer/`) | **~87% smaller binary** |
 | **Idle CPU Utilization** | ~0.8% – 2.0% | **~0.1%** (delayed `ICoreWebView2_3::TrySuspend()`) | **~85–95% lower idle CPU** |
 | **Baseline RAM Footprint** | ~180–300 MB | **60%–75% lower RAM** (shared OS WebView2 + `EmptyWorkingSet`) | **60–75% lower RAM** |
 | **Resource Governance** | Chromium timer throttling only | **Delayed `TrySuspend()` + Full Hibernation + Win32 Job CPU Cap + RAM Cap + CDP Network Cap** | **True active resource ceilings** |
@@ -39,7 +39,7 @@ Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB R
 | **Suspended Tab CPU / GPU** (`TrySuspend()`) | **0.0% CPU / 0.0% GPU** | Smart delayed `ICoreWebView2_3::TrySuspend()` skipping active/split/pinned/audible tabs. |
 | **Hibernated Tab RAM Footprint** | **0 MB renderer RAM** (~2 KB Rust struct) | Child `WebView2` completely destroyed; zero OS renderer PID until restored. |
 | **Filter Engine Cold Init** | **< 5 ms** (warm cache) | Pre-serialized `adblock-rust` binary snapshot cache on disk. |
-| **Native Executable Size** | **~10–15 MB** | `cargo build --release` single MSVC binary with embedded `out/renderer/` (`rust-embed`). |
+| **Native Executable Size** | **~27–29 MB** | `cargo build --release` single MSVC binary with embedded `out/renderer/` (`rust-embed`). |
 | **Cold Startup Time** (launch to interactive Omnibox) | **< 500 ms** | Native Rust binary init + local `aether://localhost` custom protocol mount. |
 | **Warm Tab Switch Latency** (live/suspended tab) | **< 25 ms** | `ICoreWebView2_3::Resume()` + native `set_bounds` activation. |
 | **Network Shield (`adblock-rust`) Latency** | **< 0.1 ms per request** | 4-engine evaluation inside `add_WebResourceRequested` (`RwLock` read concurrency). |
@@ -52,7 +52,7 @@ Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB R
 ### 3.1 Tab Management, Containers & Workspaces
 | Feature | Priority | Detailed Requirement |
 | :--- | :--- | :--- |
-| **Horizontal & Vertical Tab Layouts** | P0 | Instant toggle (`Ctrl+Shift+V`) between classic horizontal tab strip and collapsible vertical tab sidebar with search, plus Compact Mode density toggle. |
+| **Horizontal & Vertical Tab Layouts** | P0 | Instant toggle (`Alt+Shift+V`) between classic horizontal tab strip and collapsible vertical tab sidebar with search, plus Compact Mode density toggle. |
 | **Tab Groups & Auto Tab Islands** | P0 | Create, rename, color-code, collapse/expand tab groups, plus automatic domain-based **Tab Islands** (`autoTabIslands`). |
 | **Pinned Tabs** | P0 | Compact icon-only pinned tabs protected from accidental close, suspension, and automatic hibernation. |
 | **Two-Tier Suspension & Hibernation** | P0 | **Tier 1:** Delayed OS-level `ICoreWebView2_3::TrySuspend()` (`Balanced: 30 s`, `Eco: 10 s`, `Ultra-Eco: 0 s`), strictly sparing active, split-view, pinned, audible, internal, and `about:blank` tabs. **Tier 2:** Full `WebView2` destruction after `hibernateAfterMinutes` (`0 MB` renderer RAM) or manual Hibernate (`Ctrl+Shift+E`). |
@@ -123,4 +123,4 @@ Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB R
 | :--- | :--- | :--- |
 | **v1.0 (Archived / Purged)** | Legacy Electron + TypeScript prototype; fully removed in v2.0. | Replaced by Pure Vite + Native Rust. |
 | **v2.0-Wave 1: Core, Shield, Vault & Pure Vite** | MSVC Cargo workspace (`stable-x86_64-pc-windows-msvc`), `aether-core` (models, hibernation, importer, omnibox, async storage, scoped telemetry), `aether-shield` (4-engine, surrogates, 37+ scriptlets, IDN/Safe Browsing, snapshot cache), `aether-vault` (`scrypt N=2^17`, AAD + HMAC-SHA256, lockout, TOTP, Health), Pure Vite + split React contexts + 5-locale i18n + Vitest suite. | `cargo test` & `cargo clippy -D warnings` green; `pnpm typecheck`, `pnpm test`, `pnpm build:renderer` green. |
-| **v2.0-Wave 2: Native App, Limiters & Flagship UI** | `aether-app` (`limiter.rs` Win32 Job CPU/RAM/MOTW/ShellExecuteW, `webview2_hooks.rs` security/CDP throttle/full-page screenshot/media/XSS-safe Reader/DoH, `browser.rs` Containers/AI/Importer/Permissions/Panic Burn) + full Wave 2 Chrome UI, popovers, panels, and internal pages. | Full workspace `cargo test`, `cargo clippy --all-targets -- -D warnings`, `pnpm typecheck`, `pnpm test`, `pnpm build:renderer`, and release binary verification green. |
+| **v2.0-Wave 2: Native App, Limiters & Flagship UI** | `aether-app` (`limiter.rs` Win32 Job CPU/RAM/MOTW/ShellExecuteW, `webview2_hooks/` security/CDP throttle/full-page screenshot/media/XSS-safe Reader/DoH, `browser/` Containers/AI/Importer/Permissions/Panic Burn) + full Wave 2 Chrome UI, popovers, panels, and internal pages. | Full workspace `cargo test`, `cargo clippy --all-targets -- -D warnings`, `pnpm typecheck`, `pnpm test`, `pnpm build:renderer`, and release binary verification green. |

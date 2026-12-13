@@ -193,9 +193,6 @@ impl ShieldEngine {
         if !self.config.enabled || !self.config.safe_browsing {
             return None;
         }
-        if self.is_whitelisted(url) {
-            return None;
-        }
         let parsed = url::Url::parse(url).ok()?;
         let scheme = parsed.scheme();
         if scheme != "http" && scheme != "https" {
@@ -410,14 +407,35 @@ impl ShieldEngine {
             cleaned
         } else {
             let head = cleaned.split(['/', '?', '#']).next().unwrap_or("");
+            let mut host_part = head;
             if !head.starts_with('[') {
                 if let Some((before_colon, _)) = head.split_once(':') {
                     if !before_colon.eq_ignore_ascii_case("localhost") && !before_colon.contains('.') {
                         return ("about:blank".to_string(), 0);
                     }
+                    host_part = before_colon;
                 }
+            } else if let Some(end_bracket) = head.find(']') {
+                host_part = &head[..=end_bracket];
             }
-            format!("https://{cleaned}")
+            let norm_host = host_part
+                .trim_matches(['[', ']'])
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            let default_scheme = if norm_host == "localhost"
+                || norm_host.ends_with(".localhost")
+                || norm_host == "127.0.0.1"
+                || norm_host == "::1"
+                || norm_host
+                    .parse::<std::net::IpAddr>()
+                    .map(|ip| ip.is_loopback())
+                    .unwrap_or(false)
+            {
+                "http"
+            } else {
+                "https"
+            };
+            format!("{default_scheme}://{cleaned}")
         };
 
         if !self.is_url_allowed(&candidate) {
@@ -1074,5 +1092,23 @@ mod tests {
 
         // Legitimate hyphenated IDN with ASCII brand + localized word must NOT false-positive
         assert!(detect_idn_homograph("example.com", "https://turkiye-şubesi.com/").is_none());
+    }
+
+    #[test]
+    fn schemeless_localhost_defaults_to_http_and_whitelist_does_not_bypass_threat() {
+        let mut shield = ShieldEngine::new(crate::ShieldConfig::default());
+        assert_eq!(
+            shield.sanitize_url_with_count("localhost:8080/app").0,
+            "http://localhost:8080/app"
+        );
+        assert_eq!(
+            shield.sanitize_url_with_count("127.0.0.1:3000").0,
+            "http://127.0.0.1:3000/"
+        );
+
+        assert!(shield.toggle_whitelist("malware-test.aether.invalid"));
+        let threat = shield.check_main_frame_threat("https://malware-test.aether.invalid/");
+        assert!(threat.is_some());
+        assert_eq!(threat.unwrap().kind, "malware");
     }
 }

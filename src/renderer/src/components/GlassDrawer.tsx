@@ -11,9 +11,10 @@ import {
 import type { ReadingListItem } from '@shared/types';
 import { useI18n } from '../i18n';
 import {
+  useApi,
   useMetrics,
-  useOverlay,
-  useSettings,
+  useOverlayCore,
+  useSettingsCore,
   useShieldStats,
   useTabsCore,
 } from '../store/useBrowserStore';
@@ -24,7 +25,8 @@ import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../ut
 
 export const GlassDrawer: React.FC = React.memo(() => {
   const { t } = useI18n();
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const {
     tabs,
     workspaceTabs,
@@ -32,7 +34,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
     workspaces,
     activeWorkspaceId,
   } = useTabsCore();
-  const { setGlassDrawerOpen, focusOmnibox } = useOverlay();
+  const { setGlassDrawerOpen, focusOmnibox } = useOverlayCore();
   const { shieldStats } = useShieldStats();
   const { metrics } = useMetrics();
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);

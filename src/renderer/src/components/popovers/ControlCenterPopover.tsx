@@ -21,9 +21,10 @@ import {
 } from 'lucide-react';
 import type { EcoMode } from '@shared/types';
 import {
+  useApi,
   useMetrics,
   useOverlay,
-  useSettings,
+  useSettingsCore,
   useShieldStats,
   useTabsCore,
   useToast,
@@ -34,12 +35,18 @@ import { useMediaSessions } from '../../hooks/useMediaSessions';
 import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
 import { resolveScheduledTheme, resolveThemePolarity } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  getControlCenterAnchorSource,
+  setControlCenterAnchorSource,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
 
 const ECO_ORDER: EcoMode[] = ['balanced', 'eco', 'ultra-eco', 'performance'];
 
 export const ControlCenterPopover: React.FC = () => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { shieldStats } = useShieldStats();
   const { metrics } = useMetrics();
   const { tunnelStatus, quickToggleTunnel } = useTunnel();
@@ -62,10 +69,29 @@ export const ControlCenterPopover: React.FC = () => {
   const { t } = useI18n();
 
   const isOpen = activePopover === 'control-center';
-  const anchorRect = usePopoverAnchorRect(isOpen, [
-    ariaLabelButtonSelector(t('controlCenter.title')),
-    '.aether-omnibox',
-  ]);
+  const anchorSource = isOpen ? getControlCenterAnchorSource() : null;
+  const anchorSelectors = useMemo(() => {
+    if (anchorSource === 'vertical') {
+      return [
+        '[data-control-center-anchor="vertical"]',
+        ariaLabelButtonSelector(t('controlCenter.title')),
+        '.aether-omnibox',
+      ];
+    }
+    if (anchorSource) {
+      return [
+        `[data-control-center-anchor="${anchorSource}"]`,
+        ariaLabelButtonSelector(t('controlCenter.title')),
+        '.aether-omnibox',
+      ];
+    }
+    return [
+      ariaLabelButtonSelector(t('controlCenter.title')),
+      '[data-control-center-anchor="vertical"]',
+      '.aether-omnibox',
+    ];
+  }, [anchorSource, t]);
+  const anchorRect = usePopoverAnchorRect(isOpen, anchorSelectors);
 
   const { sessions, loadSessions } = useMediaSessions(isOpen);
 
@@ -173,10 +199,14 @@ export const ControlCenterPopover: React.FC = () => {
   return (
     <AnchoredPopover
       isOpen={isOpen}
-      onClose={() => setActivePopover('none')}
+      onClose={() => {
+        setControlCenterAnchorSource(null);
+        setActivePopover('none');
+      }}
       ariaLabel={t('controlCenter.title')}
       anchorRect={anchorRect}
-      align="end"
+      align={anchorSource === 'vertical' ? 'start' : 'end'}
+      side={anchorSource === 'vertical' ? 'top' : 'bottom'}
       widthClassName="w-[364px] max-w-[calc(100vw-16px)]"
       className="aether-glass-popover"
       title={t('controlCenter.title')}

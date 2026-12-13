@@ -4,6 +4,33 @@ use uuid::Uuid;
 
 use super::StorageManager;
 
+fn is_valid_bookmark_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("aether://")
+}
+
+fn find_whitespace_delimited_href<'a>(chunk: &'a str, chunk_lower: &str) -> Option<&'a str> {
+    for (quote_char, pat) in [('"', "href=\""), ('\'', "href='")] {
+        let mut offset = 0usize;
+        while let Some(rel) = chunk_lower[offset..].find(pat) {
+            let pos = offset + rel;
+            let preceded_by_ws = pos > 0 && chunk_lower.as_bytes()[pos - 1].is_ascii_whitespace();
+            if preceded_by_ws {
+                let after = &chunk[pos + pat.len()..];
+                if let Some(q) = after.find(quote_char) {
+                    return Some(&after[..q]);
+                }
+            }
+            offset = pos + pat.len();
+        }
+    }
+    None
+}
+
 impl StorageManager {
     pub fn bookmarks_ref(&self) -> &[Bookmark] {
         &self.bookmarks
@@ -24,7 +51,18 @@ impl StorageManager {
         folder: String,
         favicon: Option<String>,
     ) -> Bookmark {
-        if let Some(existing) = self.bookmarks.iter_mut().find(|b| b.url == url) {
+        let clean_url = url.trim().to_string();
+        if !is_valid_bookmark_url(&clean_url) {
+            return Bookmark {
+                id: String::new(),
+                title,
+                url: String::new(),
+                favicon: None,
+                folder,
+                created_at: 0,
+            };
+        }
+        if let Some(existing) = self.bookmarks.iter_mut().find(|b| b.url == clean_url) {
             if !title.is_empty() {
                 existing.title = title;
             }
@@ -41,8 +79,12 @@ impl StorageManager {
         }
         let bm = Bookmark {
             id: Uuid::new_v4().to_string(),
-            title: if title.is_empty() { url.clone() } else { title },
-            url,
+            title: if title.is_empty() {
+                clean_url.clone()
+            } else {
+                title
+            },
+            url: clean_url,
             favicon,
             folder: if folder.is_empty() {
                 "Bookmarks Bar".into()
@@ -65,7 +107,9 @@ impl StorageManager {
         let mut skipped = 0usize;
 
         for mut bm in items {
-            if !(bm.url.starts_with("http://") || bm.url.starts_with("https://")) {
+            if bm.url.chars().any(char::is_control)
+                || !(bm.url.starts_with("http://") || bm.url.starts_with("https://"))
+            {
                 continue;
             }
             if existing.insert(bm.url.clone()) {
@@ -102,11 +146,21 @@ impl StorageManager {
         url: Option<String>,
         folder: Option<String>,
     ) -> Option<Bookmark> {
+        let validated_url = match url {
+            Some(u) => {
+                let trimmed = u.trim().to_string();
+                if !is_valid_bookmark_url(&trimmed) {
+                    return None;
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
         let bm = self.bookmarks.iter_mut().find(|b| b.id == id)?;
         if let Some(t) = title {
             bm.title = t;
         }
-        if let Some(u) = url {
+        if let Some(u) = validated_url {
             bm.url = u;
         }
         if let Some(f) = folder {
@@ -292,15 +346,7 @@ pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
             if let Some(end_tag) = tail.find("</a>") {
                 let chunk = &html[pos..pos + end_tag];
                 let chunk_lower = &lower[pos..pos + end_tag];
-                let raw_href = if let Some(href_pos) = chunk_lower.find("href=\"") {
-                    let after = &chunk[href_pos + 6..];
-                    after.find('"').map(|q| &after[..q])
-                } else if let Some(href_pos) = chunk_lower.find("href='") {
-                    let after = &chunk[href_pos + 6..];
-                    after.find('\'').map(|q| &after[..q])
-                } else {
-                    None
-                };
+                let raw_href = find_whitespace_delimited_href(chunk, chunk_lower);
                 if let Some(href_slice) = raw_href {
                     let url = decode_html_entities(href_slice.trim());
                     let title = chunk
@@ -469,6 +515,21 @@ mod tests {
         assert_eq!(store.delete_bookmark_folder("Projects"), 2);
         assert_eq!(store.bookmarks_ref().len(), 1);
         assert_eq!(store.bookmarks_ref()[0].id, b3.id);
+
+        // Reject unsafe schemes/control chars in add_bookmark/update_bookmark while allowing aether://
+        let bad = store.add_bookmark("XSS".into(), "javascript:alert(1)".into(), "Work".into(), None);
+        assert!(bad.id.is_empty());
+        assert_eq!(store.bookmarks_ref().len(), 1);
+        assert!(store.update_bookmark(&b3.id, None, Some("data:text/html,hi".into()), None).is_none());
+        let internal = store.add_bookmark("Settings".into(), "aether://settings".into(), "Work".into(), None);
+        assert!(!internal.id.is_empty());
+        assert_eq!(store.bookmarks_ref().len(), 2);
+
+        // Netscape HTML import must ignore data-href="..." and match whitespace-delimited href="..."
+        let attr_html = r#"<DL><p><DT><A data-href="https://evil.example/" HREF="https://good.example/">Good</A></DL>"#;
+        let parsed = parse_netscape_bookmarks_html(attr_html);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].url, "https://good.example/");
 
         let _ = fs::remove_dir_all(&dir);
     }

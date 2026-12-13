@@ -253,7 +253,13 @@ impl TorEngine {
             Some(c) => c,
             None => match self.create_unbootstrapped_client() {
                 Ok(arc_c) => {
+                    if self.is_stale_or_shutdown(gen) {
+                        return;
+                    }
                     if let Ok(mut guard) = self.client.write() {
+                        if self.is_stale_or_shutdown(gen) {
+                            return;
+                        }
                         *guard = Some(Arc::clone(&arc_c));
                     }
                     arc_c

@@ -85,8 +85,8 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
     const updated = updateActiveNoteContent(v2, { content: 'Deploy checklist + verified' });
     const parsed = parseNotesPayload(updated.serialized);
     expect(parsed.notes).toHaveLength(2);
-    expect(parsed.notes[0].content).toBe('Deploy checklist + verified');
-    expect(parsed.notes[1].content).toBe('Groceries');
+    expect(parsed.notes[0]!.content).toBe('Deploy checklist + verified');
+    expect(parsed.notes[1]!.content).toBe('Groceries');
 
     const ntpSrc = fs.readFileSync(
       path.join(REPO_ROOT, 'src/renderer/src/components/pages/NewTabPage.tsx'),
@@ -107,6 +107,7 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
         id: 't1',
         title: 'Active',
         url: 'aether://newtab',
+        favicon: '',
         isLoading: false,
         isPinned: false,
         isMuted: false,
@@ -115,6 +116,10 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
         isHibernated: false,
         canGoBack: false,
         canGoForward: false,
+        groupId: null,
+        memoryKB: 0,
+        cpuPercent: 0,
+        lastActiveAt: 0,
         zoomFactor: 1,
         workspaceId: 'ws-default',
       },

@@ -12,7 +12,9 @@ use tokio_rustls::client::TlsStream;
 
 use crate::doh::{build_strict_tls_connector, DohResolver};
 use crate::proxy::connect_ips_happy_eyeballs;
-use crate::security::{is_lan_or_local_host, is_self_loop_target, is_valid_hostname};
+use crate::security::{
+    check_resolved_socket_addr, is_lan_or_local_host, is_self_loop_target, is_valid_hostname,
+};
 
 const UPSTREAM_IO_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_CONNECT_REPLY_BYTES: usize = 8 * 1024;
@@ -298,7 +300,7 @@ pub async fn connect_via_upstream(
         return Err("Invalid tunnel target hostname".into());
     }
 
-    let tcp = connect_proxy_tcp(cfg, doh).await?;
+    let tcp = connect_proxy_tcp(cfg, doh, local_proxy_port).await?;
     let mut stream = match cfg.scheme {
         UpstreamProxyScheme::Https => {
             let connector = build_strict_tls_connector();
@@ -332,43 +334,71 @@ pub async fn connect_via_upstream(
 async fn connect_proxy_tcp(
     cfg: &UpstreamProxyConfig,
     doh: &DohResolver,
+    local_proxy_port: u16,
 ) -> Result<TcpStream, String> {
     if let Ok(ip) = cfg.host.parse::<IpAddr>() {
-        let stream = tokio::time::timeout(
-            UPSTREAM_IO_TIMEOUT,
-            TcpStream::connect(SocketAddr::new(ip, cfg.port)),
-        )
-        .await
-        .map_err(|_| "Upstream proxy connect timeout".to_string())?
-        .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
+        let addr = SocketAddr::new(ip, cfg.port);
+        check_resolved_socket_addr(addr, local_proxy_port)
+            .map_err(|e| format!("Upstream proxy target blocked: {e}"))?;
+        let stream = tokio::time::timeout(UPSTREAM_IO_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .map_err(|_| "Upstream proxy connect timeout".to_string())?
+            .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
         let _ = stream.set_nodelay(true);
         return Ok(stream);
     }
 
-    if !is_lan_or_local_host(&cfg.host) && doh.is_enabled() {
-        let ips = doh
-            .resolve_host(&cfg.host)
+    if !is_lan_or_local_host(&cfg.host) {
+        let ips = if doh.is_enabled() {
+            doh.resolve_host(&cfg.host)
+                .await
+                .map_err(|e| format!("DoH resolution failed for upstream proxy: {e}"))?
+        } else {
+            tokio::time::timeout(
+                UPSTREAM_IO_TIMEOUT,
+                tokio::net::lookup_host((cfg.host.as_str(), cfg.port)),
+            )
             .await
-            .map_err(|e| format!("DoH resolution failed for upstream proxy: {e}"))?;
+            .map_err(|_| "Upstream proxy DNS lookup timeout".to_string())?
+            .map_err(|e| format!("Upstream proxy DNS lookup failed: {e}"))?
+            .map(|a| a.ip())
+            .collect()
+        };
         if ips.is_empty() {
-            return Err("DoH resolution returned no IPs for upstream proxy".into());
+            return Err("Resolution returned no IPs for upstream proxy".into());
         }
-        let stream = connect_ips_happy_eyeballs(&ips, cfg.port)
+        let stream = connect_ips_happy_eyeballs(&ips, cfg.port, local_proxy_port)
             .await
             .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
         let _ = stream.set_nodelay(true);
         return Ok(stream);
     }
 
-    let stream = tokio::time::timeout(
+    let addrs: Vec<SocketAddr> = tokio::time::timeout(
         UPSTREAM_IO_TIMEOUT,
-        TcpStream::connect((cfg.host.as_str(), cfg.port)),
+        tokio::net::lookup_host((cfg.host.as_str(), cfg.port)),
     )
     .await
-    .map_err(|_| "Upstream proxy connect timeout".to_string())?
-    .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
-    let _ = stream.set_nodelay(true);
-    Ok(stream)
+    .map_err(|_| "Upstream proxy DNS lookup timeout".to_string())?
+    .map_err(|e| format!("Upstream proxy DNS lookup failed: {e}"))?
+    .collect();
+    if addrs.is_empty() {
+        return Err("Upstream proxy DNS lookup returned no addresses".into());
+    }
+    let mut last_err = String::from("Upstream proxy connect failed");
+    for addr in addrs {
+        check_resolved_socket_addr(addr, local_proxy_port)
+            .map_err(|e| format!("Upstream proxy target blocked: {e}"))?;
+        match tokio::time::timeout(UPSTREAM_IO_TIMEOUT, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Ok(Err(e)) => last_err = format!("Upstream proxy connect failed: {e}"),
+            Err(_) => last_err = "Upstream proxy connect timeout".to_string(),
+        }
+    }
+    Err(last_err)
 }
 
 async fn socks5_handshake(
@@ -823,5 +853,17 @@ mod tests {
             err.contains("DoH resolution failed"),
             "expected DoH failure (no OS DNS fallback), got: {err}"
         );
+
+        // 4. Cloud metadata IPs and self-loop port are blocked while local upstream (e.g. 127.0.0.1:9050) works
+        for meta in ["http://169.254.169.254:80", "http://100.100.100.200:80"] {
+            let meta_cfg = parse_upstream_proxy_url(meta).unwrap();
+            let err = connect_via_upstream(&meta_cfg, "example.com", 443, &doh, 47189)
+                .await
+                .err()
+                .expect("metadata IP upstream proxy must be blocked");
+            assert!(err.contains("blocked"), "expected blocked error, got: {err}");
+        }
+        let self_cfg = parse_upstream_proxy_url("http://127.0.0.1:47189").unwrap();
+        assert!(connect_via_upstream(&self_cfg, "example.com", 443, &doh, 47189).await.is_err());
     }
 }

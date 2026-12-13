@@ -70,6 +70,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\assets\aether-icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -106,20 +107,45 @@ Root: HKA; Subkey: "Software\Classes\{#MyAppAssocName}\shell\open\command"; Valu
 [UninstallDelete]
 Type: files; Name: "{app}\aether-browser.exe.old"
 Type: files; Name: "{app}\aether-browser.exe.tmp"
-Type: files; Name: "{app}\aether-updater-*.cmd"
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
+function IsWebView2RuntimeInstalled(): Boolean;
+var
+  Version: String;
+begin
+  Result :=
+    (RegQueryStringValue(HKLM64, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
+    (RegQueryStringValue(HKLM32, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0')) or
+    (RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0'));
+end;
+
+function InitializeSetup(): Boolean;
+var
+  ErrorCode: Integer;
+begin
+  Result := True;
+  if not IsWebView2RuntimeInstalled() then
+  begin
+    if MsgBox(
+      'Microsoft Edge WebView2 Runtime is required to run Aether Browser, but it was not detected on this system.' + #13#10#13#10 +
+      'Would you like to open the Microsoft Edge WebView2 Runtime download page now? (Select No to continue setup anyway.)',
+      mbConfirmation, MB_YESNO
+    ) = IDYES then
+    begin
+      ShellExec('open', 'https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section', '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+      Result := False;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;
 begin
   Result := '';
-  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM aether-browser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
-  begin
-    Sleep(1500);
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM aether-browser.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  end;
+  // CloseApplications=yes handles graceful shutdown; only send a non-destructive WM_CLOSE signal without /F.
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;

@@ -921,10 +921,10 @@ impl BrowserEngine {
                 self.open_link_in_split(payload, &tab_id, window);
             }
             "open-link-private" => {
-                if !payload.is_empty() {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
                     let private_ws_id = self.private_workspace_id();
                     self.create_tab(
-                        Some(payload),
+                        Some(safe),
                         Some(private_ws_id),
                         None,
                         true,
@@ -1001,7 +1001,7 @@ impl BrowserEngine {
             "screenshot" => {
                 if !self.should_save_tab_screenshot_to_disk(&tab_id) {
                     self.focus_chrome_ui();
-                    self.emit("event:shortcut-triggered", json!({ "id": "tools.screenshot" }));
+                    self.emit("event:shortcut-triggered", json!("tools.screenshot"));
                     return;
                 }
                 let dl_dir = self.resolve_download_dir();
@@ -1480,28 +1480,12 @@ impl BrowserEngine {
             }
             "tab:go-back" => {
                 let id = arg_str(args, 0);
-                if let Some(wv) = self.tab_webviews.get(&id) {
-                    if let Some(stack) = self.tab_nav_history.get_mut(&id) {
-                        stack.step_back();
-                    }
-                    webview2_hooks::go_back(wv);
-                }
-                if !self.overlay_visible && self.active_tab_id.as_deref() == Some(id.as_str()) {
-                    self.focus_active_tab();
-                }
+                self.go_back_tab(&id, window);
                 Ok(Value::Null)
             }
             "tab:go-forward" => {
                 let id = arg_str(args, 0);
-                if let Some(wv) = self.tab_webviews.get(&id) {
-                    if let Some(stack) = self.tab_nav_history.get_mut(&id) {
-                        stack.step_forward();
-                    }
-                    webview2_hooks::go_forward(wv);
-                }
-                if !self.overlay_visible && self.active_tab_id.as_deref() == Some(id.as_str()) {
-                    self.focus_active_tab();
-                }
+                self.go_forward_tab(&id, window);
                 Ok(Value::Null)
             }
             "tab:get-nav-history" => {
@@ -1827,10 +1811,10 @@ impl BrowserEngine {
                 self.open_link_in_window(payload, &tab_id, window);
             }
             "open-link-private" => {
-                if !payload.is_empty() {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
                     let private_ws_id = self.private_workspace_id();
                     self.create_tab(
-                        Some(payload),
+                        Some(safe),
                         Some(private_ws_id),
                         None,
                         true,
@@ -1909,6 +1893,61 @@ impl BrowserEngine {
         }
         json!({ "ok": true })
     }
+
+    pub(super) fn go_back_tab(&mut self, tab_id: &str, window: &Window) {
+        if let Some(wv) = self.tab_webviews.get(tab_id) {
+            if webview2_hooks::go_back(wv) {
+                if let Some(stack) = self.tab_nav_history.get_mut(tab_id) {
+                    stack.step_back();
+                }
+            }
+        } else {
+            let fallback_url = self.tabs.iter().find(|t| t.id == tab_id).and_then(|tab| {
+                let stack = self.tab_nav_history.get_mut(tab_id)?;
+                if let Some(prev) = stack.step_back_url() {
+                    Some(prev)
+                } else if tab.url.starts_with(INTERNAL_PROTOCOL) {
+                    let retry = extract_error_page_retry_url(&tab.url);
+                    stack.current_url().and_then(|cur| {
+                        if retry.as_deref() != Some(cur) && cur != tab.url {
+                            Some(cur.to_string())
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                }
+            });
+            if let Some(url) = fallback_url {
+                self.navigate(tab_id, &url, window);
+            }
+        }
+        if !self.overlay_visible && self.active_tab_id.as_deref() == Some(tab_id) {
+            self.focus_active_tab();
+        }
+    }
+
+    pub(super) fn go_forward_tab(&mut self, tab_id: &str, window: &Window) {
+        if let Some(wv) = self.tab_webviews.get(tab_id) {
+            if webview2_hooks::go_forward(wv) {
+                if let Some(stack) = self.tab_nav_history.get_mut(tab_id) {
+                    stack.step_forward();
+                }
+            }
+        } else {
+            let fallback_url = self
+                .tab_nav_history
+                .get_mut(tab_id)
+                .and_then(|stack| stack.step_forward_url());
+            if let Some(url) = fallback_url {
+                self.navigate(tab_id, &url, window);
+            }
+        }
+        if !self.overlay_visible && self.active_tab_id.as_deref() == Some(tab_id) {
+            self.focus_active_tab();
+        }
+    }
 }
 
 pub(crate) fn build_view_source_url(url: &str) -> Option<String> {
@@ -1917,7 +1956,8 @@ pub(crate) fn build_view_source_url(url: &str) -> Option<String> {
     if trimmed.is_empty() || lower.starts_with(INTERNAL_PROTOCOL) || lower.starts_with("view-source:") {
         return None;
     }
-    Some(format!("view-source:{trimmed}"))
+    let candidate = format!("view-source:{trimmed}");
+    aether_shield::is_valid_view_source_url(&candidate).then_some(candidate)
 }
 
 fn parse_tab_ids_arg(args: &[Value]) -> Vec<String> {

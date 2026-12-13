@@ -599,7 +599,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async setInsets() {},
       async setOverlayVisible() {},
-      async setOverlayCutouts() {},
+      async setOverlayCutouts(_rects, _interactive, _preserveChromeFocus) {},
     },
     tabs: {
       async create(options?: CreateTabOptions) {
@@ -639,7 +639,8 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return tab;
       },
       async close(tabId: string) {
-        const target = tabs.find((t) => t.id === tabId);
+        const idx = tabs.findIndex((t) => t.id === tabId);
+        const target = idx !== -1 ? tabs[idx] : undefined;
         if (target && !target.isPrivate) {
           closedTabs = [
             {
@@ -655,7 +656,16 @@ export function createPreviewFallbackAPI(): AetherAPI {
           ].slice(0, 30);
         }
         tabs = tabs.filter((t) => t.id !== tabId);
-        if (activeTabId === tabId) activeTabId = tabs[tabs.length - 1]?.id ?? null;
+        if (activeTabId === tabId) {
+          const wsId = target?.workspaceId ?? activeWorkspaceId;
+          const sameWs = tabs.filter((t) => t.workspaceId === wsId);
+          if (sameWs.length > 0) {
+            const sameWsIdx = Math.min(idx, sameWs.length - 1);
+            activeTabId = sameWs[Math.max(0, sameWsIdx)]?.id ?? sameWs[0]?.id ?? null;
+          } else {
+            activeTabId = tabs.find((t) => t.workspaceId === activeWorkspaceId)?.id ?? null;
+          }
+        }
         emitTabs();
       },
       async closeToRight(tabId: string) {
@@ -944,7 +954,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return { ok: false };
       },
       async copyCleanUrl(_tabId: string, fallbackUrl = '') {
-        return stripTrackingParamsLocal(fallbackUrl);
+        const clean = stripTrackingParamsLocal(fallbackUrl);
+        if (!clean) return '';
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(clean);
+        }
+        return clean;
       },
       async viewSource(tabId: string) {
         const t = tabs.find((x) => x.id === tabId);
@@ -1380,7 +1395,19 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return { ok: true, freedMB: 42 };
       },
       async killTab(tabId: string) {
+        const idx = tabs.findIndex((t) => t.id === tabId);
+        const target = idx !== -1 ? tabs[idx] : undefined;
+        if (!target) return false;
         tabs = tabs.filter((t) => t.id !== tabId);
+        if (activeTabId === tabId) {
+          const sameWs = tabs.filter((t) => t.workspaceId === target.workspaceId);
+          if (sameWs.length > 0) {
+            const sameWsIdx = Math.min(idx, sameWs.length - 1);
+            activeTabId = sameWs[Math.max(0, sameWsIdx)]?.id ?? sameWs[0]?.id ?? null;
+          } else {
+            activeTabId = tabs.find((t) => t.workspaceId === activeWorkspaceId)?.id ?? null;
+          }
+        }
         emitTabs();
         return true;
       },
@@ -2153,13 +2180,14 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
     },
     ai: {
-      async chat(messages) {
+      async chat(messages, options, draftConfig) {
         const last = messages[messages.length - 1]?.content ?? '';
+        const resolvedDraft = draftConfig ?? options?.draftConfig;
         return {
           ok: true,
           message: `Preview AI response for: ${last.slice(0, 80)}`,
-          provider: settings.aiProvider,
-          model: settings.aiModel,
+          provider: resolvedDraft?.provider || settings.aiProvider,
+          model: resolvedDraft?.model || settings.aiModel,
         };
       },
       async summarizeTab(tabId) {
@@ -2328,11 +2356,12 @@ export function createPreviewFallbackAPI(): AetherAPI {
           return false;
         }
         try {
-          if (typeof navigator.clipboard.readText === 'function') {
-            const current = await navigator.clipboard.readText();
-            if (current !== expected) {
-              return false;
-            }
+          if (typeof navigator.clipboard.readText !== 'function') {
+            return false;
+          }
+          const current = await navigator.clipboard.readText();
+          if (current !== expected) {
+            return false;
           }
           await navigator.clipboard.writeText('');
           return true;

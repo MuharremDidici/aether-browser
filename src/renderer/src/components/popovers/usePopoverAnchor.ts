@@ -15,6 +15,18 @@ export function ariaLabelButtonSelector(label: string): string {
   return `button[aria-label="${escapeCssAttrValue(label)}"]`;
 }
 
+export type ControlCenterAnchorSource = 'vertical' | 'caption' | 'toolbar' | 'island' | 'zen' | null;
+
+let lastControlCenterAnchorSource: ControlCenterAnchorSource = null;
+
+export function setControlCenterAnchorSource(source: ControlCenterAnchorSource): void {
+  lastControlCenterAnchorSource = source;
+}
+
+export function getControlCenterAnchorSource(): ControlCenterAnchorSource {
+  return lastControlCenterAnchorSource;
+}
+
 /**
  * Resolves a live viewport bounding rect for the first visible element matching `selectors`.
  * Falls back to `null` in SSR or when no matching trigger is mounted (AnchoredPopover uses its fallback coordinates).

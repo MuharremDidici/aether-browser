@@ -110,8 +110,8 @@ describe('Wave 1 Frontend Contracts: Shared Notes & Flush Controller', () => {
     const updated = updateActiveNoteContent(initial, { content: 'Updated second body' });
     expect(updated.activeId).toBe('n2');
     expect(updated.notes).toHaveLength(2);
-    expect(updated.notes[0].content).toBe('First body');
-    expect(updated.notes[1].content).toBe('Updated second body');
+    expect(updated.notes[0]!.content).toBe('First body');
+    expect(updated.notes[1]!.content).toBe('Updated second body');
 
     const reparsed = parseNotesPayload(updated.serialized);
     expect(reparsed.activeId).toBe('n2');

@@ -32,9 +32,10 @@ import {
 } from 'lucide-react';
 import type { HistoryEntry, Tab, TabGroup } from '@shared/types';
 import {
+  useApi,
   useOmniboxOverlay,
-  useOverlay,
-  useSettings,
+  useOverlayCore,
+  useSettingsCore,
   useTabsCore,
   useTunnel,
   useWindowState,
@@ -65,15 +66,18 @@ import {
 import { TabGroupContextMenu, type GroupContextMenuState } from './TabGroupContextMenu';
 import {
   DownloadsBadgeButton,
+  EcoStatusButton,
   FocusTimerPill,
   NavButton,
   OverflowItem,
   renderWorkspaceIcon,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
+import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
 export const UnifiedIslandBar: React.FC = React.memo(() => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const {
     tabs,
     workspaceTabs,
@@ -97,7 +101,9 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
     focusOmnibox,
     closeAllOverlays,
     registerDismissHandler,
-  } = useOverlay();
+    glassDrawerOpen,
+    setGlassDrawerOpen,
+  } = useOverlayCore();
   const { omniboxDropdownOpen } = useOmniboxOverlay();
   const selectedTabIds = useSelectedTabIds();
   const { t } = useI18n();
@@ -812,13 +818,12 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
   const moreToolsLabel = t('toolbar.moreTools');
   const { tunnelStatus } = useTunnel();
-  const { glassDrawerOpen, setGlassDrawerOpen } = useOverlay();
   const isDarkTheme = resolveThemePolarity(settings.theme) === 'dark';
 
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      className={`aether-island-bar relative app-drag flex items-center pl-2 pr-0 select-none shrink-0 gap-1.5 ${
+      className={`aether-island-bar relative app-drag flex items-center pl-2 pr-0 select-none shrink-0 gap-1.5 overflow-hidden ${
         ecoReducedMotion ? 'bg-chrome-bg' : 'aether-glass border-b border-chrome'
       } ${settings.compactMode ? 'h-[44px]' : 'h-[50px]'}`}
     >
@@ -905,7 +910,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         aria-expanded={Boolean(glassDrawerOpen)}
         title={t('controlCenter.glassDrawer')}
         onClick={() => setGlassDrawerOpen?.(!glassDrawerOpen)}
-        className={`app-no-drag relative z-10 flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold shrink-0 transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
+        className={`app-no-drag relative z-10 hidden min-[760px]:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold shrink-0 transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
           glassDrawerOpen
             ? 'bg-accent-soft border-accent text-accent surface-specular'
             : 'bg-chrome-surface/80 border-chrome text-chrome-secondary hover:text-chrome hover:border-chrome-strong hover:bg-chrome-elevated'
@@ -919,6 +924,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       <button
         type="button"
         aria-label={t('workspace.title')}
+        aria-expanded={activePopover === 'workspace'}
         title={`${getLocalizedWorkspaceName(activeWorkspace, t)} · ${t('workspace.title')}`}
         onWheel={cycleWorkspaceByWheel}
         onClick={() =>
@@ -951,12 +957,12 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       )}
 
       {/* Morphing Smart Address Capsule */}
-      <div className="app-no-drag flex-1 min-w-[180px] max-w-[340px] lg:max-w-[440px]">
+      <div className="flex-1 min-w-[96px] sm:min-w-[150px] max-w-[340px] lg:max-w-[440px]">
         <Omnibox compactIsland />
       </div>
 
       {/* Floating Capsule Tab Strip */}
-      <div className="relative z-10 flex items-center flex-1 min-w-0 h-full gap-1">
+      <div className="relative z-10 flex items-center flex-1 min-w-[100px] h-full gap-1">
         {scrollState.canLeft && (
           <button
             type="button"
@@ -1081,28 +1087,39 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       <div className="app-no-drag relative z-10 flex items-center gap-1 shrink-0">
         <FocusTimerPill />
         {mediaTabCount > 0 && (
-          <button
-            type="button"
-            aria-label={t('media.title')}
-            title={t('media.title')}
-            onClick={() =>
-              setActivePopover(activePopover === 'media' ? 'none' : 'media')
-            }
-            className={`btn-ghost relative w-8 h-8 shrink-0 ${
-              activePopover === 'media'
-                ? 'bg-accent-soft text-accent'
-                : 'text-[var(--aether-success-fg)]'
-            }`}
-          >
-            <Headphones className="w-4 h-4" />
-            <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-success-fg)] text-[9px] font-bold text-[var(--aether-bg)] flex items-center justify-center tabular-nums">
-              {mediaTabCount}
-            </span>
-          </button>
+          <span className="hidden min-[760px]:inline-flex items-center">
+            <button
+              type="button"
+              aria-label={t('media.title')}
+              title={t('media.title')}
+              onClick={() =>
+                setActivePopover(activePopover === 'media' ? 'none' : 'media')
+              }
+              className={`btn-ghost relative w-8 h-8 shrink-0 ${
+                activePopover === 'media'
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-[var(--aether-success-fg)]'
+              }`}
+            >
+              <Headphones className="w-4 h-4" />
+              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--aether-success-fg)] text-[9px] font-bold text-[var(--aether-bg)] flex items-center justify-center tabular-nums">
+                {mediaTabCount}
+              </span>
+            </button>
+          </span>
         )}
-        {tunnelStatus.mode !== 'off' && (
+        <span
+          className={
+            tunnelStatus.mode !== 'off'
+              ? 'hidden min-[760px]:inline-flex items-center'
+              : 'hidden min-[1080px]:inline-flex items-center'
+          }
+        >
           <TunnelStatusButton compactLabelBreakpoint="2xl" />
-        )}
+        </span>
+        <span className="hidden min-[1080px]:inline-flex items-center">
+          <EcoStatusButton />
+        </span>
         <DownloadsBadgeButton className="hidden min-[1080px]:inline-flex" />
 
         <span className="hidden min-[1080px]:inline-flex items-center gap-0.5">
@@ -1143,12 +1160,14 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
         <button
           type="button"
+          data-control-center-anchor="island"
           aria-label={t('controlCenter.title')}
           aria-expanded={activePopover === 'control-center'}
           title={t('controlCenter.title')}
-          onClick={() =>
-            setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center')
-          }
+          onClick={() => {
+            if (activePopover !== 'control-center') setControlCenterAnchorSource('island');
+            setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
+          }}
           className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold shrink-0 transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
             activePopover === 'control-center'
               ? 'bg-accent-soft border-accent text-accent surface-specular'
@@ -1318,16 +1337,35 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               setActivePopover('tab-search');
             }}
           />
-          {tunnelStatus.mode === 'off' && (
+          <OverflowItem
+            className="min-[760px]:hidden"
+            icon={<Layers className="w-4 h-4 text-accent" />}
+            label={t('controlCenter.glassDrawer')}
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              setGlassDrawerOpen?.(!glassDrawerOpen);
+            }}
+          />
+          {mediaTabCount > 0 && (
             <OverflowItem
-              icon={<GlobeLock className="w-4 h-4 text-accent" />}
-              label={t('tunnel.title')}
+              className="min-[760px]:hidden"
+              icon={<Headphones className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+              label={`${t('media.title')} (${mediaTabCount})`}
               onClick={() => {
                 setOverflowMenuOpen(false);
-                setActivePopover('tunnel');
+                setActivePopover('media');
               }}
             />
           )}
+          <OverflowItem
+            className={tunnelStatus.mode === 'off' ? '' : 'min-[760px]:hidden'}
+            icon={<GlobeLock className="w-4 h-4 text-accent" />}
+            label={t('tunnel.title')}
+            onClick={() => {
+              setOverflowMenuOpen(false);
+              setActivePopover('tunnel');
+            }}
+          />
           <OverflowItem
             icon={<Leaf className="w-4 h-4 text-[var(--aether-success-fg)]" />}
             label={t('eco.title')}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MediaSessionInfo, Tab } from '@shared/types';
-import { useSettings, useTabsCore } from '../store/useBrowserStore';
+import { useApi, useTabsCore } from '../store/useBrowserStore';
 import { buildLocalMediaSessions } from '../components/popovers/mediaUtils';
 
 /**
@@ -8,7 +8,7 @@ import { buildLocalMediaSessions } from '../components/popovers/mediaUtils';
  * falling back cleanly to the renderer's live tab snapshot.
  */
 export function useMediaSessions(isOpen: boolean, pollIntervalMs = 2000) {
-  const { api } = useSettings();
+  const api = useApi();
   const { tabs } = useTabsCore();
 
   const [sessions, setSessions] = useState<MediaSessionInfo[]>(() =>
@@ -17,6 +17,9 @@ export function useMediaSessions(isOpen: boolean, pollIntervalMs = 2000) {
   const tabsRef = useRef<Tab[]>(tabs);
   tabsRef.current = tabs;
   const mountedRef = useRef(true);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -26,9 +29,10 @@ export function useMediaSessions(isOpen: boolean, pollIntervalMs = 2000) {
   }, []);
 
   const loadSessions = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     try {
       const remote = await api.media.list();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || !isOpenRef.current || reqSeqRef.current !== seq) return;
       if (Array.isArray(remote)) {
         setSessions(remote);
         return;
@@ -36,13 +40,16 @@ export function useMediaSessions(isOpen: boolean, pollIntervalMs = 2000) {
     } catch {
       // fall back to live tab snapshot
     }
-    if (mountedRef.current) {
+    if (mountedRef.current && isOpenRef.current && reqSeqRef.current === seq) {
       setSessions(buildLocalMediaSessions(tabsRef.current));
     }
   }, [api]);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      reqSeqRef.current += 1;
+      return;
+    }
     void loadSessions();
     const timer = window.setInterval(() => {
       void loadSessions();

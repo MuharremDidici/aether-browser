@@ -13,7 +13,7 @@ use std::fs;
 use std::io::Read;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -22,8 +22,6 @@ use aether_core::models::now_millis;
 
 /// Maximum bytes accepted for any single downloaded filter list (15 MiB).
 pub const MAX_FILTER_LIST_BYTES: u64 = 15 * 1024 * 1024;
-
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,7 +285,7 @@ pub fn read_cached_categorized_lists(
                     .map(|m| m.last_updated)
                     .filter(|&t| t > 0)
                     .unwrap_or_else(|| file_modified_millis(&file_path));
-                if enabled {
+                if enabled && rule_count > 0 {
                     lists.push(CategorizedRuleList {
                         id: id.to_string(),
                         category,
@@ -689,7 +687,7 @@ fn fetch_single_spec(
 
             if content_len_ok {
                 if let Some(body) = read_bounded_utf8(resp.into_reader(), MAX_FILTER_LIST_BYTES) {
-                    if body.len() > 64 {
+                    if !body.trim().is_empty() {
                         match write_atomic(&file_path, body.as_bytes()) {
                             Ok(()) => {
                                 let rule_count = count_active_rules(&body);
@@ -955,7 +953,10 @@ fn update_owned_specs_inner(
     let mut extra_rules = Vec::new();
     let mut categorized_rules = Vec::new();
     if any_changed {
-        for outcome in outcomes {
+        for (status, outcome) in statuses.iter_mut().zip(outcomes) {
+            if !status.enabled || status.rule_count == 0 {
+                continue;
+            }
             match outcome {
                 ListOutcome::Downloaded {
                     id,
@@ -981,9 +982,13 @@ fn update_owned_specs_inner(
                             category,
                             content: cached,
                         });
+                    } else {
+                        status.rule_count = 0;
                     }
                 }
-                ListOutcome::Missing => {}
+                ListOutcome::Missing => {
+                    status.rule_count = 0;
+                }
             }
         }
     }
@@ -1011,30 +1016,17 @@ pub(crate) fn read_bounded_utf8<R: Read>(reader: R, max_bytes: u64) -> Option<St
     String::from_utf8(buf).ok()
 }
 
-/// Atomically writes `data` to `target` using a unique PID + timestamp + counter temp filename.
+/// Atomically writes `data` to `target` via a synced temp file and OS atomic replace (`MoveFileExW` on Windows).
 pub(crate) fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
-    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let ts = now_millis();
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("filter");
-    let tmp_name = format!("{file_name}.{pid}.{ts}.{seq}.tmp");
-    let tmp = target
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(tmp_name);
-
-    fs::write(&tmp, data)?;
-    if fs::rename(&tmp, target).is_err() {
-        let _ = fs::remove_file(target);
-        if let Err(err) = fs::rename(&tmp, target) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if !parent.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("parent directory does not exist: {}", parent.display()),
+            ));
         }
     }
-    Ok(())
+    aether_core::storage::write_bytes_atomic(target, data)
 }
 
 fn file_modified_millis(path: &Path) -> u64 {

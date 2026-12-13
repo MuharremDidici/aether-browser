@@ -337,13 +337,14 @@ pub fn build_strict_tls_connector() -> TlsConnector {
 }
 
 type InFlightOutcome = Option<Result<Vec<IpAddr>, DohError>>;
-type InFlightDnsMap = HashMap<String, watch::Receiver<InFlightOutcome>>;
+type InFlightKey = (u64, String);
+type InFlightDnsMap = HashMap<InFlightKey, watch::Receiver<InFlightOutcome>>;
 
 /// RAII guard that guarantees in-flight coalescing entries are ALWAYS removed on completion or
 /// cancellation so aborted proxy tasks can never leak zombie map entries.
 struct InFlightGuard<'a> {
     map: &'a Mutex<InFlightDnsMap>,
-    key: String,
+    key: InFlightKey,
     tx: Option<watch::Sender<InFlightOutcome>>,
 }
 
@@ -485,19 +486,22 @@ impl DohResolver {
             return Ok(cached);
         }
 
-        // Coalesce concurrent DoH lookups for the same hostname with cancel-safe RAII cleanup.
+        let gen_before = self.provider_generation.load(Ordering::Acquire);
+        let in_flight_key = (gen_before, normalized.clone());
+
+        // Coalesce concurrent DoH lookups for the same `(provider_generation, hostname)` with cancel-safe RAII cleanup.
         let mut maybe_waiter = None;
         let mut owner_guard = None;
         {
             if let Ok(mut map) = self.in_flight.lock() {
-                if let Some(rx) = map.get(&normalized) {
+                if let Some(rx) = map.get(&in_flight_key) {
                     maybe_waiter = Some(rx.clone());
                 } else {
                     let (tx, rx) = watch::channel(None);
-                    map.insert(normalized.clone(), rx);
+                    map.insert(in_flight_key.clone(), rx);
                     owner_guard = Some(InFlightGuard {
                         map: &self.in_flight,
-                        key: normalized.clone(),
+                        key: in_flight_key,
                         tx: Some(tx),
                     });
                 }
@@ -522,7 +526,6 @@ impl DohResolver {
             }
         }
 
-        let gen_before = self.provider_generation.load(Ordering::Acquire);
         let endpoint = self
             .endpoint
             .read()
@@ -891,9 +894,10 @@ async fn send_doh_http_request(
 
             if parsed_meta.is_none() {
                 if let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                    if let Ok(framing) = inspect_http_framing(&raw[..header_end]) {
-                        parsed_meta = Some((header_end, framing));
-                    }
+                    let framing = inspect_http_framing(&raw[..header_end]).map_err(|e| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
+                    })?;
+                    parsed_meta = Some((header_end, framing));
                 }
             }
             if let Some((header_end, framing)) = parsed_meta {
@@ -1011,7 +1015,7 @@ pub(crate) fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> 
             .map_err(|_| DohError::Transport("invalid hex chunk size".into()))?;
         data = &data[crlf + 2..];
         if size == 0 {
-            if data.len() < 2 {
+            if !data.starts_with(b"\r\n") {
                 return Err(DohError::Transport("incomplete chunked DoH terminator".into()));
             }
             break;
@@ -1460,10 +1464,11 @@ mod tests {
         let map: Mutex<InFlightDnsMap> = Mutex::new(HashMap::new());
         {
             let (tx, rx) = watch::channel(None);
-            map.lock().unwrap().insert("aborted.example".into(), rx);
+            let key = (1, "aborted.example".to_string());
+            map.lock().unwrap().insert(key.clone(), rx);
             let _guard = InFlightGuard {
                 map: &map,
-                key: "aborted.example".into(),
+                key,
                 tx: Some(tx),
             };
             assert_eq!(map.lock().unwrap().len(), 1);
@@ -1571,5 +1576,15 @@ mod tests {
         ];
         filter_endpoint_ips("custom", &mut custom_ips);
         assert_eq!(custom_ips, vec!["93.184.216.34".parse::<IpAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn chunked_decoder_requires_crlf_terminator_and_rejects_conflicting_framing() {
+        assert_eq!(decode_chunked_body(b"3\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
+        assert!(decode_chunked_body(b"3\r\nabc\r\n0\r\nXX").is_err());
+        assert!(inspect_http_framing(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 3"
+        )
+        .is_err());
     }
 }

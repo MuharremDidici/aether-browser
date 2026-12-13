@@ -42,6 +42,7 @@ impl BrowserEngine {
                 }
                 self.tab_certificates.remove(&tid);
                 self.remove_tab_webview(&tid);
+                let (can_back, can_fwd) = self.compute_error_tab_nav_flags(&tid);
                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tid) {
                     t.is_loading = false;
                     t.is_audible = false;
@@ -51,6 +52,8 @@ impl BrowserEngine {
                     t.is_pip = false;
                     t.memory_kb = 0;
                     t.cpu_percent = 0.0;
+                    t.can_go_back = can_back;
+                    t.can_go_forward = can_fwd;
                     if !t.url.starts_with(INTERNAL_PROTOCOL) {
                         t.url = webview2_hooks::build_aether_error_url(&t.url, "crash", code);
                     }
@@ -62,6 +65,7 @@ impl BrowserEngine {
             }
             self.tab_certificates.remove(tab_id);
             self.remove_tab_webview(tab_id);
+            let (can_back, can_fwd) = self.compute_error_tab_nav_flags(tab_id);
             if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                 tab.is_loading = false;
                 tab.is_audible = false;
@@ -71,6 +75,8 @@ impl BrowserEngine {
                 tab.is_pip = false;
                 tab.memory_kb = 0;
                 tab.cpu_percent = 0.0;
+                tab.can_go_back = can_back;
+                tab.can_go_forward = can_fwd;
                 if !tab.url.starts_with(INTERNAL_PROTOCOL) {
                     tab.url = webview2_hooks::build_aether_error_url(&tab.url, "crash", code);
                 }
@@ -115,6 +121,7 @@ impl BrowserEngine {
         if self.active_tab_id.as_deref() == Some(tab_id.as_str()) {
             self.exit_html_fullscreen_if_active(window);
         }
+        let (can_back, can_fwd) = self.compute_error_tab_nav_flags_for_url(&tab_id, &url);
         let error_url = webview2_hooks::build_aether_error_url(&url, &kind, &code);
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
             tab.url = error_url;
@@ -126,6 +133,8 @@ impl BrowserEngine {
             tab.is_hibernated = false;
             tab.memory_kb = 0;
             tab.cpu_percent = 0.0;
+            tab.can_go_back = can_back;
+            tab.can_go_forward = can_fwd;
             tab.title = "Page Error".into();
         }
         self.tab_certificates.remove(&tab_id);
@@ -134,6 +143,27 @@ impl BrowserEngine {
         self.sync_window_title(window);
         self.sync_telemetry_active();
         self.emit_tabs_now();
+    }
+
+    fn compute_error_tab_nav_flags(&self, tab_id: &str) -> (bool, bool) {
+        let prev_url = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.url.as_str())
+            .unwrap_or("");
+        self.compute_error_tab_nav_flags_for_url(tab_id, prev_url)
+    }
+
+    fn compute_error_tab_nav_flags_for_url(&self, tab_id: &str, failed_url: &str) -> (bool, bool) {
+        let Some(stack) = self.tab_nav_history.get(tab_id) else {
+            return (false, false);
+        };
+        let can_back = stack.can_go_back()
+            || stack
+                .current_url()
+                .is_some_and(|cur| !failed_url.is_empty() && cur != failed_url);
+        (can_back, stack.can_go_forward())
     }
 
     pub fn on_tab_zoom_changed(&mut self, tab_id: String, factor: f64) {

@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Eye, EyeOff, RefreshCw, X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
@@ -64,6 +64,13 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
   onCancel,
 }) => {
   const { t } = useI18n();
+  const [showTotpSecret, setShowTotpSecret] = useState(false);
+  const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    setShowTotpSecret(false);
+    setFormError('');
+  }, [editId]);
 
   const passwordStrength = useMemo(() => scorePasswordStrength(password), [password]);
   const totpValid = isValidTotpInput(totpSecret);
@@ -71,10 +78,27 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
   return (
     <form
       onSubmit={(e) => {
-        if (!totpValid) {
+        if (!title.trim()) {
           e.preventDefault();
+          setFormError(t('vault.siteTitle'));
           return;
         }
+        if (!username.trim()) {
+          e.preventDefault();
+          setFormError(t('vault.username'));
+          return;
+        }
+        if (!password) {
+          e.preventDefault();
+          setFormError(t('vault.password'));
+          return;
+        }
+        if (!totpValid) {
+          e.preventDefault();
+          setFormError(t('vault.invalidTotp'));
+          return;
+        }
+        setFormError('');
         onSubmit(e);
       }}
       className="surface-specular p-4 rounded-2xl bg-chrome-surface border border-accent space-y-3"
@@ -99,7 +123,10 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
           <input
             required
             value={title}
-            onChange={(e) => onChangeTitle(e.target.value)}
+            onChange={(e) => {
+              onChangeTitle(e.target.value);
+              if (formError) setFormError('');
+            }}
             placeholder={t('vault.siteTitle')}
             className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
           />
@@ -118,7 +145,10 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
           <input
             required
             value={username}
-            onChange={(e) => onChangeUsername(e.target.value)}
+            onChange={(e) => {
+              onChangeUsername(e.target.value);
+              if (formError) setFormError('');
+            }}
             placeholder={t('vault.username')}
             className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
           />
@@ -132,13 +162,17 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
                   required
                   type={showFormPassword ? 'text' : 'password'}
                   value={password}
-                  onChange={(e) => onChangePassword(e.target.value)}
+                  onChange={(e) => {
+                    onChangePassword(e.target.value);
+                    if (formError) setFormError('');
+                  }}
                   placeholder={t('vault.password')}
                   className="w-full px-3 py-1.5 pr-8 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
                 />
                 <button
                   type="button"
                   aria-label={showFormPassword ? t('vault.hidePassword') : t('vault.showPassword')}
+                  aria-pressed={showFormPassword}
                   onClick={onToggleShowFormPassword}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
                 >
@@ -175,14 +209,33 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
       <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
         <label className="block space-y-1">
           <span className="text-[11px] text-chrome-muted">{t('vault.totpSecret')}</span>
-          <input
-            value={totpSecret}
-            onChange={(e) => onChangeTotpSecret(e.target.value)}
-            placeholder="JBSWY3DPEHPK3PXP / otpauth://totp/..."
-            className={`w-full px-3 py-1.5 rounded-lg bg-chrome-bg border text-[12px] font-mono outline-none focus:border-accent ${
-              totpValid ? 'border-chrome' : 'border-[var(--aether-danger-border)]'
-            }`}
-          />
+          <div className="relative">
+            <input
+              type={showTotpSecret ? 'text' : 'password'}
+              value={totpSecret}
+              onChange={(e) => {
+                onChangeTotpSecret(e.target.value);
+                if (formError) setFormError('');
+              }}
+              placeholder="JBSWY3DPEHPK3PXP / otpauth://totp/..."
+              className={`w-full px-3 py-1.5 pr-8 rounded-lg bg-chrome-bg border text-[12px] font-mono outline-none focus:border-accent ${
+                totpValid ? 'border-chrome' : 'border-[var(--aether-danger-border)]'
+              }`}
+            />
+            <button
+              type="button"
+              aria-label={showTotpSecret ? t('vault.hidePassword') : t('vault.showPassword')}
+              aria-pressed={showTotpSecret}
+              onClick={() => setShowTotpSecret((v) => !v)}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
+            >
+              {showTotpSecret ? (
+                <EyeOff className="w-3.5 h-3.5" />
+              ) : (
+                <Eye className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
           {!totpValid && (
             <span className="block text-[11px] text-[var(--aether-danger-fg)]">
               {t('vault.invalidTotp')}
@@ -199,6 +252,10 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
           />
         </label>
       </div>
+
+      {formError && (
+        <p className="text-[11px] text-[var(--aether-danger-fg)]">{formError}</p>
+      )}
 
       <div className="flex justify-end gap-2">
         <button

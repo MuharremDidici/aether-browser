@@ -3,8 +3,9 @@ import { Copy, Minus, SlidersHorizontal, Square, X } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import {
-  useOverlay,
-  useSettings,
+  useApi,
+  useOverlayCore,
+  useSettingsCore,
   useTabsCore,
   useTunnel,
   useWindowState,
@@ -17,14 +18,16 @@ import {
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
 export const AuraCaptionBar: React.FC = React.memo(() => {
   const { t } = useI18n();
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { windowState } = useWindowState();
   const { tunnelStatus } = useTunnel();
   const { activeTabId, activeWorkspace } = useTabsCore();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const handleBarMouseDown = useWindowDragHandle({
     onToggleMaximize: () => api.window.toggleMaximize(),
     tabId: activeTabId ?? undefined,
@@ -93,7 +96,11 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
 
         <button
           type="button"
-          onClick={() => setActivePopover(isControlOpen ? 'none' : 'control-center')}
+          data-control-center-anchor="caption"
+          onClick={() => {
+            if (!isControlOpen) setControlCenterAnchorSource('caption');
+            setActivePopover(isControlOpen ? 'none' : 'control-center');
+          }}
           aria-label={t('controlCenter.title')}
           title={t('controlCenter.title')}
           aria-expanded={isControlOpen}

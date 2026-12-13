@@ -10,9 +10,8 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useOverlay, useSettings, useToast } from '../store/useBrowserStore';
+import { useApi, useOverlayCore, useSettingsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
-import { useFocusTrap } from '../hooks/useFocusTrap';
 import { resolveScheduledTheme, resolveThemePolarity } from '../utils/theme';
 
 type ReaderTheme = 'dark' | 'light' | 'sepia';
@@ -347,8 +346,9 @@ function parseSafeReaderBlocks(contentHtml?: string, textContent?: string): Read
 }
 
 export const ReaderOverlay: React.FC = () => {
-  const { api, settings } = useSettings();
-  const { readerContent, setReaderContent } = useOverlay();
+  const api = useApi();
+  const { settings } = useSettingsCore();
+  const { readerContent, setReaderContent } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -425,12 +425,11 @@ export const ReaderOverlay: React.FC = () => {
     ttsIndexRef.current = 0;
   }, [ttsSupported]);
 
-  useFocusTrap(Boolean(readerContent), dialogRef, {
-    onEscape: () => {
-      stopTts();
-      setReaderContent(null);
-    },
-  });
+  useEffect(() => {
+    if (readerContent) {
+      dialogRef.current?.focus({ preventScroll: true });
+    }
+  }, [readerContent]);
 
   useEffect(() => {
     setReadProgress(0);
@@ -596,8 +595,15 @@ export const ReaderOverlay: React.FC = () => {
       ref={dialogRef}
       tabIndex={-1}
       role="dialog"
-      aria-modal="true"
       aria-label={t('reader.title')}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          stopTts();
+          setReaderContent(null);
+        }
+      }}
       style={readerThemeVars[theme]}
       className="absolute inset-0 z-30 flex flex-col overflow-hidden bg-[var(--reader-bg)] text-[var(--reader-fg)]"
     >

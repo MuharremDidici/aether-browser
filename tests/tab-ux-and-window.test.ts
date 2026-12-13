@@ -208,15 +208,16 @@ describe('Multi-window & Tab Detach IPC Contracts', () => {
     // Single tab cannot be detached
     const initialSnap = await api.app.getSnapshot();
     expect(initialSnap.tabs).toHaveLength(1);
-    expect(await api.tabs.detachToWindow(initialSnap.tabs[0].id)).toEqual({ ok: false });
+    const firstTab = initialSnap.tabs[0]!;
+    expect(await api.tabs.detachToWindow(firstTab.id)).toEqual({ ok: false });
 
     // Create two more tabs, then detach middle tab without polluting closedTabs
     const t2 = await api.tabs.create({ url: 'https://two.example', activate: true });
     const t3 = await api.tabs.create({ url: 'https://three.example', activate: false });
 
-    await api.tabs.reorder(initialSnap.tabs[0].id, t3.id, true);
+    await api.tabs.reorder(firstTab.id, t3.id, true);
     const reordered = (await api.app.getSnapshot()).tabs.map((t) => t.id);
-    expect(reordered).toEqual([t2.id, t3.id, initialSnap.tabs[0].id]);
+    expect(reordered).toEqual([t2.id, t3.id, firstTab.id]);
 
     expect(await api.tabs.detachToWindow(t2.id)).toEqual({ ok: true });
     const afterDetach = await api.app.getSnapshot();

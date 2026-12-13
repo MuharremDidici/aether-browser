@@ -12,9 +12,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  useApi,
   useDownloads,
   useOverlay,
-  useSettings,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
@@ -23,7 +23,7 @@ import { AnchoredPopover } from '../AnchoredPopover';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 export const ScreenshotPopover: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { downloads } = useDownloads();
   const { showToast } = useToast();
   const {

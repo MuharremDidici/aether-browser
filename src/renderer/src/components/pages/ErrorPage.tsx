@@ -20,7 +20,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL } from '@shared/constants';
-import { useSettings, useTabsCore, useToast, useTunnel } from '../../store/useBrowserStore';
+import { useApi, useSettingsCore, useTabsCore, useToast, useTunnel } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { isSafeNavigationUrl } from '../../utils/format';
 import { ModalShell } from '../ModalShell';
@@ -64,9 +64,15 @@ function isRetryableTargetUrl(url: string): boolean {
   }
 }
 
-export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
-  const { api, settings } = useSettings();
-  const { activeTab, activeTabId, openInternalPage } = useTabsCore();
+export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ url, tabId }) => {
+  const api = useApi();
+  const { settings } = useSettingsCore();
+  const { tabs, activeTab, activeTabId, openInternalPage } = useTabsCore();
+  const resolvedTabId = tabId ?? activeTabId;
+  const resolvedTab = useMemo(
+    () => (tabId ? (tabs.find((item) => item.id === tabId) ?? activeTab) : activeTab),
+    [tabId, tabs, activeTab]
+  );
   const {
     tunnelStatus,
     tunnelTesting,
@@ -91,7 +97,7 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
     };
   }, []);
 
-  const effectiveUrl = url ?? activeTab?.url ?? 'aether://error';
+  const effectiveUrl = url ?? resolvedTab?.url ?? 'aether://error';
   const { targetUrl, kind, code } = useMemo(
     () => parseErrorPageUrl(effectiveUrl),
     [effectiveUrl]
@@ -156,12 +162,12 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
   }, [kind, t]);
 
   const handleRetry = async () => {
-    if (!activeTabId) return;
+    if (!resolvedTabId) return;
     try {
       if (isRetryableTargetUrl(targetUrl)) {
-        await api.tabs.navigate(activeTabId, targetUrl);
+        await api.tabs.navigate(resolvedTabId, targetUrl);
       } else {
-        await api.tabs.reload(activeTabId, true);
+        await api.tabs.reload(resolvedTabId, true);
       }
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -169,9 +175,9 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
   };
 
   const handleGoBack = async () => {
-    if (!activeTabId || !activeTab?.canGoBack) return;
+    if (!resolvedTabId || !resolvedTab?.canGoBack) return;
     try {
-      await api.tabs.goBack(activeTabId);
+      await api.tabs.goBack(resolvedTabId);
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -180,8 +186,8 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
   const handleGoHome = async () => {
     const home = settings.homepageUrl || INTERNAL_NEW_TAB_URL;
     try {
-      if (activeTabId) {
-        await api.tabs.navigate(activeTabId, home);
+      if (resolvedTabId) {
+        await api.tabs.navigate(resolvedTabId, home);
       } else {
         await api.tabs.create({ url: home, activate: true });
       }
@@ -199,11 +205,11 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
   };
 
   const handleProceedUnsafe = async () => {
-    if (!activeTabId || !isRetryableTargetUrl(targetUrl)) return;
+    if (!resolvedTabId || !isRetryableTargetUrl(targetUrl)) return;
     try {
       const res = await api.security.allowCertBypass?.(targetUrl);
       if (res?.ok) {
-        await api.tabs.navigate(activeTabId, targetUrl);
+        await api.tabs.navigate(resolvedTabId, targetUrl);
       } else {
         showToast(t('common.actionFailed'), 'error');
       }
@@ -221,6 +227,8 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
       } else {
         await newTorCircuit();
       }
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
     } finally {
       setTorBusy(false);
     }

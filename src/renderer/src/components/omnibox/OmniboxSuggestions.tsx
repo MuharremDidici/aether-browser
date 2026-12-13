@@ -23,8 +23,10 @@ interface OmniboxSuggestionsProps {
   workspaceMap: Map<string, Workspace>;
   onSelect: (item: OmniboxSuggestion) => void;
   onHover: (index: number) => void;
+  positionClassName?: string;
   topClassName?: string;
   panelClassName?: string;
+  style?: React.CSSProperties;
 }
 
 function renderHighlightedText(text: string, rawQuery: string): React.ReactNode {
@@ -95,8 +97,10 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
   workspaceMap,
   onSelect,
   onHover,
+  positionClassName = 'absolute',
   topClassName = 'top-[calc(100%+6px)]',
   panelClassName = 'left-0 right-0',
+  style,
 }) => {
   const { t } = useI18n();
 
@@ -106,7 +110,8 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
       role="listbox"
       data-aether-cutout="true"
       data-cutout-interactive="true"
-      className={`surface-popover aether-glass-popover aether-pop-in absolute ${panelClassName} ${topClassName} z-50 max-h-[55vh] overflow-y-auto rounded-2xl border border-chrome-strong py-1.5 px-1.5`}
+      style={style}
+      className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-50 max-h-[55vh] overflow-y-auto rounded-2xl border border-chrome-strong py-1.5 px-1.5`}
     >
       {suggestions.map((item, idx) => {
         const ws =

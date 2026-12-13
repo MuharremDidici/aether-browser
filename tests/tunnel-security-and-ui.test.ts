@@ -224,7 +224,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
           });
         },
       },
-      mockWin as unknown as Window & Record<string, unknown>
+      mockWin as unknown as Parameters<typeof createNativeRustAPI>[1]
     );
 
     const received: TunnelStatus[] = [];
@@ -246,8 +246,8 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       IPC_INVOKE.TUNNEL_NEW_TOR_CIRCUIT,
       IPC_INVOKE.TUNNEL_TEST_CONNECTION,
     ]);
-    expect(posted[1].args).toEqual(['fast-dpi']);
-    expect(posted[2].args).toEqual([{ dpiChunkSize: 4 }]);
+    expect(posted[1]!.args).toEqual(['fast-dpi']);
+    expect(posted[2]!.args).toEqual([{ dpiChunkSize: 4 }]);
 
     mockWin.__aetherEmit?.(IPC_EVENTS.TUNNEL_STATUS_CHANGED, {
       ...DEFAULT_TUNNEL_STATUS,
@@ -256,7 +256,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
       torBootstrapPercent: 55,
     });
     expect(received).toHaveLength(1);
-    expect(received[0].torBootstrapPercent).toBe(55);
+    expect(received[0]!.torBootstrapPercent).toBe(55);
     unsub();
   });
 });
@@ -691,6 +691,12 @@ describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Fronten
       path.join(REPO_ROOT, 'src/renderer/src/components/popovers/TunnelPopover.tsx'),
       'utf8'
     );
-    expect(popoverSrc).toContain('data-aether-cutout="true"');
+    expect(popoverSrc).toContain('<AnchoredPopover');
+    expect(popoverSrc).not.toContain('data-aether-cutout="true"');
+    const anchoredSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/src/components/AnchoredPopover.tsx'),
+      'utf8'
+    );
+    expect(anchoredSrc).toContain('data-aether-cutout="true"');
   });
 });

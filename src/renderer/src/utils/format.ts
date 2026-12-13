@@ -108,9 +108,15 @@ export function formatRelativeTime(
 export function getHostname(url: string): string {
   if (!url) return '';
   const trimmed = url.trim();
-  if (/^aether:\/\//i.test(trimmed)) return trimmed;
+  const unwrapped = /^view-source:/i.test(trimmed)
+    ? trimmed.slice('view-source:'.length).trim()
+    : trimmed;
+  if (!unwrapped) return '';
+  if (/^aether:\/\//i.test(unwrapped)) return unwrapped;
+  if (/^about:/i.test(unwrapped)) return unwrapped.split(/[?#]/)[0]!.toLowerCase();
+  if (/^data:/i.test(unwrapped)) return 'data:';
   try {
-    return new URL(trimmed).hostname;
+    return new URL(unwrapped).hostname || unwrapped;
   } catch {
     return url;
   }
@@ -176,8 +182,9 @@ export function isSafeNavigationUrl(rawUrl?: string | null): rawUrl is string {
 }
 
 /**
- * Only render chrome UI images with schemes permitted by CHROME_CSP (`self`, `data:`, `blob:`, `aether:`).
- * Rejects protocol-relative URLs (`//...`) and control characters.
+ * Only renders chrome UI images with schemes permitted by CHROME_CSP:
+ * same-origin paths (`/...`), `data:image/*`, `blob:`, and `aether://`.
+ * Rejects `http(s):`, non-image `data:` URLs, protocol-relative URLs (`//...`, `/\...`), and control characters.
  */
 export function isSafeChromeImageSrc(src?: string | null): src is string {
   if (typeof src !== 'string') return false;

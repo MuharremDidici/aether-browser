@@ -94,6 +94,21 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
   const avatarColor = getEntryAvatarColor(entry.origin || entry.title);
   const monogram = getEntryMonogram(entry.title, entry.origin);
   const totpPeriod = totp?.period || 30;
+  const [totpRemainingSecs, setTotpRemainingSecs] = useState<number>(
+    () => totp?.remainingSecs ?? totpPeriod
+  );
+
+  useEffect(() => {
+    if (!entry.hasTotp || !totp) return;
+    const baseRemaining = totp.remainingSecs > 0 ? totp.remainingSecs : totpPeriod;
+    const startMs = Date.now();
+    setTotpRemainingSecs(baseRemaining);
+    const timer = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - startMs) / 1000);
+      setTotpRemainingSecs(Math.max(0, baseRemaining - elapsed));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [entry.hasTotp, totp, totpPeriod]);
 
   const entrySummary = (
     <>
@@ -205,6 +220,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
           <button
             type="button"
             aria-label={`${revealedPassword ? t('vault.hidePassword') : t('vault.showPassword')}: ${entry.title}`}
+            aria-pressed={Boolean(revealedPassword)}
             title={revealedPassword ? t('vault.hidePassword') : t('vault.showPassword')}
             onClick={onToggleReveal}
             className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
@@ -246,7 +262,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
       {entry.hasTotp && totp && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-chrome">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <TotpCountdownRing remainingSecs={totp.remainingSecs} period={totpPeriod} size={26} />
+            <TotpCountdownRing remainingSecs={totpRemainingSecs} period={totpPeriod} size={26} />
             <div className="min-w-0">
               <div className="text-[10px] uppercase tracking-wider text-chrome-muted leading-none mb-0.5">
                 {t('vault.totpCode')}

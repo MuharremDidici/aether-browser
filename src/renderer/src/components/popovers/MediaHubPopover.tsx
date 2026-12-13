@@ -11,8 +11,8 @@ import {
 } from 'lucide-react';
 import type { MediaSessionInfo } from '@shared/types';
 import {
-  useOverlay,
-  useSettings,
+  useApi,
+  useOverlayCore,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
@@ -43,9 +43,9 @@ const MediaFavicon: React.FC<{ favicon?: string }> = ({ favicon }) => {
 };
 
 export const MediaHubPopover: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { showToast } = useToast();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { activeWorkspaceId } = useTabsCore();
   const { t } = useI18n();
 

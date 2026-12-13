@@ -36,11 +36,12 @@ export async function scrubClipboardIfUnchanged(expected: string): Promise<void>
     return;
   }
   try {
-    if (typeof navigator.clipboard.readText === 'function') {
-      const current = await navigator.clipboard.readText();
-      if (current !== expected) {
-        return;
-      }
+    if (typeof navigator.clipboard.readText !== 'function') {
+      return;
+    }
+    const current = await navigator.clipboard.readText();
+    if (current !== expected) {
+      return;
     }
     await navigator.clipboard.writeText('');
   } catch {

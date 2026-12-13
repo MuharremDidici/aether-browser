@@ -10,8 +10,8 @@ import {
   DEFAULT_TUNNEL_STATUS,
   SettingsContext,
   TunnelContext,
-  type SettingsContextValue,
 } from '../src/renderer/src/store/contexts';
+import type { SettingsContextValue } from '../src/renderer/src/store/types';
 import {
   BrowserProvider,
   OverlayContext,
@@ -202,6 +202,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
               origin: 'https://github.com',
               username: 'alice',
               hasTotp: false,
+              createdAt: Date.now() - 1000,
               updatedAt: Date.now(),
             }}
             confirmingDelete={false}
@@ -236,25 +237,32 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       'gamepad',
     ] as const;
 
-    const rendered = icons.map((id) => renderToStaticMarkup(<>{renderWorkspaceIcon(id)}</>));
+    const rendered = icons.map((id) =>
+      renderToStaticMarkup(<React.Fragment>{renderWorkspaceIcon(id)}</React.Fragment>)
+    );
     const uniqueCount = new Set(rendered).size;
     expect(uniqueCount).toBe(icons.length);
   });
 
   it('makes GlassDrawer tab close buttons keyboard focus-visible and supports Escape dismissal', () => {
     const tab = makeTab();
+    const ws = DEFAULT_WORKSPACES[0]!;
     const tabsValue: TabsCoreContextValue = {
+      ready: true,
       tabs: [tab],
       workspaceTabs: [tab],
       activeTab: tab,
       activeTabId: tab.id,
       tabGroups: [],
       workspaces: DEFAULT_WORKSPACES,
-      activeWorkspaceId: DEFAULT_WORKSPACES[0].id,
-      activeWorkspace: DEFAULT_WORKSPACES[0],
-      splitView: { enabled: false, leftTabId: null, rightTabId: null, ratio: 0.5 },
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      splitView: { enabled: false, leftTabId: null, rightTabId: null, activePane: 'left', ratio: 0.5 },
+      uncleanShutdown: false,
+      dismissCrashBanner: () => {},
       openInternalPage: async () => {},
-      scrollToActiveTab: () => {},
+      toggleReaderMode: async () => {},
+      closeTabsToRight: async () => 0,
     };
 
     const html = renderToStaticMarkup(
@@ -356,7 +364,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     expect(appSrc).toContain('{!isFullScreen && <ToastContainer />}');
 
     // OverlayCutoutSync clears cutouts and returns early in fullscreen
-    expect(appSrc).toMatch(/if\s*\(isFullScreen\)\s*\{[\s\S]*?setOverlayCutouts\(\[\],\s*false\)/);
+    expect(appSrc).toMatch(/if\s*\(isFullScreen\)\s*\{[\s\S]*?setOverlayCutouts\(\[\],\s*false/);
     // syncInsets sends zeroed insets unconditionally in fullscreen and queries maxButtonRect otherwise
     expect(appSrc).toMatch(
       /if\s*\(isFullScreenRef\.current\)\s*\{[\s\S]*?top:\s*0,\s*left:\s*0,\s*right:\s*0,\s*bottom:\s*0,\s*cornerRadius:\s*0,\s*maxButtonRect:\s*null/
@@ -395,18 +403,23 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       title: 'Aether Docs',
     });
 
+    const ws = DEFAULT_WORKSPACES[0]!;
     const tabsValue: TabsCoreContextValue = {
+      ready: true,
       tabs: [settingsTab, newTab, webTab],
       workspaceTabs: [settingsTab, newTab, webTab],
       activeTab: settingsTab,
       activeTabId: settingsTab.id,
       tabGroups: [],
       workspaces: DEFAULT_WORKSPACES,
-      activeWorkspaceId: DEFAULT_WORKSPACES[0].id,
-      activeWorkspace: DEFAULT_WORKSPACES[0],
-      splitView: { enabled: false, leftTabId: null, rightTabId: null, ratio: 0.5 },
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
+      splitView: { enabled: false, leftTabId: null, rightTabId: null, activePane: 'left', ratio: 0.5 },
+      uncleanShutdown: false,
+      dismissCrashBanner: () => {},
       openInternalPage: async () => {},
-      scrollToActiveTab: () => {},
+      toggleReaderMode: async () => {},
+      closeTabsToRight: async () => 0,
     };
 
     const settingsValue: SettingsContextValue = {
@@ -476,10 +489,18 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
             value={{
               tunnelStatus: DEFAULT_TUNNEL_STATUS,
               tunnelConfig: DEFAULT_TUNNEL_CONFIG,
-              setTunnelMode: async () => {},
-              updateTunnelConfig: async () => {},
+              tunnelTesting: false,
+              lastTestResult: null,
+              setTunnelMode: async () => null,
+              quickToggleTunnel: async () => null,
+              updateTunnelConfig: async () => null,
               newTorCircuit: async () => false,
-              testTunnelConnection: async () => ({ ok: false, message: '' }),
+              testTunnelConnection: async () => ({
+                ok: false,
+                mode: 'off',
+                dohOk: false,
+                message: '',
+              }),
             }}
           >
             <I18nProvider>
@@ -506,10 +527,18 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
             value={{
               tunnelStatus: { ...DEFAULT_TUNNEL_STATUS, mode: 'tor', state: 'error' },
               tunnelConfig: DEFAULT_TUNNEL_CONFIG,
-              setTunnelMode: async () => {},
-              updateTunnelConfig: async () => {},
+              tunnelTesting: false,
+              lastTestResult: null,
+              setTunnelMode: async () => null,
+              quickToggleTunnel: async () => null,
+              updateTunnelConfig: async () => null,
               newTorCircuit: async () => false,
-              testTunnelConnection: async () => ({ ok: false, message: '' }),
+              testTunnelConnection: async () => ({
+                ok: false,
+                mode: 'tor',
+                dohOk: false,
+                message: '',
+              }),
             }}
           >
             <I18nProvider>
@@ -558,15 +587,17 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
 
     const tabLeft = makeTab({ id: 'split-l', title: 'Very Long Left Tab Title That Truncates' });
     const tabRight = makeTab({ id: 'split-r', title: 'Very Long Right Tab Title That Truncates' });
+    const ws = DEFAULT_WORKSPACES[0]!;
     const splitTabsValue: TabsCoreContextValue = {
+      ready: true,
       tabs: [tabLeft, tabRight],
       workspaceTabs: [tabLeft, tabRight],
       activeTab: tabLeft,
       activeTabId: tabLeft.id,
       tabGroups: [],
       workspaces: DEFAULT_WORKSPACES,
-      activeWorkspaceId: DEFAULT_WORKSPACES[0].id,
-      activeWorkspace: DEFAULT_WORKSPACES[0],
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
       splitView: {
         enabled: true,
         leftTabId: tabLeft.id,
@@ -574,8 +605,11 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
         activePane: 'left',
         ratio: 0.5,
       },
+      uncleanShutdown: false,
+      dismissCrashBanner: () => {},
       openInternalPage: async () => {},
-      scrollToActiveTab: () => {},
+      toggleReaderMode: async () => {},
+      closeTabsToRight: async () => 0,
     };
     const splitHtml = renderToStaticMarkup(
       <BrowserProvider>
@@ -781,16 +815,18 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       makeTab({ id: 'tab-1', title: 'First Tab', url: 'https://first.example' }),
       makeTab({ id: 'tab-2', title: 'Second Tab', url: 'https://second.example' }),
     ];
+    const ws = DEFAULT_WORKSPACES[0]!;
+    const firstTab = tabs[0]!;
     const tabsValue: TabsCoreContextValue = {
       ready: true,
       tabs,
       workspaceTabs: tabs,
-      activeTab: tabs[0],
-      activeTabId: tabs[0].id,
+      activeTab: firstTab,
+      activeTabId: firstTab.id,
       tabGroups: [],
       workspaces: DEFAULT_WORKSPACES,
-      activeWorkspaceId: DEFAULT_WORKSPACES[0].id,
-      activeWorkspace: DEFAULT_WORKSPACES[0],
+      activeWorkspaceId: ws.id,
+      activeWorkspace: ws,
       splitView: { enabled: false, leftTabId: null, rightTabId: null, activePane: 'left', ratio: 0.5 },
       uncleanShutdown: false,
       dismissCrashBanner: () => {},

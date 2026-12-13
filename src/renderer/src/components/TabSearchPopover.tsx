@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Moon, RotateCcw, Search, Sparkles, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import type { ClosedTabEntry } from '@shared/types';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { formatRelativeTime, fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
 import { AnchoredPopover } from './AnchoredPopover';
@@ -35,9 +35,9 @@ const TabSearchFavicon: React.FC<{
 };
 
 export const TabSearchPopover: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { tabs, activeTabId, workspaces, activeWorkspaceId } = useTabsCore();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [query, setQuery] = useState('');
@@ -136,6 +136,21 @@ export const TabSearchPopover: React.FC = () => {
     }
   };
 
+  const handleOptionKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'ArrowDown' && totalCount > 0) {
+      e.preventDefault();
+      const next = (idx + 1) % totalCount;
+      setSelectedIdx(next);
+      itemRefs.current[next]?.focus();
+    } else if (e.key === 'ArrowUp' && totalCount > 0) {
+      e.preventDefault();
+      const next = (idx - 1 + totalCount) % totalCount;
+      setSelectedIdx(next);
+      itemRefs.current[next]?.focus();
+    }
+  };
+
   return (
     <AnchoredPopover
       isOpen={isOpen}
@@ -230,20 +245,7 @@ export const TabSearchPopover: React.FC = () => {
                       tabIndex={isSelected ? 0 : -1}
                       onFocus={() => setSelectedIdx(idx)}
                       onClick={() => void activateSelected(idx)}
-                      onKeyDown={(e) => {
-                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                        if (e.key === 'ArrowDown' && totalCount > 0) {
-                          e.preventDefault();
-                          const next = (idx + 1) % totalCount;
-                          setSelectedIdx(next);
-                          itemRefs.current[next]?.focus();
-                        } else if (e.key === 'ArrowUp' && totalCount > 0) {
-                          e.preventDefault();
-                          const next = (idx - 1 + totalCount) % totalCount;
-                          setSelectedIdx(next);
-                          itemRefs.current[next]?.focus();
-                        }
-                      }}
+                      onKeyDown={(e) => handleOptionKeyDown(e, idx)}
                       className="flex items-center gap-2 flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-none"
                     >
                       {tab.isHibernated ? (
@@ -368,6 +370,7 @@ export const TabSearchPopover: React.FC = () => {
                     onFocus={() => setSelectedIdx(flatIdx)}
                     onMouseEnter={() => setSelectedIdx(flatIdx)}
                     onClick={() => void activateSelected(flatIdx)}
+                    onKeyDown={(e) => handleOptionKeyDown(e, flatIdx)}
                     className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-left transition-colors ${
                       isSelected ? 'bg-accent-soft ring-1 ring-[var(--aether-accent)]' : 'hover:bg-chrome-hover'
                     }`}

@@ -19,8 +19,9 @@ import {
 import { TOR_EXIT_COUNTRIES } from '@shared/constants';
 import type { TunnelMode } from '@shared/security-types';
 import {
-  useOverlay,
-  useSettings,
+  useApi,
+  useOverlayCore,
+  useSettingsCore,
   useTabsCore,
   useToast,
   useTunnel,
@@ -53,10 +54,11 @@ function isValidCustomDohUrl(raw: string): boolean {
 }
 
 export const TunnelPopover: React.FC = () => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { activeTab, openInternalPage } = useTabsCore();
   const { showToast } = useToast();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const {
     tunnelStatus,
     tunnelConfig,
@@ -373,7 +375,7 @@ export const TunnelPopover: React.FC = () => {
         </div>
       }
     >
-      <div data-aether-cutout="true" className="p-3.5 space-y-3">
+      <div className="p-3.5 space-y-3">
         {/* Actionable Error Banner */}
         {isError && sanitizedLastError && (
           <div className="rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] p-2.5 text-[11px] text-[var(--aether-danger-fg)] space-y-2">

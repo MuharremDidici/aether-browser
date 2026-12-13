@@ -280,7 +280,7 @@ describe('QuickNotesPanel safe markdown rendering', () => {
   it('migrates legacy plain-text notes and round-trips v2 multi-note payloads', () => {
     const legacy = parseNotesPayload('Legacy plain text note');
     expect(legacy.notes).toHaveLength(1);
-    expect(legacy.notes[0].content).toBe('Legacy plain text note');
+    expect(legacy.notes[0]!.content).toBe('Legacy plain text note');
 
     const serialized = serializeNotesPayload(
       [
@@ -414,8 +414,8 @@ describe('Wave 2 aetherClient & previewFallback API methods', () => {
     const report = await api.vault.checkBreaches();
     expect(report.checkedCount).toBe(2);
     expect(report.breachedEntries).toHaveLength(1);
-    expect(report.breachedEntries[0].title).toBe('Exposed Site');
-    expect(report.breachedEntries[0].count).toBeGreaterThan(0);
+    expect(report.breachedEntries[0]!.title).toBe('Exposed Site');
+    expect(report.breachedEntries[0]!.count).toBeGreaterThan(0);
 
     // Region screenshot clip dimensions
     const regionShot = await api.screenshot.capture('region', {
@@ -473,15 +473,15 @@ describe('Wave 2 aetherClient & previewFallback API methods', () => {
     const api = createPreviewFallbackAPI();
 
     // Workspace switch into newly created empty workspace should auto-create aether://newtab
-    const createdWs = await api.workspaces.create('QA Workspace', 'briefcase', 'blue');
+    const createdWs = await api.workspaces.create('QA Workspace', 'briefcase', 'cyan');
     expect(createdWs.id).toBeTruthy();
     await api.workspaces.switch(createdWs.id);
     const snap = await api.app.getSnapshot();
     expect(snap.activeWorkspaceId).toBe(createdWs.id);
     const tabsInNewWs = snap.tabs.filter((t) => t.workspaceId === createdWs.id);
     expect(tabsInNewWs.length).toBeGreaterThanOrEqual(1);
-    expect(tabsInNewWs[0].url).toBe('aether://newtab');
-    expect(snap.activeTabId).toBe(tabsInNewWs[0].id);
+    expect(tabsInNewWs[0]!.url).toBe('aether://newtab');
+    expect(snap.activeTabId).toBe(tabsInNewWs[0]!.id);
 
     // Vault health should score weak/short passwords below 100
     await api.vault.setup('MasterPass!23');

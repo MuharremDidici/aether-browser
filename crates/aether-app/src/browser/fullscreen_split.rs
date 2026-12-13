@@ -388,13 +388,36 @@ impl BrowserEngine {
                 } else {
                     "left".into()
                 };
+                let enabled = validate_split_pair(&self.tabs, &left_id, &right_id);
+                let selected_tab_id = if active_pane == "right" {
+                    right_id.clone()
+                } else {
+                    left_id.clone()
+                };
                 self.split_view = SplitViewState {
-                    enabled: validate_split_pair(&self.tabs, &left_id, &right_id),
+                    enabled,
                     left_tab_id: Some(left_id),
                     right_tab_id: Some(right_id),
                     active_pane,
                     ratio: self.split_view.ratio,
                 };
+                if enabled {
+                    let now = now_millis();
+                    super::stamp_outgoing_active_tab(
+                        &mut self.tabs,
+                        self.active_tab_id.as_deref(),
+                        &selected_tab_id,
+                        now,
+                    );
+                    self.active_tab_id = Some(selected_tab_id.clone());
+                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == selected_tab_id) {
+                        t.last_active_at = now;
+                    }
+                    self.sync_window_title(window);
+                    self.sync_telemetry_active();
+                    self.emit_tabs_now();
+                    self.emit_autofill_state_for_active_tab(false);
+                }
                 self.layout_webviews(window);
                 self.apply_eco_throttle_all();
                 self.emit("event:split-view-updated", json!(self.split_view));

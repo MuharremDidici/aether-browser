@@ -3,13 +3,52 @@ use aether_core::models::CertificateSummary;
 use base64::Engine as _;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use tao::event_loop::EventLoopProxy;
 
-static TEMP_CERT_BYPASSES: LazyLock<Mutex<HashSet<(String, String)>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+const MAX_TEMP_CERT_BYPASSES: usize = 64;
+
+#[derive(Default)]
+struct BoundedCertBypassSet {
+    set: HashSet<(String, String)>,
+    order: VecDeque<(String, String)>,
+}
+
+impl BoundedCertBypassSet {
+    fn insert(&mut self, key: (String, String)) {
+        if self.set.contains(&key) {
+            return;
+        }
+        while self.set.len() >= MAX_TEMP_CERT_BYPASSES {
+            let Some(oldest) = self.order.pop_front() else {
+                self.set.clear();
+                break;
+            };
+            self.set.remove(&oldest);
+        }
+        self.set.insert(key.clone());
+        self.order.push_back(key);
+    }
+
+    fn contains(&self, key: &(String, String)) -> bool {
+        self.set.contains(key)
+    }
+
+    fn retain_scope(&mut self, scope: &str) {
+        self.set.retain(|(s, _)| s != scope);
+        self.order.retain(|(s, _)| s != scope);
+    }
+
+    fn clear(&mut self) {
+        self.set.clear();
+        self.order.clear();
+    }
+}
+
+static TEMP_CERT_BYPASSES: LazyLock<Mutex<BoundedCertBypassSet>> =
+    LazyLock::new(|| Mutex::new(BoundedCertBypassSet::default()));
 static TAB_CERT_SCOPES: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -73,11 +112,6 @@ pub fn allow_temp_cert_bypass_scoped(scope: &str, raw_url: &str) -> bool {
     let Ok(mut guard) = TEMP_CERT_BYPASSES.lock() else {
         return false;
     };
-    if guard.len() >= 64 && !guard.contains(&key) {
-        if let Some(first) = guard.iter().next().cloned() {
-            guard.remove(&first);
-        }
-    }
     guard.insert(key);
     true
 }
@@ -98,7 +132,7 @@ pub fn is_temp_cert_bypass_allowed_scoped(scope: &str, raw_url: &str) -> bool {
 pub fn clear_temp_cert_bypasses_for_scope(scope: &str) {
     let norm = normalize_cert_scope(scope);
     if let Ok(mut guard) = TEMP_CERT_BYPASSES.lock() {
-        guard.retain(|(s, _)| s != &norm);
+        guard.retain_scope(&norm);
     }
 }
 
@@ -512,5 +546,42 @@ mod tests {
         // Panic burn clears all scopes
         clear_all_temp_cert_bypasses();
         assert!(!is_temp_cert_bypass_allowed_scoped("ws:persist:work", url));
+    }
+
+    #[test]
+    fn temp_cert_bypass_evicts_oldest_entry_in_insertion_order() {
+        let _guard = CERT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all_temp_cert_bypasses();
+
+        for i in 0..super::MAX_TEMP_CERT_BYPASSES {
+            assert!(allow_temp_cert_bypass_scoped(
+                "default",
+                &format!("https://host-{i}.example.test/")
+            ));
+        }
+        assert!(is_temp_cert_bypass_allowed_scoped(
+            "default",
+            "https://host-0.example.test/"
+        ));
+
+        // 65th distinct origin must evict host-0 (oldest), while keeping host-1..64.
+        assert!(allow_temp_cert_bypass_scoped(
+            "default",
+            "https://host-64.example.test/"
+        ));
+        assert!(!is_temp_cert_bypass_allowed_scoped(
+            "default",
+            "https://host-0.example.test/"
+        ));
+        assert!(is_temp_cert_bypass_allowed_scoped(
+            "default",
+            "https://host-1.example.test/"
+        ));
+        assert!(is_temp_cert_bypass_allowed_scoped(
+            "default",
+            "https://host-64.example.test/"
+        ));
+
+        clear_all_temp_cert_bypasses();
     }
 }

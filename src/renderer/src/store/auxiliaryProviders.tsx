@@ -114,6 +114,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
   readerContentRef.current = readerContent;
   const findBarOpenRef = useRef<boolean>(findBarOpen);
   findBarOpenRef.current = findBarOpen;
+  const autofillReqSeqRef = useRef(0);
   const dismissHandlersRef = useRef<Set<() => void>>(new Set());
   const [cutoutCacheVersion, setCutoutCacheVersion] = useState(0);
 
@@ -193,6 +194,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
         }
       }),
       api.on.vaultAutofillState((payload) => {
+        autofillReqSeqRef.current += 1;
         setAutofillState(payload);
         if (payload?.showPicker && !payload.locked && payload.entries.length > 0) {
           setActivePopover('password');
@@ -217,6 +219,7 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
       setReaderContent,
       setAutofillState,
       readerContentRef,
+      autofillReqSeqRef,
     }),
     []
   );
@@ -561,19 +564,42 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
   const statusEpochRef = useRef(0);
 
   const settingsTunnelCfg = (settingsCoreCtx ?? legacySettingsCtx)?.settings.tunnel;
-  const fallbackTunnelMode = settingsTunnelCfg ? undefined : tunnelStatus.mode;
+  const tunnelCfgMode = settingsTunnelCfg?.mode;
+  const tunnelCfgAutoConnect = settingsTunnelCfg?.autoConnectOnStart;
+  const tunnelCfgDpiSplit = settingsTunnelCfg?.dpiSplitSni;
+  const tunnelCfgDpiChunk = settingsTunnelCfg?.dpiChunkSize;
+  const tunnelCfgBlockLan = settingsTunnelCfg?.blockLanInTor;
+  const tunnelCfgTorExit = settingsTunnelCfg?.torExitCountry;
+  const tunnelCfgProxyUrl = settingsTunnelCfg?.customProxyUrl;
+  const hasSettingsTunnelCfg = Boolean(settingsTunnelCfg);
+  const fallbackTunnelMode = hasSettingsTunnelCfg ? undefined : tunnelStatus.mode;
   const tunnelConfig = useMemo<TunnelConfig>(() => {
-    if (!settingsTunnelCfg) {
+    if (!hasSettingsTunnelCfg) {
       return {
         ...DEFAULT_TUNNEL_CONFIG,
         mode: fallbackTunnelMode ?? 'off',
       };
     }
     return {
-      ...DEFAULT_TUNNEL_CONFIG,
-      ...settingsTunnelCfg,
+      mode: tunnelCfgMode ?? DEFAULT_TUNNEL_CONFIG.mode,
+      autoConnectOnStart: tunnelCfgAutoConnect ?? DEFAULT_TUNNEL_CONFIG.autoConnectOnStart,
+      dpiSplitSni: tunnelCfgDpiSplit ?? DEFAULT_TUNNEL_CONFIG.dpiSplitSni,
+      dpiChunkSize: tunnelCfgDpiChunk ?? DEFAULT_TUNNEL_CONFIG.dpiChunkSize,
+      blockLanInTor: tunnelCfgBlockLan ?? DEFAULT_TUNNEL_CONFIG.blockLanInTor,
+      torExitCountry: tunnelCfgTorExit ?? DEFAULT_TUNNEL_CONFIG.torExitCountry,
+      customProxyUrl: tunnelCfgProxyUrl ?? DEFAULT_TUNNEL_CONFIG.customProxyUrl,
     };
-  }, [settingsTunnelCfg, fallbackTunnelMode]);
+  }, [
+    hasSettingsTunnelCfg,
+    fallbackTunnelMode,
+    tunnelCfgMode,
+    tunnelCfgAutoConnect,
+    tunnelCfgDpiSplit,
+    tunnelCfgDpiChunk,
+    tunnelCfgBlockLan,
+    tunnelCfgTorExit,
+    tunnelCfgProxyUrl,
+  ]);
 
   useEffect(() => {
     if (tunnelStatus.mode !== 'off') {

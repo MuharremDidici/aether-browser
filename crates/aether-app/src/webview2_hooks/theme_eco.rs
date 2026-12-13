@@ -110,13 +110,42 @@ pub fn build_background_eco_throttle_script(
       let nextId = 1;
       const state = {{
         bg: false,
+        suspendMedia: false,
         minInterval: 0,
         lastRun: 0,
         pausedSet: new WeakSet(),
         origRaf,
         origCaf,
+        suspendCheck: (m) => {{
+          try {{
+            if (!state.bg || !state.suspendMedia || !m || m.paused) return;
+            const isMutedOrSilent = Boolean(m.muted || m.volume === 0);
+            const isAudiolessVideo = m.tagName === 'VIDEO'
+              && m.readyState >= 2
+              && m.currentTime > 0.25
+              && typeof m.webkitAudioDecodedByteCount === 'number'
+              && m.webkitAudioDecodedByteCount === 0;
+            if (isMutedOrSilent || isAudiolessVideo) {{
+              state.pausedSet.add(m);
+              m.pause();
+            }}
+          }} catch (_) {{}}
+        }},
       }};
       window.__aetherEcoState = state;
+      if (typeof document !== 'undefined' && document.addEventListener) {{
+        document.addEventListener('DOMContentLoaded', () => {{
+          if (!state.bg || !state.suspendMedia) return;
+          document.querySelectorAll('video, audio').forEach(state.suspendCheck);
+        }});
+        document.addEventListener('play', (e) => {{
+          if (!state.bg || !state.suspendMedia) return;
+          const target = e && e.target;
+          if (target && (target.tagName === 'VIDEO' || target.tagName === 'AUDIO')) {{
+            state.suspendCheck(target);
+          }}
+        }}, true);
+      }}
       window.requestAnimationFrame = function(cb) {{
         if (typeof cb !== 'function') return origRaf(cb);
         if (!state.bg || state.minInterval <= 16) {{
@@ -151,24 +180,11 @@ pub fn build_background_eco_throttle_script(
     }}
     const st = window.__aetherEcoState;
     st.bg = isBg;
+    st.suspendMedia = suspendMedia;
     st.minInterval = isBg ? minInterval : 0;
     const mediaEls = document.querySelectorAll('video, audio');
     if (isBg && suspendMedia) {{
-      mediaEls.forEach((m) => {{
-        try {{
-          if (m.paused) return;
-          const isMutedOrSilent = Boolean(m.muted || m.volume === 0);
-          const isAudiolessVideo = m.tagName === 'VIDEO'
-            && m.readyState >= 2
-            && m.currentTime > 0.25
-            && typeof m.webkitAudioDecodedByteCount === 'number'
-            && m.webkitAudioDecodedByteCount === 0;
-          if (isMutedOrSilent || isAudiolessVideo) {{
-            st.pausedSet.add(m);
-            m.pause();
-          }}
-        }} catch (_) {{}}
-      }});
+      mediaEls.forEach(st.suspendCheck);
     }} else if (!isBg) {{
       mediaEls.forEach((m) => {{
         try {{
@@ -191,6 +207,7 @@ const SHADOW_DOM_MEDIA_COLLECTOR_JS: &str = "const collect = (tag) => { const ou
 
 /// Builds a bounded, Shadow-DOM-aware JS snippet for HTML5 media control (`play | pause | toggle | pip`).
 /// Returns `None` for unsupported actions.
+#[cfg(test)]
 pub fn build_media_control_script(action: &str) -> Option<String> {
     match action {
         "play" => Some(format!(
@@ -402,14 +419,6 @@ mod imp {
             };
             core19.SetMemoryUsageTargetLevel(level).is_ok()
         }
-    }
-
-    /// Controls HTML5 media playback (`play`, `pause`, `toggle`, `pip`) inside a tab for the Media Hub.
-    pub fn control_tab_media(webview: &WebView, action: &str) {
-        let Some(script) = super::build_media_control_script(action) else {
-            return;
-        };
-        let _ = webview.evaluate_script(&script);
     }
 
     /// Async media control handler that awaits `play`/`pause`/`toggle`/`pip` via CDP `Runtime.evaluate`
@@ -730,7 +739,6 @@ mod imp {
     pub fn set_memory_usage_target_low(_webview: &WebView, _low: bool) -> bool {
         false
     }
-    pub fn control_tab_media(_webview: &WebView, _action: &str) {}
     pub fn control_tab_media_async(
         _webview: &WebView,
         _tab_id: String,
@@ -762,10 +770,9 @@ mod imp {
 
 pub use imp::{
     apply_background_eco_throttle_for_tab, apply_user_agent_preset, cleanup_tab_eco_script,
-    clear_webview2_browsing_data, clear_webview2_browsing_data_granular, control_tab_media,
-    control_tab_media_async, resume_webview, set_memory_usage_target_low,
-    set_preferred_color_scheme, set_webview_muted, set_zoom_factor, suspend_webview,
-    update_tracking_prevention,
+    clear_webview2_browsing_data, clear_webview2_browsing_data_granular, control_tab_media_async,
+    resume_webview, set_memory_usage_target_low, set_preferred_color_scheme, set_webview_muted,
+    set_zoom_factor, suspend_webview, update_tracking_prevention,
 };
 
 #[cfg(test)]

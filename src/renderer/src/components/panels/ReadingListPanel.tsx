@@ -2,18 +2,26 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookMarked,
   BookOpen,
+  Check,
   CheckCircle2,
   Circle,
   Globe,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
 import type { ReadingListItem } from '@shared/types';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useApi, useOverlayCore, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatDate, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
+import {
+  formatDate,
+  getHostname,
+  isInternalUrl,
+  isSafeChromeImageSrc,
+  isSafeNavigationUrl,
+} from '../../utils/format';
 
 type ReadingFilter = 'all' | 'unread' | 'read';
 
@@ -44,10 +52,10 @@ const FaviconBadge: React.FC<{ favicon?: string; url: string }> = ({ favicon, ur
 };
 
 export const ReadingListPanel: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { showToast } = useToast();
   const { activeTab, activeTabId, toggleReaderMode } = useTabsCore();
-  const { setReaderContent } = useOverlay();
+  const { setReaderContent } = useOverlayCore();
   const { t, lang } = useI18n();
 
   const [items, setItems] = useState<ReadingListItem[]>([]);
@@ -55,12 +63,20 @@ export const ReadingListPanel: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<ReadingFilter>('all');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletedUndo, setDeletedUndo] = useState<ReadingListItem | null>(null);
   const mountedRef = useRef(true);
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+  const undoTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
     };
   }, []);
 
@@ -136,6 +152,10 @@ export const ReadingListPanel: React.FC = () => {
   };
 
   const openUrl = async (url: string) => {
+    if (!isSafeNavigationUrl(url)) {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
     try {
       if (activeTabId) {
         await api.tabs.navigate(activeTabId, url);
@@ -148,6 +168,10 @@ export const ReadingListPanel: React.FC = () => {
   };
 
   const openInReaderView = async (url: string) => {
+    if (!isSafeNavigationUrl(url)) {
+      showToast(t('reader.unavailable'), 'error');
+      return;
+    }
     try {
       if (activeTab && activeTab.url === url) {
         await toggleReaderMode();
@@ -155,17 +179,24 @@ export const ReadingListPanel: React.FC = () => {
       }
       const created = await api.tabs.create({ url, activate: true });
       if (!created?.id) return;
+      let sawTargetActive = activeTabIdRef.current === created.id;
       for (let attempt = 0; attempt < 8; attempt++) {
         await new Promise((resolve) => window.setTimeout(resolve, 450));
         if (!mountedRef.current) return;
+        if (activeTabIdRef.current === created.id) {
+          sawTargetActive = true;
+        } else if (sawTargetActive) {
+          return;
+        }
         const content = await api.tabs.getReaderContent(created.id).catch(() => null);
         if (!mountedRef.current) return;
+        if (activeTabIdRef.current !== created.id) return;
         if (content) {
           setReaderContent(content);
           return;
         }
       }
-      if (mountedRef.current) {
+      if (mountedRef.current && activeTabIdRef.current === created.id) {
         showToast(t('reader.unavailable'), 'info');
       }
     } catch {
@@ -184,12 +215,49 @@ export const ReadingListPanel: React.FC = () => {
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (item: ReadingListItem) => {
     try {
-      await api.readingList.delete(id);
+      await api.readingList.delete(item.id);
+      if (!mountedRef.current) return;
+      setConfirmDeleteId(null);
+      setDeletedUndo(item);
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+      undoTimerRef.current = window.setTimeout(() => {
+        undoTimerRef.current = null;
+        if (mountedRef.current) setDeletedUndo(null);
+      }, 6000);
       await load();
     } catch {
-      showToast(t('common.actionFailed'), 'error');
+      if (mountedRef.current) {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    }
+  };
+
+  const handleUndoDelete = async () => {
+    const item = deletedUndo;
+    if (!item) return;
+    setDeletedUndo(null);
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    try {
+      const restored = await api.readingList.add({
+        url: item.url,
+        title: item.title,
+        favicon: item.favicon,
+      });
+      if (item.isRead && restored?.id) {
+        await api.readingList.toggleRead(restored.id);
+      }
+      await load();
+    } catch {
+      if (mountedRef.current) {
+        showToast(t('common.actionFailed'), 'error');
+      }
     }
   };
 
@@ -265,8 +333,21 @@ export const ReadingListPanel: React.FC = () => {
         )}
 
         <div className="flex-1 overflow-y-auto space-y-1.5">
+          {deletedUndo && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-chrome-surface border border-chrome text-[11px]">
+              <span className="truncate text-chrome-secondary">{deletedUndo.title || deletedUndo.url}</span>
+              <button
+                type="button"
+                onClick={() => void handleUndoDelete()}
+                className="inline-flex items-center gap-1 text-accent font-semibold hover:underline shrink-0"
+              >
+                <RotateCcw className="w-3 h-3" />
+                {t('common.undo')}
+              </button>
+            </div>
+          )}
           {loading ? (
-            <div className="space-y-2" aria-busy="true">
+            <div className="space-y-2 animate-pulse" aria-busy="true">
               {[0, 1, 2].map((idx) => (
                 <div
                   key={idx}
@@ -345,24 +426,49 @@ export const ReadingListPanel: React.FC = () => {
                   </div>
                 </button>
                 <div className="flex items-center gap-0.5 shrink-0">
-                  <button
-                    type="button"
-                    aria-label={t('reader.title')}
-                    title={t('reader.title')}
-                    onClick={() => void openInReaderView(item.url)}
-                    className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-accent"
-                  >
-                    <BookOpen className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t('common.delete')}
-                    title={t('common.delete')}
-                    onClick={() => void handleDelete(item.id)}
-                    className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {confirmDeleteId === item.id ? (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={t('common.delete')}
+                        title={t('common.delete')}
+                        onClick={() => void handleDelete(item)}
+                        className="btn-ghost w-7 h-7 bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t('common.cancel')}
+                        title={t('common.cancel')}
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="btn-ghost w-7 h-7 text-chrome-muted hover:text-chrome"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={t('reader.title')}
+                        title={t('reader.title')}
+                        onClick={() => void openInReaderView(item.url)}
+                        className="btn-ghost w-7 h-7 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-accent"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t('common.delete')}
+                        title={t('common.delete')}
+                        onClick={() => setConfirmDeleteId(item.id)}
+                        className="btn-ghost w-7 h-7 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             ))

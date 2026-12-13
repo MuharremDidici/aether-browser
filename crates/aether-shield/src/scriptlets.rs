@@ -281,7 +281,7 @@ pub fn standard_ubo_scriptlets() -> Vec<Resource> {
         js_scriptlet(
             "webrtc-if.js",
             &["webrtc-if", "no-webrtc-if.js"],
-            NOWEBRTC_JS,
+            WEBRTC_IF_JS,
         ),
         js_scriptlet(
             "disable-newtab-links.js",
@@ -774,11 +774,16 @@ pub fn build_anti_fingerprint_script_with_exclusions(
       var origConvertToBlob = OffscreenCanvas.prototype.convertToBlob;
       OffscreenCanvas.prototype.convertToBlob = maskNative(function() {{
         try {{
-          var ctx = this.getContext && this.getContext('2d');
-          if (ctx && ctx.getImageData && this.width > 0 && this.height > 0 && this.width * this.height <= 4194304) {{
-            var img = ctx.getImageData(0, 0, this.width, this.height);
-            farblePixels(img.data, this.width, this.height);
-            ctx.putImageData(img, 0, 0);
+          if (this.width > 0 && this.height > 0 && this.width * this.height <= 4194304) {{
+            var clone = new OffscreenCanvas(this.width, this.height);
+            var cctx = clone.getContext && clone.getContext('2d');
+            if (cctx && cctx.drawImage && cctx.getImageData && cctx.putImageData) {{
+              cctx.drawImage(this, 0, 0);
+              var img = cctx.getImageData(0, 0, clone.width, clone.height);
+              farblePixels(img.data, clone.width, clone.height);
+              cctx.putImageData(img, 0, 0);
+              return origConvertToBlob.apply(clone, arguments);
+            }}
           }}
         }} catch (_) {{}}
         return origConvertToBlob.apply(this, arguments);
@@ -1108,6 +1113,7 @@ function aetherJsonPruneXhr(rawPrunePaths, rawNeedlePaths, urlNeedle) {
   try {
     if (!rawPrunePaths || typeof XMLHttpRequest === 'undefined') return;
     var prunePaths = String(rawPrunePaths).trim().split(/\s+/).filter(Boolean);
+    var needlePaths = rawNeedlePaths ? String(rawNeedlePaths).trim().split(/\s+/).filter(Boolean) : [];
     var urlPattern = urlNeedle ? String(urlNeedle) : '';
     var origOpen = XMLHttpRequest.prototype.open;
     var origRespDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
@@ -1118,6 +1124,15 @@ function aetherJsonPruneXhr(rawPrunePaths, rawNeedlePaths, urlNeedle) {
       return origOpen.apply(this, arguments);
     };
 
+    var hasPath = function(root, p) {
+      var parts = p.split('.');
+      var cur = root;
+      for (var i = 0; i < parts.length; i++) {
+        if (!cur || typeof cur !== 'object' || !(parts[i] in cur)) return false;
+        cur = cur[parts[i]];
+      }
+      return true;
+    };
     var delPath = function(root, parts, idx) {
       if (!root || typeof root !== 'object') return;
       if (idx === parts.length - 1) { delete root[parts[idx]]; return; }
@@ -1130,6 +1145,9 @@ function aetherJsonPruneXhr(rawPrunePaths, rawNeedlePaths, urlNeedle) {
         if (urlPattern && (!this.__aetherXhrUrl || this.__aetherXhrUrl.indexOf(urlPattern) === -1)) return raw;
         try {
           var obj = JSON.parse(raw);
+          for (var n = 0; n < needlePaths.length; n++) {
+            if (!hasPath(obj, needlePaths[n])) return raw;
+          }
           for (var p = 0; p < prunePaths.length; p++) delPath(obj, prunePaths[p].split('.'), 0);
           return JSON.stringify(obj);
         } catch (_) { return raw; }
@@ -1537,6 +1555,38 @@ function aetherNoWebRtc() {
 }
 "#;
 
+const WEBRTC_IF_JS: &str = r#"
+function aetherWebRtcIf(needle) {
+  try {
+    var n = needle ? String(needle) : '';
+    var re = null;
+    if (n.length >= 2 && n.charAt(0) === '/' && n.lastIndexOf('/') > 0) {
+      var last = n.lastIndexOf('/');
+      try { re = new RegExp(n.slice(1, last), n.slice(last + 1)); } catch (_) {}
+    }
+    var wrap = function(Orig) {
+      if (typeof Orig !== 'function') return Orig;
+      var Wrapped = function(config, constraints) {
+        if (!n) {
+          throw new Error('WebRTC disabled by Aether Shield');
+        }
+        var serialized = '';
+        try { serialized = JSON.stringify(config || {}); } catch (_) { serialized = String(config || ''); }
+        if (re ? re.test(serialized) : serialized.indexOf(n) !== -1) {
+          throw new Error('WebRTC disabled by Aether Shield');
+        }
+        return new Orig(config, constraints);
+      };
+      Wrapped.prototype = Orig.prototype;
+      return Wrapped;
+    };
+    window.RTCPeerConnection = wrap(window.RTCPeerConnection);
+    window.webkitRTCPeerConnection = wrap(window.webkitRTCPeerConnection);
+    window.mozRTCPeerConnection = wrap(window.mozRTCPeerConnection);
+  } catch (_) {}
+}
+"#;
+
 const DISABLE_NEWTAB_LINKS_JS: &str = r#"
 function aetherDisableNewtabLinks() {
   try {
@@ -1553,18 +1603,25 @@ function aetherHrefSanitizer(selector, attr) {
   try {
     if (!selector) return;
     var clean = function() {
-      var nodes = document.querySelectorAll(selector);
-      for (var i = 0; i < nodes.length; i++) {
-        var el = nodes[i];
-        var val = attr ? el.getAttribute(attr) : el.textContent;
-        if (val && /^https?:\/\//i.test(val.trim())) {
-          el.setAttribute('href', val.trim());
+      try {
+        var nodes = document.querySelectorAll(selector);
+        for (var i = 0; i < nodes.length; i++) {
+          var el = nodes[i];
+          var val = attr ? el.getAttribute(attr) : el.textContent;
+          if (val && /^https?:\/\//i.test(val.trim())) {
+            el.setAttribute('href', val.trim());
+          }
         }
-      }
+      } catch (_) {}
     };
     clean();
     if (document.documentElement) {
-      new MutationObserver(clean).observe(document.documentElement, { childList: true, subtree: true });
+      var timer = 0;
+      var schedule = function() {
+        if (timer) return;
+        timer = setTimeout(function() { timer = 0; clean(); }, 50);
+      };
+      new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     }
   } catch (_) {}
 }
@@ -1583,7 +1640,12 @@ function aetherSetAttr(selector, attr, value) {
     };
     apply();
     if (document.documentElement) {
-      new MutationObserver(apply).observe(document.documentElement, { childList: true, subtree: true });
+      var timer = 0;
+      var schedule = function() {
+        if (timer) return;
+        timer = setTimeout(function() { timer = 0; apply(); }, 50);
+      };
+      new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     }
   } catch (_) {}
 }
@@ -1605,7 +1667,12 @@ function aetherRemoveAttr(rawAttrs, selector) {
     };
     clean();
     if (document.documentElement) {
-      new MutationObserver(clean).observe(document.documentElement, { childList: true, subtree: true });
+      var timer = 0;
+      var schedule = function() {
+        if (timer) return;
+        timer = setTimeout(function() { timer = 0; clean(); }, 50);
+      };
+      new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     }
   } catch (_) {}
 }
@@ -1627,7 +1694,12 @@ function aetherRemoveClass(rawClasses, selector) {
     };
     clean();
     if (document.documentElement) {
-      new MutationObserver(clean).observe(document.documentElement, { childList: true, subtree: true });
+      var timer = 0;
+      var schedule = function() {
+        if (timer) return;
+        timer = setTimeout(function() { timer = 0; clean(); }, 50);
+      };
+      new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     }
   } catch (_) {}
 }
@@ -1640,16 +1712,23 @@ function aetherRemoveNodeText(nodeName, needle) {
     var tag = String(nodeName).toUpperCase();
     var n = String(needle);
     var sweep = function() {
-      var els = document.getElementsByTagName(tag);
-      for (var i = els.length - 1; i >= 0; i--) {
-        if (els[i].textContent && els[i].textContent.indexOf(n) !== -1) {
-          els[i].remove();
+      try {
+        var els = document.getElementsByTagName(tag);
+        for (var i = els.length - 1; i >= 0; i--) {
+          if (els[i].textContent && els[i].textContent.indexOf(n) !== -1) {
+            els[i].remove();
+          }
         }
-      }
+      } catch (_) {}
     };
     sweep();
     if (document.documentElement) {
-      new MutationObserver(sweep).observe(document.documentElement, { childList: true, subtree: true });
+      var timer = 0;
+      var schedule = function() {
+        if (timer) return;
+        timer = setTimeout(function() { timer = 0; sweep(); }, 50);
+      };
+      new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true });
     }
   } catch (_) {}
 }

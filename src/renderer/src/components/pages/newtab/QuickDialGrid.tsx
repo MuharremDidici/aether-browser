@@ -119,7 +119,10 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
     e.preventDefault();
     const title = newTitle.trim();
     const normalizedUrl = normalizeQuickDialUrl(newUrl);
-    if (!title) return;
+    if (!title) {
+      setAddUrlError(t('newtab.siteNamePlaceholder'));
+      return;
+    }
     if (!normalizedUrl) {
       setAddUrlError(t('newtab.invalidUrl'));
       return;
@@ -191,7 +194,10 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
     if (!editingDialId) return;
     const title = editTitle.trim();
     const normalizedUrl = normalizeQuickDialUrl(editUrl);
-    if (!title) return;
+    if (!title) {
+      setEditUrlError(t('newtab.siteNamePlaceholder'));
+      return;
+    }
     if (!normalizedUrl) {
       setEditUrlError(t('newtab.invalidUrl'));
       return;
@@ -335,7 +341,10 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
               required
               aria-label={t('newtab.siteNamePlaceholder')}
               value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
+              onChange={(e) => {
+                setNewTitle(e.target.value);
+                if (addUrlError) setAddUrlError('');
+              }}
               placeholder={t('newtab.siteNamePlaceholder')}
               className="flex-1 min-w-[110px] px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
@@ -409,7 +418,10 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
               required
               aria-label={t('newtab.siteNamePlaceholder')}
               value={editTitle}
-              onChange={(e) => setEditTitle(e.target.value)}
+              onChange={(e) => {
+                setEditTitle(e.target.value);
+                if (editUrlError) setEditUrlError('');
+              }}
               placeholder={t('newtab.siteNamePlaceholder')}
               className="flex-1 min-w-[100px] px-3 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
@@ -569,7 +581,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                 className={`absolute top-1.5 right-1.5 w-6 h-6 rounded-lg bg-chrome-surface/95 border border-chrome flex items-center justify-center transition-opacity hover:text-accent hover:border-accent ${
                   menuOpen
                     ? 'opacity-100 text-accent'
-                    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 text-chrome-muted'
+                    : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 text-chrome-muted'
                 }`}
               >
                 <MoreHorizontal className="w-3.5 h-3.5" />

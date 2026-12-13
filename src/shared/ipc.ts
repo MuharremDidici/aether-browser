@@ -337,6 +337,13 @@ export interface CreateTabOptions {
   parentTabId?: string | null;
 }
 
+export interface AiDraftConfig {
+  provider?: string;
+  endpoint?: string;
+  model?: string;
+  apiKey?: string;
+}
+
 export interface AetherAPI {
   app: {
     getSnapshot(): Promise<BrowserSnapshot>;
@@ -354,7 +361,11 @@ export interface AetherAPI {
     toggleFullScreen(): Promise<WindowState>;
     setInsets(insets: ChromeLayoutInsets): Promise<void>;
     setOverlayVisible(visible: boolean): Promise<void>;
-    setOverlayCutouts(rects: OverlayCutoutRect[], interactive: boolean): Promise<void>;
+    setOverlayCutouts(
+      rects: OverlayCutoutRect[],
+      interactive: boolean,
+      preserveChromeFocus?: boolean
+    ): Promise<void>;
   };
   tabs: {
     create(options?: CreateTabOptions): Promise<Tab>;
@@ -615,7 +626,11 @@ export interface AetherAPI {
     control(tabId: string, action: 'play' | 'pause' | 'toggle' | 'mute' | 'unmute' | 'pip'): Promise<{ ok: boolean }>;
   };
   ai: {
-    chat(messages: AiChatMessage[], options?: { tabId?: string; includePageContext?: boolean }): Promise<AiChatResponse>;
+    chat(
+      messages: AiChatMessage[],
+      options?: { tabId?: string; includePageContext?: boolean; draftConfig?: AiDraftConfig },
+      draftConfig?: AiDraftConfig
+    ): Promise<AiChatResponse>;
     summarizeTab(tabId: string, language?: string): Promise<AiChatResponse>;
     listModels(endpoint?: string): Promise<AiModelsResponse>;
   };

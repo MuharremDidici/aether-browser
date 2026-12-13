@@ -20,10 +20,11 @@ mod totp;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 use uuid::Uuid;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use aether_core::models::{
     now_millis, TotpCode, VaultEntry, VaultEntrySummary, VaultHealthReport, VaultStatus,
@@ -198,16 +199,48 @@ struct PersistedLockoutState {
     locked_until_ms: Option<u64>,
 }
 
+struct VaultSession {
+    derived_key: Option<Zeroizing<[u8; KEY_LEN]>>,
+    entries: HashMap<String, VaultEntry>,
+    last_activity_ms: u64,
+    last_activity_mono: Option<Instant>,
+}
+
+impl VaultSession {
+    fn lock_and_zeroize(&mut self) {
+        if let Some(mut key) = self.derived_key.take() {
+            key.zeroize();
+        }
+        zeroize_entries_map(&mut self.entries);
+        self.last_activity_ms = 0;
+        self.last_activity_mono = None;
+    }
+
+    fn check_unlocked(&mut self, auto_lock_minutes: u32) -> bool {
+        if self.derived_key.is_none() {
+            return false;
+        }
+        if auto_lock_minutes > 0 {
+            if let Some(last) = self.last_activity_mono {
+                let timeout =
+                    std::time::Duration::from_secs((auto_lock_minutes as u64).saturating_mul(60));
+                if last.elapsed() >= timeout {
+                    self.lock_and_zeroize();
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
 pub struct PasswordVault {
     vault_file_path: PathBuf,
     auto_lock_minutes: u32,
     initialized: bool,
     load_error: Option<String>,
     persisted: Option<PersistedVaultFile>,
-    derived_key: Option<[u8; KEY_LEN]>,
-    entries: HashMap<String, VaultEntry>,
-    last_activity_ms: u64,
-    last_activity_mono: Option<Instant>,
+    session: Mutex<VaultSession>,
     failed_attempts: u32,
     locked_until_ms: Option<u64>,
 }
@@ -239,10 +272,12 @@ impl PasswordVault {
             initialized: false,
             load_error: None,
             persisted: None,
-            derived_key: None,
-            entries: HashMap::new(),
-            last_activity_ms: 0,
-            last_activity_mono: None,
+            session: Mutex::new(VaultSession {
+                derived_key: None,
+                entries: HashMap::new(),
+                last_activity_ms: 0,
+                last_activity_mono: None,
+            }),
             failed_attempts: 0,
             locked_until_ms: None,
         };
@@ -251,21 +286,14 @@ impl PasswordVault {
         vault
     }
 
+    fn session_lock(&self) -> MutexGuard<'_, VaultSession> {
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn is_unlocked(&self) -> bool {
-        if self.derived_key.is_none() {
-            return false;
-        }
-        if self.auto_lock_minutes > 0 {
-            if let Some(last) = self.last_activity_mono {
-                let timeout = std::time::Duration::from_secs(
-                    (self.auto_lock_minutes as u64).saturating_mul(60),
-                );
-                if last.elapsed() >= timeout {
-                    return false;
-                }
-            }
-        }
-        true
+        self.session_lock().check_unlocked(self.auto_lock_minutes)
     }
 
     pub fn auto_lock_minutes(&self) -> u32 {
@@ -278,25 +306,39 @@ impl PasswordVault {
 
     /// Updates last activity timestamp when the user interacts with the unlocked vault.
     pub fn touch(&mut self, now_ms: u64) {
-        if self.check_auto_lock_monotonic() || !self.is_unlocked() {
+        if self.check_auto_lock_monotonic() {
             return;
         }
-        self.last_activity_ms = now_ms;
-        self.last_activity_mono = Some(Instant::now());
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
+            return;
+        }
+        session.last_activity_ms = now_ms;
+        session.last_activity_mono = Some(Instant::now());
     }
 
     /// Checks whether the idle auto-lock timeout has elapsed using monotonic `Instant`.
     pub fn check_auto_lock_monotonic(&mut self) -> bool {
-        if self.derived_key.is_none() || self.auto_lock_minutes == 0 {
-            return false;
-        }
-        let Some(last) = self.last_activity_mono else {
-            return self.check_auto_lock(now_millis());
-        };
-        let timeout = std::time::Duration::from_secs((self.auto_lock_minutes as u64).saturating_mul(60));
-        if last.elapsed() >= timeout {
-            self.lock();
+        let fallback_wall_clock = {
+            let mut session = self.session_lock();
+            if session.derived_key.is_none() || self.auto_lock_minutes == 0 {
+                return false;
+            }
+            if let Some(last) = session.last_activity_mono {
+                let timeout = std::time::Duration::from_secs(
+                    (self.auto_lock_minutes as u64).saturating_mul(60),
+                );
+                return if last.elapsed() >= timeout {
+                    session.lock_and_zeroize();
+                    true
+                } else {
+                    false
+                };
+            }
             true
+        };
+        if fallback_wall_clock {
+            self.check_auto_lock(now_millis())
         } else {
             false
         }
@@ -305,12 +347,13 @@ impl PasswordVault {
     /// Checks whether the idle auto-lock timeout has elapsed; if so, locks & zeroizes memory.
     /// Returns `true` if the vault was automatically locked by this call.
     pub fn check_auto_lock(&mut self, now_ms: u64) -> bool {
-        if self.derived_key.is_none() || self.auto_lock_minutes == 0 {
+        let mut session = self.session_lock();
+        if session.derived_key.is_none() || self.auto_lock_minutes == 0 {
             return false;
         }
         let timeout_ms = (self.auto_lock_minutes as u64).saturating_mul(60_000);
-        if now_ms.saturating_sub(self.last_activity_ms) >= timeout_ms {
-            self.lock();
+        if now_ms.saturating_sub(session.last_activity_ms) >= timeout_ms {
+            session.lock_and_zeroize();
             true
         } else {
             false
@@ -318,15 +361,17 @@ impl PasswordVault {
     }
 
     pub fn status(&self) -> VaultStatus {
-        let entry_count = if self.is_unlocked() {
-            self.entries.len()
+        let mut session = self.session_lock();
+        let unlocked = session.check_unlocked(self.auto_lock_minutes);
+        let entry_count = if unlocked {
+            session.entries.len()
         } else {
             self.persisted.as_ref().map(|p| p.entries.len()).unwrap_or(0)
         };
 
         VaultStatus {
             initialized: self.initialized,
-            unlocked: self.is_unlocked(),
+            unlocked,
             entry_count,
             uses_safe_storage: false,
             auto_lock_minutes: self.auto_lock_minutes,
@@ -349,6 +394,9 @@ impl PasswordVault {
 
     /// Explicitly wipes and re-initializes the vault with a new master password (min 10 chars).
     pub fn reset_vault(&mut self, new_master_password: &str) -> Result<bool, String> {
+        if new_master_password.chars().count() < MIN_MASTER_PASSWORD_LEN {
+            return Ok(false);
+        }
         self.lock();
         self.failed_attempts = 0;
         self.locked_until_ms = None;
@@ -362,27 +410,24 @@ impl PasswordVault {
         }
 
         let salt = random_salt();
-        let mut key = derive_key(master_password, &salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)?;
+        let key = derive_key(master_password, &salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P)?;
         let empty = HashMap::new();
-        let persisted = match build_persisted_vault(&empty, &key, KdfMeta::new_scrypt(&salt)) {
-            Ok(p) => p,
-            Err(err) => {
-                key.zeroize();
-                return Err(err);
-            }
-        };
+        let persisted = build_persisted_vault(&empty, &key, KdfMeta::new_scrypt(&salt))?;
 
         persist_vault_atomic(&self.vault_file_path, &persisted)?;
 
         self.lock();
-        self.derived_key = Some(key);
+        {
+            let mut session = self.session_lock();
+            session.derived_key = Some(key);
+            session.last_activity_ms = now_millis();
+            session.last_activity_mono = Some(Instant::now());
+        }
         self.initialized = true;
         self.load_error = None;
         self.failed_attempts = 0;
         self.locked_until_ms = None;
         self.clear_lockout_state();
-        self.last_activity_ms = now_millis();
-        self.last_activity_mono = Some(Instant::now());
         self.persisted = Some(persisted);
         Ok(true)
     }
@@ -414,18 +459,12 @@ impl PasswordVault {
         }
 
         let is_v2 = persisted.version >= 2;
-        let Some(mut candidate_key) = verify_persisted_password(&persisted, master_password)? else {
+        let Some(candidate_key) = verify_persisted_password(&persisted, master_password)? else {
             self.record_failed_attempt(now_ms);
             return Ok(false);
         };
 
-        let decrypted_entries = match decrypt_persisted_entries(&persisted, &candidate_key, is_v2) {
-            Ok(entries) => entries,
-            Err(err) => {
-                candidate_key.zeroize();
-                return Err(err);
-            }
-        };
+        let decrypted_entries = decrypt_persisted_entries(&persisted, &candidate_key, is_v2)?;
 
         let mut migrated_persisted = None;
         if !is_v2 {
@@ -436,14 +475,12 @@ impl PasswordVault {
             ) {
                 Ok(p) => p,
                 Err(err) => {
-                    candidate_key.zeroize();
                     let mut to_zero = decrypted_entries;
                     zeroize_entries_map(&mut to_zero);
                     return Err(err);
                 }
             };
             if let Err(err) = persist_vault_atomic(&self.vault_file_path, &upgraded) {
-                candidate_key.zeroize();
                 let mut to_zero = decrypted_entries;
                 zeroize_entries_map(&mut to_zero);
                 return Err(err);
@@ -455,15 +492,18 @@ impl PasswordVault {
         if let Some(upgraded) = migrated_persisted {
             self.persisted = Some(upgraded);
         }
-        self.derived_key = Some(candidate_key);
-        self.entries = decrypted_entries;
+        {
+            let mut session = self.session_lock();
+            session.derived_key = Some(candidate_key);
+            session.entries = decrypted_entries;
+            session.last_activity_ms = now_ms;
+            session.last_activity_mono = Some(Instant::now());
+        }
         self.initialized = true;
         self.load_error = None;
         self.failed_attempts = 0;
         self.locked_until_ms = None;
         self.clear_lockout_state();
-        self.last_activity_ms = now_ms;
-        self.last_activity_mono = Some(Instant::now());
         Ok(true)
     }
 
@@ -525,24 +565,12 @@ impl PasswordVault {
             HashMap::new()
         } else {
             let is_v2 = persisted.version >= 2;
-            match decrypt_persisted_entries(&persisted, &old_key, is_v2) {
-                Ok(map) => map,
-                Err(err) => {
-                    old_key.zeroize();
-                    return Err(err);
-                }
-            }
+            decrypt_persisted_entries(&persisted, &old_key, is_v2)?
         };
-        old_key.zeroize();
-
-        let entries_ref = if was_unlocked {
-            &self.entries
-        } else {
-            &temp_entries
-        };
+        drop(old_key);
 
         let new_salt = random_salt();
-        let mut new_key =
+        let new_key =
             match derive_key(new_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P) {
                 Ok(key) => key,
                 Err(err) => {
@@ -551,31 +579,39 @@ impl PasswordVault {
                 }
             };
 
-        let new_persisted =
+        let new_persisted = {
+            let session = self.session_lock();
+            let entries_ref = if was_unlocked {
+                &session.entries
+            } else {
+                &temp_entries
+            };
             match build_persisted_vault(entries_ref, &new_key, KdfMeta::new_scrypt(&new_salt)) {
                 Ok(p) => p,
                 Err(err) => {
-                    new_key.zeroize();
+                    drop(session);
                     zeroize_entries_map(&mut temp_entries);
                     return Err(err);
                 }
-            };
+            }
+        };
 
         // Persist BEFORE mutating in-memory key/persisted state so failures roll back cleanly.
         if let Err(err) = persist_vault_atomic(&self.vault_file_path, &new_persisted) {
-            new_key.zeroize();
             zeroize_entries_map(&mut temp_entries);
             return Err(err);
         }
 
         self.persisted = Some(new_persisted);
         if was_unlocked {
-            self.zero_key();
-            self.derived_key = Some(new_key);
-            self.last_activity_ms = now_ms;
-            self.last_activity_mono = Some(Instant::now());
+            let mut session = self.session_lock();
+            if let Some(mut old) = session.derived_key.take() {
+                old.zeroize();
+            }
+            session.derived_key = Some(new_key);
+            session.last_activity_ms = now_ms;
+            session.last_activity_mono = Some(Instant::now());
         } else {
-            new_key.zeroize();
             zeroize_entries_map(&mut temp_entries);
         }
 
@@ -584,21 +620,19 @@ impl PasswordVault {
 
     /// Locks the vault immediately and zeroizes derived key AND all plaintext entry secrets in RAM.
     pub fn lock(&mut self) {
-        self.zero_key();
-        zeroize_entries_map(&mut self.entries);
-        self.last_activity_ms = 0;
-        self.last_activity_mono = None;
+        self.session_lock().lock_and_zeroize();
     }
 
     /// Lists entry metadata (without passwords/TOTP secrets), optionally filtered by eTLD+1 origin match
     /// (for manual picker suggestions). Use `list_exact()` for automatic credential filling.
     pub fn list(&self, origin: Option<&str>) -> Vec<VaultEntrySummary> {
-        if !self.is_unlocked() {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
             return Vec::new();
         }
 
         let target = origin.map(str::trim).filter(|s| !s.is_empty());
-        let mut results: Vec<VaultEntrySummary> = self
+        let mut results: Vec<VaultEntrySummary> = session
             .entries
             .values()
             .filter(|entry| match target {
@@ -615,14 +649,15 @@ impl PasswordVault {
     /// Lists entry metadata filtered strictly by exact `(scheme, host, port)` origin match
     /// (safe for automatic credential filling without cross-subdomain leaks).
     pub fn list_exact(&self, origin: &str) -> Vec<VaultEntrySummary> {
-        if !self.is_unlocked() {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
             return Vec::new();
         }
         let target = origin.trim();
         if target.is_empty() {
             return Vec::new();
         }
-        let mut results: Vec<VaultEntrySummary> = self
+        let mut results: Vec<VaultEntrySummary> = session
             .entries
             .values()
             .filter(|entry| origins_match_exact(&entry.origin, target))
@@ -634,10 +669,11 @@ impl PasswordVault {
 
     /// Retrieves a decrypted vault entry by ID when unlocked.
     pub fn get(&self, id: &str) -> Option<VaultEntry> {
-        if !self.is_unlocked() {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
             return None;
         }
-        self.entries.get(id).cloned()
+        session.entries.get(id).cloned()
     }
 
     /// Creates or updates a vault entry, encrypting every entry with a fresh 12-byte GCM nonce,
@@ -650,36 +686,40 @@ impl PasswordVault {
         }
 
         let now = now_millis();
-        self.last_activity_ms = now;
-        self.last_activity_mono = Some(Instant::now());
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
 
-        if entry.id.trim().is_empty() {
-            entry.id = Uuid::new_v4().to_string();
-            entry.created_at = now;
-            if entry.password_updated_at == 0 {
-                entry.password_updated_at = now;
-            }
-        } else if let Some(existing) = self.entries.get(&entry.id) {
-            entry.created_at = existing.created_at;
-            if existing.password != entry.password || entry.password_updated_at == 0 {
-                entry.password_updated_at = now;
-            }
-        } else {
-            if entry.created_at == 0 {
+            if entry.id.trim().is_empty() {
+                entry.id = Uuid::new_v4().to_string();
                 entry.created_at = now;
+                if entry.password_updated_at == 0 {
+                    entry.password_updated_at = now;
+                }
+            } else if let Some(existing) = session.entries.get(&entry.id) {
+                entry.created_at = existing.created_at;
+                if existing.password != entry.password || entry.password_updated_at == 0 {
+                    entry.password_updated_at = now;
+                }
+            } else {
+                if entry.created_at == 0 {
+                    entry.created_at = now;
+                }
+                if entry.password_updated_at == 0 {
+                    entry.password_updated_at = now;
+                }
             }
-            if entry.password_updated_at == 0 {
-                entry.password_updated_at = now;
-            }
-        }
 
-        entry.title = entry.title.trim().to_string();
-        entry.origin = entry.origin.trim().to_string();
-        entry.username = entry.username.trim().to_string();
-        entry.updated_at = now;
+            entry.title = entry.title.trim().to_string();
+            entry.origin = entry.origin.trim().to_string();
+            entry.username = entry.username.trim().to_string();
+            entry.updated_at = now;
+
+            session.entries.clone()
+        };
 
         let summary = VaultEntrySummary::from(&entry);
-        let mut staged = self.entries.clone();
         if let Some(mut old) = staged.insert(entry.id.clone(), entry) {
             zeroize_entry(&mut old);
         }
@@ -687,7 +727,10 @@ impl PasswordVault {
             zeroize_entries_map(&mut staged);
             return Err(err);
         }
-        let mut old_entries = std::mem::replace(&mut self.entries, staged);
+        let mut old_entries = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.entries, staged)
+        };
         zeroize_entries_map(&mut old_entries);
         Ok(summary)
     }
@@ -703,10 +746,13 @@ impl PasswordVault {
             return Err("Password vault is locked".to_string());
         }
         let now = now_millis();
-        self.last_activity_ms = now;
-        self.last_activity_mono = Some(Instant::now());
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now;
+            session.last_activity_mono = Some(Instant::now());
+            session.entries.clone()
+        };
 
-        let mut staged = self.entries.clone();
         let mut imported = 0usize;
         for mut entry in entries {
             if entry.password.is_empty() {
@@ -746,7 +792,10 @@ impl PasswordVault {
                 zeroize_entries_map(&mut staged);
                 return Err(err);
             }
-            let mut old_entries = std::mem::replace(&mut self.entries, staged);
+            let mut old_entries = {
+                let mut session = self.session_lock();
+                std::mem::replace(&mut session.entries, staged)
+            };
             zeroize_entries_map(&mut old_entries);
         } else {
             zeroize_entries_map(&mut staged);
@@ -757,11 +806,12 @@ impl PasswordVault {
     /// Returns `(entry_id, title, sha1_upper_hex)` for every entry in the unlocked vault,
     /// keeping passwords inside the vault and zeroizing intermediate digest buffers.
     pub fn entry_password_sha1_hashes(&self) -> Result<Vec<(String, String, String)>, String> {
-        if !self.is_unlocked() {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
             return Err("Password vault is locked".to_string());
         }
-        let mut out = Vec::with_capacity(self.entries.len());
-        for entry in self.entries.values() {
+        let mut out = Vec::with_capacity(session.entries.len());
+        for entry in session.entries.values() {
             let hex = sha1_upper_hex(entry.password.as_bytes());
             out.push((entry.id.clone(), entry.title.clone(), hex));
         }
@@ -773,12 +823,15 @@ impl PasswordVault {
         if self.check_auto_lock_monotonic() || !self.is_unlocked() {
             return Err("Password vault is locked".to_string());
         }
-        if !self.entries.contains_key(id) {
-            return Ok(false);
-        }
-        self.last_activity_ms = now_ms;
-        self.last_activity_mono = Some(Instant::now());
-        let mut staged = self.entries.clone();
+        let mut staged = {
+            let mut session = self.session_lock();
+            if !session.entries.contains_key(id) {
+                return Ok(false);
+            }
+            session.last_activity_ms = now_ms;
+            session.last_activity_mono = Some(Instant::now());
+            session.entries.clone()
+        };
         if let Some(entry) = staged.get_mut(id) {
             entry.last_used_at = Some(now_ms);
         }
@@ -786,7 +839,10 @@ impl PasswordVault {
             zeroize_entries_map(&mut staged);
             return Err(err);
         }
-        let mut old_entries = std::mem::replace(&mut self.entries, staged);
+        let mut old_entries = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.entries, staged)
+        };
         zeroize_entries_map(&mut old_entries);
         Ok(true)
     }
@@ -797,12 +853,15 @@ impl PasswordVault {
         if self.check_auto_lock_monotonic() || !self.is_unlocked() {
             return Err("Password vault is locked".to_string());
         }
-        self.last_activity_ms = now_millis();
-        self.last_activity_mono = Some(Instant::now());
-        if !self.entries.contains_key(id) {
-            return Ok(false);
-        }
-        let mut staged = self.entries.clone();
+        let mut staged = {
+            let mut session = self.session_lock();
+            session.last_activity_ms = now_millis();
+            session.last_activity_mono = Some(Instant::now());
+            if !session.entries.contains_key(id) {
+                return Ok(false);
+            }
+            session.entries.clone()
+        };
         if let Some(mut removed) = staged.remove(id) {
             zeroize_entry(&mut removed);
         }
@@ -810,17 +869,21 @@ impl PasswordVault {
             zeroize_entries_map(&mut staged);
             return Err(err);
         }
-        let mut old_entries = std::mem::replace(&mut self.entries, staged);
+        let mut old_entries = {
+            let mut session = self.session_lock();
+            std::mem::replace(&mut session.entries, staged)
+        };
         zeroize_entries_map(&mut old_entries);
         Ok(true)
     }
 
     /// Generates an RFC 6238 6-digit TOTP code for a stored vault entry by ID.
     pub fn entry_totp(&self, id: &str, now_secs: u64) -> Result<TotpCode, String> {
-        if !self.is_unlocked() {
+        let mut session = self.session_lock();
+        if !session.check_unlocked(self.auto_lock_minutes) {
             return Err("Password vault is locked".to_string());
         }
-        let entry = self
+        let entry = session
             .entries
             .get(id)
             .ok_or_else(|| "Vault entry not found".to_string())?;
@@ -878,7 +941,9 @@ impl PasswordVault {
 
     /// Deterministic version of `analyze_health` using explicit timestamp `now_ms`.
     pub fn analyze_health_at(&self, now_ms: u64) -> VaultHealthReport {
-        totp::analyze_health_at(&self.entries, self.is_unlocked(), now_ms)
+        let mut session = self.session_lock();
+        let unlocked = session.check_unlocked(self.auto_lock_minutes);
+        totp::analyze_health_at(&session.entries, unlocked, now_ms)
     }
 
     pub fn vault_file_path(&self) -> &Path {
@@ -950,12 +1015,6 @@ impl PasswordVault {
         self.persist_lockout_state();
     }
 
-    fn zero_key(&mut self) {
-        if let Some(mut key) = self.derived_key.take() {
-            key.zeroize();
-        }
-    }
-
     fn load_persisted_header(&mut self) {
         self.load_error = None;
         match fs::read_to_string(&self.vault_file_path) {
@@ -998,9 +1057,6 @@ impl PasswordVault {
         &mut self,
         staged: &HashMap<String, VaultEntry>,
     ) -> Result<(), String> {
-        let key = self
-            .derived_key
-            .ok_or_else(|| "Password vault is locked".to_string())?;
         let kdf = self
             .persisted
             .as_ref()
@@ -1008,7 +1064,14 @@ impl PasswordVault {
             .kdf
             .clone();
 
-        let next_persisted = build_persisted_vault(staged, &key, kdf)?;
+        let next_persisted = {
+            let session = self.session_lock();
+            let key = session
+                .derived_key
+                .as_ref()
+                .ok_or_else(|| "Password vault is locked".to_string())?;
+            build_persisted_vault(staged, key, kdf)?
+        };
         persist_vault_atomic(&self.vault_file_path, &next_persisted)?;
         self.persisted = Some(next_persisted);
         Ok(())
@@ -1059,6 +1122,10 @@ pub(crate) fn parse_origin_strict(input: &str) -> Option<ParsedOrigin> {
         format!("https://{trimmed}")
     };
     let parsed = url::Url::parse(&candidate).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
     let host = parsed
         .host_str()?
         .trim_matches(['[', ']'])
@@ -1068,7 +1135,7 @@ pub(crate) fn parse_origin_strict(input: &str) -> Option<ParsedOrigin> {
         return None;
     }
     Some(ParsedOrigin {
-        scheme: parsed.scheme().to_ascii_lowercase(),
+        scheme,
         host,
         port: parsed.port(),
     })
@@ -1346,11 +1413,11 @@ pub(crate) mod tests {
         let blocking_dir = dir.join("blocking_dir");
         fs::create_dir_all(&blocking_dir).unwrap();
         reloaded.vault_file_path = blocking_dir;
-        let orig_key = reloaded.derived_key;
+        let orig_key = reloaded.session_lock().derived_key.clone();
         assert!(reloaded
             .change_master_password("NewMaster#2027", "ThirdMaster#2028")
             .is_err());
-        assert_eq!(reloaded.derived_key, orig_key);
+        assert_eq!(reloaded.session_lock().derived_key, orig_key);
         reloaded.vault_file_path = orig_path;
 
         // File on disk still unlocks with NewMaster#2027
@@ -1609,8 +1676,10 @@ pub(crate) mod tests {
 
         // Simulate 61 seconds elapsed on monotonic clock
         if let Some(expired) = Instant::now().checked_sub(std::time::Duration::from_secs(61)) {
-            vault.last_activity_mono = Some(expired);
+            vault.session_lock().last_activity_mono = Some(expired);
             assert!(!vault.is_unlocked());
+            assert!(vault.session_lock().derived_key.is_none());
+            assert!(vault.session_lock().entries.is_empty());
             assert!(!vault.status().unlocked);
             assert!(vault.list(None).is_empty());
             assert!(vault.get(&saved.id).is_none());
@@ -1618,14 +1687,14 @@ pub(crate) mod tests {
 
             // Re-unlock and test &mut self entry gates reject before refreshing activity
             assert!(vault.unlock("MasterAutoLock#2026").unwrap());
-            vault.last_activity_mono = Some(expired);
+            vault.session_lock().last_activity_mono = Some(expired);
             assert!(vault
                 .save(sample_entry("New", "https://new.example", "u", "Pass#12345"))
                 .is_err());
             assert!(!vault.is_unlocked());
 
             assert!(vault.unlock("MasterAutoLock#2026").unwrap());
-            vault.last_activity_mono = Some(expired);
+            vault.session_lock().last_activity_mono = Some(expired);
             assert!(vault
                 .save_batch(vec![sample_entry(
                     "Batch",
@@ -1636,11 +1705,11 @@ pub(crate) mod tests {
                 .is_err());
 
             assert!(vault.unlock("MasterAutoLock#2026").unwrap());
-            vault.last_activity_mono = Some(expired);
+            vault.session_lock().last_activity_mono = Some(expired);
             assert!(vault.touch_last_used(&saved.id, 999_999).is_err());
 
             assert!(vault.unlock("MasterAutoLock#2026").unwrap());
-            vault.last_activity_mono = Some(expired);
+            vault.session_lock().last_activity_mono = Some(expired);
             assert!(vault.delete(&saved.id).is_err());
         }
 
@@ -1719,5 +1788,58 @@ pub(crate) mod tests {
         assert_eq!(reloaded.get("legacy-1").unwrap().password, "LegacyPassword!99");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_vault_rejects_short_password_without_clearing_lockout_state() {
+        let dir = temp_dir("reset-short-lockout");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("MasterLockout#2026").unwrap();
+        vault.lock();
+
+        let mut t = 7_000_000u64;
+        for _ in 0..5 {
+            assert!(!vault.unlock_at("WrongPass!", t).unwrap());
+            t += 1000;
+        }
+        assert_eq!(vault.status().failed_attempts, 5);
+        assert!(vault.status().locked_until.is_some());
+        assert!(vault.lockout_file_path().exists());
+
+        // Short password must fail without resetting lockout counters or deleting lockout file
+        assert!(!vault.reset_vault("short").unwrap());
+        assert_eq!(vault.status().failed_attempts, 5);
+        assert!(vault.status().locked_until.is_some());
+        assert!(vault.lockout_file_path().exists());
+
+        let reloaded = PasswordVault::new(dir.clone());
+        assert_eq!(reloaded.status().failed_attempts, 5);
+        assert!(reloaded.status().locked_until.is_some());
+
+        // Valid >= 10 char password clears lockout and reinitializes vault
+        assert!(vault.reset_vault("BrandNewValid#2026").unwrap());
+        assert_eq!(vault.status().failed_attempts, 0);
+        assert!(vault.status().locked_until.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_origin_strict_whitelists_only_http_and_https_schemes() {
+        assert!(parse_origin_strict("https://example.com").is_some());
+        assert!(parse_origin_strict("http://localhost:8080/path").is_some());
+        assert!(parse_origin_strict("javascript://example.com/%0aalert(1)").is_none());
+        assert!(parse_origin_strict("data://text/html,hi").is_none());
+        assert!(parse_origin_strict("file://localhost/etc/passwd").is_none());
+        assert!(parse_origin_strict("ftp://example.com").is_none());
+        assert!(parse_origin_strict("aether://settings").is_none());
+        assert!(!origins_match(
+            "javascript://example.com/%0aalert(1)",
+            "https://example.com"
+        ));
+        assert!(!origins_match_exact(
+            "javascript://example.com/%0aalert(1)",
+            "javascript://example.com/%0aalert(1)"
+        ));
     }
 }

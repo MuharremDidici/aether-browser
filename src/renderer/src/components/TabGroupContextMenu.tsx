@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Trash2, Ungroup } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroup, TabGroupColor } from '@shared/types';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { getGroupColorHex } from '../utils/theme';
@@ -18,9 +18,9 @@ export const TabGroupContextMenu: React.FC<{
   state: GroupContextMenuState | null;
   onClose: () => void;
 }> = ({ state, onClose }) => {
-  const { api } = useSettings();
+  const api = useApi();
   const { workspaceTabs } = useTabsCore();
-  const { registerDismissHandler } = useOverlay();
+  const { registerDismissHandler } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -118,7 +118,7 @@ export const TabGroupContextMenu: React.FC<{
       <div
         ref={menuRef}
         tabIndex={-1}
-        role="menu"
+        role="dialog"
         aria-label={group.name}
         data-aether-cutout="true"
         data-cutout-interactive="true"

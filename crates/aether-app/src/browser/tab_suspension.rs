@@ -4,10 +4,77 @@ use super::{BrowserEngine, WebViewVisualState};
 use crate::limiter;
 use crate::webview2_hooks;
 use aether_core::hibernation::select_tabs_for_ram_limit;
-use aether_core::models::{now_millis, ResourceLimiterConfig, INTERNAL_PROTOCOL};
-use std::sync::atomic::Ordering;
+use aether_core::models::{now_millis, ProcessMetric, ResourceLimiterConfig, INTERNAL_PROTOCOL};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tao::window::Window;
+
+const BG_TRIM_COOLDOWN_MS: u64 = 5_000;
+static LAST_BG_TRIM_MS: AtomicU64 = AtomicU64::new(0);
+static BG_TRIM_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn select_trim_target_pids(
+    processes: &[ProcessMetric],
+    visible_tab_ids: &[String],
+    target_tab_id: Option<&str>,
+) -> Vec<u32> {
+    let visible_pids: HashSet<u32> = processes
+        .iter()
+        .filter(|p| {
+            p.tab_id
+                .as_deref()
+                .is_some_and(|tid| visible_tab_ids.iter().any(|v| v == tid))
+        })
+        .map(|p| p.pid)
+        .collect();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for p in processes {
+        let matches = match target_tab_id {
+            Some(target) => {
+                p.tab_id.as_deref() == Some(target) && !visible_pids.contains(&p.pid)
+            }
+            None => {
+                p.proc_type == "Renderer"
+                    && p.tab_id
+                        .as_deref()
+                        .is_some_and(|tid| !visible_tab_ids.iter().any(|v| v == tid))
+                    && !visible_pids.contains(&p.pid)
+            }
+        };
+        if matches && seen.insert(p.pid) {
+            out.push(p.pid);
+        }
+    }
+    out
+}
+
+pub(super) fn should_schedule_bg_trim(now_ms: u64, last_trim_ms: u64) -> bool {
+    last_trim_ms == 0 || now_ms.saturating_sub(last_trim_ms) >= BG_TRIM_COOLDOWN_MS
+}
+
+fn schedule_background_trim(pids: Vec<u32>) {
+    if pids.is_empty() {
+        return;
+    }
+    let now = now_millis();
+    let prev = LAST_BG_TRIM_MS.load(Ordering::Acquire);
+    if !should_schedule_bg_trim(now, prev) {
+        return;
+    }
+    if BG_TRIM_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    LAST_BG_TRIM_MS.store(now, Ordering::Release);
+    std::thread::spawn(move || {
+        let _ = limiter::trim_process_memory(&pids);
+        BG_TRIM_IN_FLIGHT.store(false, Ordering::Release);
+    });
+}
 
 impl BrowserEngine {
     pub fn hibernate_tab(&mut self, tab_id: &str, window: &Window) -> bool {
@@ -28,8 +95,11 @@ impl BrowserEngine {
         self.tabs[idx].is_pip = false;
         self.tabs[idx].memory_kb = 0;
         self.tabs[idx].cpu_percent = 0.0;
+        let visible = self.visible_tab_ids();
+        let target_pids =
+            select_trim_target_pids(&self.latest_metrics.processes, &visible, Some(tab_id));
         self.remove_tab_webview(tab_id);
-        let _ = limiter::trim_process_memory(&self.tracked_pids);
+        schedule_background_trim(target_pids);
         self.layout_webviews(window);
         self.emit_tabs_now();
         true
@@ -53,8 +123,11 @@ impl BrowserEngine {
         self.tabs[idx].is_pip = false;
         self.tabs[idx].memory_kb = 0;
         self.tabs[idx].cpu_percent = 0.0;
+        let visible = self.visible_tab_ids();
+        let target_pids =
+            select_trim_target_pids(&self.latest_metrics.processes, &visible, Some(tab_id));
         self.remove_tab_webview(tab_id);
-        let _ = limiter::trim_process_memory(&self.tracked_pids);
+        schedule_background_trim(target_pids);
         self.layout_webviews(window);
         self.emit_tabs_now();
         true
@@ -204,8 +277,9 @@ impl BrowserEngine {
         hard_limit: bool,
         window: &Window,
     ) {
-        let _ = limiter::trim_process_memory(&self.tracked_pids);
         let visible = self.visible_tab_ids();
+        let bg_pids = select_trim_target_pids(&self.latest_metrics.processes, &visible, None);
+        schedule_background_trim(bg_pids);
         let active_refs: Vec<&str> = visible.iter().map(String::as_str).collect();
         let victims =
             select_tabs_for_ram_limit(&self.tabs, &active_refs, current_ram_mb, limit_mb);
@@ -346,7 +420,8 @@ impl BrowserEngine {
             .iter()
             .any(|t| !t.is_hibernated && !visible.iter().any(|v| v == &t.id));
         if should_run_aggressive_gc(&policy, self.last_aggressive_gc_ms, now, has_background_tabs) {
-            let _ = limiter::trim_process_memory(&self.tracked_pids);
+            let bg_pids = select_trim_target_pids(&self.latest_metrics.processes, &visible, None);
+            schedule_background_trim(bg_pids);
             self.last_aggressive_gc_ms = now;
         }
         let _ = self.runtime.block_heavy_media.load(Ordering::Relaxed);
@@ -368,4 +443,71 @@ pub(super) fn should_run_aggressive_gc(
 
 fn now_instant_age_ok(ts: Instant) -> bool {
     ts.elapsed() < Duration::from_secs(30)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        select_trim_target_pids, should_apply_low_memory_target, should_run_aggressive_gc,
+        should_schedule_bg_trim, BG_TRIM_COOLDOWN_MS,
+    };
+    use aether_core::models::{EcoPolicy, ProcessMetric};
+
+    fn proc_m(pid: u32, proc_type: &str, tab_id: Option<&str>) -> ProcessMetric {
+        ProcessMetric {
+            pid,
+            proc_type: proc_type.into(),
+            name: format!("proc-{pid}"),
+            cpu_percent: 0.0,
+            memory_kb: 1024,
+            tab_id: tab_id.map(str::to_string),
+            tab_title: None,
+        }
+    }
+
+    #[test]
+    fn select_trim_target_pids_excludes_foreground_browser_and_gpu_pids() {
+        let procs = vec![
+            proc_m(100, "Browser", None),
+            proc_m(101, "GPU", None),
+            proc_m(200, "Renderer", Some("active-tab")),
+            proc_m(201, "Renderer", Some("bg-tab-1")),
+            proc_m(202, "Renderer", Some("bg-tab-2")),
+            // Shared renderer PID hosting both active-tab and bg-tab-3 must NOT be trimmed
+            proc_m(200, "Renderer", Some("bg-tab-3")),
+        ];
+        let visible = vec!["active-tab".to_string()];
+
+        assert_eq!(
+            select_trim_target_pids(&procs, &visible, Some("bg-tab-1")),
+            vec![201]
+        );
+        assert!(select_trim_target_pids(&procs, &visible, Some("bg-tab-3")).is_empty());
+        assert!(select_trim_target_pids(&procs, &visible, Some("active-tab")).is_empty());
+        assert_eq!(
+            select_trim_target_pids(&procs, &visible, None),
+            vec![201, 202]
+        );
+    }
+
+    #[test]
+    fn trim_cooldown_and_eco_policy_helpers_enforce_bounds() {
+        assert!(should_schedule_bg_trim(10_000, 0));
+        assert!(!should_schedule_bg_trim(10_000, 10_000 - BG_TRIM_COOLDOWN_MS + 1));
+        assert!(should_schedule_bg_trim(10_000, 10_000 - BG_TRIM_COOLDOWN_MS));
+
+        let mut pol = EcoPolicy {
+            memory_usage_target_low: false,
+            aggressive_gc: false,
+            ..Default::default()
+        };
+        assert!(!should_apply_low_memory_target(&pol));
+        assert!(!should_run_aggressive_gc(&pol, 0, 60_000, true));
+
+        pol.aggressive_gc = true;
+        assert!(should_apply_low_memory_target(&pol));
+        assert!(!should_run_aggressive_gc(&pol, 0, 60_000, false));
+        assert!(should_run_aggressive_gc(&pol, 0, 30_000, true));
+        assert!(!should_run_aggressive_gc(&pol, 10_000, 39_999, true));
+    }
 }

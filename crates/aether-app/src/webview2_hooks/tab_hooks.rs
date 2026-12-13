@@ -27,7 +27,6 @@ pub(crate) fn map_process_failed_kind_raw(kind_raw: i32) -> Option<&'static str>
 mod imp {
     use super::*;
     use base64::Engine as _;
-    use std::io::Read;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2_12, ICoreWebView2_15,
         ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
@@ -81,7 +80,8 @@ mod imp {
                     if hr.is_err() || read_n == 0 {
                         break;
                     }
-                    let _ = (&buf[..read_n as usize]).read_to_end(&mut bytes);
+                    let take = (read_n as usize).min((256usize * 1024).saturating_sub(bytes.len()));
+                    bytes.extend_from_slice(&buf[..take]);
                 }
             }
             bytes

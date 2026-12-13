@@ -12,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
-import { useBookmarks, useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useApi, useBookmarks, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { isSafeChromeImageSrc } from '../utils/format';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -71,15 +71,15 @@ const BookmarkFavicon: React.FC<{ src?: string; className?: string }> = ({
 };
 
 export const BookmarksBar: React.FC = React.memo(() => {
-  const { api } = useSettings();
+  const api = useApi();
   const { activeTabId, openInternalPage } = useTabsCore();
   const { bookmarks, refreshBookmarks } = useBookmarks();
-  const { registerDismissHandler } = useOverlay();
+  const { registerDismissHandler } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [ctxMenu, setCtxMenu] = useState<{ bm: Bookmark; x: number; y: number } | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
-  const [openFolder, setOpenFolder] = useState<{ name: string; rect: DOMRect } | null>(null);
+  const [openFolder, setOpenFolder] = useState<string | null>(null);
   const [editingBm, setEditingBm] = useState<Bookmark | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editUrl, setEditUrl] = useState('');
@@ -90,6 +90,8 @@ export const BookmarksBar: React.FC = React.memo(() => {
   const measureRef = useRef<HTMLDivElement>(null);
   const allBookmarksRef = useRef<HTMLDivElement>(null);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
+  const openFolderRef = useRef<HTMLElement | null>(null);
+  const folderBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const ctxMenuRef = useRef<HTMLDivElement>(null);
 
   useFocusTrap(Boolean(ctxMenu), ctxMenuRef, {
@@ -124,18 +126,19 @@ export const BookmarksBar: React.FC = React.memo(() => {
   const folderBookmarks = useMemo(
     () =>
       openFolder
-        ? bookmarks.filter((b) => (b.folder || '').trim() === openFolder.name)
+        ? bookmarks.filter((b) => (b.folder || '').trim() === openFolder)
         : [],
     [bookmarks, openFolder]
   );
 
-  const [visibleCount, setVisibleCount] = useState<number>(allBarBookmarks.length);
+  const totalBarItems = allBarBookmarks.length + folderNames.length;
+  const [visibleCount, setVisibleCount] = useState<number>(totalBarItems);
 
   const recomputeVisibleCount = useCallback(() => {
     const barEl = barRef.current;
     const measureEl = measureRef.current;
     if (!barEl || !measureEl) {
-      setVisibleCount(allBarBookmarks.length);
+      setVisibleCount(totalBarItems);
       return;
     }
     const barWidth = barEl.clientWidth;
@@ -148,37 +151,37 @@ export const BookmarksBar: React.FC = React.memo(() => {
     const folderEls = Array.from(
       measureEl.querySelectorAll<HTMLElement>('[data-measure-kind="folder"]')
     );
+    const itemWidths = [
+      ...bookmarkEls.map((el) => el.offsetWidth || 100),
+      ...folderEls.map((el) => el.offsetWidth || 100),
+    ];
     const gap = 4;
-    let foldersReserve = 0;
-    for (let i = 0; i < folderEls.length; i++) {
-      foldersReserve += (i > 0 || bookmarkEls.length > 0 ? gap : 0) + (folderEls[i]?.offsetWidth || 0);
-    }
     const horizontalChrome = 28; // px-2.5 + gap buffers
     const moreBtnReserve = 52;
-    const availWithoutMore = Math.max(0, barWidth - horizontalChrome - rightWidth - foldersReserve);
+    const availWithoutMore = Math.max(0, barWidth - horizontalChrome - rightWidth);
     const availWithMore = Math.max(0, availWithoutMore - moreBtnReserve);
 
     let totalAll = 0;
-    for (let i = 0; i < bookmarkEls.length; i++) {
-      totalAll += (i > 0 ? gap : 0) + (bookmarkEls[i]?.offsetWidth || 100);
+    for (let i = 0; i < itemWidths.length; i++) {
+      totalAll += (i > 0 ? gap : 0) + itemWidths[i]!;
     }
 
     if (totalAll <= availWithoutMore) {
-      setVisibleCount(allBarBookmarks.length);
+      setVisibleCount(itemWidths.length);
       return;
     }
 
     let used = 0;
     let count = 0;
-    for (let i = 0; i < bookmarkEls.length; i++) {
-      const w = bookmarkEls[i]?.offsetWidth || 100;
+    for (let i = 0; i < itemWidths.length; i++) {
+      const w = itemWidths[i]!;
       const nextUsed = used + (i > 0 ? gap : 0) + w;
       if (nextUsed > availWithMore) break;
       used = nextUsed;
       count++;
     }
     setVisibleCount(count);
-  }, [allBarBookmarks.length, folderNames]);
+  }, [totalBarItems]);
 
   useEffect(() => {
     recomputeVisibleCount();
@@ -196,15 +199,28 @@ export const BookmarksBar: React.FC = React.memo(() => {
     };
   }, [recomputeVisibleCount, bookmarks]);
 
-  const clampedVisibleCount = Math.min(visibleCount, allBarBookmarks.length);
-  const barBookmarks = allBarBookmarks.slice(0, clampedVisibleCount);
-  const overflowBookmarks = allBarBookmarks.slice(clampedVisibleCount);
+  const clampedVisibleCount = Math.min(visibleCount, totalBarItems);
+  const visibleBookmarkCount = Math.min(clampedVisibleCount, allBarBookmarks.length);
+  const visibleFolderCount = Math.max(0, clampedVisibleCount - allBarBookmarks.length);
+  const barBookmarks = allBarBookmarks.slice(0, visibleBookmarkCount);
+  const overflowBookmarks = allBarBookmarks.slice(visibleBookmarkCount);
+  const barFolders = folderNames.slice(0, visibleFolderCount);
+  const overflowFolders = folderNames.slice(visibleFolderCount);
+  const totalOverflowCount = overflowBookmarks.length + overflowFolders.length;
 
   useEffect(() => {
-    if (overflowBookmarks.length === 0 && overflowOpen) {
+    if (totalOverflowCount === 0 && overflowOpen) {
       setOverflowOpen(false);
     }
-  }, [overflowBookmarks.length, overflowOpen]);
+  }, [totalOverflowCount, overflowOpen]);
+
+  useEffect(() => {
+    if (!openFolder) {
+      openFolderRef.current = null;
+      return;
+    }
+    openFolderRef.current = folderBtnRefs.current[openFolder] ?? overflowBtnRef.current;
+  }, [openFolder, visibleFolderCount]);
 
   const handleOpenBackground = useCallback(
     (url: string) => {
@@ -461,18 +477,19 @@ export const BookmarksBar: React.FC = React.memo(() => {
             </button>
           ))}
 
-          {folderNames.map((folderName) => {
-            const isOpen = openFolder?.name === folderName;
+          {barFolders.map((folderName) => {
+            const isOpen = openFolder === folderName;
             return (
               <button
                 key={`folder-${folderName}`}
+                ref={(el) => {
+                  folderBtnRefs.current[folderName] = el;
+                }}
                 type="button"
                 aria-expanded={isOpen}
                 onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setOpenFolder((prev) =>
-                    prev?.name === folderName ? null : { name: folderName, rect }
-                  );
+                  openFolderRef.current = e.currentTarget;
+                  setOpenFolder((prev) => (prev === folderName ? null : folderName));
                 }}
                 className={`flex items-center gap-1 h-6 px-2 rounded-md text-[12px] shrink-0 max-w-[140px] transition-colors ${
                   isOpen
@@ -489,12 +506,12 @@ export const BookmarksBar: React.FC = React.memo(() => {
         </>
       )}
 
-      {overflowBookmarks.length > 0 && (
+      {totalOverflowCount > 0 && (
         <button
           ref={overflowBtnRef}
           type="button"
           aria-label={t('bookmarks.more')}
-          title={`${t('bookmarks.more')} (${overflowBookmarks.length})`}
+          title={`${t('bookmarks.more')} (${totalOverflowCount})`}
           aria-expanded={overflowOpen}
           onClick={() => setOverflowOpen((v) => !v)}
           className={`flex items-center gap-0.5 h-6 px-1.5 rounded-md text-[11px] shrink-0 transition-colors ${
@@ -504,7 +521,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
           }`}
         >
           <ChevronsRight className="w-3.5 h-3.5" />
-          <span className="tabular-nums font-medium">{overflowBookmarks.length}</span>
+          <span className="tabular-nums font-medium">{totalOverflowCount}</span>
         </button>
       )}
 
@@ -525,14 +542,14 @@ export const BookmarksBar: React.FC = React.memo(() => {
       <AnchoredPopover
         isOpen={openFolder !== null}
         onClose={() => setOpenFolder(null)}
-        anchorRect={openFolder?.rect ?? null}
+        anchorRef={openFolderRef}
         align="start"
         widthClassName="w-64 max-w-[calc(100vw-16px)]"
-        ariaLabel={openFolder?.name ?? t('bookmarks.folder')}
+        ariaLabel={openFolder ?? t('bookmarks.folder')}
       >
         <div className="py-1.5 text-[12px] text-chrome">
           <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
-            {openFolder?.name} ({folderBookmarks.length})
+            {openFolder} ({folderBookmarks.length})
           </div>
           {folderBookmarks.length === 0 ? (
             <div className="px-3 py-2 text-chrome-muted text-[11px]">{t('bookmarks.empty')}</div>
@@ -571,9 +588,9 @@ export const BookmarksBar: React.FC = React.memo(() => {
         </div>
       </AnchoredPopover>
 
-      {/* Overflow Bookmarks Popover (>>) */}
+      {/* Overflow Bookmarks & Folders Popover (>>) */}
       <AnchoredPopover
-        isOpen={overflowOpen && overflowBookmarks.length > 0}
+        isOpen={overflowOpen && totalOverflowCount > 0}
         onClose={() => setOverflowOpen(false)}
         anchorRef={overflowBtnRef}
         align="end"
@@ -582,7 +599,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
       >
         <div className="py-1.5 text-[12px] text-chrome">
           <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-chrome-muted">
-            {t('bookmarks.more')} ({overflowBookmarks.length})
+            {t('bookmarks.more')} ({totalOverflowCount})
           </div>
           {overflowBookmarks.map((bm) => (
             <button
@@ -612,6 +629,25 @@ export const BookmarksBar: React.FC = React.memo(() => {
             >
               <BookmarkFavicon src={bm.favicon} />
               <span className="truncate">{bm.title}</span>
+            </button>
+          ))}
+          {overflowFolders.length > 0 && overflowBookmarks.length > 0 && (
+            <div className="my-1 border-t border-chrome" />
+          )}
+          {overflowFolders.map((folderName) => (
+            <button
+              key={`overflow-folder-${folderName}`}
+              type="button"
+              onClick={() => {
+                openFolderRef.current = overflowBtnRef.current;
+                setOverflowOpen(false);
+                setOpenFolder(folderName);
+              }}
+              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+            >
+              <Folder className="w-3.5 h-3.5 text-accent shrink-0" />
+              <span className="truncate flex-1">{folderName}</span>
+              <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
             </button>
           ))}
         </div>

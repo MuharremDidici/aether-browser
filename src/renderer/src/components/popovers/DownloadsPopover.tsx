@@ -13,9 +13,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  useApi,
   useDownloads,
-  useOverlay,
-  useSettings,
+  useOverlayCore,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
@@ -27,9 +27,9 @@ import { AnchoredPopover } from '../AnchoredPopover';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 export const DownloadsPopover: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { downloads, clearUnreadDownload } = useDownloads();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { openInternalPage } = useTabsCore();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
@@ -411,6 +411,7 @@ export const DownloadsPopover: React.FC = () => {
                 {isActiveOrPaused && (
                   <div
                     role="progressbar"
+                    aria-label={dl.filename}
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={hasKnownTotal ? percent : undefined}

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.2.0). Leave empty for a dry-run artifact build without publishing a GitHub Release.'
+        description: 'Release tag (e.g. v2.6.5). Leave empty for a dry-run artifact build without publishing a GitHub Release.'
         required: false
         type: string
 
@@ -105,6 +105,40 @@ jobs:
       - name: Build native release binary
         run: cargo build --release
 
+      - name: Authenticode sign native binary before packaging (optional)
+        if: env.WINDOWS_SIGN_PFX != ''
+        shell: pwsh
+        run: |
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $signtool) {
+            $cmd = Get-Command signtool -ErrorAction SilentlyContinue
+            if ($cmd) { $signtool = Get-Item $cmd.Source }
+          }
+          if (-not $signtool) {
+            throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
+          }
+
+          $exePath = (Resolve-Path "target/release/aether-browser.exe").Path
+          $pfxPath = Join-Path $env:RUNNER_TEMP "aether-authenticode.pfx"
+          try {
+            $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
+            [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+            $signArgs = @("sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "/f", $pfxPath)
+            if (-not [string]::IsNullOrEmpty($env:WINDOWS_SIGN_PASSWORD)) {
+              $signArgs += @("/p", $env:WINDOWS_SIGN_PASSWORD)
+            }
+            $signArgs += $exePath
+            & $signtool.FullName @signArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "signtool failed for aether-browser.exe with exit code $LASTEXITCODE"
+            }
+            Write-Output "Signed native binary: target/release/aether-browser.exe"
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Package release assets (Portable + Inno Setup Installer + SHA256SUMS)
         id: package
         shell: pwsh
@@ -173,7 +207,7 @@ jobs:
           "portable_name=$portableName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "setup_name=$setupBase.exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Authenticode sign Windows release binaries (optional)
+      - name: Authenticode sign setup installer (optional)
         if: env.WINDOWS_SIGN_PFX != ''
         shell: pwsh
         run: |
@@ -188,28 +222,25 @@ jobs:
             throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
           }
 
+          $setupName = "${{ steps.package.outputs.setup_name }}"
+          if ([string]::IsNullOrWhiteSpace($setupName) -or -not (Test-Path "release-assets/$setupName")) {
+            throw "Expected setup installer missing for signing: $setupName"
+          }
+          $setupPath = (Resolve-Path "release-assets/$setupName").Path
           $pfxPath = Join-Path $env:RUNNER_TEMP "aether-authenticode.pfx"
           try {
             $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
             [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
-            $exeFiles = Get-ChildItem "release-assets" -File |
-              Where-Object { $_.Extension -eq ".exe" } |
-              Sort-Object Name
-            if (-not $exeFiles -or $exeFiles.Count -eq 0) {
-              throw "No .exe artifacts found in release-assets to sign"
+            $signArgs = @("sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "/f", $pfxPath)
+            if (-not [string]::IsNullOrEmpty($env:WINDOWS_SIGN_PASSWORD)) {
+              $signArgs += @("/p", $env:WINDOWS_SIGN_PASSWORD)
             }
-            foreach ($exe in $exeFiles) {
-              $signArgs = @("sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "/f", $pfxPath)
-              if (-not [string]::IsNullOrEmpty($env:WINDOWS_SIGN_PASSWORD)) {
-                $signArgs += @("/p", $env:WINDOWS_SIGN_PASSWORD)
-              }
-              $signArgs += $exe.FullName
-              & $signtool.FullName @signArgs
-              if ($LASTEXITCODE -ne 0) {
-                throw "signtool failed for $($exe.Name) with exit code $LASTEXITCODE"
-              }
-              Write-Output "Signed artifact: $($exe.Name)"
+            $signArgs += $setupPath
+            & $signtool.FullName @signArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "signtool failed for $setupName with exit code $LASTEXITCODE"
             }
+            Write-Output "Signed setup installer: $setupName"
           } finally {
             Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
           }

@@ -17,11 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import type { DownloadItem } from '@shared/types';
-import { useDownloads, useSettings, useToast } from '../../store/useBrowserStore';
+import { useApi, useDownloads, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { renderDownloadFileIcon } from '../../utils/downloadIcons';
 import { computeItemDownloadProgress } from '../../utils/downloads';
-import { formatBytes, formatSpeed } from '../../utils/format';
+import { formatBytes, formatSpeed, isSafeNavigationUrl } from '../../utils/format';
 import { ModalShell } from '../ModalShell';
 
 type DownloadFilter = 'all' | 'in-progress' | 'completed' | 'failed';
@@ -47,7 +47,7 @@ function formatEtaSeconds(
 }
 
 export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api } = useSettings();
+  const api = useApi();
   const { downloads, clearUnreadDownload } = useDownloads();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -164,6 +164,8 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
       const ok = await api.downloads.delete(id);
       if (ok) {
         showToast(t('downloads.deletedToast'), 'info');
+      } else {
+        showToast(t('common.actionFailed'), 'error');
       }
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -189,6 +191,10 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     try {
       const resumed = await api.downloads.resume(id).catch(() => false);
       if (!resumed && url) {
+        if (!isSafeNavigationUrl(url)) {
+          showToast(t('common.actionFailed'), 'error');
+          return;
+        }
         await api.tabs.create({ url, activate: false });
       }
     } catch {

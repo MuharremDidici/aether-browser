@@ -14,9 +14,10 @@ import {
 } from 'lucide-react';
 import type { Tab, TabGroup } from '@shared/types';
 import {
+  useApi,
   useOmniboxOverlay,
-  useOverlay,
-  useSettings,
+  useOverlayCore,
+  useSettingsCore,
   useTabsCore,
   useWindowState,
 } from '../store/useBrowserStore';
@@ -44,7 +45,8 @@ import {
 import { TabGroupContextMenu, type GroupContextMenuState } from './TabGroupContextMenu';
 
 export const Titlebar: React.FC = React.memo(() => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const {
     tabs,
     workspaceTabs,
@@ -63,7 +65,7 @@ export const Titlebar: React.FC = React.memo(() => {
     setTabContextMenu,
     focusOmnibox,
     closeAllOverlays,
-  } = useOverlay();
+  } = useOverlayCore();
   const { omniboxDropdownOpen } = useOmniboxOverlay();
   const selectedTabIds = useSelectedTabIds();
 
@@ -400,7 +402,7 @@ export const Titlebar: React.FC = React.memo(() => {
                 setTabContextMenu(null);
                 setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
               }}
-              className="app-no-drag flex items-center gap-1 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 mb-[4px] rounded-lg text-[11px] font-semibold shrink-0 shadow-sm transition-opacity hover:opacity-92"
+              className="app-no-drag flex items-center gap-1 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 mb-[4px] rounded-lg text-[11px] font-semibold shrink-0 shadow-sm transition-opacity hover:opacity-90"
               style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
               title={`${grp.name} (${count})`}
             >
@@ -758,6 +760,7 @@ export const Titlebar: React.FC = React.memo(() => {
       <button
         type="button"
         aria-label={t('workspace.title')}
+        aria-expanded={activePopover === 'workspace'}
         onClick={() =>
           setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')
         }

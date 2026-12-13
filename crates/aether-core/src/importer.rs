@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{compiler_fence, Ordering};
 use uuid::Uuid;
 
 const MAX_IMPORT_HISTORY: usize = 5000;
@@ -50,8 +51,30 @@ fn zeroize_string_in_place(s: &mut String) {
                 std::ptr::write_volatile(b, 0);
             }
         }
+        compiler_fence(Ordering::SeqCst);
         s.clear();
     }
+}
+
+fn is_safe_password_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    if let Some((before_colon, after_colon)) = trimmed.split_once(':') {
+        if after_colon.starts_with("//") {
+            let scheme = before_colon.to_ascii_lowercase();
+            return matches!(scheme.as_str(), "http" | "https" | "android");
+        }
+        return !after_colon.is_empty()
+            && after_colon
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .chars()
+                .all(|c| c.is_ascii_digit());
+    }
+    true
 }
 
 struct ChromiumSpec {
@@ -1499,7 +1522,7 @@ fn parse_rfc4180_csv_records(input: &str) -> Result<ZeroizingCsvRecords, String>
     let trimmed = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut current_row: Vec<String> = Vec::new();
-    let mut field = String::new();
+    let mut field = String::with_capacity(64);
     let mut in_quotes = false;
     let mut chars = trimmed.chars().peekable();
 
@@ -1658,6 +1681,9 @@ pub fn parse_passwords_csv(csv: &str) -> Result<Vec<ImportedCredential>, String>
             .map(str::to_string);
 
         let effective_origin = if origin.is_empty() { raw_title } else { origin };
+        if !is_safe_password_origin(effective_origin) {
+            continue;
+        }
         let title = if raw_title.is_empty() {
             fallback_title_from_origin(effective_origin)
         } else {
@@ -2157,5 +2183,15 @@ mod tests {
         let oversized_csv = "a".repeat(MAX_CSV_BYTES + 1);
         let csv_err = parse_passwords_csv(&oversized_csv).unwrap_err();
         assert!(csv_err.contains("exceeds maximum"));
+
+        let dangerous_csv = "name,url,username,password\n\
+            BadJS,javascript:alert(1),u,p1\n\
+            BadJSSlash,javascript://example.com/%0aalert(1),u,p2\n\
+            BadData,data:text/html,u,p3\n\
+            BadFile,file:///etc/passwd,u,p4\n\
+            Good,https://good.example,u,p5\n";
+        let safe_parsed = parse_passwords_csv(dangerous_csv).unwrap();
+        assert_eq!(safe_parsed.len(), 1);
+        assert_eq!(safe_parsed[0].origin, "https://good.example");
     }
 }

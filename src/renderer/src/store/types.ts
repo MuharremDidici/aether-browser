@@ -106,8 +106,10 @@ export interface SettingsInternalDispatch {
     accentOverride?: string,
     workspaceColor?: TabGroupColor
   ) => void;
+  markSettingsHydrated?: () => void;
   langRef: React.RefObject<LanguageCode>;
   settingsPushedSeqRef?: React.MutableRefObject<number>;
+  boostsEpochRef?: React.MutableRefObject<number>;
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +251,7 @@ export interface OverlayInternalDispatch {
   setReaderContent: React.Dispatch<React.SetStateAction<ReaderModeContent | null>>;
   setAutofillState: React.Dispatch<React.SetStateAction<VaultAutofillStatePayload | null>>;
   readerContentRef: React.RefObject<ReaderModeContent | null>;
+  autofillReqSeqRef?: React.MutableRefObject<number>;
 }
 
 // ---------------------------------------------------------------------------

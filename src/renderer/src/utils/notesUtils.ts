@@ -65,6 +65,8 @@ export function parseNotesPayload(raw: string): NotesStateV2 {
               : valid[0]!.id;
           return { notes: valid, activeId };
         }
+        const empty = createEmptyNote('note-1');
+        return { notes: [empty], activeId: empty.id };
       }
     } catch {
       // fall through to legacy plain-text migration
@@ -161,24 +163,51 @@ export function createNotesSaveController(
 ): NotesFlushController {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pendingPayload: string | null = null;
+  let inFlight: Promise<void> | null = null;
+  let scheduleSeq = 0;
 
-  const flush = async (): Promise<void> => {
+  const drain = async (): Promise<void> => {
+    while (pendingPayload !== null) {
+      const payload = pendingPayload;
+      const seqAtStart = scheduleSeq;
+      pendingPayload = null;
+      try {
+        await saveFn(payload);
+        if (pendingPayload === null && scheduleSeq === seqAtStart) {
+          onSaved?.();
+        }
+      } catch (err) {
+        if (pendingPayload === null && scheduleSeq === seqAtStart) {
+          pendingPayload = payload;
+        }
+        onError?.(err);
+        break;
+      }
+    }
+  };
+
+  const flush = (): Promise<void> => {
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
-    if (pendingPayload === null) return;
-    const payload = pendingPayload;
-    pendingPayload = null;
-    try {
-      await saveFn(payload);
-      onSaved?.();
-    } catch (err) {
-      onError?.(err);
+    if (inFlight) {
+      return inFlight.then(() => (pendingPayload !== null ? flush() : undefined));
     }
+    if (pendingPayload === null) {
+      return Promise.resolve();
+    }
+    const run = drain().finally(() => {
+      if (inFlight === run) {
+        inFlight = null;
+      }
+    });
+    inFlight = run;
+    return run;
   };
 
   const schedule = (serialized: string, delayMs = 300): void => {
+    scheduleSeq += 1;
     pendingPayload = serialized;
     if (timer !== null) {
       clearTimeout(timer);
@@ -190,6 +219,7 @@ export function createNotesSaveController(
   };
 
   const cancel = (): void => {
+    scheduleSeq += 1;
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;

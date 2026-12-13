@@ -1,4 +1,7 @@
-use crate::browser::{self, compile_boost_css, remove_dir_with_retry, TelemetryJob, SHIELD_SNAPSHOT_FILE};
+use crate::browser::{
+    self, compile_boost_css, remove_dir_with_retry, remove_dir_with_retry_sync, TelemetryJob,
+    SHIELD_SNAPSHOT_FILE,
+};
 use crate::events::UserEvent;
 use crate::limiter::{self, CpuLimiter};
 pub use crate::locale_strings::{current_global_locale, LocaleStrings};
@@ -389,7 +392,11 @@ impl AppRuntime {
     }
 
     pub fn release_private_profile_dir(&self, dir: &Path) {
-        release_shared_private_profile_in(&self.private_profile, dir);
+        release_shared_private_profile_in(&self.private_profile, dir, false);
+    }
+
+    pub fn release_private_profile_dir_sync(&self, dir: &Path) {
+        release_shared_private_profile_in(&self.private_profile, dir, true);
     }
 }
 
@@ -409,7 +416,11 @@ fn acquire_shared_private_profile_in(slot: &Mutex<Option<SharedPrivateProfile>>)
     dir
 }
 
-fn release_shared_private_profile_in(slot: &Mutex<Option<SharedPrivateProfile>>, dir: &Path) {
+fn release_shared_private_profile_in(
+    slot: &Mutex<Option<SharedPrivateProfile>>,
+    dir: &Path,
+    sync_remove: bool,
+) {
     let mut to_delete: Option<PathBuf> = None;
     {
         let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -423,7 +434,11 @@ fn release_shared_private_profile_in(slot: &Mutex<Option<SharedPrivateProfile>>,
         }
     }
     if let Some(stale) = to_delete {
-        remove_dir_with_retry(stale);
+        if sync_remove {
+            remove_dir_with_retry_sync(&stale);
+        } else {
+            remove_dir_with_retry(stale);
+        }
     }
 }
 
@@ -549,10 +564,10 @@ mod tests {
         assert_eq!(p1, p2);
         assert!(p1.exists());
 
-        super::release_shared_private_profile_in(&slot, &p1);
+        super::release_shared_private_profile_in(&slot, &p1, true);
         assert!(p1.exists(), "must stay alive while ref_count == 1");
 
-        super::release_shared_private_profile_in(&slot, &p2);
+        super::release_shared_private_profile_in(&slot, &p2, true);
         assert!(!p1.exists(), "must be deleted once ref_count reaches 0");
     }
 }

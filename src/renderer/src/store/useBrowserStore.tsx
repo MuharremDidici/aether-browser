@@ -18,7 +18,8 @@ import type {
   Workspace,
 } from '@shared/types';
 import type { BlockedRequestEvent, ShieldStats, SiteSecurityInfo } from '@shared/security-types';
-import { compileBoostCss, getAetherAPI, normalizeBoostConfig } from '../services/aetherClient';
+import { getAetherAPI, normalizeBoostConfig } from '../services/aetherClient';
+import { pruneClosedIslandDomains } from './tabIslands';
 import {
   collectDownloadNotifications,
   seedDownloadNotificationSets,
@@ -134,6 +135,35 @@ function playFocusChime(): void {
   }
 }
 
+const VALID_THEMES = new Set<ThemeMode>([
+  'dark',
+  'light',
+  'midnight',
+  'system',
+  'nord',
+  'rose-pine',
+  'forest',
+  'paper',
+]);
+
+function getSavedGlobalTheme(): ThemeMode | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const stored = localStorage.getItem('aether.theme');
+    return stored && VALID_THEMES.has(stored as ThemeMode) ? (stored as ThemeMode) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getSavedLangSafe(): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem('aether.language') : null;
+  } catch {
+    return null;
+  }
+}
+
 const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } & ErrorNotifierProps> = ({
   api: apiProp,
   onError,
@@ -141,7 +171,11 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
 }) => {
   const ctxApi = useApi();
   const api = apiProp ?? ctxApi;
-  const [settings, setSettings] = useState<BrowserSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<BrowserSettings>(() => {
+    const savedTheme = getSavedGlobalTheme();
+    return savedTheme ? { ...DEFAULT_SETTINGS, theme: savedTheme } : DEFAULT_SETTINGS;
+  });
+  const [settingsHydrated, setSettingsHydrated] = useState(false);
   const [accentId, setAccentIdState] = useState<string>(() => getSavedAccentId());
   const [customAccentHex, setCustomAccentHexState] = useState<string>(() =>
     getSavedCustomAccentHex()
@@ -152,9 +186,12 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   accentIdRef.current = accentId;
   const customAccentHexRef = useRef<string>(customAccentHex);
   customAccentHexRef.current = customAccentHex;
+  const accentSeqRef = useRef(0);
+  const customAccentSeqRef = useRef(0);
   const [boosts, setBoosts] = useState<Record<string, SiteBoostConfig>>({});
   const boostsRef = useRef<Record<string, SiteBoostConfig>>(boosts);
   boostsRef.current = boosts;
+  const boostsEpochRef = useRef(0);
   const settingsPushedSeqRef = useRef(0);
   const [workspaceThemeOverride, setWorkspaceThemeOverrideState] = useState<{
     themeOverride?: ThemeMode | '';
@@ -162,10 +199,16 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
     workspaceColor?: TabGroupColor;
   }>({});
   const [scheduleTick, setScheduleTick] = useState(0);
-  const langRef = useRef<LanguageCode>(normalizeLang(settings.language));
-  langRef.current = normalizeLang(settings.language);
+  const langRef = useRef<LanguageCode>(normalizeLang(getSavedLangSafe() ?? settings.language));
+  if (settingsHydrated) {
+    langRef.current = normalizeLang(settings.language);
+  }
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+
+  const markSettingsHydrated = useCallback(() => {
+    setSettingsHydrated(true);
+  }, []);
 
   const setWorkspaceThemeOverride = useCallback(
     (themeOverride?: ThemeMode | '', accentOverride?: string, workspaceColor?: TabGroupColor) => {
@@ -185,19 +228,26 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
 
   const syncAccentFromSettings = useCallback((next: BrowserSettings) => {
     if (next.accentId) {
-      accentIdRef.current = next.accentId;
-      setAccentIdState(next.accentId);
-      saveAccentId(next.accentId);
+      accentSeqRef.current += 1;
+      if (next.accentId !== accentIdRef.current) {
+        accentIdRef.current = next.accentId;
+        setAccentIdState(next.accentId);
+        saveAccentId(next.accentId);
+      }
     }
     if (typeof next.customAccentHex === 'string') {
-      customAccentHexRef.current = next.customAccentHex;
-      setCustomAccentHexState(next.customAccentHex);
-      saveCustomAccentHex(next.customAccentHex);
+      customAccentSeqRef.current += 1;
+      if (next.customAccentHex !== customAccentHexRef.current) {
+        customAccentHexRef.current = next.customAccentHex;
+        setCustomAccentHexState(next.customAccentHex);
+        saveCustomAccentHex(next.customAccentHex);
+      }
     }
   }, []);
 
   const setAccentId = useCallback(
     (id: string) => {
+      const seq = ++accentSeqRef.current;
       const prevAccentId = accentIdRef.current;
       const prevSettingsAccentId = settingsRef.current.accentId;
       accentIdRef.current = id;
@@ -206,6 +256,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       setSettings((prev) => ({ ...prev, accentId: id }));
       api.settings.update({ accentId: id }).catch((err) => {
         console.warn('[useBrowserStore] Failed to update accentId:', err);
+        if (accentSeqRef.current !== seq) return;
         accentIdRef.current = prevAccentId;
         setAccentIdState(prevAccentId);
         saveAccentId(prevAccentId);
@@ -218,6 +269,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
 
   const setCustomAccentHex = useCallback(
     (hex: string) => {
+      const seq = ++customAccentSeqRef.current;
       const prevCustomAccentHex = customAccentHexRef.current;
       const prevSettingsCustomAccentHex = settingsRef.current.customAccentHex;
       customAccentHexRef.current = hex;
@@ -226,6 +278,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       setSettings((prev) => ({ ...prev, customAccentHex: hex }));
       api.settings.update({ customAccentHex: hex }).catch((err) => {
         console.warn('[useBrowserStore] Failed to update customAccentHex:', err);
+        if (customAccentSeqRef.current !== seq) return;
         customAccentHexRef.current = prevCustomAccentHex;
         setCustomAccentHexState(prevCustomAccentHex);
         saveCustomAccentHex(prevCustomAccentHex);
@@ -239,6 +292,8 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   useEffect(() => {
     return api.on.settingsUpdated((next) => {
       settingsPushedSeqRef.current += 1;
+      langRef.current = normalizeLang(next.language);
+      setSettingsHydrated(true);
       setSettings(next);
       syncAccentFromSettings(next);
     });
@@ -265,7 +320,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   const settingEcoMode = settings.eco.mode;
 
   useEffect(() => {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || !settingsHydrated) return;
     void scheduleTick;
     const ecoReduced = settingEcoMode === 'eco' || settingEcoMode === 'ultra-eco';
     const highContrast = Boolean(settingHighContrast);
@@ -278,7 +333,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
           themeScheduleDarkStart: settingDarkStart,
           themeScheduleLightTheme: settingLightTheme,
           themeScheduleDarkTheme: settingDarkTheme,
-        } as BrowserSettings,
+        },
         accentId,
         customAccentHex,
         workspaceThemeOverride
@@ -300,7 +355,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
 
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem('aether.theme', effectiveTheme);
+        localStorage.setItem('aether.theme', settingTheme);
       }
     } catch {
       // ignore storage errors
@@ -332,6 +387,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
     mql.addListener?.(onSystemThemeChange);
     return () => mql.removeListener?.(onSystemThemeChange);
   }, [
+    settingsHydrated,
     settingTheme,
     settingScheduleEnabled,
     settingLightStart,
@@ -347,7 +403,8 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   ]);
 
   const updateSiteBoost = useCallback(
-    async (origin: string, config: SiteBoostConfig, tabId?: string | null) => {
+    async (origin: string, config: SiteBoostConfig, _tabId?: string | null) => {
+      boostsEpochRef.current += 1;
       const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
       const prevEntry = boostsRef.current[origin];
       const normalized = normalizeBoostConfig(origin, config);
@@ -358,9 +415,6 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       });
       try {
         await api.boosts.save(origin, normalized);
-        if (tabId) {
-          await api.boosts.apply(tabId, compileBoostCss(normalized));
-        }
       } catch (err) {
         setBoosts((prev) => {
           const rolledBack = { ...prev };
@@ -381,6 +435,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
 
   const resetSiteBoost = useCallback(
     async (origin: string, tabId?: string | null) => {
+      boostsEpochRef.current += 1;
       const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
       const prevEntry = boostsRef.current[origin];
       setBoosts((prev) => {
@@ -415,10 +470,12 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       setBoosts,
       syncAccentFromSettings,
       setWorkspaceThemeOverride,
+      markSettingsHydrated,
       langRef,
       settingsPushedSeqRef,
+      boostsEpochRef,
     }),
-    [syncAccentFromSettings, setWorkspaceThemeOverride]
+    [syncAccentFromSettings, setWorkspaceThemeOverride, markSettingsHydrated]
   );
 
   const coreValue = useMemo<SettingsCoreContextValue>(
@@ -742,7 +799,8 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
     tabId: null,
     url: null,
   });
-  const autofillReqSeqRef = useRef(0);
+  const fallbackAutofillReqSeqRef = useRef(0);
+  const autofillReqSeqRef = overlayDispatch.autofillReqSeqRef ?? fallbackAutofillReqSeqRef;
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -859,7 +917,15 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
           setWindowState(snapshot.windowState);
         }
         setUncleanShutdown(Boolean(snapshot.uncleanShutdown));
+        const startBoostsEpoch = settingsDispatch.boostsEpochRef?.current ?? 0;
         if (snapshot.activeSiteSecurity && secReqSeqRef.current === startSecSeq) {
+          const snapActiveTab = snapshot.tabs.find(
+            (t) => t.id === snapshot.activeTabId && t.workspaceId === snapshot.activeWorkspaceId
+          );
+          lastSecTargetRef.current = {
+            tabId: snapActiveTab?.id ?? snapshot.activeTabId ?? null,
+            url: snapActiveTab?.url ?? snapshot.activeSiteSecurity.url ?? null,
+          };
           setActiveSiteSecurity(snapshot.activeSiteSecurity);
         }
         if (bookmarksEpochRef.current === startBookmarksEpoch) {
@@ -877,6 +943,8 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
           setDownloads(dls);
         }
         if (!settingsSeqRef || settingsSeqRef.current === startSettingsEpoch) {
+          langRef.current = normalizeLang(snapshot.settings.language);
+          settingsDispatch.markSettingsHydrated?.();
           settingsDispatch.setSettings(snapshot.settings);
           settingsDispatch.syncAccentFromSettings(snapshot.settings);
         }
@@ -885,7 +953,15 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
         }
         api.boosts
           .list()
-          .then((b) => mounted && settingsDispatch.setBoosts(b))
+          .then((b) => {
+            if (
+              mounted &&
+              (!settingsDispatch.boostsEpochRef ||
+                settingsDispatch.boostsEpochRef.current === startBoostsEpoch)
+            ) {
+              settingsDispatch.setBoosts(b);
+            }
+          })
           .catch((err) => {
             console.warn('[useBrowserStore] Failed to load site boosts:', err);
           });
@@ -1062,7 +1138,18 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
     return () => {
       active = false;
     };
-  }, [activeTabIdForSec, activeTabUrlForSec, refreshSiteSecurity, api, overlayDispatch]);
+  }, [
+    activeTabIdForSec,
+    activeTabUrlForSec,
+    refreshSiteSecurity,
+    api,
+    overlayDispatch,
+    autofillReqSeqRef,
+  ]);
+
+  useEffect(() => {
+    pruneClosedIslandDomains(tabs);
+  }, [tabs]);
 
   const toggleReaderMode = useCallback(async () => {
     if (overlayDispatch.readerContentRef.current) {

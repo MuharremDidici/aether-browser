@@ -1,10 +1,64 @@
-use super::{arg_str, BrowserEngine, IpcMessage, IpcReply, PendingAiJob, TabMediaState, AI_EXTRACT_PREFIX};
+use super::{
+    arg_str, BrowserEngine, DraftAiConfig, IpcMessage, IpcReply, PendingAiJob, TabMediaState,
+    AI_EXTRACT_PREFIX,
+};
 use crate::events::UserEvent;
 use crate::translator;
 use crate::webview2_hooks;
-use aether_core::models::{TabMediaInfo, INTERNAL_PROTOCOL};
+use aether_core::models::{BrowserSettings, TabMediaInfo, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
 use tao::window::Window;
+
+pub struct AiPageContextRequest {
+    pub ipc_id: String,
+    pub messages: Vec<(String, String)>,
+    pub page_title: String,
+    pub page_url: String,
+    pub page_text: String,
+    pub summarize_lang: Option<String>,
+    pub tab_is_private: bool,
+    pub draft_config: Option<DraftAiConfig>,
+}
+
+pub(crate) fn parse_draft_ai_config(obj: &Value) -> Option<DraftAiConfig> {
+    let dc = obj.get("draftConfig")?.as_object()?;
+    let opt_str = |key: &str| {
+        dc.get(key)
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+    };
+    Some(DraftAiConfig {
+        provider: opt_str("provider").filter(|s| !s.is_empty()),
+        endpoint: opt_str("endpoint"),
+        model: opt_str("model"),
+        api_key: opt_str("apiKey"),
+    })
+}
+
+pub(crate) fn resolve_effective_ai_config(
+    settings: &BrowserSettings,
+    draft: Option<&DraftAiConfig>,
+) -> (String, String, String, String) {
+    let mut provider = settings.ai_provider.clone();
+    let mut endpoint = settings.ai_endpoint.clone();
+    let mut model = settings.ai_model.clone();
+    let mut api_key = settings.ai_api_key.clone();
+    if let Some(dc) = draft {
+        if let Some(ref p) = dc.provider {
+            provider = p.clone();
+        }
+        if let Some(ref ep) = dc.endpoint {
+            endpoint = ep.clone();
+        }
+        if let Some(ref m) = dc.model {
+            model = m.clone();
+        }
+        if let Some(ref k) = dc.api_key {
+            api_key = k.clone();
+        }
+    }
+    (provider, endpoint, model, api_key)
+}
 
 pub(crate) fn is_external_ai_provider(provider: &str, endpoint: &str) -> bool {
     let prov = provider.trim().to_ascii_lowercase();
@@ -193,6 +247,8 @@ impl BrowserEngine {
                     page_url: job.page_url,
                     page_text,
                     summarize_lang: job.summarize_lang,
+                    is_private: job.is_private,
+                    draft_config: job.draft_config,
                 });
             }
             return;
@@ -238,29 +294,25 @@ impl BrowserEngine {
         });
     }
 
-    pub fn on_ai_page_context_ready(
-        &self,
-        ipc_id: String,
-        mut messages: Vec<(String, String)>,
-        page_title: String,
-        page_url: String,
-        page_text: String,
-        summarize_lang: Option<String>,
-    ) {
+    pub fn on_ai_page_context_ready(&self, req: AiPageContextRequest) {
+        let AiPageContextRequest {
+            ipc_id,
+            mut messages,
+            page_title,
+            page_url,
+            page_text,
+            summarize_lang,
+            tab_is_private,
+            draft_config,
+        } = req;
         let settings = self.storage_lock().settings();
-        let provider = settings.ai_provider;
-        let endpoint = settings.ai_endpoint;
-        let model = settings.ai_model;
-        let api_key = settings.ai_api_key;
+        let (provider, endpoint, model, api_key) =
+            resolve_effective_ai_config(&settings, draft_config.as_ref());
         let forgetful_domains = settings.shield.forgetful_domains;
         let proxy = self.proxy.clone();
 
         let has_context = summarize_lang.is_some() || !page_text.trim().is_empty();
         if has_context {
-            let tab_is_private = self
-                .tabs
-                .iter()
-                .any(|t| t.is_private && t.url == page_url);
             if let Err(err) = check_ai_page_context_allowed(
                 tab_is_private,
                 &page_url,
@@ -484,6 +536,7 @@ impl BrowserEngine {
                     .get("includePageContext")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let draft_config = parse_draft_ai_config(&obj);
                 let tab_id = obj
                     .get("tabId")
                     .and_then(|v| v.as_str())
@@ -501,11 +554,9 @@ impl BrowserEngine {
                     let (provider, endpoint, forgetful_domains) = {
                         let storage = self.storage_lock();
                         let s = storage.settings_ref();
-                        (
-                            s.ai_provider.clone(),
-                            s.ai_endpoint.clone(),
-                            s.shield.forgetful_domains.clone(),
-                        )
+                        let (p, ep, _, _) =
+                            resolve_effective_ai_config(s, draft_config.as_ref());
+                        (p, ep, s.shield.forgetful_domains.clone())
                     };
                     if let Err(err) = check_ai_page_context_allowed(
                         tab_is_private,
@@ -540,6 +591,8 @@ impl BrowserEngine {
                                 page_title,
                                 page_url,
                                 summarize_lang: None,
+                                is_private: tab_is_private,
+                                draft_config,
                             },
                         );
                         webview2_hooks::extract_translatable_nodes_async(
@@ -553,14 +606,16 @@ impl BrowserEngine {
                     }
                 }
 
-                self.on_ai_page_context_ready(
-                    msg.id.clone(),
+                self.on_ai_page_context_ready(AiPageContextRequest {
+                    ipc_id: msg.id.clone(),
                     messages,
                     page_title,
                     page_url,
-                    String::new(),
-                    None,
-                );
+                    page_text: String::new(),
+                    summarize_lang: None,
+                    tab_is_private,
+                    draft_config,
+                });
                 Some(IpcReply::Deferred)
             }
             "ai:summarize-tab" => {
@@ -626,6 +681,8 @@ impl BrowserEngine {
                             page_title,
                             page_url,
                             summarize_lang: Some(lang.clone()),
+                            is_private: tab_is_private,
+                            draft_config: None,
                         },
                     );
                     webview2_hooks::extract_translatable_nodes_async(
@@ -903,45 +960,6 @@ impl BrowserEngine {
                             false
                         }
                     }
-                    "play" | "pause" | "toggle" => {
-                        if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                            let is_hibernated = self
-                                .tabs
-                                .iter()
-                                .find(|t| t.id == tab_id)
-                                .map(|t| t.is_hibernated)
-                                .unwrap_or(false);
-                            if is_hibernated {
-                                false
-                            } else {
-                                let has_pip = self
-                                    .tab_media_states
-                                    .get(&tab_id)
-                                    .is_some_and(|m| m.is_pip);
-                                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-                                    if t.is_suspended {
-                                        webview2_hooks::resume_webview(wv);
-                                        t.is_suspended = false;
-                                        self.pending_suspend_tabs.remove(&tab_id);
-                                    }
-                                    let has_known_media =
-                                        t.is_audible || t.is_muted || t.media_paused || has_pip;
-                                    if let Some(next_paused) = should_update_media_paused(
-                                        has_known_media,
-                                        t.media_paused,
-                                        &action,
-                                    ) {
-                                        t.media_paused = next_paused;
-                                    }
-                                }
-                                webview2_hooks::control_tab_media(wv, &action);
-                                self.emit_tabs_now();
-                                true
-                            }
-                        } else {
-                            false
-                        }
-                    }
                     _ => false,
                 };
                 Ok(json!({ "ok": ok }))
@@ -1029,5 +1047,36 @@ mod tests {
             &forgetful
         )
         .is_ok());
+    }
+
+    #[test]
+    fn draft_ai_config_overrides_saved_settings_without_persisting() {
+        use super::{parse_draft_ai_config, resolve_effective_ai_config};
+        use aether_core::models::BrowserSettings;
+        use serde_json::json;
+
+        let settings = BrowserSettings {
+            ai_provider: "openai".into(),
+            ai_endpoint: "https://api.openai.com/v1".into(),
+            ai_model: "gpt-4o-mini".into(),
+            ai_api_key: "saved-secret".into(),
+            ..Default::default()
+        };
+
+        let payload = json!({
+            "messages": [],
+            "draftConfig": {
+                "provider": "ollama",
+                "endpoint": "http://127.0.0.1:11434",
+                "model": "llama3.2"
+            }
+        });
+        let draft = parse_draft_ai_config(&payload).expect("draftConfig parsed");
+        let (prov, ep, model, key) = resolve_effective_ai_config(&settings, Some(&draft));
+        assert_eq!(prov, "ollama");
+        assert_eq!(ep, "http://127.0.0.1:11434");
+        assert_eq!(model, "llama3.2");
+        assert_eq!(key, "saved-secret");
+        assert_eq!(settings.ai_provider, "openai");
     }
 }

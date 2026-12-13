@@ -109,6 +109,7 @@ pub struct ShieldEngine {
     pub(crate) origin_block_seq: u64,
     pub(crate) cached_lists: Vec<CategorizedRuleList>,
     pub(crate) filter_statuses: Vec<FilterListStatus>,
+    pub(crate) cache_dir: Option<std::path::PathBuf>,
     pub(crate) total_rule_count: usize,
     pub(crate) session_seed: u64,
     pub(crate) cached_anti_fp_script: String,
@@ -218,6 +219,7 @@ impl ShieldEngine {
             origin_block_seq: 0,
             cached_lists: Vec::new(),
             filter_statuses,
+            cache_dir: None,
             total_rule_count,
             session_seed: generate_session_seed(),
             cached_anti_fp_script: String::new(),
@@ -246,7 +248,9 @@ impl ShieldEngine {
         let normalized_overrides = build_site_overrides(&config.site_overrides);
         config.site_overrides = normalized_overrides.clone();
 
-        let blocklist_changed = self.config.custom_blocklist != config.custom_blocklist;
+        let blocklist_changed = self.config.custom_blocklist != config.custom_blocklist
+            || self.config.disabled_filter_lists != config.disabled_filter_lists;
+        let disabled_changed = self.config.disabled_filter_lists != config.disabled_filter_lists;
         let scripts_changed = blocklist_changed
             || self.config.enabled != config.enabled
             || self.config.block_ads != config.block_ads
@@ -259,6 +263,14 @@ impl ShieldEngine {
         self.whitelist = build_whitelist(&config.custom_whitelist);
         self.site_overrides = normalized_overrides;
         if blocklist_changed {
+            if self.cached_lists.is_empty() || disabled_changed {
+                if let Some(cache_dir) = self.cache_dir.clone() {
+                    let (categorized, statuses) =
+                        self.load_filtered_cached_lists(&cache_dir, &config.disabled_filter_lists);
+                    self.cached_lists = categorized;
+                    self.filter_statuses = statuses;
+                }
+            }
             let compiled = compile_categorized_engines(&config, &self.cached_lists);
             self.ad_engine = compiled.ad_engine;
             self.tracker_engine = compiled.tracker_engine;
@@ -454,18 +466,16 @@ impl ShieldEngine {
         let Some(req_parts) = parse_url_parts(url) else {
             return allow_decision();
         };
-        let req_host_whitelisted = self.is_whitelisted_host(&req_parts.host);
         if !matches!(req_parts.scheme.as_str(), "http" | "https" | "ws" | "wss")
             || req_parts.host.is_empty()
             || is_local_host(&req_parts.host)
-            || (is_main_frame && req_host_whitelisted)
         {
             return allow_decision();
         }
 
         let (effective_source, effective_source_host) = match parsed_source_host.as_deref() {
             Some(src_host) => (source_url, src_host),
-            None => (url, req_parts.host.as_str()),
+            None => ("", req_parts.host.as_str()),
         };
 
         let policy = self.effective_policy_for_host(effective_source_host);
@@ -503,7 +513,7 @@ impl ShieldEngine {
         // third-party subresources or malware payloads).
         let should_check_malware =
             (self.config.safe_browsing && policy.block_malware) || policy.block_cryptominers;
-        if should_check_malware && !(source_whitelisted && req_host_whitelisted) {
+        if should_check_malware {
             let res = self.malware_engine.check_network_request(&request);
             if res.should_block() {
                 let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
@@ -1018,6 +1028,8 @@ pub fn is_private_or_local_ipv4(v4: std::net::Ipv4Addr) -> bool {
         || o[0] == 0
         // 100.64.0.0/10 (Carrier-Grade NAT RFC 6598)
         || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        // 100.100.100.200 (Alibaba Cloud metadata service)
+        || o == [100, 100, 100, 200]
         // 192.0.0.0/24 (IETF protocol assignments)
         || (o[0] == 192 && o[1] == 0 && o[2] == 0)
         // 192.0.2.0/24 (TEST-NET-1 documentation)
@@ -1980,6 +1992,7 @@ mod tests {
             "172.16.0.1",
             "192.168.1.1",
             "169.254.169.254",
+            "100.100.100.200",
             "100.64.0.1",
             "192.0.0.1",
             "192.0.2.1",
@@ -2210,5 +2223,93 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn whitelisted_main_frame_still_runs_malware_and_threat_checks() {
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+        assert!(shield.toggle_whitelist("malware-test.aether.invalid"));
+        assert!(shield.toggle_whitelist("google.com"));
+
+        // check_main_frame_threat must NOT bypass Safe Browsing / phishing / homograph checks
+        let threat_malware = shield.check_main_frame_threat("https://malware-test.aether.invalid/");
+        assert!(threat_malware.is_some());
+        assert_eq!(threat_malware.unwrap().kind, "malware");
+
+        let threat_phish = shield.check_main_frame_threat("https://google.com@evil.example/");
+        assert!(threat_phish.is_some());
+        assert_eq!(threat_phish.unwrap().kind, "phishing");
+
+        // check_request_with_frame on main frame must NOT skip malware check even when whitelisted
+        let nav = shield.check_request_with_frame(
+            "https://malware-test.aether.invalid/",
+            "document",
+            "https://malware-test.aether.invalid/",
+            None,
+            true,
+        );
+        assert!(nav.blocked);
+        assert_eq!(nav.category.as_deref(), Some("malware"));
+    }
+
+    #[test]
+    fn opaque_source_applies_third_party_rules_and_disabled_filter_lists_honored() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-shield-disabled-{}",
+            aether_core::models::now_millis()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("easylist.txt"), "||third-party-only.example^$third-party\n").unwrap();
+        fs::write(dir.join("easyprivacy.txt"), "||disabled-tracker.example^\n").unwrap();
+
+        let mut cfg = ShieldConfig {
+            disabled_filter_lists: vec!["easyprivacy".to_string()],
+            ..Default::default()
+        };
+        let mut shield = ShieldEngine::new(cfg.clone());
+        shield.load_cached_lists(&dir);
+
+        // Opaque source ("about:blank" / "") must treat request as third-party
+        let blocked_tp = shield.check_request_with_frame(
+            "https://third-party-only.example/ad.js",
+            "script",
+            "about:blank",
+            None,
+            false,
+        );
+        assert!(blocked_tp.blocked);
+
+        // Disabled filter list must NOT block during load_cached_lists
+        assert!(
+            !shield
+                .check_request_with_frame(
+                    "https://disabled-tracker.example/t.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+        let (_, statuses) = shield.filter_lists_status();
+        let ep_status = statuses.iter().find(|s| s.id == "easyprivacy").unwrap();
+        assert!(!ep_status.enabled);
+
+        // Re-enabling via update_config reloads and enforces the list
+        cfg.disabled_filter_lists.clear();
+        shield.update_config(cfg);
+        assert!(
+            shield
+                .check_request_with_frame(
+                    "https://disabled-tracker.example/t.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

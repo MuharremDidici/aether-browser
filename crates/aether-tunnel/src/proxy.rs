@@ -39,6 +39,7 @@ pub struct ProxySharedState {
     pub mode_epoch_tx: watch::Sender<u64>,
     pub local_proxy_port: AtomicU16,
     pub proxy_auth_token: RwLock<Option<String>>,
+    pub proxy_config_error: RwLock<Option<String>>,
 }
 
 /// Alias for `ProxySharedState`.
@@ -67,6 +68,19 @@ impl ProxySharedState {
     pub fn set_proxy_auth_token(&self, token: Option<String>) {
         if let Ok(mut guard) = self.proxy_auth_token.write() {
             *guard = token.filter(|t| !t.is_empty());
+        }
+    }
+
+    pub fn current_proxy_config_error(&self) -> Option<String> {
+        self.proxy_config_error
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+    }
+
+    pub fn set_proxy_config_error(&self, err: Option<String>) {
+        if let Ok(mut guard) = self.proxy_config_error.write() {
+            *guard = err;
         }
     }
 
@@ -1293,13 +1307,19 @@ pub(crate) fn interleave_happy_eyeballs_ips(ips: &[IpAddr]) -> Vec<IpAddr> {
 }
 
 /// Connects to the first reachable address in `ips` using RFC 8305 staggered Happy Eyeballs racing.
-pub(crate) async fn connect_ips_happy_eyeballs(ips: &[IpAddr], port: u16) -> std::io::Result<TcpStream> {
-    connect_via_addrs(ips, port, 0).await.map_err(|e| match e {
-        ConnectError::Security(sec) => {
-            std::io::Error::new(std::io::ErrorKind::PermissionDenied, sec.to_string())
-        }
-        ConnectError::Io(io_err) => io_err,
-    })
+pub(crate) async fn connect_ips_happy_eyeballs(
+    ips: &[IpAddr],
+    port: u16,
+    local_proxy_port: u16,
+) -> std::io::Result<TcpStream> {
+    connect_via_addrs(ips, port, local_proxy_port)
+        .await
+        .map_err(|e| match e {
+            ConnectError::Security(sec) => {
+                std::io::Error::new(std::io::ErrorKind::PermissionDenied, sec.to_string())
+            }
+            ConnectError::Io(io_err) => io_err,
+        })
 }
 
 async fn connect_ips_happy_eyeballs_checked(

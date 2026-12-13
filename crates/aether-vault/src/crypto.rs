@@ -13,7 +13,7 @@ use rand::RngCore;
 use scrypt::{scrypt, Params as ScryptParams};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use aether_core::models::{now_millis, VaultEntry};
 
@@ -27,11 +27,12 @@ pub(crate) const SCRYPT_LOG_N: u8 = 12; // Fast tests (<50ms)
 pub(crate) const SCRYPT_R: u32 = 8;
 pub(crate) const SCRYPT_P: u32 = 1;
 const MIN_SCRYPT_LOG_N: u8 = 12;
-const MAX_SCRYPT_LOG_N: u8 = 20;
+const MAX_SCRYPT_LOG_N: u8 = 18;
 const MIN_SCRYPT_R: u32 = 1;
 const MAX_SCRYPT_R: u32 = 8;
 const MIN_SCRYPT_P: u32 = 1;
 const MAX_SCRYPT_P: u32 = 4;
+const MAX_SCRYPT_MEM_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB cap
 
 pub(crate) const KEY_LEN: usize = 32;
 pub(crate) const SALT_LEN: usize = 32;
@@ -98,7 +99,7 @@ pub(crate) fn random_salt() -> [u8; SALT_LEN] {
 pub(crate) fn verify_persisted_password(
     persisted: &PersistedVaultFile,
     password: &str,
-) -> Result<Option<[u8; KEY_LEN]>, String> {
+) -> Result<Option<Zeroizing<[u8; KEY_LEN]>>, String> {
     validate_kdf_meta(&persisted.kdf)?;
 
     let salt = B64
@@ -108,7 +109,7 @@ pub(crate) fn verify_persisted_password(
         return Err("Vault salt is too short".to_string());
     }
 
-    let mut candidate_key = derive_key(
+    let candidate_key = derive_key(
         password,
         &salt,
         persisted.kdf.log_n,
@@ -129,18 +130,15 @@ pub(crate) fn verify_persisted_password(
     };
 
     if !verified {
-        candidate_key.zeroize();
         return Ok(None);
     }
 
     if is_v2 {
         let Some(ref stored_mac) = persisted.integrity_mac else {
-            candidate_key.zeroize();
             return Ok(None);
         };
         let expected_mac = compute_vault_mac(persisted, &candidate_key);
         if !constant_time_eq(stored_mac.as_bytes(), expected_mac.as_bytes()) {
-            candidate_key.zeroize();
             return Ok(None);
         }
     }
@@ -227,28 +225,46 @@ pub(crate) fn persist_vault_atomic(
         .map_err(|e| format!("Failed to atomically persist vault: {e}"))
 }
 
+pub(crate) fn validate_scrypt_params(log_n: u8, r: u32, p: u32) -> Result<(), String> {
+    if !(MIN_SCRYPT_LOG_N..=MAX_SCRYPT_LOG_N).contains(&log_n) {
+        return Err(format!(
+            "Vault KDF log_n {} outside allowed range {}..={}",
+            log_n, MIN_SCRYPT_LOG_N, MAX_SCRYPT_LOG_N
+        ));
+    }
+    if !(MIN_SCRYPT_R..=MAX_SCRYPT_R).contains(&r) {
+        return Err(format!(
+            "Vault KDF r {} outside allowed range {}..={}",
+            r, MIN_SCRYPT_R, MAX_SCRYPT_R
+        ));
+    }
+    if !(MIN_SCRYPT_P..=MAX_SCRYPT_P).contains(&p) {
+        return Err(format!(
+            "Vault KDF p {} outside allowed range {}..={}",
+            p, MIN_SCRYPT_P, MAX_SCRYPT_P
+        ));
+    }
+    let n = 1u64
+        .checked_shl(log_n as u32)
+        .ok_or_else(|| "Vault KDF log_n overflow".to_string())?;
+    let mem_bytes = 128u64
+        .checked_mul(n)
+        .and_then(|v| v.checked_mul(r as u64))
+        .and_then(|v| v.checked_mul(p as u64))
+        .ok_or_else(|| "Vault KDF memory product overflow".to_string())?;
+    if mem_bytes > MAX_SCRYPT_MEM_BYTES {
+        return Err(format!(
+            "Vault KDF memory cost {mem_bytes} bytes exceeds cap of {MAX_SCRYPT_MEM_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_kdf_meta(kdf: &KdfMeta) -> Result<(), String> {
     if kdf.algorithm != "scrypt" {
         return Err(format!("Unsupported KDF algorithm: {}", kdf.algorithm));
     }
-    if !(MIN_SCRYPT_LOG_N..=MAX_SCRYPT_LOG_N).contains(&kdf.log_n) {
-        return Err(format!(
-            "Vault KDF log_n {} outside allowed range {}..={}",
-            kdf.log_n, MIN_SCRYPT_LOG_N, MAX_SCRYPT_LOG_N
-        ));
-    }
-    if !(MIN_SCRYPT_R..=MAX_SCRYPT_R).contains(&kdf.r) {
-        return Err(format!(
-            "Vault KDF r {} outside allowed range {}..={}",
-            kdf.r, MIN_SCRYPT_R, MAX_SCRYPT_R
-        ));
-    }
-    if !(MIN_SCRYPT_P..=MAX_SCRYPT_P).contains(&kdf.p) {
-        return Err(format!(
-            "Vault KDF p {} outside allowed range {}..={}",
-            kdf.p, MIN_SCRYPT_P, MAX_SCRYPT_P
-        ));
-    }
+    validate_scrypt_params(kdf.log_n, kdf.r, kdf.p)?;
     if kdf.key_len != KEY_LEN {
         return Err(format!("Invalid vault key_len: {}", kdf.key_len));
     }
@@ -285,11 +301,12 @@ pub(crate) fn derive_key(
     log_n: u8,
     r: u32,
     p: u32,
-) -> Result<[u8; KEY_LEN], String> {
+) -> Result<Zeroizing<[u8; KEY_LEN]>, String> {
+    validate_scrypt_params(log_n, r, p)?;
     let params = ScryptParams::new(log_n, r, p, KEY_LEN)
         .map_err(|e| format!("Invalid scrypt parameters: {e}"))?;
-    let mut key = [0u8; KEY_LEN];
-    scrypt(password.as_bytes(), salt, &params, &mut key)
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    scrypt(password.as_bytes(), salt, &params, &mut *key)
         .map_err(|e| format!("scrypt key derivation failed: {e}"))?;
     Ok(key)
 }
@@ -620,6 +637,19 @@ mod tests {
         let mut bad_r: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
         bad_r.kdf.r = 9;
         assert!(validate_kdf_meta(&bad_r.kdf).is_err());
+
+        // Capped scrypt log_n (> 18) and memory product (> 256 MiB) must be rejected before allocation
+        let mut bad_log_n: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
+        bad_log_n.kdf.log_n = 19;
+        bad_log_n.kdf.r = 1;
+        bad_log_n.kdf.p = 1;
+        assert!(validate_kdf_meta(&bad_log_n.kdf).is_err());
+
+        let mut bad_mem_prod: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
+        bad_mem_prod.kdf.log_n = 18;
+        bad_mem_prod.kdf.r = 8;
+        bad_mem_prod.kdf.p = 4; // 128 * 2^18 * 8 * 4 = 1 GiB > 256 MiB cap
+        assert!(validate_kdf_meta(&bad_mem_prod.kdf).is_err());
 
         let mut bad_ts: PersistedVaultFile = serde_json::from_str(&raw).unwrap();
         bad_ts.updated_at = bad_ts.updated_at.saturating_add(1);

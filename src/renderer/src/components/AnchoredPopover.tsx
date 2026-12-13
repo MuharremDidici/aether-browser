@@ -136,9 +136,17 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
 
   useFocusTrap(isOpen, panelRef, {
     onEscape: onClose,
-    initialFocusRef: initialFocusRef ?? panelRef,
+    initialFocusRef,
     autoFocus,
   });
+
+  const hasAnchorRect = Boolean(anchorRect);
+  const anchorLeft = anchorRect?.left ?? 0;
+  const anchorTop = anchorRect?.top ?? 0;
+  const anchorRight = anchorRect?.right ?? 0;
+  const anchorBottom = anchorRect?.bottom ?? 0;
+  const anchorWidth = anchorRect?.width ?? 0;
+  const anchorHeight = anchorRect?.height ?? 0;
 
   useLayoutEffect(() => {
     if (!isOpen || typeof window === 'undefined') {
@@ -146,9 +154,20 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       return;
     }
 
+    const stableAnchorRect: AnchorRectLike | null = hasAnchorRect
+      ? {
+          left: anchorLeft,
+          top: anchorTop,
+          right: anchorRight,
+          bottom: anchorBottom,
+          width: anchorWidth,
+          height: anchorHeight,
+        }
+      : null;
+
     const updatePosition = () => {
       const panel = panelRef.current;
-      const rect = anchorRect ?? anchorRef?.current?.getBoundingClientRect() ?? null;
+      const rect = stableAnchorRect ?? anchorRef?.current?.getBoundingClientRect() ?? null;
       const vw = window.innerWidth || 1280;
       const vh = window.innerHeight || 800;
 
@@ -195,7 +214,22 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       anchorEl?.removeEventListener('transitionend', onTransitionEnd);
       window.removeEventListener('resize', updatePosition);
     };
-  }, [isOpen, anchorRect, anchorRef, align, side, offset, fallbackTop, fallbackRight]);
+  }, [
+    isOpen,
+    hasAnchorRect,
+    anchorLeft,
+    anchorTop,
+    anchorRight,
+    anchorBottom,
+    anchorWidth,
+    anchorHeight,
+    anchorRef,
+    align,
+    side,
+    offset,
+    fallbackTop,
+    fallbackRight,
+  ]);
 
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;

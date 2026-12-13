@@ -157,7 +157,7 @@ describe('theme.ts utilities', () => {
 
     applyThemeToDocument('system', 'unknown-id', false);
     expect(classes.has('dark')).toBe(true);
-    expect(props.get('--aether-accent')).toBe(ACCENT_PRESETS[0].hex);
+    expect(props.get('--aether-accent')).toBe(ACCENT_PRESETS[0]!.hex);
   });
 
   it('supports all 8 themes, polarity resolution, custom hex accent, and WCAG AA contrast tokens', () => {

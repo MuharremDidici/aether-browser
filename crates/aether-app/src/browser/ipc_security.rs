@@ -12,9 +12,37 @@ use aether_core::models::{
 use aether_core::storage::StorageManager;
 use aether_shield::{FilterListStatus, ShieldEngine};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tao::window::Window;
+
+/// Extracts the IPC request `id` if `raw` invokes `"security:panic-burn"`, so `WindowManagerState`
+/// can coordinate panic burn across ALL open windows before wiping partition directories.
+pub fn try_parse_panic_burn_ipc_id(raw: &str) -> Option<String> {
+    let msg = serde_json::from_str::<IpcMessage>(raw).ok()?;
+    if msg.channel == "security:panic-burn" {
+        Some(msg.id)
+    } else {
+        None
+    }
+}
+
+/// Spawns bounded background removal of unmounted non-private workspace partition directories.
+pub fn spawn_unmounted_partition_wipes(data_dir: &std::path::Path, partitions: &[String]) {
+    if partitions.is_empty() {
+        return;
+    }
+    let dirs_to_wipe: Vec<std::path::PathBuf> = partitions
+        .iter()
+        .map(|part| partition_profile_dir(data_dir, part))
+        .collect();
+    std::thread::spawn(move || {
+        for profile_dir in dirs_to_wipe {
+            safely_remove_unmounted_partition_files(&profile_dir);
+        }
+    });
+}
 
 pub fn parse_shield_config_update(
     current: &ShieldConfig,
@@ -831,32 +859,13 @@ impl BrowserEngine {
                 Ok(json!(true))
             }
             "security:panic-burn" => {
-                self.exit_html_fullscreen_if_active(window);
                 let vault_status = {
                     let mut vault = self.vault_lock();
                     vault.lock();
                     vault.status()
                 };
-                self.emit("event:vault-status", json!(vault_status));
-                self.clear_pending_password_prompt();
-                self.password_form_tabs.clear();
-                self.tab_nav_history.clear();
-                self.pending_allowed_local_files.clear();
                 webview2_hooks::security_cert::clear_all_temp_cert_bypasses();
-
-                // Cancel all active COM downloads before wiping download state.
                 webview2_hooks::cancel_all_downloads();
-                for dl in &self.downloads {
-                    if dl.state == "progressing" || dl.state == "paused" {
-                        let _ = webview2_hooks::cancel_download(&dl.id);
-                    }
-                }
-                super::ipc_data::mark_downloads_deleted(
-                    self.downloads.iter().map(|d| d.id.clone()),
-                );
-                self.downloads.clear();
-                self.private_download_ids.clear();
-
                 {
                     let mut storage = self.storage_lock();
                     storage.clear_history_since(None);
@@ -866,87 +875,13 @@ impl BrowserEngine {
                 if let Ok(mut map) = self.permissions_map.lock() {
                     map.clear();
                 }
-                self.closed_tabs.clear();
 
-                if self.split_view.enabled
-                    || self.split_view.left_tab_id.is_some()
-                    || self.split_view.right_tab_id.is_some()
-                {
-                    self.split_view = SplitViewState::default();
-                    self.emit("event:split-view-updated", json!(self.split_view));
-                }
-
-                self.clear_or_queue_all_workspaces(PendingPartitionWipe::full());
-
-                let priv_ids: Vec<String> = self
-                    .tabs
-                    .iter()
-                    .filter(|t| t.is_private)
-                    .map(|t| t.id.clone())
-                    .collect();
-                for pid in &priv_ids {
-                    self.remove_tab_webview(pid);
-                    if let Ok(mut sh) = self.shield.lock() {
-                        sh.prune_tab(pid);
-                    }
-                }
-                self.tabs.retain(|t| !t.is_private);
-                self.wipe_private_context_if_empty();
-
-                let prev_ws = self.active_workspace_id.clone();
-                let default_non_private_ws = self
-                    .workspaces
-                    .iter()
-                    .find(|w| !w.is_private)
-                    .map(|w| w.id.clone())
-                    .unwrap_or_else(|| "ws-default".into());
-                let active_ws_is_private = self
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == self.active_workspace_id)
-                    .map(|w| w.is_private)
-                    .unwrap_or(false);
-
-                if self.tabs.is_empty() {
-                    self.active_workspace_id = default_non_private_ws;
-                    self.sync_scheduled_themes_if_changed();
-                    self.create_tab(
-                        None,
-                        Some(self.active_workspace_id.clone()),
-                        None,
-                        true,
-                        false,
-                        Some(false),
-                        None,
-                        window,
-                    );
-                } else if self
-                    .active_tab_id
-                    .as_ref()
-                    .map(|id| priv_ids.contains(id))
-                    .unwrap_or(true)
-                    || active_ws_is_private
-                {
-                    if let Some(next) = self
-                        .tabs
-                        .iter()
-                        .find(|t| t.workspace_id == self.active_workspace_id)
-                        .or_else(|| self.tabs.first())
-                        .map(|t| t.id.clone())
-                    {
-                        self.activate_tab(&next, window);
-                    }
-                } else {
-                    self.layout_webviews(window);
-                    self.emit_tabs_now();
-                }
-
-                if self.active_workspace_id != prev_ws {
-                    self.sync_scheduled_themes_if_changed();
-                    self.emit_workspaces_updated();
-                }
-                self.emit_autofill_state_for_active_tab(false);
-                self.emit("event:downloads-updated", json!(self.downloads));
+                let cleared = self.panic_burn_window_phase1(window, &json!(vault_status));
+                let mounted: HashSet<String> = self.workspace_contexts.keys().cloned().collect();
+                let unmounted = self.queue_panic_burn_for_unmounted(&cleared, &mounted);
+                let data_dir = self.storage_lock().data_dir().to_path_buf();
+                spawn_unmounted_partition_wipes(&data_dir, &unmounted);
+                self.panic_burn_window_phase2(window);
                 self.persist_session_now();
                 Ok(json!({ "ok": true }))
             }
@@ -974,24 +909,156 @@ impl BrowserEngine {
         Some(res)
     }
 
-    #[allow(dead_code)]
-    pub(super) fn is_snapshot_fresh(snapshot_path: &std::path::Path, filters_dir: &std::path::Path) -> bool {
-        let Ok(snap_mtime) = std::fs::metadata(snapshot_path).and_then(|m| m.modified()) else {
-            return false;
-        };
-        let Ok(entries) = std::fs::read_dir(filters_dir) else {
-            return true;
-        };
-        for entry in entries.flatten() {
-            if entry.path().extension().and_then(|e| e.to_str()) == Some("txt") {
-                if let Ok(m) = entry.metadata().and_then(|md| md.modified()) {
-                    if m > snap_mtime {
-                        return false;
-                    }
+    /// Phase 1 of panic burn for a single window: clears local tabs/webviews/metadata,
+    /// closes private WebView2 controllers, and clears live workspace WebViews without
+    /// spawning on-disk partition deletion yet. Returns the set of partitions cleared live.
+    pub fn panic_burn_window_phase1(
+        &mut self,
+        window: &Window,
+        vault_status_json: &Value,
+    ) -> HashSet<String> {
+        self.exit_html_fullscreen_if_active(window);
+        self.emit("event:vault-status", vault_status_json.clone());
+        self.clear_pending_password_prompt();
+        self.password_form_tabs.clear();
+        self.tab_nav_history.clear();
+        self.pending_allowed_local_files.clear();
+
+        for dl in &self.downloads {
+            if dl.state == "progressing" || dl.state == "paused" {
+                let _ = webview2_hooks::cancel_download(&dl.id);
+            }
+        }
+        super::ipc_data::mark_downloads_deleted(self.downloads.iter().map(|d| d.id.clone()));
+        self.downloads.clear();
+        self.private_download_ids.clear();
+        self.closed_tabs.clear();
+
+        if self.split_view.enabled
+            || self.split_view.left_tab_id.is_some()
+            || self.split_view.right_tab_id.is_some()
+        {
+            self.split_view = SplitViewState::default();
+            self.emit("event:split-view-updated", json!(self.split_view));
+        }
+
+        let cleared_partitions =
+            self.clear_or_queue_all_workspaces_inner(PendingPartitionWipe::full(), true);
+
+        let priv_ids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.is_private)
+            .map(|t| t.id.clone())
+            .collect();
+        for pid in &priv_ids {
+            self.remove_tab_webview(pid);
+            if let Ok(mut sh) = self.shield.lock() {
+                sh.prune_tab(pid);
+            }
+        }
+        self.tabs.retain(|t| !t.is_private);
+        self.wipe_private_context_if_empty_with_mode(true);
+        cleared_partitions
+    }
+
+    /// Queues `PendingPartitionWipe::full()` for every non-private workspace partition not in
+    /// `all_cleared` and returns the subset of those partitions not mounted in any window's
+    /// `workspace_contexts` (`all_mounted`).
+    pub fn queue_panic_burn_for_unmounted(
+        &mut self,
+        all_cleared: &HashSet<String>,
+        all_mounted: &HashSet<String>,
+    ) -> Vec<String> {
+        let non_private_ws_ids: Vec<String> = self
+            .workspaces
+            .iter()
+            .filter(|w| !w.is_private)
+            .map(|w| w.id.clone())
+            .collect();
+        let mut unmounted = Vec::new();
+        for ws_id in non_private_ws_ids {
+            let part = self.workspace_partition(&ws_id);
+            if !all_cleared.contains(&part) {
+                queue_partition_wipe(
+                    &mut self.pending_partition_wipes,
+                    &part,
+                    PendingPartitionWipe::full(),
+                );
+                if !all_mounted.contains(&part) {
+                    unmounted.push(part);
                 }
             }
         }
-        true
+        unmounted
+    }
+
+    /// Returns all currently mounted workspace partition keys in this window.
+    pub fn mounted_workspace_partitions(&self) -> HashSet<String> {
+        self.workspace_contexts.keys().cloned().collect()
+    }
+
+    /// Phase 2 of panic burn for a single window: guarantees a non-private workspace & active tab
+    /// and syncs Chrome UI state after all windows' partitions have been cleared.
+    pub fn panic_burn_window_phase2(&mut self, window: &Window) {
+        let prev_ws = self.active_workspace_id.clone();
+        let default_non_private_ws = self
+            .workspaces
+            .iter()
+            .find(|w| !w.is_private)
+            .map(|w| w.id.clone())
+            .unwrap_or_else(|| "ws-default".into());
+        let active_ws_is_private = self
+            .workspaces
+            .iter()
+            .find(|w| w.id == self.active_workspace_id)
+            .map(|w| w.is_private)
+            .unwrap_or(false);
+
+        if self.tabs.is_empty() {
+            self.active_workspace_id = default_non_private_ws;
+            self.sync_scheduled_themes_if_changed();
+            self.create_tab(
+                None,
+                Some(self.active_workspace_id.clone()),
+                None,
+                true,
+                false,
+                Some(false),
+                None,
+                window,
+            );
+        } else {
+            let active_missing = self
+                .active_tab_id
+                .as_deref()
+                .map(|id| !self.tabs.iter().any(|t| t.id == id))
+                .unwrap_or(true);
+            if active_missing || active_ws_is_private {
+                if active_ws_is_private {
+                    self.active_workspace_id = default_non_private_ws;
+                }
+                if let Some(next) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.workspace_id == self.active_workspace_id)
+                    .or_else(|| self.tabs.first())
+                    .map(|t| t.id.clone())
+                {
+                    self.activate_tab(&next, window);
+                }
+            } else {
+                self.layout_webviews(window);
+                self.emit_tabs_now();
+            }
+        }
+
+        if self.active_workspace_id != prev_ws {
+            self.sync_scheduled_themes_if_changed();
+            self.emit_workspaces_updated();
+        }
+        self.emit_autofill_state_for_active_tab(false);
+        self.emit("event:downloads-updated", json!(self.downloads));
     }
 
     pub(super) fn site_security_with_permissions(
@@ -1020,5 +1087,48 @@ impl BrowserEngine {
             })
             .collect();
         info
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        parse_shield_config_update, parse_site_override_payload, try_parse_panic_burn_ipc_id,
+    };
+    use aether_core::models::ShieldConfig;
+    use serde_json::json;
+
+    #[test]
+    fn try_parse_panic_burn_ipc_id_matches_only_panic_burn_channel() {
+        let valid = r#"{"id":"req-99","channel":"security:panic-burn","args":[]}"#;
+        assert_eq!(try_parse_panic_burn_ipc_id(valid).as_deref(), Some("req-99"));
+
+        let other = r#"{"id":"req-100","channel":"security:get-audit","args":[]}"#;
+        assert_eq!(try_parse_panic_burn_ipc_id(other), None);
+        assert_eq!(try_parse_panic_burn_ipc_id("not json"), None);
+    }
+
+    #[test]
+    fn parse_shield_config_and_site_override_validate_inputs() {
+        let base = ShieldConfig::default();
+        let updated = parse_shield_config_update(
+            &base,
+            Some(&json!({ "httpsOnly": true, "blockTrackers": false })),
+        )
+        .expect("valid shield patch");
+        assert!(updated.https_only);
+        assert!(!updated.block_trackers);
+
+        assert!(parse_shield_config_update(&base, Some(&json!("bad"))).is_err());
+
+        let (host, ov) = parse_site_override_payload(
+            "HTTPS://Sub.Example.COM:8443/path",
+            None,
+            Some(&json!({ "blockAds": false })),
+        )
+        .expect("valid override");
+        assert_eq!(host, "sub.example.com");
+        assert!(!ov.unwrap().block_ads);
+        assert!(parse_site_override_payload("   ", None, None).is_err());
     }
 }

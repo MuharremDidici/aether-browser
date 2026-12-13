@@ -41,7 +41,7 @@ import {
   saveAccentId,
   saveCustomAccentHex,
 } from '../../utils/theme';
-import { useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from '../TabItem';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle } from './SettingsPrimitives';
@@ -50,8 +50,10 @@ export const ThemeAppearanceSection: React.FC<{
   compact?: boolean;
   ntpWidgets: NtpWidgetConfig;
   onUpdateNtpWidgets: (patch: Partial<NtpWidgetConfig>) => Promise<void>;
-}> = ({ compact = false, ntpWidgets, onUpdateNtpWidgets }) => {
-  const { api, settings, accentId } = useSettings();
+  onSettingSaved?: () => void;
+}> = ({ compact = false, ntpWidgets, onUpdateNtpWidgets, onSettingSaved }) => {
+  const api = useApi();
+  const { settings, accentId } = useSettingsCore();
   const { activeWorkspace } = useTabsCore();
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
@@ -70,15 +72,18 @@ export const ThemeAppearanceSection: React.FC<{
       : effectiveCustomHex;
   const activeAccent = resolveActiveAccent(effectivePreviewAccentId, effectivePreviewCustomHex);
   const [hexInput, setHexInput] = useState(activeAccent.hex);
+  const [hexError, setHexError] = useState('');
   const [wallpaperInput, setWallpaperInput] = useState(ntpWidgets.customWallpaperUrl ?? '');
   const [wallpaperInvalidAttempt, setWallpaperInvalidAttempt] = useState(false);
   const [wallpaperUploadError, setWallpaperUploadError] = useState('');
   const [ntpBackdrop, setNtpBackdrop] = useState<string>(() => loadBackdrop());
   const colorPickerTimerRef = useRef<number | null>(null);
+  const colorPickerRafRef = useRef<number | null>(null);
   const wallpaperFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setHexInput(activeAccent.hex);
+    setHexError('');
   }, [activeAccent.hex]);
 
   useEffect(() => {
@@ -90,6 +95,9 @@ export const ThemeAppearanceSection: React.FC<{
     return () => {
       if (colorPickerTimerRef.current !== null) {
         window.clearTimeout(colorPickerTimerRef.current);
+      }
+      if (colorPickerRafRef.current !== null) {
+        window.cancelAnimationFrame(colorPickerRafRef.current);
       }
     };
   }, []);
@@ -176,9 +184,14 @@ export const ThemeAppearanceSection: React.FC<{
       : t('settings.contrastBadge');
 
   const updateSetting = (patch: Partial<BrowserSettings>) => {
-    void api.settings.update(patch).catch((err) => {
-      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
-    });
+    void api.settings
+      .update(patch)
+      .then(() => {
+        onSettingSaved?.();
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      });
   };
 
   const handleSelectPresetAccent = (id: string) => {
@@ -186,6 +199,11 @@ export const ThemeAppearanceSection: React.FC<{
       window.clearTimeout(colorPickerTimerRef.current);
       colorPickerTimerRef.current = null;
     }
+    if (colorPickerRafRef.current !== null) {
+      window.cancelAnimationFrame(colorPickerRafRef.current);
+      colorPickerRafRef.current = null;
+    }
+    setHexError('');
     saveAccentId(id);
     saveCustomAccentHex('');
     if (!wsAccentOverride) {
@@ -196,12 +214,30 @@ export const ThemeAppearanceSection: React.FC<{
 
   const handleApplyCustomHex = (raw: string, immediate = true) => {
     const normalized = normalizeHexColor(raw);
-    if (!normalized) return;
+    if (!normalized) {
+      setHexError(t('workspace.invalidHex'));
+      return;
+    }
+    setHexError('');
     saveAccentId('custom');
     saveCustomAccentHex(normalized);
     if (!wsAccentOverride) {
       setHexInput(normalized);
-      applyThemeToDocument(displayedTheme, 'custom', ecoReduced, normalized, highContrast);
+      if (immediate) {
+        if (colorPickerRafRef.current !== null) {
+          window.cancelAnimationFrame(colorPickerRafRef.current);
+          colorPickerRafRef.current = null;
+        }
+        applyThemeToDocument(displayedTheme, 'custom', ecoReduced, normalized, highContrast);
+      } else {
+        if (colorPickerRafRef.current !== null) {
+          window.cancelAnimationFrame(colorPickerRafRef.current);
+        }
+        colorPickerRafRef.current = window.requestAnimationFrame(() => {
+          colorPickerRafRef.current = null;
+          applyThemeToDocument(displayedTheme, 'custom', ecoReduced, normalized, highContrast);
+        });
+      }
     }
     if (colorPickerTimerRef.current !== null) {
       window.clearTimeout(colorPickerTimerRef.current);
@@ -729,14 +765,26 @@ export const ThemeAppearanceSection: React.FC<{
               type="text"
               aria-label={t('settings.customAccentPlaceholder')}
               value={hexInput}
-              onChange={(e) => setHexInput(e.target.value)}
+              onChange={(e) => {
+                setHexInput(e.target.value);
+                if (hexError) setHexError('');
+              }}
               onBlur={() => {
-                if (normalizeHexColor(hexInput)) handleApplyCustomHex(hexInput, true);
+                if (normalizeHexColor(hexInput)) {
+                  handleApplyCustomHex(hexInput, true);
+                } else {
+                  setHexError(t('workspace.invalidHex'));
+                  setHexInput(activeAccent.hex);
+                }
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && normalizeHexColor(hexInput)) {
+                if (e.key === 'Enter') {
                   e.preventDefault();
-                  handleApplyCustomHex(hexInput, true);
+                  if (normalizeHexColor(hexInput)) {
+                    handleApplyCustomHex(hexInput, true);
+                  } else {
+                    setHexError(t('workspace.invalidHex'));
+                  }
                 }
               }}
               placeholder="#6366f1"
@@ -764,6 +812,9 @@ export const ThemeAppearanceSection: React.FC<{
             )}
           </div>
         </div>
+        {hexError && (
+          <p className="text-[11px] text-[var(--aether-danger-fg)] text-right">{hexError}</p>
+        )}
       </div>
 
       {/* Shell Architecture (One-Bar Island / Spatial Rail / Floating Deck) + Framed Stage */}
@@ -847,32 +898,6 @@ export const ThemeAppearanceSection: React.FC<{
       <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
           {t('settings.layout')}
-        </div>
-        <div className="space-y-1 py-1">
-          <div className="flex items-center justify-between gap-4 text-[13px]">
-            <span>{t('settings.tabBarLayout')}</span>
-            <select
-              aria-label={t('settings.tabBarLayout')}
-              value={settings.tabLayout}
-              onChange={(e) => {
-                const nextLayout = e.target.value as 'horizontal' | 'vertical';
-                updateSetting({
-                  tabLayout: nextLayout,
-                  chromeStyle:
-                    nextLayout === 'vertical'
-                      ? 'spatial'
-                      : settings.chromeStyle === 'classic'
-                        ? 'classic'
-                        : 'island',
-                });
-              }}
-              className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
-            >
-              <option value="horizontal">{t('settings.tabHorizontal')}</option>
-              <option value="vertical">{t('settings.tabVertical')}</option>
-            </select>
-          </div>
-          <p className="text-[11px] text-chrome-muted">{t('settings.shellArchitectureHint')}</p>
         </div>
         <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
           <span>{t('settings.showBookmarksBar')}</span>
@@ -1060,6 +1085,7 @@ export const ThemeAppearanceSection: React.FC<{
                   <input
                     ref={wallpaperFileRef}
                     type="file"
+                    aria-label={t('newtab.uploadImage')}
                     accept="image/png,image/jpeg,image/webp,image/gif"
                     onChange={handleUploadWallpaperFile}
                     className="hidden"

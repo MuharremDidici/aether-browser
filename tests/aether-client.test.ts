@@ -381,12 +381,12 @@ describe('createPreviewFallbackAPI in-memory behavior', () => {
     expect(clampedLow.ramLimitMb).toBe(256);
 
     // tabs.navigate URL vs search query resolution
-    await api.tabs.navigate(tab.id, 'example.com/docs');
-    expect((await api.app.getSnapshot()).tabs[0].url).toBe('https://example.com/docs');
+    await api.tabs.navigate(tab!.id, 'example.com/docs');
+    expect((await api.app.getSnapshot()).tabs[0]!.url).toBe('https://example.com/docs');
 
-    await api.tabs.navigate(tab.id, 'rust async runtime');
-    expect((await api.app.getSnapshot()).tabs[0].url).toContain('rust%20async%20runtime');
-    expect((await api.app.getSnapshot()).tabs[0].url).toMatch(/^https:\/\//);
+    await api.tabs.navigate(tab!.id, 'rust async runtime');
+    expect((await api.app.getSnapshot()).tabs[0]!.url).toContain('rust%20async%20runtime');
+    expect((await api.app.getSnapshot()).tabs[0]!.url).toMatch(/^https:\/\//);
 
     // Filter lists consistency between getFilterLists and updateFilterLists
     const initialLists = await api.security.getFilterLists();
@@ -395,18 +395,18 @@ describe('createPreviewFallbackAPI in-memory behavior', () => {
     expect(updatedLists.totalRules).toBe(initialLists.totalRules);
     expect(updatedLists.lists).toHaveLength(initialLists.lists.length);
     const afterUpdate = await api.security.getFilterLists();
-    expect(afterUpdate.lists[0].updatedAt).toBeDefined();
+    expect(afterUpdate.lists[0]!.updatedAt).toBeDefined();
 
     // media.control play/pause/toggle/pip + unknown tab
     expect(await api.media.control('missing-tab', 'play')).toEqual({ ok: false });
-    expect(await api.media.control(tab.id, 'play')).toEqual({ ok: true });
-    expect((await api.app.getSnapshot()).tabs[0].isAudible).toBe(true);
-    expect((await api.app.getSnapshot()).tabs[0].mediaPaused).toBe(false);
-    expect(await api.media.control(tab.id, 'pause')).toEqual({ ok: true });
-    expect((await api.app.getSnapshot()).tabs[0].isAudible).toBe(false);
-    expect((await api.app.getSnapshot()).tabs[0].mediaPaused).toBe(true);
-    expect(await api.media.control(tab.id, 'toggle')).toEqual({ ok: true });
-    expect((await api.app.getSnapshot()).tabs[0].mediaPaused).toBe(false);
-    expect(await api.media.control(tab.id, 'pip')).toEqual({ ok: true });
+    expect(await api.media.control(tab!.id, 'play')).toEqual({ ok: true });
+    expect((await api.app.getSnapshot()).tabs[0]!.isAudible).toBe(true);
+    expect((await api.app.getSnapshot()).tabs[0]!.mediaPaused).toBe(false);
+    expect(await api.media.control(tab!.id, 'pause')).toEqual({ ok: true });
+    expect((await api.app.getSnapshot()).tabs[0]!.isAudible).toBe(false);
+    expect((await api.app.getSnapshot()).tabs[0]!.mediaPaused).toBe(true);
+    expect(await api.media.control(tab!.id, 'toggle')).toEqual({ ok: true });
+    expect((await api.app.getSnapshot()).tabs[0]!.mediaPaused).toBe(false);
+    expect(await api.media.control(tab!.id, 'pip')).toEqual({ ok: true });
   });
 });

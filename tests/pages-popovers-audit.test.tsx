@@ -243,9 +243,9 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
         )
       )
     );
-    expect(webHtml).toContain(TRANSLATIONS.tr['controlCenter.blockedShort'].replace('{count}', '3'));
+    expect(webHtml).toContain((TRANSLATIONS.tr['controlCenter.blockedShort'] ?? '').replace('{count}', '3'));
     expect(webHtml).not.toContain(
-      TRANSLATIONS.tr['controlCenter.blockedShort'].replace('{count}', '42')
+      (TRANSLATIONS.tr['controlCenter.blockedShort'] ?? '').replace('{count}', '42')
     );
 
     const internalHtml = renderToStaticMarkup(
@@ -272,7 +272,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
       )
     );
     expect(internalHtml).toContain(
-      TRANSLATIONS.tr['controlCenter.blockedShort'].replace('{count}', '42')
+      (TRANSLATIONS.tr['controlCenter.blockedShort'] ?? '').replace('{count}', '42')
     );
   });
 
@@ -328,14 +328,14 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
   });
 
   it('adds keyboard accessibility (tabIndex=0) only when VaultEntryCard is selectable', () => {
-    const entry = {
+    const entry: VaultEntrySummary = {
       id: 'v-1',
       origin: 'https://github.com',
       title: 'GitHub',
       username: 'ada@example.com',
       createdAt: 1000,
       updatedAt: 2000,
-      tags: [],
+      hasTotp: false,
     };
 
     const selectableHtml = renderToStaticMarkup(
@@ -347,11 +347,16 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
           null,
           React.createElement(VaultEntryCard, {
             entry,
+            confirmingDelete: false,
             onSelect: () => {},
             onCopyUsername: () => {},
             onCopyPassword: () => {},
+            onCopyTotp: () => {},
             onEdit: () => {},
-            onDelete: () => {},
+            onToggleReveal: () => {},
+            onRequestDelete: () => {},
+            onConfirmDelete: () => {},
+            onCancelDelete: () => {},
           })
         )
       )
@@ -367,10 +372,15 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
           null,
           React.createElement(VaultEntryCard, {
             entry,
+            confirmingDelete: false,
             onCopyUsername: () => {},
             onCopyPassword: () => {},
+            onCopyTotp: () => {},
             onEdit: () => {},
-            onDelete: () => {},
+            onToggleReveal: () => {},
+            onRequestDelete: () => {},
+            onConfirmDelete: () => {},
+            onCancelDelete: () => {},
           })
         )
       )
@@ -388,7 +398,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
           null,
           React.createElement(
             SettingsContext.Provider,
-            { value: makeSettingsValue({ aiProvider: 'custom', aiEnabled: true }) },
+            { value: makeSettingsValue({ aiProvider: 'custom' }) },
             React.createElement(
               OverlayContext.Provider,
               { value: makeOverlayValue({ sidebarPanel: 'ai' }) },
@@ -603,7 +613,8 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
     const aiImportSrc = readComponent(path.join('settings', 'AiImportSection.tsx'));
     expect(aiImportSrc).toContain('10 * 1024 * 1024');
     expect(aiImportSrc).toContain('file.size > MAX_CSV_FILE_BYTES');
-    expect(aiImportSrc).toMatch(/finally\s*\{\s*setPasswordsCsvText\(''\)/);
+    expect(aiImportSrc).toMatch(/if\s*\(vaultLockedForCsv\)\s*\{\s*setPasswordsCsvText\(''\)/);
+    expect(aiImportSrc).toMatch(/if\s*\(csvOnly\)\s*\{\s*setPasswordsCsvText\(''\)/);
     expect(aiImportSrc).toMatch(/if\s*\(!checked\)\s*\{\s*setPasswordsCsvText\(''\)/);
 
     const origStorage = (globalThis as { sessionStorage?: Storage }).sessionStorage;
@@ -646,7 +657,7 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
             null,
             React.createElement(
               SettingsContext.Provider,
-              { value: makeSettingsValue({ aiProvider: 'ollama', aiEnabled: true }) },
+              { value: makeSettingsValue({ aiProvider: 'ollama' }) },
               React.createElement(
                 OverlayContext.Provider,
                 { value: makeOverlayValue({ sidebarPanel: 'ai' }) },

@@ -8,9 +8,9 @@ use crate::updater;
 use crate::webview2_hooks;
 use aether_core::importer::{self, ImportedBrowserData};
 use aether_core::models::{
-    now_millis, BrowserSettings, DownloadItem, EcoMode, EcoPolicy, HistoryEntry, ImportOptions,
-    ImportResult, ResourceLimiterConfig, SavedTab, SessionData, SiteBoostConfig, Tab, VaultEntry,
-    APP_VERSION, INTERNAL_PROTOCOL,
+    now_millis, BrowserSettings, ClosedTabEntry, DownloadItem, EcoMode, EcoPolicy, HistoryEntry,
+    ImportOptions, ImportResult, ResourceLimiterConfig, SavedTab, SessionData, SiteBoostConfig,
+    SplitViewState, Tab, TabGroup, VaultEntry, Workspace, APP_VERSION, INTERNAL_PROTOCOL,
 };
 use aether_core::omnibox::{build_omnibox_suggestions_with_workspace, OmniboxWorkspaceContext};
 use serde_json::{json, Value};
@@ -92,8 +92,143 @@ pub(crate) fn is_canonical_file_within_roots(canon_file: &Path, roots: &[PathBuf
     })
 }
 
-/// Strips dangerous constructs (`</style`, `<style`, `@import`, `expression(`, `javascript:`,
-/// `behavior:`, `-moz-binding`) in a multi-pass loop so nested/obfuscated tokens cannot survive.
+/// Decodes CSS backslash escapes (`\XXXXXX[ \t\r\n]?` and `\<char>`) inside unquoted CSS
+/// or `url(...)` payloads, stripping line-continuation `\<newline>` sequences.
+fn decode_css_escapes_str(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.char_indices().peekable();
+    while let Some((_, ch)) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let Some(&(_, next_ch)) = chars.peek() else {
+            break;
+        };
+        if next_ch == '\n' || next_ch == '\r' {
+            chars.next();
+            if next_ch == '\r' && matches!(chars.peek(), Some(&(_, '\n'))) {
+                chars.next();
+            }
+            continue;
+        }
+        if next_ch.is_ascii_hexdigit() {
+            let mut hex = String::with_capacity(6);
+            for _ in 0..6 {
+                if let Some(&(_, hc)) = chars.peek() {
+                    if hc.is_ascii_hexdigit() {
+                        hex.push(hc);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if let Some(&(_, ws)) = chars.peek() {
+                if ws == ' ' || ws == '\t' || ws == '\n' || ws == '\r' {
+                    chars.next();
+                    if ws == '\r' && matches!(chars.peek(), Some(&(_, '\n'))) {
+                        chars.next();
+                    }
+                }
+            }
+            let code = u32::from_str_radix(&hex, 16).unwrap_or(0xFFFD);
+            let decoded = match code {
+                0 | 0xD800..=0xDFFF | 0x11_0000.. => '\u{FFFD}',
+                c => char::from_u32(c).unwrap_or('\u{FFFD}'),
+            };
+            out.push(decoded);
+        } else {
+            chars.next();
+            out.push(next_ch);
+        }
+    }
+    out
+}
+
+/// Advances `i` past a quoted CSS string starting at `bytes[i]` (`"` or `'`), respecting `\` escapes.
+fn find_quoted_string_end(bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == quote {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// Strips `/* ... */` comments (including unclosed comments) and decodes CSS escapes
+/// outside quoted strings (`"..."` / `'...'`), preserving quoted `content: "..."` literals.
+fn strip_comments_and_decode_unquoted(input: &str) -> (String, bool) {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut changed = false;
+    let mut i = 0usize;
+    let mut unquoted_start = 0usize;
+
+    let flush_unquoted = |slice: &str, out: &mut String, changed: &mut bool| {
+        if slice.is_empty() {
+            return;
+        }
+        if slice.contains('\\') {
+            let decoded = decode_css_escapes_str(slice);
+            if decoded != slice {
+                *changed = true;
+            }
+            out.push_str(&decoded);
+        } else {
+            out.push_str(slice);
+        }
+    };
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            flush_unquoted(&input[unquoted_start..i], &mut out, &mut changed);
+            let end = find_quoted_string_end(bytes, i);
+            out.push_str(&input[i..end]);
+            i = end;
+            unquoted_start = i;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            flush_unquoted(&input[unquoted_start..i], &mut out, &mut changed);
+            changed = true;
+            let mut j = i + 2;
+            let mut closed = false;
+            while j + 1 < bytes.len() {
+                if bytes[j] == b'*' && bytes[j + 1] == b'/' {
+                    j += 2;
+                    closed = true;
+                    break;
+                }
+                j += 1;
+            }
+            if !closed {
+                j = bytes.len();
+            }
+            i = j;
+            unquoted_start = i;
+            continue;
+        }
+        i += 1;
+    }
+    flush_unquoted(&input[unquoted_start..], &mut out, &mut changed);
+    (out, changed)
+}
+
+/// Strips dangerous constructs (`</style`, `<style`, multiline `@import`, external/script
+/// `url(...)`, `expression(`, `javascript:`, `vbscript:`, `behavior:`, `-moz-binding`)
+/// in a multi-pass convergence loop, stripping `/*...*/` comments and decoding `\xx` escapes
+/// while preserving quoted `content: "..."` strings.
 pub(crate) fn sanitize_boost_css(raw: &str) -> String {
     let mut s: String = raw
         .chars()
@@ -101,62 +236,190 @@ pub(crate) fn sanitize_boost_css(raw: &str) -> String {
         .collect();
 
     fn strip_style_tags_once(input: &str) -> (String, bool) {
+        let bytes = input.as_bytes();
         let lower = input.to_ascii_lowercase();
         let mut out = String::with_capacity(input.len());
         let mut pos = 0usize;
         let mut changed = false;
-        while pos < input.len() {
-            let next_close = lower[pos..].find("</style").map(|o| (pos + o, 7usize));
-            let next_open = lower[pos..].find("<style").map(|o| (pos + o, 6usize));
-            let next = match (next_close, next_open) {
-                (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-                (Some(a), None) | (None, Some(a)) => Some(a),
-                (None, None) => None,
-            };
-            let Some((idx, tag_len)) = next else {
-                out.push_str(&input[pos..]);
-                break;
-            };
-            out.push_str(&input[pos..idx]);
-            let after = idx + tag_len;
-            let bytes = input.as_bytes();
-            let mut end = after;
-            if let Some(&b) = bytes.get(after) {
-                if b == b'>' {
-                    end = after + 1;
-                } else if b.is_ascii_whitespace() || b == b'/' {
-                    // Consume tag attributes up to closing `>` unless another `<` starts first.
-                    let mut cursor = after;
-                    while cursor < bytes.len() {
-                        if bytes[cursor] == b'>' {
-                            end = cursor + 1;
-                            break;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, pos);
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
+            }
+            let rest_lower = &lower[pos..];
+            if rest_lower.starts_with("</style") || rest_lower.starts_with("<style") {
+                let tag_len = if rest_lower.starts_with("</style") { 7 } else { 6 };
+                let after = pos + tag_len;
+                let mut end = after;
+                if let Some(&nb) = bytes.get(after) {
+                    if nb == b'>' {
+                        end = after + 1;
+                    } else if nb.is_ascii_whitespace() || nb == b'/' {
+                        let mut cursor = after;
+                        while cursor < bytes.len() {
+                            if bytes[cursor] == b'>' {
+                                end = cursor + 1;
+                                break;
+                            }
+                            if bytes[cursor] == b'<' {
+                                break;
+                            }
+                            cursor += 1;
                         }
-                        if bytes[cursor] == b'<' {
-                            break;
-                        }
-                        cursor += 1;
                     }
                 }
+                pos = end;
+                changed = true;
+                continue;
             }
-            pos = end;
-            changed = true;
+            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+            out.push_str(&input[pos..pos + ch_len]);
+            pos += ch_len;
         }
         (out, changed)
     }
 
-    fn strip_ci_literal_once(input: &str, needle_lower: &str) -> (String, bool) {
+    fn strip_multiline_at_import_once(input: &str) -> (String, bool) {
+        let bytes = input.as_bytes();
         let lower = input.to_ascii_lowercase();
         let mut out = String::with_capacity(input.len());
         let mut pos = 0usize;
         let mut changed = false;
-        while let Some(rel) = lower[pos..].find(needle_lower) {
-            let idx = pos + rel;
-            out.push_str(&input[pos..idx]);
-            pos = idx + needle_lower.len();
-            changed = true;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, pos);
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
+            }
+            if lower[pos..].starts_with("@import") {
+                let boundary = bytes
+                    .get(pos + 7)
+                    .map(|nb| !nb.is_ascii_alphanumeric() && *nb != b'-' && *nb != b'_')
+                    .unwrap_or(true);
+                if !boundary {
+                    // Nested obfuscation like `@im@importport`: strip inner `@import` so the next pass catches the outer rule.
+                    pos += 7;
+                    changed = true;
+                    continue;
+                }
+                let mut cursor = pos + 7;
+                let mut paren_depth = 0usize;
+                while cursor < bytes.len() {
+                    let cb = bytes[cursor];
+                    if cb == b'"' || cb == b'\'' {
+                        cursor = find_quoted_string_end(bytes, cursor);
+                        continue;
+                    }
+                    if cb == b'(' {
+                        paren_depth += 1;
+                    } else if cb == b')' {
+                        paren_depth = paren_depth.saturating_sub(1);
+                    } else if cb == b';' && paren_depth == 0 {
+                        cursor += 1;
+                        break;
+                    } else if cb == b'}' && paren_depth == 0 {
+                        break;
+                    }
+                    cursor += 1;
+                }
+                pos = cursor;
+                changed = true;
+                continue;
+            }
+            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+            out.push_str(&input[pos..pos + ch_len]);
+            pos += ch_len;
         }
-        out.push_str(&input[pos..]);
+        (out, changed)
+    }
+
+    fn is_dangerous_css_url(inner: &str) -> bool {
+        let trimmed = inner.trim();
+        let unquoted = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+        {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        };
+        let decoded = decode_css_escapes_str(unquoted);
+        let compact: String = decoded
+            .trim()
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        compact.starts_with("http://")
+            || compact.starts_with("https://")
+            || compact.starts_with("//")
+            || compact.starts_with("javascript:")
+            || compact.starts_with("vbscript:")
+            || compact.starts_with("file:")
+            || compact.starts_with("data:text/html")
+            || compact.starts_with("data:image/svg")
+    }
+
+    fn strip_external_urls_once(input: &str) -> (String, bool) {
+        let bytes = input.as_bytes();
+        let lower = input.to_ascii_lowercase();
+        let mut out = String::with_capacity(input.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, pos);
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
+            }
+            let is_ident_start = pos == 0
+                || (!bytes[pos - 1].is_ascii_alphanumeric()
+                    && bytes[pos - 1] != b'-'
+                    && bytes[pos - 1] != b'_');
+            if is_ident_start && lower[pos..].starts_with("url") {
+                let mut open = pos + 3;
+                while open < bytes.len() && bytes[open].is_ascii_whitespace() {
+                    open += 1;
+                }
+                if bytes.get(open) == Some(&b'(') {
+                    let mut cursor = open + 1;
+                    while cursor < bytes.len() {
+                        let cb = bytes[cursor];
+                        if cb == b'"' || cb == b'\'' {
+                            cursor = find_quoted_string_end(bytes, cursor);
+                            continue;
+                        }
+                        if cb == b')' {
+                            break;
+                        }
+                        cursor += 1;
+                    }
+                    let inner = &input[open + 1..cursor];
+                    let end = if bytes.get(cursor) == Some(&b')') {
+                        cursor + 1
+                    } else {
+                        cursor
+                    };
+                    if is_dangerous_css_url(inner) {
+                        pos = end;
+                        changed = true;
+                        continue;
+                    }
+                    out.push_str(&input[pos..end]);
+                    pos = end;
+                    continue;
+                }
+            }
+            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+            out.push_str(&input[pos..pos + ch_len]);
+            pos += ch_len;
+        }
         (out, changed)
     }
 
@@ -171,44 +434,56 @@ pub(crate) fn sanitize_boost_css(raw: &str) -> String {
         let mut out = String::with_capacity(input.len());
         let mut pos = 0usize;
         let mut changed = false;
-        while let Some(rel) = lower[pos..].find(keyword_lower) {
-            let idx = pos + rel;
-            let mut end = idx + keyword_lower.len();
-            while end < bytes.len() && bytes[end].is_ascii_whitespace() {
-                end += 1;
+        while pos < bytes.len() {
+            let b = bytes[pos];
+            if b == b'"' || b == b'\'' {
+                let end = find_quoted_string_end(bytes, pos);
+                out.push_str(&input[pos..end]);
+                pos = end;
+                continue;
             }
-            if bytes.get(end) == Some(&delim) {
-                out.push_str(&input[pos..idx]);
-                pos = end + 1;
-                changed = true;
-            } else if delim_optional {
-                out.push_str(&input[pos..idx]);
-                pos = idx + keyword_lower.len();
-                changed = true;
-            } else {
-                let step = idx + keyword_lower.len();
-                out.push_str(&input[pos..step]);
-                pos = step;
+            if lower[pos..].starts_with(keyword_lower) {
+                let mut end = pos + keyword_lower.len();
+                while end < bytes.len() && bytes[end].is_ascii_whitespace() {
+                    end += 1;
+                }
+                if bytes.get(end) == Some(&delim) {
+                    pos = end + 1;
+                    changed = true;
+                    continue;
+                } else if delim_optional {
+                    pos += keyword_lower.len();
+                    changed = true;
+                    continue;
+                }
             }
+            let ch_len = input[pos..].chars().next().map(char::len_utf8).unwrap_or(1);
+            out.push_str(&input[pos..pos + ch_len]);
+            pos += ch_len;
         }
-        out.push_str(&input[pos..]);
         (out, changed)
     }
 
     for _ in 0..32 {
         let mut any_changed = false;
-        let (next, c1) = strip_style_tags_once(&s);
+        let (next, c0) = strip_comments_and_decode_unquoted(&s);
+        any_changed |= c0;
+        let (next, c1) = strip_style_tags_once(&next);
         any_changed |= c1;
-        let (next, c2) = strip_ci_literal_once(&next, "@import");
+        let (next, c2) = strip_multiline_at_import_once(&next);
         any_changed |= c2;
+        let (next, c_url) = strip_external_urls_once(&next);
+        any_changed |= c_url;
         let (next, c3) = strip_ci_with_ws_delim_once(&next, "expression", b'(', false);
         any_changed |= c3;
         let (next, c4) = strip_ci_with_ws_delim_once(&next, "javascript", b':', false);
         any_changed |= c4;
-        let (next, c5) = strip_ci_with_ws_delim_once(&next, "behavior", b':', false);
+        let (next, c5) = strip_ci_with_ws_delim_once(&next, "vbscript", b':', false);
         any_changed |= c5;
-        let (next, c6) = strip_ci_with_ws_delim_once(&next, "-moz-binding", b':', true);
+        let (next, c6) = strip_ci_with_ws_delim_once(&next, "behavior", b':', false);
         any_changed |= c6;
+        let (next, c7) = strip_ci_with_ws_delim_once(&next, "-moz-binding", b':', true);
+        any_changed |= c7;
         s = next;
         if !any_changed {
             break;
@@ -1143,6 +1418,7 @@ impl BrowserEngine {
                     self.update_state.error = None;
                     self.emit("event:app-update-state", json!(self.update_state));
 
+                    let data_dir = self.storage_lock().data_dir().to_path_buf();
                     let snapshot = self.update_state.clone();
                     let strict_signature = self.storage_lock().settings_ref().strict_update_signature;
                     let proxy = self.proxy.clone();
@@ -1152,6 +1428,7 @@ impl BrowserEngine {
                         let result = updater::download_and_verify_update(
                             &snapshot,
                             strict_signature,
+                            &data_dir,
                             |downloaded, total, pct| {
                                 let mut progress_state = progress_base.clone();
                                 progress_state.status = "downloading".into();
@@ -1187,11 +1464,13 @@ impl BrowserEngine {
                     return Some(Err("Staged update path is missing".into()));
                 };
                 let strict_signature = self.storage_lock().settings_ref().strict_update_signature;
+                let data_dir = self.storage_lock().data_dir().to_path_buf();
                 match updater::spawn_windows_self_updater(
                     Path::new(&staged_path),
                     self.update_state.staged_sha256.as_deref(),
                     strict_signature,
                     self.update_state.latest_version.as_deref(),
+                    &data_dir,
                 ) {
                     Ok(()) => {
                         self.shutdown_cleanly();
@@ -1914,66 +2193,74 @@ impl BrowserEngine {
             .shield
             .forgetful_domains
             .clone();
-        let active_is_private_or_forgetful = self
-            .active_tab_id
-            .as_deref()
-            .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-            .map(|t| t.is_private || super::forgetful::is_url_forgetful(&t.url, &forgetful_domains))
-            .unwrap_or(false);
+        let session = build_session_data(self, &[self], &forgetful_domains, 20);
+        self.storage_lock().save_session(session);
+    }
+}
 
-        let closed_tabs: Vec<Tab> = self
-            .closed_tabs
-            .iter()
-            .filter(|c| !super::forgetful::is_url_forgetful(&c.url, &forgetful_domains))
-            .take(20)
-            .map(|c| Tab {
-                id: Uuid::new_v4().to_string(),
-                url: c.url.clone(),
-                title: c.title.clone(),
-                favicon: c.favicon.clone(),
-                is_loading: false,
-                can_go_back: false,
-                can_go_forward: false,
-                is_pinned: c.is_pinned,
-                is_muted: false,
-                is_audible: false,
-                is_hibernated: true,
-                group_id: c.group_id.clone(),
-                workspace_id: c.workspace_id.clone(),
-                memory_kb: 0,
-                cpu_percent: 0.0,
-                last_active_at: c.closed_at,
-                is_private: false,
-                zoom_factor: 1.0,
-                scroll_y: None,
-                blocked_count: None,
-                parent_tab_id: None,
-                island_id: None,
-                is_suspended: false,
-                media_paused: false,
-                is_pip: false,
-            })
-            .collect();
+pub(super) struct SessionBuildInput<'a> {
+    pub active_workspace_id: &'a str,
+    pub active_tab_id: Option<&'a str>,
+    pub split_view: &'a SplitViewState,
+    pub workspaces: &'a [Workspace],
+    pub tab_groups: &'a [TabGroup],
+    pub primary_closed_tabs: &'a [ClosedTabEntry],
+    pub primary_tabs: &'a [Tab],
+    pub window_tab_lists: &'a [&'a [Tab]],
+    pub forgetful_domains: &'a [String],
+    pub closed_limit: usize,
+}
 
-        let session = SessionData {
-            version: 2,
-            saved_at: now_millis(),
-            active_workspace_id: self.active_workspace_id.clone(),
-            active_tab_id: if active_is_private_or_forgetful {
-                None
-            } else {
-                self.active_tab_id.clone()
-            },
-            split_view: self.split_view.clone(),
-            workspaces: self.workspaces.clone(),
-            tab_groups: self.tab_groups.clone(),
-            tabs: self
-                .tabs
-                .iter()
-                .filter(|t| {
-                    !t.is_private && !super::forgetful::is_url_forgetful(&t.url, &forgetful_domains)
-                })
-                .map(|t| SavedTab {
+pub(super) fn build_session_data_from_parts(input: SessionBuildInput<'_>) -> SessionData {
+    let active_is_private_or_forgetful = input
+        .active_tab_id
+        .and_then(|id| input.primary_tabs.iter().find(|t| t.id == id))
+        .map(|t| {
+            t.is_private || super::forgetful::is_url_forgetful(&t.url, input.forgetful_domains)
+        })
+        .unwrap_or(false);
+
+    let closed_tabs: Vec<Tab> = input
+        .primary_closed_tabs
+        .iter()
+        .filter(|c| !super::forgetful::is_url_forgetful(&c.url, input.forgetful_domains))
+        .take(input.closed_limit)
+        .map(|c| Tab {
+            id: Uuid::new_v4().to_string(),
+            url: c.url.clone(),
+            title: c.title.clone(),
+            favicon: c.favicon.clone(),
+            is_loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            is_pinned: c.is_pinned,
+            is_muted: false,
+            is_audible: false,
+            is_hibernated: true,
+            group_id: c.group_id.clone(),
+            workspace_id: c.workspace_id.clone(),
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            last_active_at: c.closed_at,
+            is_private: false,
+            zoom_factor: 1.0,
+            scroll_y: None,
+            blocked_count: None,
+            parent_tab_id: None,
+            island_id: None,
+            is_suspended: false,
+            media_paused: false,
+            is_pip: false,
+        })
+        .collect();
+
+    let mut saved_tabs: Vec<SavedTab> = Vec::new();
+    for tabs in input.window_tab_lists {
+        for t in *tabs {
+            if !t.is_private
+                && !super::forgetful::is_url_forgetful(&t.url, input.forgetful_domains)
+            {
+                saved_tabs.push(SavedTab {
                     id: t.id.clone(),
                     url: t.url.clone(),
                     title: t.title.clone(),
@@ -1985,13 +2272,48 @@ impl BrowserEngine {
                     zoom_factor: t.zoom_factor,
                     scroll_y: t.scroll_y,
                     island_id: t.island_id.clone(),
-                })
-                .collect(),
-            closed_tabs,
-            unclean_shutdown: true,
-        };
-        self.storage_lock().save_session(session);
+                });
+            }
+        }
     }
+
+    SessionData {
+        version: 2,
+        saved_at: now_millis(),
+        active_workspace_id: input.active_workspace_id.to_string(),
+        active_tab_id: if active_is_private_or_forgetful {
+            None
+        } else {
+            input.active_tab_id.map(str::to_string)
+        },
+        split_view: input.split_view.clone(),
+        workspaces: input.workspaces.to_vec(),
+        tab_groups: input.tab_groups.to_vec(),
+        tabs: saved_tabs,
+        closed_tabs,
+        unclean_shutdown: true,
+    }
+}
+
+pub(super) fn build_session_data(
+    primary: &BrowserEngine,
+    engines: &[&BrowserEngine],
+    forgetful_domains: &[String],
+    closed_limit: usize,
+) -> SessionData {
+    let window_tab_lists: Vec<&[Tab]> = engines.iter().map(|e| e.tabs.as_slice()).collect();
+    build_session_data_from_parts(SessionBuildInput {
+        active_workspace_id: &primary.active_workspace_id,
+        active_tab_id: primary.active_tab_id.as_deref(),
+        split_view: &primary.split_view,
+        workspaces: &primary.workspaces,
+        tab_groups: &primary.tab_groups,
+        primary_closed_tabs: &primary.closed_tabs,
+        primary_tabs: &primary.tabs,
+        window_tab_lists: &window_tab_lists,
+        forgetful_domains,
+        closed_limit,
+    })
 }
 
 /// Returns `true` when `theme` or any `theme_schedule_*` field changed between `prev` and `next`.
@@ -2073,5 +2395,37 @@ mod tests {
         assert!(!super::is_download_deleted(&id));
         super::mark_downloads_deleted([id.clone()]);
         assert!(super::is_download_deleted(&id));
+    }
+
+    #[test]
+    fn sanitize_boost_css_blocks_obfuscated_imports_urls_and_preserves_content_strings() {
+        // Comments & \xx CSS hex escapes must not bypass expression() / -moz-binding
+        let obfuscated = r#"
+            div { width: exp/*comment*/ression(alert(1)); }
+            span { width: \65\78pression(alert(2)); }
+            p { behavior: url(https://evil.test/x.htc); -moz-\62inding: url(//evil.test/b.xml); }
+        "#;
+        let out_obf = super::sanitize_boost_css(obfuscated);
+        let lower_obf = out_obf.to_ascii_lowercase();
+        assert!(!lower_obf.contains("expression("));
+        assert!(!lower_obf.contains("behavior:"));
+        assert!(!lower_obf.contains("-moz-binding"));
+        assert!(!lower_obf.contains("evil.test"));
+
+        // Multiline @import and external url(http/https/protocol-relative) must be stripped
+        let multiline_import = "@im/*x*/port\n  url(\n  \"https://evil.example/a.css\"\n);\nbody { color: #fff; background: url(\"https://tracker.example/px.png\"); mask: url(//cdn.evil/m.png); clip-path: url(#safe-clip); }";
+        let out_imp = super::sanitize_boost_css(multiline_import);
+        assert!(!out_imp.to_ascii_lowercase().contains("@import"));
+        assert!(!out_imp.contains("evil.example"));
+        assert!(!out_imp.contains("tracker.example"));
+        assert!(!out_imp.contains("cdn.evil"));
+        assert!(out_imp.contains("color: #fff;"));
+        assert!(out_imp.contains("url(#safe-clip)"));
+
+        // Quoted content: "..." strings (including tags / unicode escapes) must remain intact
+        let quoted = r#".badge::before { content: "<tag> \2022 @import url(https://ok)"; color: red; }</style>"#;
+        let out_q = super::sanitize_boost_css(quoted);
+        assert!(out_q.contains(r#"content: "<tag> \2022 @import url(https://ok)";"#));
+        assert!(!out_q.to_ascii_lowercase().contains("</style>"));
     }
 }

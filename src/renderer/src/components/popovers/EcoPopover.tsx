@@ -13,9 +13,10 @@ import {
 } from 'lucide-react';
 import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
 import {
+  useApi,
   useMetrics,
-  useOverlay,
-  useSettings,
+  useOverlayCore,
+  useSettingsCore,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
@@ -60,10 +61,11 @@ const NET_PRESETS: { label: string; downKbps: number; upKbps: number }[] = [
 ];
 
 export const EcoPopover: React.FC = () => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { metrics } = useMetrics();
   const { showToast } = useToast();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { openInternalPage } = useTabsCore();
   const { t } = useI18n();
 
@@ -76,6 +78,10 @@ export const EcoPopover: React.FC = () => {
 
   const cpuTimerRef = useRef<number | null>(null);
   const ramTimerRef = useRef<number | null>(null);
+  const pendingCpuRef = useRef<number | null>(null);
+  const pendingRamRef = useRef<number | null>(null);
+  const apiRef = useRef(api);
+  apiRef.current = api;
 
   const isOpen = activePopover === 'eco';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -93,11 +99,37 @@ export const EcoPopover: React.FC = () => {
   }, [limiter.ramLimitMb]);
 
   useEffect(() => {
-    return () => {
-      if (cpuTimerRef.current !== null) window.clearTimeout(cpuTimerRef.current);
-      if (ramTimerRef.current !== null) window.clearTimeout(ramTimerRef.current);
+    const flushPendingDrafts = () => {
+      if (cpuTimerRef.current !== null) {
+        window.clearTimeout(cpuTimerRef.current);
+        cpuTimerRef.current = null;
+      }
+      if (ramTimerRef.current !== null) {
+        window.clearTimeout(ramTimerRef.current);
+        ramTimerRef.current = null;
+      }
+      const patch: Partial<ResourceLimiterConfig> = {};
+      if (pendingCpuRef.current !== null) {
+        patch.cpuLimitEnabled = true;
+        patch.cpuLimitPercent = pendingCpuRef.current;
+        pendingCpuRef.current = null;
+      }
+      if (pendingRamRef.current !== null) {
+        patch.ramLimitEnabled = true;
+        patch.ramLimitMb = pendingRamRef.current;
+        pendingRamRef.current = null;
+      }
+      if (Object.keys(patch).length > 0) {
+        void apiRef.current.performance.updateLimiter(patch).catch(() => {});
+      }
     };
-  }, []);
+
+    if (!isOpen) {
+      flushPendingDrafts();
+      return;
+    }
+    return flushPendingDrafts;
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -111,18 +143,22 @@ export const EcoPopover: React.FC = () => {
 
   const handleCpuSliderChange = (value: number) => {
     setCpuDraft(value);
+    pendingCpuRef.current = value;
     if (cpuTimerRef.current !== null) window.clearTimeout(cpuTimerRef.current);
     cpuTimerRef.current = window.setTimeout(() => {
       cpuTimerRef.current = null;
+      pendingCpuRef.current = null;
       void updateLimiter({ cpuLimitEnabled: true, cpuLimitPercent: value });
     }, 150);
   };
 
   const handleRamSliderChange = (value: number) => {
     setRamDraft(value);
+    pendingRamRef.current = value;
     if (ramTimerRef.current !== null) window.clearTimeout(ramTimerRef.current);
     ramTimerRef.current = window.setTimeout(() => {
       ramTimerRef.current = null;
+      pendingRamRef.current = null;
       void updateLimiter({ ramLimitEnabled: true, ramLimitMb: value });
     }, 150);
   };

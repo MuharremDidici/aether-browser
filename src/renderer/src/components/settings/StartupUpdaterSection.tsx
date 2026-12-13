@@ -15,8 +15,9 @@ import {
 import { APP_VERSION, INTERNAL_NEW_TAB_URL } from '@shared/constants';
 import type { AppInstallStatus, SessionSnapshot } from '@shared/types';
 import {
+  useApi,
   useAppUpdate,
-  useSettings,
+  useSettingsCore,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
@@ -46,28 +47,50 @@ function normalizeValidHomepageUrl(raw: string): string | null {
   return null;
 }
 
-export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api, settings } = useSettings();
+function isValidDownloadDirectory(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  if (/[\u0000-\u001f\u007f<>"|?*]/.test(trimmed)) return false;
+  return /^(?:[A-Za-z]:[\\/]|\\\\|\/|~(?:[\\/]|$))/.test(trimmed);
+}
+
+export const StartupSection: React.FC<{
+  compact?: boolean;
+  onSettingSaved?: () => void;
+}> = ({ compact = false, onSettingSaved }) => {
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { tabs } = useTabsCore();
   const { t, lang } = useI18n();
 
   const [downloadDirInput, setDownloadDirInput] = useState(settings.downloadDirectory ?? '');
+  const [downloadDirError, setDownloadDirError] = useState('');
   const [homepageInput, setHomepageInput] = useState(
     settings.homepageUrl ?? INTERNAL_NEW_TAB_URL
   );
   const [homepageError, setHomepageError] = useState('');
   const [sessions, setSessions] = useState<SessionSnapshot[]>([]);
   const [sessionName, setSessionName] = useState('');
+  const [sessionError, setSessionError] = useState('');
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
 
   const lastSavedHomepageRef = useRef(settings.homepageUrl ?? INTERNAL_NEW_TAB_URL);
   const lastSavedDownloadDirRef = useRef(settings.downloadDirectory ?? '');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const dir = settings.downloadDirectory ?? '';
     setDownloadDirInput(dir);
     lastSavedDownloadDirRef.current = dir;
+    setDownloadDirError('');
   }, [settings.downloadDirectory]);
 
   useEffect(() => {
@@ -80,6 +103,7 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
   const runSettingUpdate = async (action: () => Promise<unknown>) => {
     try {
       await action();
+      onSettingSaved?.();
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -88,9 +112,9 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
   const loadSessions = useCallback(async () => {
     try {
       const list = await api.sessions.list();
-      setSessions(list);
+      if (mountedRef.current) setSessions(list);
     } catch {
-      setSessions([]);
+      if (mountedRef.current) setSessions([]);
     }
   }, [api]);
 
@@ -103,8 +127,10 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
       const result = await api.dialog.pickFolder(downloadDirInput.trim() || undefined);
       if (!result.canceled && result.path) {
         setDownloadDirInput(result.path);
+        setDownloadDirError('');
         lastSavedDownloadDirRef.current = result.path;
         await api.settings.update({ downloadDirectory: result.path });
+        onSettingSaved?.();
         showToast(t('settings.savedToast'), 'success');
       }
     } catch {
@@ -112,8 +138,15 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
     }
   };
 
-  const handleSaveDownloadDir = async () => {
+  const handleSaveDownloadDir = async (notifyOnInvalid = true) => {
     const trimmed = downloadDirInput.trim();
+    if (!isValidDownloadDirectory(trimmed)) {
+      const msg = t('settings.downloadDirectoryPlaceholder');
+      setDownloadDirError(msg);
+      if (notifyOnInvalid) showToast(t('settings.downloadDirectory'), 'error');
+      return;
+    }
+    setDownloadDirError('');
     if (trimmed === lastSavedDownloadDirRef.current) return;
     lastSavedDownloadDirRef.current = trimmed;
     await runSettingUpdate(async () => {
@@ -125,7 +158,11 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
   const handleSaveSession = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = sessionName.trim();
-    if (!name) return;
+    if (!name) {
+      setSessionError(t('sessions.namePlaceholder'));
+      return;
+    }
+    setSessionError('');
     const openList = tabs
       .filter((tb) => !tb.isPrivate)
       .map((tb) => ({ url: tb.url, title: tb.title }));
@@ -139,12 +176,12 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
     }
   };
 
-  const handleSaveHomepage = async (showErrorIfInvalid = true) => {
+  const handleSaveHomepage = async (notifyToast = true) => {
     const validated = normalizeValidHomepageUrl(homepageInput);
     if (!validated) {
-      if (showErrorIfInvalid) {
-        const msg = t('settings.invalidHomepageUrl');
-        setHomepageError(msg);
+      const msg = t('settings.invalidHomepageUrl');
+      setHomepageError(msg);
+      if (notifyToast) {
         showToast(msg, 'error');
       }
       return;
@@ -238,7 +275,7 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            void handleSaveDownloadDir();
+            void handleSaveDownloadDir(true);
           }}
           className="pt-1 space-y-1.5"
         >
@@ -250,8 +287,11 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
               id="settings-download-dir"
               aria-label={t('settings.downloadDirectory')}
               value={downloadDirInput}
-              onChange={(e) => setDownloadDirInput(e.target.value)}
-              onBlur={() => void handleSaveDownloadDir()}
+              onChange={(e) => {
+                setDownloadDirInput(e.target.value);
+                if (downloadDirError) setDownloadDirError('');
+              }}
+              onBlur={() => void handleSaveDownloadDir(false)}
               placeholder={t('settings.downloadDirectoryPlaceholder')}
               className="flex-1 min-w-[160px] px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
             />
@@ -270,6 +310,9 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
               {t('common.save')}
             </button>
           </div>
+          {downloadDirError && (
+            <p className="text-[11px] text-[var(--aether-danger-fg)]">{downloadDirError}</p>
+          )}
         </form>
       </SettingCard>
 
@@ -328,21 +371,29 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
 
       {/* Saved Sessions */}
       <SettingCard title={t('sessions.title')}>
-        <form onSubmit={handleSaveSession} className="flex gap-2">
-          <input
-            required
-            aria-label={t('sessions.namePlaceholder')}
-            value={sessionName}
-            onChange={(e) => setSessionName(e.target.value)}
-            placeholder={t('sessions.namePlaceholder')}
-            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
-          />
-          <button
-            type="submit"
-            className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium shrink-0"
-          >
-            {t('sessions.saveCurrent')}
-          </button>
+        <form onSubmit={handleSaveSession} className="space-y-1.5">
+          <div className="flex gap-2">
+            <input
+              required
+              aria-label={t('sessions.namePlaceholder')}
+              value={sessionName}
+              onChange={(e) => {
+                setSessionName(e.target.value);
+                if (sessionError) setSessionError('');
+              }}
+              placeholder={t('sessions.namePlaceholder')}
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+            />
+            <button
+              type="submit"
+              className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium shrink-0"
+            >
+              {t('sessions.saveCurrent')}
+            </button>
+          </div>
+          {sessionError && (
+            <p className="text-[11px] text-[var(--aether-danger-fg)]">{sessionError}</p>
+          )}
         </form>
         {sessions.length === 0 ? (
           <div className="text-[12px] text-chrome-muted py-2">{t('sessions.empty')}</div>
@@ -423,8 +474,11 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
   );
 };
 
-export const UpdaterAboutSection: React.FC = () => {
-  const { api, settings } = useSettings();
+export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
+  onSettingSaved,
+}) => {
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { updateState, checkForUpdates, downloadUpdate, installAndRestart } = useAppUpdate();
   const { t, lang } = useI18n();
@@ -508,6 +562,7 @@ export const UpdaterAboutSection: React.FC = () => {
   const runSettingUpdate = async (action: () => Promise<unknown>) => {
     try {
       await action();
+      onSettingSaved?.();
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }

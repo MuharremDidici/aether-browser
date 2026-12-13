@@ -137,7 +137,7 @@ pub(super) fn validate_reusable_private_profile_dir(raw: &str) -> Option<PathBuf
 }
 
 pub fn remove_dir_with_retry(dir: PathBuf) {
-    if std::fs::remove_dir_all(&dir).is_ok() {
+    if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
         return;
     }
     std::thread::spawn(move || {
@@ -148,6 +148,20 @@ pub fn remove_dir_with_retry(dir: PathBuf) {
             }
         }
     });
+}
+
+/// Bounded synchronous retry removal for shutdown paths where `ControlFlow::Exit`
+/// would terminate a detached cleanup thread before WebView2 releases file locks.
+pub fn remove_dir_with_retry_sync(dir: &Path) {
+    if !dir.exists() || std::fs::remove_dir_all(dir).is_ok() {
+        return;
+    }
+    for delay_ms in [50u64, 100, 200, 300] {
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        if !dir.exists() || std::fs::remove_dir_all(dir).is_ok() {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -21,8 +21,10 @@ import {
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import type { Bookmark, Tab, Workspace } from '@shared/types';
 import {
+  useApi,
   useOverlay,
-  useSettings,
+  useOverlayCore,
+  useSettingsCore,
   useShieldStats,
   useToast,
 } from '../../store/useBrowserStore';
@@ -39,15 +41,16 @@ import {
 import { AnchoredPopover } from '../AnchoredPopover';
 
 const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPage }) => {
-  const { settings } = useSettings();
+  const { settings } = useSettingsCore();
   const { shieldStats } = useShieldStats();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
 
   return (
     <button
       type="button"
       aria-label={t('shield.title')}
+      aria-expanded={activePopover === 'shield'}
       title={`${t('shield.title')}: ${shieldStats.totalBlocked}`}
       onClick={() => setActivePopover(activePopover === 'shield' ? 'none' : 'shield')}
       className={`relative flex items-center justify-center h-6 rounded-full transition-colors shrink-0 ${
@@ -101,7 +104,8 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
   onOpenBookmarkPopover,
   onToggleReaderMode,
 }) => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const {
     activePopover,
     setActivePopover,
@@ -161,6 +165,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         <button
           type="button"
           title={t('containers.title')}
+          aria-expanded={activePopover === 'workspace'}
           data-popover-trigger="workspace"
           onClick={() => setActivePopover(activePopover === 'workspace' ? 'none' : 'workspace')}
           className="hidden sm:inline-flex items-center gap-1 h-5 px-2 mr-0.5 rounded-full text-[10px] font-semibold border shrink-0"
@@ -228,6 +233,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         <button
           type="button"
           aria-label={t('boost.title')}
+          aria-expanded={activePopover === 'boost'}
           title={t('boost.title')}
           onClick={() => setActivePopover(activePopover === 'boost' ? 'none' : 'boost')}
           className="flex items-center justify-center w-6 h-6 rounded-full bg-accent-soft text-accent transition-colors shrink-0"
@@ -240,6 +246,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         <button
           type="button"
           aria-label={t('toolbar.translate')}
+          aria-expanded={activePopover === 'translate'}
           title={t('toolbar.translate')}
           onClick={() => setActivePopover(activePopover === 'translate' ? 'none' : 'translate')}
           className="flex items-center justify-center w-6 h-6 rounded-full bg-accent-soft text-accent transition-colors shrink-0"
@@ -264,6 +271,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         <button
           type="button"
           aria-label={t('vault.keyButtonTitle')}
+          aria-expanded={activePopover === 'password'}
           title={t('vault.keyButtonTitle')}
           onClick={() => setActivePopover(activePopover === 'password' ? 'none' : 'password')}
           className={`relative flex items-center justify-center w-6 h-6 rounded-full transition-colors shrink-0 ${

@@ -22,8 +22,9 @@ import {
 } from 'lucide-react';
 import type { SidebarApp } from '@shared/types';
 import {
-  useOverlay,
-  useSettings,
+  useApi,
+  useOverlayCore,
+  useSettingsCore,
   useTabsCore,
   type ExtendedSidebarPanel,
 } from '../store/useBrowserStore';
@@ -122,8 +123,9 @@ function renderAppIcon(icon: string): React.ReactNode {
 }
 
 export const Sidebar: React.FC = React.memo(() => {
-  const { api, settings } = useSettings();
-  const { sidebarPanel, setSidebarPanel, toggleSidebarPanel, invalidateCutouts } = useOverlay();
+  const api = useApi();
+  const { settings } = useSettingsCore();
+  const { sidebarPanel, setSidebarPanel, toggleSidebarPanel, invalidateCutouts } = useOverlayCore();
   const { tabs, activeTab, activeWorkspaceId, activeWorkspace, openInternalPage } = useTabsCore();
   const { t } = useI18n();
 
@@ -134,6 +136,8 @@ export const Sidebar: React.FC = React.memo(() => {
     loadBoolPref(SIDEBAR_RAIL_COLLAPSED_KEY, false)
   );
   const [panelWidth, setPanelWidth] = useState<number>(() => loadSidebarWidth());
+  const sidebarContainerRef = useRef<HTMLDivElement>(null);
+  const tablistRef = useRef<HTMLDivElement>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   const isResizingRef = useRef(false);
 
@@ -155,13 +159,26 @@ export const Sidebar: React.FC = React.memo(() => {
   // Keep ToastContainer right offset & WebView2 cutouts synchronized with sidebar dimensions
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    const panelW = isPanelOpen ? Math.min(panelWidth, Math.round(window.innerWidth * 0.85)) : 0;
-    const railW = showRail ? 44 : 0;
-    document.documentElement.style.setProperty('--aether-sidebar-offset', `${panelW + railW}px`);
+    const syncSidebarOffset = () => {
+      const panelW = isPanelOpen ? Math.min(panelWidth, Math.round(window.innerWidth * 0.85)) : 0;
+      const railW = showRail ? 44 : 0;
+      document.documentElement.style.setProperty('--aether-sidebar-offset', `${panelW + railW}px`);
+    };
+    syncSidebarOffset();
+    const ro =
+      typeof ResizeObserver !== 'undefined' && sidebarContainerRef.current
+        ? new ResizeObserver(syncSidebarOffset)
+        : null;
+    if (ro && sidebarContainerRef.current) {
+      ro.observe(sidebarContainerRef.current);
+    }
+    window.addEventListener('resize', syncSidebarOffset);
     if (!isResizingRef.current) {
       invalidateCutouts?.();
     }
     return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncSidebarOffset);
       document.documentElement.style.setProperty('--aether-sidebar-offset', '0px');
     };
   }, [isPanelOpen, showRail, panelWidth, invalidateCutouts]);
@@ -290,8 +307,10 @@ export const Sidebar: React.FC = React.memo(() => {
     return null;
   }
 
+  const hasActivePanelTab = panelTabs.some((pt) => pt.id === sidebarPanel);
+
   return (
-    <div className={`flex h-full shrink-0 ${framedCanvas ? 'gap-2' : ''}`}>
+    <div ref={sidebarContainerRef} className={`flex h-full shrink-0 ${framedCanvas ? 'gap-2' : ''}`}>
       {/* Expanded Right Panel with Left-Edge Drag Resize */}
       {isPanelOpen && (
         <aside
@@ -344,16 +363,44 @@ export const Sidebar: React.FC = React.memo(() => {
 
           <div className="flex items-center justify-between px-2 h-10 border-b border-chrome shrink-0">
             <div
+              ref={tablistRef}
               role="tablist"
               aria-label={t('toolbar.sidebar')}
+              onKeyDown={(e) => {
+                if (
+                  e.key !== 'ArrowLeft' &&
+                  e.key !== 'ArrowRight' &&
+                  e.key !== 'Home' &&
+                  e.key !== 'End'
+                ) {
+                  return;
+                }
+                const list = tablistRef.current;
+                if (!list) return;
+                const tabEls = Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]'));
+                if (tabEls.length === 0) return;
+                const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
+                const idx = current ? tabEls.indexOf(current) : -1;
+                if (idx === -1) return;
+                e.preventDefault();
+                let nextIdx = idx;
+                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabEls.length;
+                else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabEls.length) % tabEls.length;
+                else if (e.key === 'Home') nextIdx = 0;
+                else if (e.key === 'End') nextIdx = tabEls.length - 1;
+                tabEls[nextIdx]?.focus();
+              }}
               className="flex items-center gap-0.5 overflow-x-auto no-scrollbar"
             >
-              {panelTabs.map((pt) => (
+              {panelTabs.map((pt, idx) => (
                 <button
                   key={pt.id}
+                  id={`aether-sidebar-tab-${pt.id}`}
                   type="button"
                   role="tab"
+                  tabIndex={sidebarPanel === pt.id || (!hasActivePanelTab && idx === 0) ? 0 : -1}
                   aria-selected={sidebarPanel === pt.id}
+                  aria-controls="aether-sidebar-tabpanel"
                   title={pt.label}
                   aria-label={pt.label}
                   onClick={() => setSidebarPanel(pt.id)}
@@ -393,7 +440,13 @@ export const Sidebar: React.FC = React.memo(() => {
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div
+            id="aether-sidebar-tabpanel"
+            role="tabpanel"
+            aria-labelledby={hasActivePanelTab ? `aether-sidebar-tab-${sidebarPanel}` : undefined}
+            aria-label={!hasActivePanelTab ? t('toolbar.sidebar') : undefined}
+            className="flex-1 min-h-0 flex flex-col overflow-hidden"
+          >
             <Suspense fallback={<SidebarFallback />}>
               {sidebarPanel === 'ai' && <AiAssistantPanel />}
               {sidebarPanel === 'bookmarks' && <BookmarksPage compact />}

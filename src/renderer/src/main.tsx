@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import type { ThemeMode } from '@shared/types';
 import { App } from './App';
+import { loadLocale, normalizeLang } from './i18n/localeCache';
 import {
   applyThemeToDocument,
   getSavedAccentId,
@@ -35,10 +36,29 @@ function applyInitialTheme(): void {
   }
 }
 
-applyInitialTheme();
+async function bootstrapRenderer(): Promise<void> {
+  applyInitialTheme();
+  let initialLang = normalizeLang();
+  try {
+    const storedLang = localStorage.getItem('aether.language');
+    if (storedLang) {
+      initialLang = normalizeLang(storedLang);
+    }
+  } catch {
+    // ignore storage errors
+  }
 
-ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
-);
+  try {
+    await loadLocale(initialLang);
+  } catch {
+    // fall back to preloaded English dictionary on chunk load failure
+  }
+
+  ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+    <React.StrictMode>
+      <App />
+    </React.StrictMode>
+  );
+}
+
+void bootstrapRenderer();

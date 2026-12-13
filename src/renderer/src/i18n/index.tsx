@@ -1,5 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import type { BrowserSettings } from '@shared/types';
 import {
   SUPPORTED_LANGUAGES,
   TRANSLATE_TARGET_LANGUAGES,
@@ -13,7 +12,12 @@ import {
   resetLocaleCache,
   translateCached,
 } from './localeCache';
-import { useSettings } from '../store/useBrowserStore';
+import {
+  SettingsContext,
+  TabsCoreContext,
+  useApi,
+  useSettingsCore,
+} from '../store/useBrowserStore';
 
 export {
   SUPPORTED_LANGUAGES,
@@ -48,16 +52,20 @@ export interface I18nContextValue {
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
+  const tabsCore = useContext(TabsCoreContext);
+  const legacySettings = useContext(SettingsContext);
+  const hasLoadedSettings = Boolean(legacySettings) || Boolean(tabsCore?.ready);
   const settingsLang = settings.language;
   const [lang, setLangState] = useState<LanguageCode>(() =>
-    settingsLang ? normalizeLang(settingsLang) : getSavedLang()
+    hasLoadedSettings && settingsLang ? normalizeLang(settingsLang) : getSavedLang()
   );
   const [localeRevision, setLocaleRevision] = useState(0);
 
   // Sync when settings.language arrives from native Rust / Electron backend
   useEffect(() => {
-    if (settingsLang) {
+    if (hasLoadedSettings && settingsLang) {
       const normalized = normalizeLang(settingsLang);
       setLangState(normalized);
       try {
@@ -66,7 +74,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // ignore
       }
     }
-  }, [settingsLang]);
+  }, [hasLoadedSettings, settingsLang]);
 
   // Dynamically load active non-English locale on demand and cache it
   useEffect(() => {
@@ -91,7 +99,7 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // ignore
       }
       api.settings
-        .update({ language: code } as Partial<BrowserSettings>)
+        .update({ language: code })
         .catch(() => {});
     },
     [api]

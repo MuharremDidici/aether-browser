@@ -16,17 +16,30 @@ import {
 } from 'lucide-react';
 import type { AiChatMessage } from '@shared/types';
 import {
-  useSettings,
+  useApi,
+  useSettingsCore,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { getHostname, isInternalUrl } from '../../utils/format';
+import { getHostname, isInternalUrl, isSafeNavigationUrl } from '../../utils/format';
 import { Checkbox } from '../Checkbox';
 import { SafeMarkdownPreview } from './SafeMarkdownPreview';
 
 const AI_CHAT_STORAGE_KEY = 'aether.ai.chatHistory';
 const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
+
+let privatePendingPrompt = '';
+
+export function setPrivatePendingAiPrompt(prompt: string): void {
+  privatePendingPrompt = prompt.trim();
+}
+
+function consumePrivatePendingAiPrompt(): string {
+  const val = privatePendingPrompt;
+  privatePendingPrompt = '';
+  return val;
+}
 
 function loadSavedMessages(): AiChatMessage[] {
   try {
@@ -55,12 +68,20 @@ function loadSavedMessages(): AiChatMessage[] {
 }
 
 export const AiAssistantPanel: React.FC = () => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { showToast } = useToast();
-  const { activeTab, activeTabId, openInternalPage } = useTabsCore();
+  const { activeTab, activeTabId, activeWorkspace, openInternalPage } = useTabsCore();
   const { t, lang } = useI18n();
 
-  const [messages, setMessages] = useState<AiChatMessage[]>(() => loadSavedMessages());
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+  const isPrivateModeRef = useRef(isPrivateMode);
+  isPrivateModeRef.current = isPrivateMode;
+  const prevPrivateModeRef = useRef(isPrivateMode);
+
+  const [messages, setMessages] = useState<AiChatMessage[]>(() =>
+    isPrivateMode ? [] : loadSavedMessages()
+  );
   const [input, setInput] = useState('');
   const [includeContext, setIncludeContext] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -75,12 +96,24 @@ export const AiAssistantPanel: React.FC = () => {
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (prevPrivateModeRef.current === isPrivateMode) return;
+    prevPrivateModeRef.current = isPrivateMode;
+    requestSeqRef.current += 1;
+    setLoading(false);
+    setErrorBanner(null);
+    setStoppedNotice(false);
+    setConfirmClear(false);
+    setMessages(isPrivateMode ? [] : loadSavedMessages());
+  }, [isPrivateMode]);
+
+  useEffect(() => {
+    if (isPrivateMode) return;
     try {
       sessionStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-50)));
     } catch {
       // ignore storage errors
     }
-  }, [messages]);
+  }, [messages, isPrivateMode]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -96,7 +129,13 @@ export const AiAssistantPanel: React.FC = () => {
   useEffect(() => {
     const consumePendingPrompt = (incoming?: string) => {
       let text = incoming?.trim() ?? '';
-      if (!text) {
+      if (isPrivateModeRef.current) {
+        if (!text) {
+          text = consumePrivatePendingAiPrompt();
+        } else {
+          consumePrivatePendingAiPrompt();
+        }
+      } else if (!text) {
         try {
           text = sessionStorage.getItem(AI_PENDING_PROMPT_KEY)?.trim() ?? '';
           if (text) sessionStorage.removeItem(AI_PENDING_PROMPT_KEY);
@@ -480,11 +519,12 @@ export const AiAssistantPanel: React.FC = () => {
                       content={m.content}
                       copyLabel={t('markdown.copyCode')}
                       copiedLabel={t('markdown.copied')}
-                      onOpenLink={(url) =>
+                      onOpenLink={(url) => {
+                        if (!isSafeNavigationUrl(url)) return;
                         void api.tabs
                           .create({ url, activate: true })
-                          .catch(() => showToast(t('common.actionFailed'), 'error'))
-                      }
+                          .catch(() => showToast(t('common.actionFailed'), 'error'));
+                      }}
                     />
                     <div className="flex items-center justify-end gap-1 pt-1.5 border-t border-chrome">
                       <button

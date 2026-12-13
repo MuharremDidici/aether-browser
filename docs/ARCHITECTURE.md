@@ -9,12 +9,12 @@
 
 ## 1. Multi-Process Native Rust + WebView2 Architecture
 
-Aether Browser v2 runs as a **single ~10–15 MB native Rust executable (`aether-browser.exe`)** orchestrating OS-native **Microsoft Edge WebView2** instances via `tao`, `wry`, and `webview2-com`. All legacy Electron v1 code (`src/main/`, `src/preload/`, `electron`, `electron-vite`) has been removed.
+Aether Browser v2 runs as a **single ~27–29 MB native Rust executable (`aether-browser.exe`)** orchestrating OS-native **Microsoft Edge WebView2** instances via `tao`, `wry`, and `webview2-com`. All legacy Electron v1 code (`src/main/`, `src/preload/`, `electron`, `electron-vite`) has been removed.
 
 ```mermaid
 flowchart TB
     subgraph OS["Windows 10 / 11 OS Process Space"]
-        subgraph RustHost["Native Rust Host Process (aether-browser.exe — ~10-15 MB)"]
+        subgraph RustHost["Native Rust Host Process (aether-browser.exe — ~27–29 MB)"]
             MAIN["crates/aether-app/src/main.rs<br/>tao Event Loop, Bootstrap, Compositor & Window Manager"]
             BROWSER["crates/aether-app/src/browser/<br/>Container WebContexts, Tabs, Split View, IPC Router"]
             HOOKS["crates/aether-app/src/webview2_hooks/<br/>Shield, Certs, Permissions, CDP Throttle/Screenshot, Media, Reader"]
@@ -54,7 +54,7 @@ flowchart TB
 ```
 
 ### Key Architectural Pillars
-1. **Zero Bundled Chromium / Zero Node.js:** Windows 10/11 ships with the evergreen Edge WebView2 runtime shared at the OS level, cutting baseline RAM by **60%–75%** and shrinking the Aether binary to **~10–15 MB**.
+1. **Zero Bundled Chromium / Zero Node.js:** Windows 10/11 ships with the evergreen Edge WebView2 runtime shared at the OS level, cutting baseline RAM by **60%–75%** and shrinking the Aether binary to **~27–29 MB**.
 2. **Real Per-Workspace Containers:** `crates/aether-app/src/browser/` maintains per-workspace `WebContext` instances keyed by workspace partition (`persist:personal`, `persist:work`, `persist:research`, `private:ephemeral`), isolating cookies, IndexedDB, localStorage, and cache between workspaces. Private containers use ephemeral temp directories cleaned on close and orphan-swept on startup.
 3. **True OS-Level Suspension & Active Resource Limiters:** `ICoreWebView2_3::TrySuspend()` freezes idle background tabs at **0% CPU/GPU** (after the Eco delay, sparing audio/pinned/active tabs), while `limiter.rs` enforces real Windows Job Object CPU caps, `EmptyWorkingSet` trimming, `SetMemoryUsageTargetLevel(LOW)`, and CDP `Network.emulateNetworkConditions` bandwidth caps.
 4. **4-Engine Network + Scriptlet Shield with `< 5 ms` Snapshot Cache:** `aether-shield` runs four isolated `adblock-rust` engines behind a `RwLock` with binary snapshot serialization, full third-party iframe blocking, `$redirect` surrogates, and 37+ all-frame scriptlets.

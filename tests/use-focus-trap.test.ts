@@ -49,8 +49,8 @@ function createMockElement(
     hasAttribute(name: string) {
       return Object.prototype.hasOwnProperty.call(attributes, name);
     },
-    getAttribute(name: string) {
-      return Object.prototype.hasOwnProperty.call(attributes, name) ? attributes[name] : null;
+    getAttribute(name: string): string | null {
+      return Object.prototype.hasOwnProperty.call(attributes, name) ? (attributes[name] ?? null) : null;
     },
     setAttribute(name: string, val: string) {
       attributes[name] = val;

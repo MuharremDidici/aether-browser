@@ -55,6 +55,7 @@ import { ToggleSwitch } from '../src/renderer/src/components/ToggleSwitch';
 import { TranslatePopover } from '../src/renderer/src/components/TranslatePopover';
 import { DownloadsPage } from '../src/renderer/src/components/pages/DownloadsPage';
 import { InternalPageRouter } from '../src/renderer/src/components/pages/InternalPageRouter';
+import { NtpQuickControls } from '../src/renderer/src/components/pages/newtab/NtpQuickControls';
 import { PerformancePage } from '../src/renderer/src/components/pages/PerformancePage';
 import { SettingsPage } from '../src/renderer/src/components/pages/SettingsPage';
 import {
@@ -94,6 +95,7 @@ function makeTab(overrides: Partial<Tab> = {}): Tab {
     id: 'tab-1',
     title: 'Example Site',
     url: 'https://example.com/docs',
+    favicon: '',
     isLoading: false,
     isPinned: false,
     isMuted: false,
@@ -102,8 +104,11 @@ function makeTab(overrides: Partial<Tab> = {}): Tab {
     isHibernated: false,
     canGoBack: false,
     canGoForward: false,
+    groupId: null,
     zoomFactor: 1,
     memoryKB: 42_000,
+    cpuPercent: 0,
+    lastActiveAt: Date.now(),
     workspaceId: 'ws-default',
     ...overrides,
   };
@@ -262,6 +267,8 @@ function CoverageBrowserWrapper({
                                     isMaximized: false,
                                     isFullScreen: false,
                                     isFocused: true,
+                                    width: 1280,
+                                    height: 800,
                                   },
                                 }}
                               >
@@ -290,6 +297,7 @@ function CoverageBrowserWrapper({
                                             toggleForgetfulDomain: vi.fn(async () => ({
                                               domain: '',
                                               enabled: false,
+                                              forgetfulDomains: [],
                                             })),
                                           }}
                                         >
@@ -331,6 +339,7 @@ function CoverageBrowserWrapper({
                                                     enabled: false,
                                                     leftTabId: null,
                                                     rightTabId: null,
+                                                    activePane: 'left',
                                                     ratio: 0.5,
                                                   },
                                                   uncleanShutdown: false,
@@ -453,12 +462,14 @@ describe('VER-02: Full Component Rendering Coverage & Static Guardrail', () => {
         filename: 'aether-setup.exe',
         url: 'https://example.com/aether-setup.exe',
         savePath: 'C:\\Downloads\\aether-setup.exe',
+        mimeType: 'application/x-msdownload',
         totalBytes: 2048,
         receivedBytes: 2048,
         state: 'completed',
-        startTime: Date.now() - 5000,
-        endTime: Date.now(),
+        startedAt: Date.now() - 5000,
+        completedAt: Date.now(),
         speedBytesPerSec: 0,
+        isDangerous: false,
       },
     ];
 
@@ -472,12 +483,16 @@ describe('VER-02: Full Component Rendering Coverage & Static Guardrail', () => {
 
     const pRender = render(
       <CoverageBrowserWrapper>
-        <PerformancePage />
+        <div>
+          <PerformancePage />
+          <NtpQuickControls />
+        </div>
       </CoverageBrowserWrapper>
     );
     expect(
       screen.getAllByText(translateCached('en', 'perf.totalCpu')).length
     ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(translateCached('en', 'newtab.quickControls'))).toBeTruthy();
     pRender.unmount();
 
     const sRender = render(
@@ -505,10 +520,11 @@ describe('VER-02: Full Component Rendering Coverage & Static Guardrail', () => {
     vi.spyOn(api.sessions, 'list').mockResolvedValue([]);
     vi.spyOn(api.app, 'getInstallStatus').mockResolvedValue({
       installed: false,
-      portable: true,
-      installDir: '',
-      exePath: '',
-      platform: 'win32',
+      installPath: '',
+      isRunningInstalled: false,
+      hasStartMenuShortcut: false,
+      hasDesktopShortcut: false,
+      isRegisteredBrowser: false,
     });
 
     const { container } = render(

@@ -466,6 +466,20 @@ impl BrowserEngine {
         if target.starts_with(INTERNAL_PROTOCOL) {
             tab.is_loading = false;
             tab.title = internal_page_default_title(&target).into();
+            let is_private = tab.is_private;
+            let ws_id = tab.workspace_id.clone();
+            let title_snap = tab.title.clone();
+            let (can_back, can_fwd) = if !is_private && !target.starts_with("aether://error") {
+                let stack = self.tab_nav_history.entry(tab_id.to_string()).or_default();
+                stack.record_navigation(tab_id, target.clone(), title_snap, Some(ws_id), now_millis());
+                (stack.can_go_back(), stack.can_go_forward())
+            } else if let Some(stack) = self.tab_nav_history.get(tab_id) {
+                (stack.can_go_back(), stack.can_go_forward())
+            } else {
+                (false, false)
+            };
+            tab.can_go_back = can_back;
+            tab.can_go_forward = can_fwd;
             self.remove_tab_webview(tab_id);
         } else {
             if aether_shield::is_safe_local_file_url(&target) {

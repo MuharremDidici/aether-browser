@@ -1,6 +1,6 @@
 import React, { useMemo, useRef } from 'react';
 import { AlertTriangle, Copy, Download, Info, QrCode } from 'lucide-react';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { isInternalUrl } from '../utils/format';
 import { ModalShell } from './ModalShell';
@@ -310,9 +310,9 @@ function generateQrMatrix(text: string): { matrix: boolean[][]; exceeded: boolea
 }
 
 export const QrCodeModal: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { activeTab, activeTabId } = useTabsCore();
-  const { qrModalOpen, setQrModalOpen } = useOverlay();
+  const { qrModalOpen, setQrModalOpen } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
   const svgRef = useRef<SVGSVGElement>(null);
@@ -451,6 +451,8 @@ export const QrCodeModal: React.FC = () => {
             <div className="inline-block p-3 rounded-2xl bg-white border border-chrome shadow-sm">
               <svg
                 ref={svgRef}
+                role="img"
+                aria-label={t('qr.title')}
                 xmlns="http://www.w3.org/2000/svg"
                 width={200}
                 height={200}

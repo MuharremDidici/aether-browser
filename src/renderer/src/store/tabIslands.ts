@@ -82,14 +82,44 @@ export function regroupAllIslands(): void {
 
 export function toggleIslandCollapsed(domain: string): void {
   if (!domain) return;
+  const nextCollapsed = { ...state.collapsedDomains };
+  if (nextCollapsed[domain]) {
+    delete nextCollapsed[domain];
+  } else {
+    nextCollapsed[domain] = true;
+  }
   state = {
     ...state,
-    collapsedDomains: {
-      ...state.collapsedDomains,
-      [domain]: !state.collapsedDomains[domain],
-    },
+    collapsedDomains: nextCollapsed,
   };
   emit();
+}
+
+export function pruneClosedIslandDomains(tabs: readonly Pick<Tab, 'url' | 'islandId'>[]): void {
+  const collapsedKeys = Object.keys(state.collapsedDomains);
+  if (collapsedKeys.length === 0) return;
+  const emptySet = new Set<string>();
+  const activeKeys = new Set<string>();
+  for (const tab of tabs) {
+    const key = getTabIslandKey(tab, true, emptySet);
+    if (key) activeKeys.add(key);
+  }
+  let changed = false;
+  const nextCollapsed: Record<string, boolean> = {};
+  for (const key of collapsedKeys) {
+    if (state.collapsedDomains[key] && activeKeys.has(key)) {
+      nextCollapsed[key] = true;
+    } else {
+      changed = true;
+    }
+  }
+  if (changed) {
+    state = {
+      ...state,
+      collapsedDomains: nextCollapsed,
+    };
+    emit();
+  }
 }
 
 export function useTabIslands() {

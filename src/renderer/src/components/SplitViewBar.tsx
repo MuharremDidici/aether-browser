@@ -1,10 +1,10 @@
 import React from 'react';
 import { ArrowLeftRight, Columns2, X } from 'lucide-react';
-import { useSettings, useTabsCore } from '../store/useBrowserStore';
+import { useApi, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const SplitViewBar: React.FC = React.memo(() => {
-  const { api } = useSettings();
+  const api = useApi();
   const { splitView, tabs } = useTabsCore();
   const { t } = useI18n();
 

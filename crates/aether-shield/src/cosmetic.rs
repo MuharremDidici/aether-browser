@@ -18,13 +18,94 @@ impl ShieldEngine {
         self.cached_wildcard_cosmetic_script = self.build_cosmetic_script_uncached("*");
     }
 
+    fn is_valid_css_selector(sel: &str) -> bool {
+        let s = sel.trim();
+        if s.is_empty() || s.len() > 2048 {
+            return false;
+        }
+        let lower = s.to_ascii_lowercase();
+        if lower.contains("</style") || s.contains("##") {
+            return false;
+        }
+        let mut paren_depth = 0i32;
+        let mut bracket_depth = 0i32;
+        let mut quote: Option<char> = None;
+        let mut escaped = false;
+        let mut prev_comma_or_start = true;
+        for ch in s.chars() {
+            if ch.is_control() {
+                return false;
+            }
+            if escaped {
+                escaped = false;
+                prev_comma_or_start = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                prev_comma_or_start = false;
+                continue;
+            }
+            if let Some(q) = quote {
+                if ch == q {
+                    quote = None;
+                }
+                prev_comma_or_start = false;
+                continue;
+            }
+            match ch {
+                '"' | '\'' => {
+                    quote = Some(ch);
+                    prev_comma_or_start = false;
+                }
+                '{' | '}' | ';' => return false,
+                '(' => {
+                    paren_depth += 1;
+                    prev_comma_or_start = false;
+                }
+                ')' => {
+                    paren_depth -= 1;
+                    if paren_depth < 0 {
+                        return false;
+                    }
+                    prev_comma_or_start = false;
+                }
+                '[' => {
+                    bracket_depth += 1;
+                    prev_comma_or_start = false;
+                }
+                ']' => {
+                    bracket_depth -= 1;
+                    if bracket_depth < 0 {
+                        return false;
+                    }
+                    prev_comma_or_start = false;
+                }
+                ',' if paren_depth == 0 && bracket_depth == 0 => {
+                    if prev_comma_or_start {
+                        return false;
+                    }
+                    prev_comma_or_start = true;
+                }
+                c if c.is_whitespace() => {}
+                _ => prev_comma_or_start = false,
+            }
+        }
+        quote.is_none() && !escaped && paren_depth == 0 && bracket_depth == 0 && !prev_comma_or_start
+    }
+
     fn build_cosmetic_style_js(
         element_id: &str,
         selectors: &[String],
         excluded_cosmetic_json: &str,
     ) -> String {
+        let valid_selectors: Vec<&str> = selectors
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| Self::is_valid_css_selector(s))
+            .collect();
         let mut css_chunks: Vec<String> = Vec::new();
-        for chunk in selectors.chunks(40) {
+        for chunk in valid_selectors.chunks(40) {
             if !chunk.is_empty() {
                 css_chunks.push(format!(
                     "{} {{ display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; }}",
@@ -547,5 +628,18 @@ mod tests {
         let js = ShieldEngine::build_cosmetic_style_js("test-id", &many, "[]");
         // 85 selectors chunked at 40 => 3 CSS rules (40 + 40 + 5)
         assert_eq!(js.matches("display: none !important").count(), 3);
+
+        // Malformed selectors must be filtered out before chunking so valid ones survive
+        let mixed = vec![
+            ".good-one".to_string(),
+            ".bad-unclosed[attr".to_string(),
+            ".bad-brace{color:red}".to_string(),
+            ".good-two".to_string(),
+        ];
+        let filtered_js = ShieldEngine::build_cosmetic_style_js("test-id", &mixed, "[]");
+        assert!(filtered_js.contains(".good-one"));
+        assert!(filtered_js.contains(".good-two"));
+        assert!(!filtered_js.contains(".bad-unclosed"));
+        assert!(!filtered_js.contains(".bad-brace"));
     }
 }

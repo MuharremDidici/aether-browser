@@ -21,7 +21,13 @@ import {
 } from 'lucide-react';
 import { DEFAULT_RESOURCE_LIMITER } from '@shared/constants';
 import type { EcoMode, ResourceLimiterConfig } from '@shared/types';
-import { useMetrics, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import {
+  useApi,
+  useMetrics,
+  useSettingsCore,
+  useTabsCore,
+  useToast,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatKB, formatMB } from '../../utils/format';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -221,7 +227,7 @@ const LiveTaskManager: React.FC<{
   runPerfIpc: (action: () => Promise<unknown>) => Promise<void>;
   onKillTabProcess: (tabId: string, title: string) => Promise<void>;
 }> = React.memo(({ compact, runPerfIpc, onKillTabProcess }) => {
-  const { api } = useSettings();
+  const api = useApi();
   const { metrics } = useMetrics();
   const { tabs } = useTabsCore();
   const { t } = useI18n();
@@ -565,11 +571,14 @@ const LiveTaskManager: React.FC<{
 LiveTaskManager.displayName = 'LiveTaskManager';
 
 export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { t } = useI18n();
 
   const remoteLimiter: ResourceLimiterConfig = settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER;
+  const remoteLimiterRef = useRef<ResourceLimiterConfig>(remoteLimiter);
+  remoteLimiterRef.current = remoteLimiter;
   const [limiter, setLimiter] = useState<ResourceLimiterConfig>(remoteLimiter);
   const [trimming, setTrimming] = useState(false);
 
@@ -607,6 +616,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
     try {
       await api.performance.updateLimiter(mergedPatch);
     } catch (err) {
+      setLimiter(remoteLimiterRef.current);
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     }
   };
@@ -624,7 +634,10 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
       if (Object.keys(toSend).length === 0) return;
       api.performance
         .updateLimiter(toSend)
-        .catch(() => showToast(t('common.actionFailed'), 'error'));
+        .catch((err) => {
+          setLimiter(remoteLimiterRef.current);
+          showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+        });
     }, 150);
   };
 
@@ -897,13 +910,15 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                       min={0}
                       step={64}
                       disabled={!limiter.networkLimitEnabled}
-                      value={limiter.networkDownloadKbps}
+                      value={limiter.networkDownloadKbps > 0 ? limiter.networkDownloadKbps : ''}
                       placeholder={t('limiter.unlimited')}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
                         scheduleLimiterUpdate({
-                          networkDownloadKbps: Math.max(0, Number(e.target.value) || 0),
-                        })
-                      }
+                          networkDownloadKbps:
+                            raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0)),
+                        });
+                      }}
                       className="w-full min-w-0 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
                     />
                     <span className="text-[11px] text-chrome-muted shrink-0">
@@ -919,13 +934,15 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
                       min={0}
                       step={64}
                       disabled={!limiter.networkLimitEnabled}
-                      value={limiter.networkUploadKbps}
+                      value={limiter.networkUploadKbps > 0 ? limiter.networkUploadKbps : ''}
                       placeholder={t('limiter.unlimited')}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
                         scheduleLimiterUpdate({
-                          networkUploadKbps: Math.max(0, Number(e.target.value) || 0),
-                        })
-                      }
+                          networkUploadKbps:
+                            raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0)),
+                        });
+                      }}
                       className="w-full min-w-0 px-2 py-1 rounded-lg bg-chrome-surface border border-chrome text-[12px] font-mono outline-none focus:border-accent disabled:opacity-40"
                     />
                     <span className="text-[11px] text-chrome-muted shrink-0">
@@ -969,6 +986,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
               <button
                 key={m.mode}
                 type="button"
+                aria-pressed={settings.eco.mode === m.mode}
                 onClick={() => void runPerfIpc(() => api.performance.setEcoMode(m.mode))}
                 className={`p-3 rounded-xl border text-left transition-colors ${
                   settings.eco.mode === m.mode

@@ -414,26 +414,93 @@ impl BrowserEngine {
             }
             "window:set-overlay-cutouts" => {
                 let payload = args.first().cloned().unwrap_or(json!({}));
-                let rects: Vec<webview2_hooks::OverlayCutoutRect> = payload
-                    .get("rects")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default();
-                let interactive = payload
-                    .get("interactive")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                let (rects, interactive, preserve_chrome_focus) =
+                    parse_overlay_cutouts_payload(&payload);
                 let was_interactive = self.overlay_interactive;
                 self.overlay_cutouts = rects;
                 self.overlay_interactive = interactive;
                 self.apply_cutouts_to_visible(window);
                 if interactive && !was_interactive && !self.html_fullscreen && !self.f11_fullscreen {
                     self.focus_chrome_ui();
-                } else if !interactive && was_interactive && !self.overlay_visible {
+                } else if should_restore_tab_focus_after_cutout(
+                    interactive,
+                    was_interactive,
+                    self.overlay_visible,
+                    preserve_chrome_focus,
+                ) {
                     self.focus_active_tab();
                 }
                 Ok(Value::Null)
             }
             _ => return None,
         })
+    }
+}
+
+pub(crate) fn parse_overlay_cutouts_payload(
+    payload: &Value,
+) -> (Vec<webview2_hooks::OverlayCutoutRect>, bool, bool) {
+    let rects: Vec<webview2_hooks::OverlayCutoutRect> = payload
+        .get("rects")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    let interactive = payload
+        .get("interactive")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let preserve_chrome_focus = payload
+        .get("preserveChromeFocus")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    (rects, interactive, preserve_chrome_focus)
+}
+
+pub(crate) fn should_restore_tab_focus_after_cutout(
+    interactive: bool,
+    was_interactive: bool,
+    overlay_visible: bool,
+    preserve_chrome_focus: bool,
+) -> bool {
+    !interactive && was_interactive && !overlay_visible && !preserve_chrome_focus
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_overlay_cutouts_payload, should_restore_tab_focus_after_cutout};
+    use serde_json::json;
+
+    #[test]
+    fn overlay_cutouts_preserve_chrome_focus_prevents_typing_focus_steal() {
+        let payload = json!({
+            "rects": [{ "x": 10, "y": 40, "width": 300, "height": 120 }],
+            "interactive": false,
+            "preserveChromeFocus": true
+        });
+        let (rects, interactive, preserve) = parse_overlay_cutouts_payload(&payload);
+        assert_eq!(rects.len(), 1);
+        assert!(!interactive);
+        assert!(preserve);
+        assert!(!should_restore_tab_focus_after_cutout(
+            interactive,
+            true,
+            false,
+            preserve
+        ));
+
+        let default_payload = json!({ "rects": [], "interactive": false });
+        let (_, interactive2, preserve2) = parse_overlay_cutouts_payload(&default_payload);
+        assert!(!preserve2);
+        assert!(should_restore_tab_focus_after_cutout(
+            interactive2,
+            true,
+            false,
+            preserve2
+        ));
+        assert!(!should_restore_tab_focus_after_cutout(
+            interactive2,
+            true,
+            true,
+            preserve2
+        ));
     }
 }

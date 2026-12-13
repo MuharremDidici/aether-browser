@@ -191,6 +191,8 @@ pub enum UserEvent {
         page_url: String,
         page_text: String,
         summarize_lang: Option<String>,
+        is_private: bool,
+        draft_config: Option<crate::browser::DraftAiConfig>,
     },
     PermissionPromptRequested {
         request_id: String,

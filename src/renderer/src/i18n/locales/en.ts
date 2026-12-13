@@ -780,7 +780,7 @@ const en: TranslationDictionary = {
   "ntp.customWallpaperPlaceholder": "Paste image URL (https://...) or data URL",
   "ntp.customWallpaperApply": "Apply",
   "ntp.customWallpaperClear": "Clear Wallpaper",
-  "ntp.customWallpaperInvalid": "Enter a valid https://, http://, or image data URL",
+  "ntp.customWallpaperInvalid": "Enter a valid https:// or image data URL",
   "workspace.customAccent": "Custom Accent Hex",
   "workspace.customAccentPlaceholder": "#6366f1",
   "workspace.invalidHex": "Enter a valid 6-digit hex color (e.g. #6366f1)",

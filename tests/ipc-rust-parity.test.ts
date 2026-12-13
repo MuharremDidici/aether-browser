@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { IPC_EVENTS, IPC_INVOKE } from '../src/shared/ipc';
+import { IPC_EVENTS, IPC_INVOKE, type AetherAPI } from '../src/shared/ipc';
+import {
+  createNativeRustAPI,
+  resetNativeTransportRefs,
+} from '../src/renderer/src/services/nativeTransport';
+import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFallback';
 
 const BROWSER_RUST_DIR = path.resolve(__dirname, '../crates/aether-app/src/browser');
 
@@ -20,8 +25,8 @@ function listRustFiles(dir: string): string[] {
 }
 
 /**
- * Strips trailing `#[cfg(test)] mod ...` blocks and line comments from Rust source,
- * then extracts all IPC channel strings handled via `match channel` /
+ * Strips trailing `#[cfg(test)] mod ...` blocks, C-style block comments, and line comments
+ * from Rust source, then extracts all IPC channel strings handled via `match channel` /
  * `match msg.channel.as_str()` arms or `channel == "..."` / `msg.channel == "..."`.
  */
 function extractHandledRustChannels(source: string): Set<string> {
@@ -31,19 +36,21 @@ function extractHandledRustChannels(source: string): Set<string> {
       ? source.slice(0, testModMatch.index)
       : source;
 
-  const withoutLineComments = prodSource.replace(/\/\/.*$/gm, '');
+  const withoutComments = prodSource
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
   const handled = new Set<string>();
 
   // 1. Match arm patterns: `"chan:name" =>` or `"chan:a" | "chan:b" =>`
   const armPattern = /"([a-z][a-z0-9-]*:[a-z0-9-]+)"\s*(?=\||=>)/g;
-  for (const match of withoutLineComments.matchAll(armPattern)) {
-    handled.add(match[1]);
+  for (const match of withoutComments.matchAll(armPattern)) {
+    if (match[1]) handled.add(match[1]);
   }
 
   // 2. Direct equality checks: `msg.channel == "chan:name"` or `channel == "chan:name"`
   const eqPattern = /\b(?:msg\.)?channel\s*==\s*"([a-z][a-z0-9-]*:[a-z0-9-]+)"/g;
-  for (const match of withoutLineComments.matchAll(eqPattern)) {
-    handled.add(match[1]);
+  for (const match of withoutComments.matchAll(eqPattern)) {
+    if (match[1]) handled.add(match[1]);
   }
 
   return handled;
@@ -74,7 +81,6 @@ const NATIVE_TRANSPORT_PATH = path.resolve(
 );
 
 const ALLOWED_RUST_INVOKE_ALIASES = new Set([
-  'chrome:ready',
   'window:maximize',
   'window:toggle-fullscreen',
   'vault:fill',
@@ -82,6 +88,12 @@ const ALLOWED_RUST_INVOKE_ALIASES = new Set([
   'tab:reader-mode',
   'tab:screenshot',
   'tab:reopen-in-workspace',
+]);
+
+const ALLOWED_NATIVE_TRANSPORT_INVOKE_ALIASES = new Set<keyof typeof IPC_INVOKE>([
+  'TABS_REORDER',
+  'TAB_PRINT_TO_PDF',
+  'SECURITY_CLEAR_BROWSING_DATA',
 ]);
 
 const ALLOWED_RUST_ONLY_INFO_EVENTS = new Set([
@@ -96,11 +108,13 @@ function extractEmittedRustEvents(source: string): Set<string> {
     testModMatch && testModMatch.index !== undefined
       ? source.slice(0, testModMatch.index)
       : source;
-  const withoutLineComments = prodSource.replace(/\/\/.*$/gm, '');
+  const withoutComments = prodSource
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '');
   const events = new Set<string>();
   const evPattern = /"(event:[a-z0-9-]+)"/g;
-  for (const match of withoutLineComments.matchAll(evPattern)) {
-    events.add(match[1]);
+  for (const match of withoutComments.matchAll(evPattern)) {
+    if (match[1]) events.add(match[1]);
   }
   return events;
 }
@@ -202,5 +216,61 @@ describe('IPC_INVOKE <-> Rust Handler Parity', () => {
     expect(rustEvents.has('event:update-state-changed')).toBe(false);
     expect(rustEvents.has('event:overlay-backdrop')).toBe(false);
     expect(rustEvents.has('event:page-context-menu')).toBe(false);
+  });
+
+  it('strips /* ... */ block comments in extractHandledRustChannels', () => {
+    const sample = `
+      fn route(channel: &str) {
+        match channel {
+          /* "fake:commented-arm" => {}, */
+          "real:handled-arm" => {},
+          /*
+            if msg.channel == "fake:commented-eq" {}
+          */
+          _ if msg.channel == "real:handled-eq" => {}
+          _ => {}
+        }
+      }
+    `;
+    const channels = extractHandledRustChannels(sample);
+    expect(channels.has('real:handled-arm')).toBe(true);
+    expect(channels.has('real:handled-eq')).toBe(true);
+    expect(channels.has('fake:commented-arm')).toBe(false);
+    expect(channels.has('fake:commented-eq')).toBe(false);
+  });
+
+  it('ensures every IPC_INVOKE key is wired in nativeTransport and previewFallback exposes full AetherAPI method parity', () => {
+    const nativeTransportSrc = fs.readFileSync(NATIVE_TRANSPORT_PATH, 'utf8');
+    const invokeKeys = Object.keys(IPC_INVOKE) as Array<keyof typeof IPC_INVOKE>;
+    const unwiredKeys = invokeKeys.filter(
+      (key) =>
+        !ALLOWED_NATIVE_TRANSPORT_INVOKE_ALIASES.has(key) &&
+        !new RegExp(`IPC_INVOKE\\.${key}\\b`).test(nativeTransportSrc)
+    );
+    expect(unwiredKeys).toEqual([]);
+
+    const nativeApi = createNativeRustAPI({ postMessage: () => {} }, {});
+    const previewApi = createPreviewFallbackAPI();
+    try {
+      const nativeNamespaces = Object.keys(nativeApi).sort() as Array<keyof AetherAPI>;
+      const previewNamespaces = Object.keys(previewApi).sort() as Array<keyof AetherAPI>;
+      expect(previewNamespaces).toEqual(nativeNamespaces);
+
+      for (const ns of nativeNamespaces) {
+        const nativeObj = nativeApi[ns] as Record<string, unknown>;
+        const previewObj = previewApi[ns] as Record<string, unknown>;
+        const nativeMethods = Object.keys(nativeObj).sort();
+        const previewMethods = Object.keys(previewObj).sort();
+        expect(previewMethods, `Method parity mismatch in previewFallback.${String(ns)}`).toEqual(
+          nativeMethods
+        );
+        for (const method of nativeMethods) {
+          expect(typeof nativeObj[method], `nativeTransport.${String(ns)}.${method}`).toBe('function');
+          expect(typeof previewObj[method], `previewFallback.${String(ns)}.${method}`).toBe('function');
+        }
+      }
+    } finally {
+      resetNativeTransportRefs();
+    }
   });
 });

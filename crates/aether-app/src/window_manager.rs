@@ -382,10 +382,38 @@ impl WindowManagerState {
     }
 
     pub fn close_browser_window(&mut self, window_id: WindowId) {
+        self.close_browser_window_inner(window_id, false);
+    }
+
+    pub fn quit_all_windows(&mut self) {
+        if !self.windows.is_empty() {
+            let primary_wid = self
+                .windows
+                .iter()
+                .find(|(_, bw)| !bw.engine.is_secondary_window)
+                .map(|(&wid, _)| wid)
+                .or_else(|| self.windows.keys().next().copied());
+            if let Some(pwid) = primary_wid {
+                let all_engines: Vec<&BrowserEngine> =
+                    self.windows.values().map(|bw| &bw.engine).collect();
+                if let Some(primary) = self.windows.get(&pwid) {
+                    primary.engine.save_multi_window_session_for_quit(&all_engines);
+                }
+            }
+        }
+        let wids: Vec<WindowId> = self.windows.keys().copied().collect();
+        for wid in wids {
+            self.close_browser_window_inner(wid, true);
+        }
+    }
+
+    fn close_browser_window_inner(&mut self, window_id: WindowId, is_app_quit: bool) {
         if !self.closing_windows.insert(window_id) {
             return;
         }
-        self.promote_primary_if_needed(window_id);
+        if !is_app_quit {
+            self.promote_primary_if_needed(window_id);
+        }
         let Some(mut bw) = self.windows.remove(&window_id) else {
             self.closing_windows.remove(&window_id);
             return;
@@ -413,13 +441,97 @@ impl WindowManagerState {
         if is_last_window {
             self.exit_armed = true;
             webview2_hooks::cancel_all_downloads();
-            bw.engine.shutdown_cleanly();
+            if is_app_quit {
+                bw.engine.shutdown_cleanly_for_quit();
+            } else {
+                bw.engine.shutdown_cleanly();
+            }
         } else {
             let any_other_private = self.windows.values().any(|w| w.engine.has_private_tabs());
-            bw.engine.shutdown_window_only(any_other_private);
+            if is_app_quit {
+                bw.engine.shutdown_window_only_for_quit(any_other_private);
+            } else {
+                bw.engine.shutdown_window_only(any_other_private);
+            }
         }
         window_subclass::clear_window_subclass_state(&bw.window);
         drop(bw);
+    }
+
+    pub fn execute_panic_burn(&mut self, origin_window_id: WindowId, ipc_id: &str) {
+        let vault_status = {
+            let mut vault = self
+                .runtime
+                .vault
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            vault.lock();
+            vault.status()
+        };
+        let vault_status_json = serde_json::json!(vault_status);
+
+        webview2_hooks::security_cert::clear_all_temp_cert_bypasses();
+        webview2_hooks::cancel_all_downloads();
+        {
+            let mut storage = self
+                .runtime
+                .storage
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            storage.clear_history_since(None);
+            storage.save_downloads(Vec::new());
+            storage.clear_permissions(None);
+        }
+        if let Ok(mut map) = self.runtime.permissions_map.lock() {
+            map.clear();
+        }
+
+        let mut all_cleared: HashSet<String> = HashSet::new();
+        let mut all_mounted: HashSet<String> = HashSet::new();
+        for bw in self.windows.values_mut() {
+            let cleared = bw
+                .engine
+                .panic_burn_window_phase1(&bw.window, &vault_status_json);
+            all_cleared.extend(cleared);
+            all_mounted.extend(bw.engine.mounted_workspace_partitions());
+        }
+
+        let mut unmounted_set: HashSet<String> = HashSet::new();
+        for bw in self.windows.values_mut() {
+            let list = bw
+                .engine
+                .queue_panic_burn_for_unmounted(&all_cleared, &all_mounted);
+            unmounted_set.extend(list);
+        }
+        let unmounted: Vec<String> = unmounted_set.into_iter().collect();
+        browser::spawn_unmounted_partition_wipes(&self.runtime.data_dir, &unmounted);
+
+        for bw in self.windows.values_mut() {
+            bw.engine.panic_burn_window_phase2(&bw.window);
+        }
+
+        let primary_wid = self
+            .windows
+            .iter()
+            .find(|(_, bw)| !bw.engine.is_secondary_window)
+            .map(|(&wid, _)| wid)
+            .or_else(|| self.windows.keys().next().copied());
+        if let Some(pwid) = primary_wid {
+            let all_engines: Vec<&BrowserEngine> =
+                self.windows.values().map(|bw| &bw.engine).collect();
+            if let Some(primary) = self.windows.get(&pwid) {
+                primary.engine.save_multi_window_session_for_quit(&all_engines);
+            }
+        }
+
+        if let Some(bw) = self.windows.get(&origin_window_id) {
+            resolve_ipc_in_chrome(
+                &bw.chrome_webview,
+                ipc_id,
+                true,
+                &serde_json::json!({ "ok": true }),
+            );
+        }
     }
 
     pub fn find_redock_target_window(

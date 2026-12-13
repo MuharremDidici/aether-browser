@@ -37,14 +37,15 @@ import {
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useApi, useOverlayCore, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 export const BrowserMenuPopover: React.FC = () => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { activeTab, activeTabId, openInternalPage, toggleReaderMode } = useTabsCore();
   const {
     activePopover,
@@ -58,7 +59,7 @@ export const BrowserMenuPopover: React.FC = () => {
     setVisualSwitcherOpen,
     setQrModalOpen,
     focusOmnibox,
-  } = useOverlay();
+  } = useOverlayCore();
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
   const [moreToolsOpen, setMoreToolsOpen] = useState(false);

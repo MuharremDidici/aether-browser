@@ -7,12 +7,11 @@ use super::{
 use crate::events::UserEvent;
 use crate::webview2_hooks;
 use aether_core::models::{
-    now_millis, BrowserSnapshot, ClosedTabEntry, SavedTab, SessionData, Tab, INTERNAL_PROTOCOL,
+    now_millis, BrowserSnapshot, ClosedTabEntry, Tab, INTERNAL_PROTOCOL,
 };
 use serde_json::{json, Value};
 use std::time::Instant;
 use tao::window::Window;
-use uuid::Uuid;
 
 impl BrowserEngine {
     pub fn merge_closed_tabs_from(&mut self, other_tabs: &[Tab]) {
@@ -45,13 +44,27 @@ impl BrowserEngine {
     }
 
     pub fn shutdown_window_only(&mut self, keep_private_profile_dir: bool) {
+        self.shutdown_window_only_inner(keep_private_profile_dir, true);
+    }
+
+    pub fn shutdown_window_only_for_quit(&mut self, keep_private_profile_dir: bool) {
+        self.shutdown_window_only_inner(keep_private_profile_dir, false);
+    }
+
+    fn shutdown_window_only_inner(
+        &mut self,
+        keep_private_profile_dir: bool,
+        persist_session: bool,
+    ) {
         if self.shutdown_done {
             return;
         }
         self.shutdown_done = true;
 
-        if !self.is_secondary_window {
+        if persist_session && !self.is_secondary_window {
             self.persist_session_now();
+        } else {
+            self.session_dirty = false;
         }
         let all_tab_ids: Vec<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
         self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
@@ -67,27 +80,38 @@ impl BrowserEngine {
         self.chrome_webview = None;
 
         if !keep_private_profile_dir {
-            self.cleanup_private_profile();
+            self.cleanup_private_profile_with_mode(false);
         } else if let Some(dir) = self.private_profile_dir.take() {
             self.runtime.release_private_profile_dir(&dir);
         }
     }
 
     pub fn shutdown_cleanly(&mut self) {
+        let is_primary = !self.is_secondary_window;
+        self.shutdown_cleanly_inner(is_primary, is_primary);
+    }
+
+    pub fn shutdown_cleanly_for_quit(&mut self) {
+        self.shutdown_cleanly_inner(false, true);
+    }
+
+    fn shutdown_cleanly_inner(&mut self, persist_session: bool, mark_clean_exit: bool) {
         if self.shutdown_done {
             return;
         }
         self.shutdown_done = true;
 
-        if !self.is_secondary_window {
+        if persist_session && !self.is_secondary_window {
             self.persist_session_now();
+        } else {
+            self.session_dirty = false;
         }
         let all_tab_ids: Vec<String> = self.tabs.iter().map(|t| t.id.clone()).collect();
         self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
         self.vault_lock().lock();
         let data_dir = self.storage_lock().data_dir().to_path_buf();
         clear_active_proxy_file_if_owned(&data_dir, std::process::id());
-        if !self.is_secondary_window {
+        if mark_clean_exit {
             self.storage_lock().mark_session_clean_exit();
         } else {
             self.storage_lock().flush();
@@ -105,7 +129,7 @@ impl BrowserEngine {
         if let Some(ref tunnel) = self.tunnel {
             tunnel.shutdown();
         }
-        self.cleanup_private_profile();
+        self.cleanup_private_profile_with_mode(true);
     }
 
     pub fn spawn_new_browser_window(
@@ -249,7 +273,19 @@ impl BrowserEngine {
     }
 
     pub fn save_multi_window_session_from(&self, other_engines: &[&BrowserEngine]) {
-        if self.is_secondary_window {
+        self.save_multi_window_session_inner(other_engines, false);
+    }
+
+    pub fn save_multi_window_session_for_quit(&self, all_engines: &[&BrowserEngine]) {
+        self.save_multi_window_session_inner(all_engines, true);
+    }
+
+    fn save_multi_window_session_inner(
+        &self,
+        other_engines: &[&BrowserEngine],
+        allow_secondary: bool,
+    ) {
+        if self.is_secondary_window && !allow_secondary {
             return;
         }
         let forgetful_domains = self
@@ -258,71 +294,96 @@ impl BrowserEngine {
             .shield
             .forgetful_domains
             .clone();
-        let mut all_tabs: Vec<SavedTab> = Vec::new();
-        for eng in other_engines {
-            for t in &eng.tabs {
-                if !t.is_private && !forgetful::is_url_forgetful(&t.url, &forgetful_domains) {
-                    all_tabs.push(SavedTab {
-                        id: t.id.clone(),
-                        url: t.url.clone(),
-                        title: t.title.clone(),
-                        favicon: t.favicon.clone(),
-                        is_pinned: t.is_pinned,
-                        is_muted: t.is_muted,
-                        group_id: t.group_id.clone(),
-                        workspace_id: t.workspace_id.clone(),
-                        zoom_factor: t.zoom_factor,
-                        scroll_y: t.scroll_y,
-                        island_id: t.island_id.clone(),
-                    });
-                }
-            }
+        let mut engines: Vec<&BrowserEngine> = Vec::with_capacity(other_engines.len() + 1);
+        if !other_engines.iter().any(|e| std::ptr::eq(*e, self)) {
+            engines.push(self);
         }
-        let closed_tabs: Vec<Tab> = self
-            .closed_tabs
-            .iter()
-            .filter(|c| !forgetful::is_url_forgetful(&c.url, &forgetful_domains))
-            .take(25)
-            .map(|c| Tab {
-                id: Uuid::new_v4().to_string(),
-                url: c.url.clone(),
-                title: c.title.clone(),
-                favicon: c.favicon.clone(),
-                is_loading: false,
-                can_go_back: false,
-                can_go_forward: false,
-                is_pinned: c.is_pinned,
-                is_muted: false,
-                is_audible: false,
-                is_hibernated: true,
-                group_id: c.group_id.clone(),
-                workspace_id: c.workspace_id.clone(),
-                memory_kb: 0,
-                cpu_percent: 0.0,
-                last_active_at: c.closed_at,
-                is_private: false,
-                zoom_factor: 1.0,
-                scroll_y: None,
-                blocked_count: None,
-                parent_tab_id: None,
-                island_id: None,
-                is_suspended: false,
-                media_paused: false,
-                is_pip: false,
-            })
-            .collect();
-        let session = SessionData {
-            version: 2,
-            saved_at: now_millis(),
-            active_workspace_id: self.active_workspace_id.clone(),
-            active_tab_id: self.active_tab_id.clone(),
-            split_view: self.split_view.clone(),
-            workspaces: self.workspaces.clone(),
-            tab_groups: self.tab_groups.clone(),
-            tabs: all_tabs,
-            closed_tabs,
-            unclean_shutdown: true,
-        };
+        engines.extend_from_slice(other_engines);
+        let session = super::ipc_data::build_session_data(self, &engines, &forgetful_domains, 25);
         self.storage_lock().save_session(session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ipc_data::{build_session_data_from_parts, SessionBuildInput};
+    use aether_core::models::{default_workspaces, SplitViewState, Tab};
+    use aether_core::storage::StorageManager;
+
+    fn mk_tab(id: &str, url: &str, is_private: bool) -> Tab {
+        Tab {
+            id: id.into(),
+            url: url.into(),
+            title: id.into(),
+            favicon: String::new(),
+            workspace_id: "ws-default".into(),
+            group_id: None,
+            island_id: None,
+            is_pinned: false,
+            is_private,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            is_pip: false,
+            is_hibernated: false,
+            is_suspended: false,
+            media_paused: false,
+            can_go_back: false,
+            can_go_forward: false,
+            zoom_factor: 1.0,
+            last_active_at: 0,
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            blocked_count: None,
+            parent_tab_id: None,
+            scroll_y: None,
+        }
+    }
+
+    #[test]
+    fn multi_window_quit_session_preserves_all_windows_and_excludes_private_and_forgetful() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-multiwin-session-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut storage = StorageManager::new(dir.clone());
+        storage.mark_session_active();
+
+        let win1_tabs = vec![
+            mk_tab("t1", "https://example.com", false),
+            mk_tab("t-priv", "https://secret.example", true),
+        ];
+        let win2_tabs = vec![
+            mk_tab("t2", "https://rust-lang.org", false),
+            mk_tab("t-forget", "https://bank.example/login", false),
+        ];
+        let workspaces = default_workspaces();
+        let forgetful = vec!["bank.example".to_string()];
+
+        let split_view = SplitViewState::default();
+        let session = build_session_data_from_parts(SessionBuildInput {
+            active_workspace_id: "ws-default",
+            active_tab_id: Some("t1"),
+            split_view: &split_view,
+            workspaces: &workspaces,
+            tab_groups: &[],
+            primary_closed_tabs: &[],
+            primary_tabs: &win1_tabs,
+            window_tab_lists: &[win1_tabs.as_slice(), win2_tabs.as_slice()],
+            forgetful_domains: &forgetful,
+            closed_limit: 25,
+        });
+        storage.save_session(session);
+        storage.mark_session_clean_exit();
+
+        let reloaded = StorageManager::new(dir.clone());
+        assert!(!reloaded.was_unclean_shutdown());
+        let saved = reloaded.session().expect("multi-window session saved");
+        let urls: Vec<&str> = saved.tabs.iter().map(|t| t.url.as_str()).collect();
+        assert_eq!(urls, vec!["https://example.com", "https://rust-lang.org"]);
+        assert_eq!(saved.active_tab_id.as_deref(), Some("t1"));
+        assert!(!saved.unclean_shutdown);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

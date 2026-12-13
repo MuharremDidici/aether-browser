@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react';
-import { useFindResult, useOverlay, useSettings, useTabsCore } from '../store/useBrowserStore';
+import { useApi, useFindResult, useOverlayCore, useTabsCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 const FIND_MARK_ATTR = 'data-aether-find-mark';
@@ -65,6 +65,56 @@ function getPreferredScrollBehavior(): ScrollBehavior {
   return prefersReduced ? 'auto' : 'smooth';
 }
 
+function scrollRangeIntoView(range: Range, behavior: ScrollBehavior): void {
+  const container = range.startContainer;
+  const targetEl =
+    container.nodeType === Node.ELEMENT_NODE
+      ? (container as HTMLElement)
+      : container.parentElement;
+  if (!targetEl) return;
+
+  if (typeof range.getBoundingClientRect !== 'function' || typeof window === 'undefined') {
+    targetEl.scrollIntoView?.({ block: 'center', behavior });
+    return;
+  }
+
+  const rect = range.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) {
+    targetEl.scrollIntoView?.({ block: 'center', behavior });
+    return;
+  }
+
+  let scrollParent: HTMLElement | null = targetEl.parentElement;
+  while (scrollParent) {
+    const overflowY = window.getComputedStyle(scrollParent).overflowY;
+    if (
+      (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'overlay') &&
+      scrollParent.scrollHeight > scrollParent.clientHeight
+    ) {
+      break;
+    }
+    scrollParent = scrollParent.parentElement;
+  }
+
+  if (scrollParent) {
+    const parentRect = scrollParent.getBoundingClientRect();
+    const margin = 24;
+    if (rect.top < parentRect.top + margin || rect.bottom > parentRect.bottom - margin) {
+      const delta = rect.top - parentRect.top - (parentRect.height - rect.height) / 2;
+      scrollParent.scrollTo?.({
+        top: Math.max(0, scrollParent.scrollTop + delta),
+        behavior,
+      });
+    }
+  } else {
+    const vh = window.innerHeight || 800;
+    if (rect.top < 24 || rect.bottom > vh - 24) {
+      const delta = rect.top - (vh - rect.height) / 2;
+      window.scrollBy?.({ top: delta, behavior });
+    }
+  }
+}
+
 function applyActiveMatchStyle(matches: InternalMatch[], activeIdx: number): void {
   const scrollBehavior = getPreferredScrollBehavior();
   const registry = getCssHighlightsRegistry();
@@ -85,12 +135,7 @@ function applyActiveMatchStyle(matches: InternalMatch[], activeIdx: number): voi
     }
     if (activeRange) {
       registry.set(FIND_ACTIVE_HIGHLIGHT_KEY, new Highlight(activeRange));
-      const container = (activeRange as Range).startContainer;
-      const targetEl =
-        container.nodeType === Node.ELEMENT_NODE
-          ? (container as HTMLElement)
-          : container.parentElement;
-      targetEl?.scrollIntoView?.({ block: 'center', behavior: scrollBehavior });
+      scrollRangeIntoView(activeRange, scrollBehavior);
     } else {
       registry.delete(FIND_ACTIVE_HIGHLIGHT_KEY);
     }
@@ -190,10 +235,10 @@ function highlightInternalMatches(query: string, matchCase: boolean): InternalMa
 }
 
 export const FindBar: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { activeTab, activeTabId } = useTabsCore();
   const { findResult } = useFindResult();
-  const { findBarOpen, setFindBarOpen } = useOverlay();
+  const { findBarOpen, setFindBarOpen } = useOverlayCore();
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [matchCase, setMatchCase] = useState(false);

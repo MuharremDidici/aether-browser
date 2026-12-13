@@ -10,8 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import {
-  useOverlay,
-  useSettings,
+  useApi,
+  useOverlayCore,
   useTabsCore,
   useToast,
   useTranslateStates,
@@ -23,8 +23,8 @@ import { AnchoredPopover } from './AnchoredPopover';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './popovers/usePopoverAnchor';
 
 export const TranslatePopover: React.FC = () => {
-  const { api } = useSettings();
-  const { activePopover, setActivePopover } = useOverlay();
+  const api = useApi();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { activeTab, activeTabId } = useTabsCore();
   const { translateStates } = useTranslateStates();
   const { showToast } = useToast();

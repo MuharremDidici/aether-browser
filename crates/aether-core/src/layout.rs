@@ -20,13 +20,15 @@ pub fn compute_single_bounds(
     window_height: i32,
     insets: ChromeLayoutInsets,
 ) -> Rect {
-    let x = insets.left.max(0);
-    let y = insets.top.max(0);
-    let width = (window_width - insets.left - insets.right).max(0);
-    let height = (window_height - insets.top - insets.bottom).max(0);
+    let left = insets.left.max(0);
+    let top = insets.top.max(0);
+    let right = insets.right.max(0);
+    let bottom = insets.bottom.max(0);
+    let width = (window_width - left - right).max(0);
+    let height = (window_height - top - bottom).max(0);
     Rect {
-        x,
-        y,
+        x: left,
+        y: top,
         width,
         height,
     }
@@ -77,6 +79,26 @@ mod tests {
         let bounds = compute_split_bounds(1204, 884, insets, 0.5, 4);
         assert_eq!(bounds.left, Rect { x: 200, y: 84, width: 500, height: 800 });
         assert_eq!(bounds.right, Rect { x: 704, y: 84, width: 500, height: 800 });
+
+        let neg = compute_single_bounds(
+            800,
+            600,
+            ChromeLayoutInsets {
+                top: -10,
+                left: -20,
+                right: -5,
+                bottom: -15,
+            },
+        );
+        assert_eq!(
+            neg,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 800,
+                height: 600
+            }
+        );
 
         let clamped = compute_split_bounds(1004, 800, ChromeLayoutInsets { top: 0, left: 0, right: 0, bottom: 0 }, 0.99, 4);
         assert_eq!(clamped.left.width, 800);

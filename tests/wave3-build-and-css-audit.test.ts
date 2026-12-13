@@ -106,7 +106,7 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
 
     // WCP-04: button/input/select avoid implicit `all` transitions and glass disables blur in eco/reduced-motion
     expect(css).toContain(
-      'transition-property:color,background-color,border-color,opacity,box-shadow,transform'
+      'transition-property:color,background-color,border-color,opacity,transform'
     );
     expect(css).toContain('html.aether-reduced-motion .aether-glass');
     expect(css).toContain('html.aether-eco .aether-glass-popover');

@@ -162,10 +162,18 @@ impl BrowserEngine {
     }
 
     pub(super) fn clear_or_queue_all_workspaces(&mut self, wipe: PendingPartitionWipe) {
-        if wipe.is_empty() {
-            return;
-        }
+        let _ = self.clear_or_queue_all_workspaces_inner(wipe, false);
+    }
+
+    pub(super) fn clear_or_queue_all_workspaces_inner(
+        &mut self,
+        wipe: PendingPartitionWipe,
+        skip_disk_wipe: bool,
+    ) -> HashSet<String> {
         let mut cleared_partitions: HashSet<String> = HashSet::new();
+        if wipe.is_empty() {
+            return cleared_partitions;
+        }
         for tab in &self.tabs {
             let Some(wv) = self.tab_webviews.get(&tab.id) else {
                 continue;
@@ -190,6 +198,10 @@ impl BrowserEngine {
             }
         }
 
+        if skip_disk_wipe {
+            return cleared_partitions;
+        }
+
         let is_full_disk_wipe =
             wipe.full_burn || (wipe.cookies && wipe.cache && wipe.local_storage && wipe.range_ms.is_none());
         let data_dir = self.storage_lock().data_dir().to_path_buf();
@@ -205,7 +217,7 @@ impl BrowserEngine {
             let part = self.workspace_partition(&ws_id);
             if !cleared_partitions.contains(&part) {
                 queue_partition_wipe(&mut self.pending_partition_wipes, &part, wipe.clone());
-                if is_full_disk_wipe {
+                if is_full_disk_wipe && !self.workspace_contexts.contains_key(&part) {
                     dirs_to_wipe.push(partition_profile_dir(&data_dir, &part));
                 }
             }
@@ -217,6 +229,7 @@ impl BrowserEngine {
                 }
             });
         }
+        cleared_partitions
     }
 
     pub(super) fn move_tab_to_workspace_container(
@@ -251,12 +264,21 @@ impl BrowserEngine {
                 self.emit("event:split-view-updated", json!(self.split_view));
             }
 
+            self.maybe_burn_origin_on_leave_with_closing(
+                tab_id,
+                &url,
+                aether_core::models::INTERNAL_NEW_TAB_URL,
+                true,
+            );
             webview2_hooks::cancel_pending_permissions_for_tab(tab_id);
             self.password_form_tabs.remove(tab_id);
             self.tab_certificates.remove(tab_id);
             self.tab_media_states.remove(tab_id);
             self.tab_nav_history.remove(tab_id);
-            self.pending_allowed_local_files.remove(tab_id);
+            let preserved_local_file = self
+                .pending_allowed_local_files
+                .remove(tab_id)
+                .or_else(|| aether_shield::is_safe_local_file_url(&url).then(|| url.clone()));
             if self
                 .pending_password_prompt
                 .as_ref()
@@ -282,11 +304,18 @@ impl BrowserEngine {
             self.tabs[idx].scroll_y = None;
 
             self.remove_tab_webview(tab_id);
+            if let Some(local_url) = preserved_local_file {
+                self.pending_allowed_local_files
+                    .insert(tab_id.to_string(), local_url);
+            }
             if old_private && !target_ws.is_private {
                 self.wipe_private_context_if_empty();
                 self.purge_private_downloads_if_empty();
             }
-            if !was_hibernated && !url.starts_with(INTERNAL_PROTOCOL) {
+            if self.active_workspace_id == target_ws.id
+                && !was_hibernated
+                && !url.starts_with(INTERNAL_PROTOCOL)
+            {
                 self.ensure_tab_webview(tab_id, &url, window);
             }
 

@@ -5,6 +5,7 @@ use uuid::Uuid;
 use super::StorageManager;
 
 const MAX_HISTORY_ENTRIES: usize = 5000;
+const MAX_DOWNLOAD_ENTRIES: usize = 2000;
 
 fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
     let n = needle_lower.as_bytes();
@@ -487,6 +488,9 @@ impl StorageManager {
             *existing = item;
         } else {
             self.downloads.insert(0, item);
+            if self.downloads.len() > MAX_DOWNLOAD_ENTRIES {
+                self.downloads.truncate(MAX_DOWNLOAD_ENTRIES);
+            }
         }
 
         let interval_elapsed = self
@@ -503,7 +507,10 @@ impl StorageManager {
         }
     }
 
-    pub fn save_downloads(&mut self, items: Vec<DownloadItem>) {
+    pub fn save_downloads(&mut self, mut items: Vec<DownloadItem>) {
+        if items.len() > MAX_DOWNLOAD_ENTRIES {
+            items.truncate(MAX_DOWNLOAD_ENTRIES);
+        }
         self.downloads = items;
         self.writer
             .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);

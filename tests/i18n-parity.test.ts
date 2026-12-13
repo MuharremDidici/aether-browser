@@ -37,10 +37,11 @@ describe('i18n 5-Locale Translation Parity', () => {
 
   it('has non-empty translations and matching interpolation placeholders across all 5 locales', () => {
     for (const key of Object.keys(TRANSLATIONS.en)) {
-      const expectedVars = extractPlaceholders(TRANSLATIONS.en[key]);
+      const enVal = TRANSLATIONS.en[key] ?? '';
+      const expectedVars = extractPlaceholders(enVal);
       for (const loc of LOCALES) {
-        const val = TRANSLATIONS[loc][key];
-        expect(typeof val, `${loc}.${key} should be string`).toBe('string');
+        const val = TRANSLATIONS[loc][key] ?? '';
+        expect(typeof TRANSLATIONS[loc][key], `${loc}.${key} should be string`).toBe('string');
         expect(val.trim().length, `${loc}.${key} should be non-empty`).toBeGreaterThan(0);
         expect(extractPlaceholders(val), `Placeholder mismatch for ${loc}.${key}`).toEqual(
           expectedVars

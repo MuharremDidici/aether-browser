@@ -22,8 +22,9 @@ import {
 import type { FilterListsStatus } from '@shared/types';
 import type { BlockedRequestEvent, SiteShieldOverride } from '@shared/security-types';
 import {
-  useOverlay,
-  useSettings,
+  useApi,
+  useOverlayCore,
+  useSettingsCore,
   useShieldStats,
   useSiteSecurity,
   useTabsCore,
@@ -36,13 +37,12 @@ import { Checkbox } from '../Checkbox';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
-export { ToggleSwitch };
-
 export const ShieldPopover: React.FC = () => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { shieldStats, recentBlocked } = useShieldStats();
   const { showToast } = useToast();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { activeTab, openInternalPage } = useTabsCore();
   const { activeSiteSecurity, refreshSiteSecurity } = useSiteSecurity();
   const { t, lang } = useI18n();

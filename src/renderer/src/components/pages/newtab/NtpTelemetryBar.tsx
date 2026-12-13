@@ -1,14 +1,15 @@
 import React from 'react';
 import { Cpu, Leaf, Moon, Shield, ShieldCheck } from 'lucide-react';
-import type { SystemMetrics } from '@shared/types';
-import type { ShieldStats } from '@shared/security-types';
 import { useI18n } from '../../../i18n';
-import { useOverlay, useTunnel } from '../../../store/useBrowserStore';
+import {
+  useMetrics,
+  useOverlayCore,
+  useShieldStats,
+  useTunnel,
+} from '../../../store/useBrowserStore';
 import { formatMB, formatNumber } from '../../../utils/format';
 
 interface NtpTelemetryBarProps {
-  shieldStats: ShieldStats;
-  metrics: SystemMetrics | null;
   ecoLabel: string;
   showShieldStats?: boolean;
   showEcoStats?: boolean;
@@ -16,15 +17,15 @@ interface NtpTelemetryBarProps {
 }
 
 export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
-  shieldStats,
-  metrics,
   ecoLabel,
   showShieldStats = true,
   showEcoStats = true,
   onOpenInternalPage,
 }) => {
+  const { shieldStats } = useShieldStats();
+  const { metrics } = useMetrics();
   const { tunnelStatus } = useTunnel();
-  const { setActivePopover } = useOverlay();
+  const { setActivePopover } = useOverlayCore();
   const { t, lang } = useI18n();
 
   if (!showShieldStats && !showEcoStats) return null;

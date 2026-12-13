@@ -6,6 +6,7 @@ import {
   compileBoostCss,
   isBoostActive,
   normalizeBoostConfig,
+  sanitizeBoostCustomCss,
 } from '../src/renderer/src/services/boostUtils';
 import { useFocusTrap } from '../src/renderer/src/hooks/useFocusTrap';
 
@@ -55,6 +56,48 @@ describe('boostUtils', () => {
     expect(normalized.sepiaTint).toBe(false);
     expect(normalized.hideImages).toBe(true);
     expect(normalized.enabled).toBe(true);
+
+    // Does not copy compiled `css` into `customCss` when `customCss` is explicit or toggle flags are set
+    const withCompiledCss = normalizeBoostConfig('https://docs.example', {
+      forceDark: true,
+      customCss: '',
+      css: 'html { filter: invert(0.92) hue-rotate(180deg) !important; }',
+    });
+    expect(withCompiledCss.customCss).toBe('');
+
+    const toggleOnlyWithLegacyCss = normalizeBoostConfig('https://docs.example', {
+      forceDark: true,
+      css: 'html { filter: invert(0.92) !important; }',
+    });
+    expect(toggleOnlyWithLegacyCss.customCss).toBe('');
+  });
+
+  it('hardens sanitizeBoostCustomCss against comments, hex escapes, multiline @import, and external url() while preserving content:', () => {
+    const vectors = [
+      'p { width: exp/*x*/ression(alert(1)); }',
+      'p { width: \\65 xpression(alert(1)); }',
+      'p { background: url(java/*x*/script:alert(1)); }',
+      'p { background: url(\\6a avascript:alert(1)); }',
+      '@im/*x*/port url(\n"https://evil.example/a.css"\n);',
+      '\\40 import "https://evil.example/b.css";',
+      'body { background: url("https://tracker.example/pixel.png"); }',
+      'div { mask-image: url(//cdn.evil.example/leak.svg); }',
+    ].join('\n');
+
+    const sanitized = sanitizeBoostCustomCss(vectors);
+    expect(sanitized).not.toMatch(/expression\s*\(/i);
+    expect(sanitized).not.toMatch(/javascript\s*:/i);
+    expect(sanitized).not.toMatch(/@import/i);
+    expect(sanitized).not.toContain('tracker.example');
+    expect(sanitized).not.toContain('cdn.evil.example');
+
+    // Safe data:image/ URLs and quoted content: "a < b > c" are preserved, while </style> inside content is stripped
+    const safeAndContent = sanitizeBoostCustomCss(
+      'p::before { content: "a < b > c</style>"; } div { background: url("data:image/png;base64,AAAA"); }'
+    );
+    expect(safeAndContent).toContain('content: "a < b > c"');
+    expect(safeAndContent).not.toContain('</style>');
+    expect(safeAndContent).toContain('data:image/png;base64,AAAA');
   });
 });
 

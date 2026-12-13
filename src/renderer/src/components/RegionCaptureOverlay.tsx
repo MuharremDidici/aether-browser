@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Crop, Download, Loader2, RotateCcw, X } from 'lucide-react';
 import type { ScreenshotClip } from '@shared/types';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
+import { useApi, useOverlay, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { isInternalUrl } from '../utils/format';
@@ -68,7 +68,7 @@ interface SelectionBox {
 export const RegionCaptureOverlay: React.FC<{
   viewportRef?: React.RefObject<HTMLElement | null>;
 }> = ({ viewportRef }) => {
-  const { api } = useSettings();
+  const api = useApi();
   const { activeTab, activeTabId } = useTabsCore();
   const { regionCaptureOpen, setRegionCaptureOpen, setLastScreenshot, setActivePopover } =
     useOverlay();
@@ -386,7 +386,7 @@ export const RegionCaptureOverlay: React.FC<{
       )}
 
       {/* Full dim layer only when no spotlight selection box is visible */}
-      {!hasSpotlight && <div className="pointer-events-none fixed inset-0 bg-black/48" />}
+      {!hasSpotlight && <div className="pointer-events-none fixed inset-0 bg-black/[0.48]" />}
 
       {/* Top instruction & cancel bar */}
       <div

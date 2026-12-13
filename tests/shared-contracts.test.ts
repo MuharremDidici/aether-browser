@@ -60,7 +60,7 @@ describe('Shared v2 Constants & Rust Model Parity', () => {
       'private:ephemeral',
     ]);
     expect(DEFAULT_WORKSPACES.filter((w) => w.isPrivate)).toHaveLength(1);
-    expect(DEFAULT_WORKSPACES[3].isPrivate).toBe(true);
+    expect(DEFAULT_WORKSPACES[3]!.isPrivate).toBe(true);
   });
 
   it('defines all 4 EcoMode presets with valid suspension and memory trim policies', () => {

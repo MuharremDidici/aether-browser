@@ -192,7 +192,6 @@ export function loadBackdrop(): BackdropId {
 
 export function isDirectUrlOrBang(raw: string): boolean {
   if (/^(https?|aether|about|view-source):/i.test(raw)) return true;
-  if (raw.startsWith('!') || raw.startsWith('=')) return true;
   if (!raw.includes(' ') && /^[a-z0-9-]+(\.[a-z]{2,})(:[0-9]+)?(\/.*)?$/i.test(raw)) return true;
   if (/^localhost(:[0-9]+)?(\/.*)?$/i.test(raw)) return true;
   return false;

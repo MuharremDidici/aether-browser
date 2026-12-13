@@ -48,8 +48,21 @@ impl BackgroundWriter {
 
                 let flush_all = |pending: &mut HashMap<PathBuf, WriteJob>| {
                     for (path, job) in pending.drain() {
-                        if let Ok(payload) = job() {
-                            let _ = write_string_atomic(&path, &payload);
+                        match job() {
+                            Ok(payload) => {
+                                if let Err(err) = write_string_atomic(&path, &payload) {
+                                    eprintln!(
+                                        "[aether-storage] failed atomic write to {}: {err}",
+                                        path.display()
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[aether-storage] failed serializing write for {}: {err}",
+                                    path.display()
+                                );
+                            }
                         }
                     }
                 };

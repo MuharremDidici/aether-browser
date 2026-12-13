@@ -96,7 +96,15 @@ export const DEFAULT_TUNNEL_STATUS: TunnelStatus = {
  * Resolves effective theme and accent with workspace override > schedule > global precedence.
  */
 export function resolveEffectiveThemeAndAccent(
-  settings: BrowserSettings,
+  settings: Pick<
+    BrowserSettings,
+    | 'theme'
+    | 'themeScheduleEnabled'
+    | 'themeScheduleLightStart'
+    | 'themeScheduleDarkStart'
+    | 'themeScheduleLightTheme'
+    | 'themeScheduleDarkTheme'
+  >,
   accentId: string,
   customAccentHex: string,
   activeWorkspace?: Pick<Workspace, 'themeOverride' | 'accentOverride'> | null,
@@ -163,23 +171,27 @@ export const TunnelContext = createContext<TunnelContextValue | null>(null);
 // ---------------------------------------------------------------------------
 
 export function useApi(): AetherAPI {
+  const legacy = useContext(SettingsContext);
   const ctx = useContext(ApiContext);
-  if (!ctx) throw new Error('useApi must be used inside BrowserProvider');
-  return ctx;
+  if (legacy?.api) return legacy.api;
+  if (ctx) return ctx;
+  throw new Error('useApi must be used inside BrowserProvider');
 }
 
 export function useSettingsCore(): SettingsCoreContextValue {
-  const core = useContext(SettingsCoreContext);
   const legacy = useContext(SettingsContext);
-  if (core) return core;
+  const core = useContext(SettingsCoreContext);
   if (legacy) return legacy;
+  if (core) return core;
   throw new Error('useSettingsCore must be used inside BrowserProvider');
 }
 
 export function useBoosts(): BoostsContextValue {
+  const legacy = useContext(SettingsContext);
   const ctx = useContext(BoostsContext);
-  if (!ctx) throw new Error('useBoosts must be used inside BrowserProvider');
-  return ctx;
+  if (legacy) return legacy;
+  if (ctx) return ctx;
+  throw new Error('useBoosts must be used inside BrowserProvider');
 }
 
 export function useSettingsDispatch(): SettingsInternalDispatch {
@@ -289,22 +301,35 @@ export function useOmniboxOverlayDispatch(): OmniboxOverlayInternalDispatch {
 }
 
 export function useCutoutVersion(): CutoutVersionContextValue {
+  const legacy = useContext(OverlayContext);
   const ctx = useContext(CutoutVersionContext);
-  if (!ctx) throw new Error('useCutoutVersion must be used inside BrowserProvider');
-  return ctx;
+  if (
+    legacy &&
+    typeof legacy.cutoutCacheVersion === 'number' &&
+    typeof legacy.invalidateCutouts === 'function'
+  ) {
+    return {
+      cutoutCacheVersion: legacy.cutoutCacheVersion,
+      invalidateCutouts: legacy.invalidateCutouts,
+    };
+  }
+  if (ctx) return ctx;
+  throw new Error('useCutoutVersion must be used inside BrowserProvider');
 }
 
 export function useAutofillOverlay(): AutofillOverlayContextValue {
+  const legacy = useContext(OverlayContext);
   const ctx = useContext(AutofillOverlayContext);
-  if (!ctx) throw new Error('useAutofillOverlay must be used inside BrowserProvider');
-  return ctx;
+  if (legacy) return legacy;
+  if (ctx) return ctx;
+  throw new Error('useAutofillOverlay must be used inside BrowserProvider');
 }
 
 export function useOverlayCore(): OverlayCoreContextValue {
-  const core = useContext(OverlayCoreContext);
   const legacy = useContext(OverlayContext);
-  if (core) return core;
+  const core = useContext(OverlayCoreContext);
   if (legacy) return legacy;
+  if (core) return core;
   throw new Error('useOverlayCore must be used inside BrowserProvider');
 }
 

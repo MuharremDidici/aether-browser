@@ -180,6 +180,7 @@ where
                 sha256: hash,
                 new_version,
                 elevated,
+                data_dir,
             });
         }
     }
@@ -338,7 +339,7 @@ mod win {
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
         RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-        KEY_WRITE, REG_DWORD, REG_SZ,
+        KEY_WRITE, REG_DWORD, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
     };
     use windows::Win32::UI::Shell::{
         IShellLinkW, SHChangeNotify, ShellExecuteW, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
@@ -444,6 +445,57 @@ mod win {
             .unwrap_or(PCWSTR::null());
         let query = unsafe { RegQueryValueExW(hkey, name_pcw, None, None, None, None) };
         query.is_ok()
+    }
+
+    fn reg_read_sz(root: HKEY, subkey: &str, name: Option<&str>) -> Option<String> {
+        let sub_w = to_wide_str(subkey);
+        let mut hkey = HKEY::default();
+        let status =
+            unsafe { RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut hkey) };
+        if status.is_err() {
+            return None;
+        }
+        let _guard = RegKeyGuard(hkey);
+        let name_w = name.map(to_wide_str);
+        let name_pcw = name_w
+            .as_ref()
+            .map(|w| PCWSTR(w.as_ptr()))
+            .unwrap_or(PCWSTR::null());
+        let mut val_type = REG_VALUE_TYPE(0);
+        let mut cb_data: u32 = 0;
+        let probe = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name_pcw,
+                None,
+                Some(&mut val_type),
+                None,
+                Some(&mut cb_data),
+            )
+        };
+        if probe.is_err() || cb_data == 0 || (val_type != REG_SZ && val_type != REG_EXPAND_SZ) {
+            return None;
+        }
+        let mut buf = vec![0u16; (cb_data as usize).div_ceil(2)];
+        let read_res = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name_pcw,
+                None,
+                Some(&mut val_type),
+                Some(buf.as_mut_ptr().cast::<u8>()),
+                Some(&mut cb_data),
+            )
+        };
+        if read_res.is_err() {
+            return None;
+        }
+        let u16_len = (cb_data as usize / 2).min(buf.len());
+        let end = buf[..u16_len]
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(u16_len);
+        Some(String::from_utf16_lossy(&buf[..end]))
     }
 
     fn reg_delete_tree(subkey: &str) {
@@ -611,13 +663,54 @@ mod win {
     }
 
     pub fn unregister_windows_integration() {
-        reg_delete_tree(UNINSTALL_REG_SUBKEY);
-        reg_delete_tree(APP_PATHS_REG_SUBKEY);
-        reg_delete_value(REGISTERED_APPS_REG_SUBKEY, APP_DISPLAY_NAME);
-        reg_delete_tree(START_MENU_INTERNET_SUBKEY);
-        reg_delete_tree(PROG_ID_SUBKEY);
-        unsafe {
-            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+        let expected_dir = super::default_install_dir();
+        let expected_exe = super::installed_exe_path();
+        let mut removed_any = false;
+
+        let uninstall_loc = reg_read_sz(
+            HKEY_CURRENT_USER,
+            UNINSTALL_REG_SUBKEY,
+            Some("InstallLocation"),
+        );
+        if super::install_location_matches(uninstall_loc.as_deref(), &expected_dir) {
+            reg_delete_tree(UNINSTALL_REG_SUBKEY);
+            removed_any = true;
+        }
+
+        let app_path_exe = reg_read_sz(HKEY_CURRENT_USER, APP_PATHS_REG_SUBKEY, None);
+        let app_path_dir = reg_read_sz(HKEY_CURRENT_USER, APP_PATHS_REG_SUBKEY, Some("Path"));
+        if super::command_points_to_exe(app_path_exe.as_deref().unwrap_or(""), &expected_exe)
+            || super::install_location_matches(app_path_dir.as_deref(), &expected_dir)
+        {
+            reg_delete_tree(APP_PATHS_REG_SUBKEY);
+            removed_any = true;
+        }
+
+        let start_cmd = reg_read_sz(
+            HKEY_CURRENT_USER,
+            &format!(r"{START_MENU_INTERNET_SUBKEY}\shell\open\command"),
+            None,
+        );
+        if super::command_points_to_exe(start_cmd.as_deref().unwrap_or(""), &expected_exe) {
+            reg_delete_value(REGISTERED_APPS_REG_SUBKEY, APP_DISPLAY_NAME);
+            reg_delete_tree(START_MENU_INTERNET_SUBKEY);
+            removed_any = true;
+        }
+
+        let prog_cmd = reg_read_sz(
+            HKEY_CURRENT_USER,
+            &format!(r"{PROG_ID_SUBKEY}\shell\open\command"),
+            None,
+        );
+        if super::command_points_to_exe(prog_cmd.as_deref().unwrap_or(""), &expected_exe) {
+            reg_delete_tree(PROG_ID_SUBKEY);
+            removed_any = true;
+        }
+
+        if removed_any {
+            unsafe {
+                SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+            }
         }
     }
 
@@ -657,13 +750,15 @@ mod win {
         let Ok(cur_exe) = std::env::current_exe() else {
             return;
         };
-        let temp_helper = std::env::temp_dir().join(format!(
+        let temp_dir = std::env::temp_dir();
+        let temp_helper = temp_dir.join(format!(
             "aether-uninstall-cleanup-{}.exe",
             std::process::id()
         ));
         if std::fs::copy(&cur_exe, &temp_helper).is_err() {
             return;
         }
+        super::copy_sibling_webview2_loader_if_present(&cur_exe, &temp_dir);
         let pid_str = std::process::id().to_string();
         let dir_str = dir.to_string_lossy().into_owned();
         if std::process::Command::new(&temp_helper)
@@ -737,6 +832,49 @@ fn build_self_delete_cmd_args(self_exe: &Path) -> Option<String> {
     Some(format!(
         "/C ping 127.0.0.1 -n 3 >NUL & del /F /Q \"{trimmed}\""
     ))
+}
+
+pub(crate) fn copy_sibling_webview2_loader_if_present(source_exe: &Path, target_dir: &Path) {
+    let Some(parent) = source_exe.parent() else {
+        return;
+    };
+    let src_dll = parent.join("WebView2Loader.dll");
+    if src_dll.is_file() {
+        let dst_dll = target_dir.join("WebView2Loader.dll");
+        if !paths_equal_ci(&src_dll, &dst_dll) {
+            let _ = std::fs::copy(&src_dll, &dst_dll);
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn install_location_matches(reg_val: Option<&str>, expected_dir: &Path) -> bool {
+    let Some(raw) = reg_val.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let clean = raw.trim_matches('"').trim_end_matches(['\\', '/']);
+    let exp_clean = expected_dir
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_string();
+    paths_equal_ci(Path::new(clean), Path::new(&exp_clean))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn command_points_to_exe(cmd: &str, expected_exe: &Path) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let exe_token = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        trimmed.split_whitespace().next().unwrap_or("")
+    };
+    if exe_token.is_empty() {
+        return false;
+    }
+    paths_equal_ci(Path::new(exe_token), expected_exe)
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -845,6 +983,7 @@ pub fn install_app(desktop_shortcut: bool) -> Result<InstallStatus, String> {
 
         if !paths_equal_ci(&current_exe, &target_exe) {
             replace_installed_exe(&current_exe, &target_exe)?;
+            copy_sibling_webview2_loader_if_present(&current_exe, &install_dir);
         }
 
         let icon_path = install_dir.join(ICON_NAME);
@@ -1182,6 +1321,46 @@ mod tests {
         replace_installed_exe(&src, &dst).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), b"new-bin");
         assert!(!tmp.join("aether-browser.exe.old").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn install_ownership_checks_and_webview2_loader_sibling_copy() {
+        let dir = PathBuf::from(r"C:\Users\Alice\AppData\Local\AetherBrowser");
+        let exe = dir.join("aether-browser.exe");
+        assert!(install_location_matches(
+            Some(r#""C:\Users\Alice\AppData\Local\AetherBrowser\""#),
+            &dir
+        ));
+        assert!(!install_location_matches(
+            Some(r"C:\Program Files\Aether Browser"),
+            &dir
+        ));
+        assert!(!install_location_matches(None, &dir));
+
+        assert!(command_points_to_exe(
+            r#""C:\Users\Alice\AppData\Local\AetherBrowser\aether-browser.exe" "%1""#,
+            &exe
+        ));
+        assert!(!command_points_to_exe(
+            r#""C:\Program Files\Aether Browser\aether-browser.exe" "%1""#,
+            &exe
+        ));
+
+        let tmp = std::env::temp_dir().join(format!("aether-dll-copy-{}", uuid::Uuid::new_v4()));
+        let src_dir = tmp.join("src");
+        let dst_dir = tmp.join("dst");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        let src_exe = src_dir.join("aether-browser.exe");
+        std::fs::write(&src_exe, b"MZ").unwrap();
+        std::fs::write(src_dir.join("WebView2Loader.dll"), b"dll-bytes").unwrap();
+
+        copy_sibling_webview2_loader_if_present(&src_exe, &dst_dir);
+        assert_eq!(
+            std::fs::read(dst_dir.join("WebView2Loader.dll")).unwrap(),
+            b"dll-bytes"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

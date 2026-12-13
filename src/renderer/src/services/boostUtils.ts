@@ -22,24 +22,150 @@ function clampFontScale(raw: unknown): number {
   return Math.min(MAX_BOOST_FONT_SCALE, Math.max(MIN_BOOST_FONT_SCALE, pct));
 }
 
+function decodeCssEscapes(input: string): string {
+  return input
+    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_m, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+        return '\ufffd';
+      }
+      return String.fromCodePoint(cp);
+    })
+    .replace(/\\([^\r\n\f0-9a-fA-F])/g, '$1');
+}
+
+function isProtectedContentPropertyPrefix(emitted: string): boolean {
+  return /(?:^|[{};\s])content\s*:\s*$/i.test(emitted);
+}
+
+function isBlockedCssUrlTarget(rawInner: string): boolean {
+  const decoded = decodeCssEscapes(rawInner)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+  const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
+  if (!compact) return false;
+  if (
+    compact.startsWith('http:') ||
+    compact.startsWith('https:') ||
+    compact.startsWith('//') ||
+    compact.startsWith('javascript:') ||
+    compact.startsWith('vbscript:')
+  ) {
+    return true;
+  }
+  if (compact.startsWith('data:') && !compact.startsWith('data:image/')) {
+    return true;
+  }
+  return false;
+}
+
+function neutralizeUnsafeCssUrls(css: string): string {
+  return css.replace(
+    /\burl\s*\(\s*((?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^)]*))\)/gi,
+    (full, inner: string) => (isBlockedCssUrlTarget(inner) ? 'url("")' : full)
+  );
+}
+
 /** Sanitizes user-supplied Boost CSS using a converged multi-pass neutralization loop. */
 export function sanitizeBoostCustomCss(raw: string): string {
-  let prev = raw.trim();
-  for (let i = 0; i < 10; i++) {
-    const next = prev
+  const cleaned = raw
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ue000\ue001]/g, '')
+    .trim();
+  if (!cleaned) return '';
+
+  const protectedContents: string[] = [];
+  let scanned = '';
+  let i = 0;
+
+  while (i < cleaned.length) {
+    const ch = cleaned[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < cleaned.length) {
+        const c = cleaned[i]!;
+        if (c === '\\' && i + 1 < cleaned.length) {
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      const literal = cleaned.slice(start, i);
+      if (isProtectedContentPropertyPrefix(scanned)) {
+        const safeLiteral = literal.replace(/<\/?(?:style|script)\b[^>]*>/gi, '');
+        const token = `\uE000C${protectedContents.length}\uE001`;
+        protectedContents.push(safeLiteral);
+        scanned += token;
+      } else {
+        scanned += literal;
+      }
+      continue;
+    }
+
+    if (ch === '/' && cleaned[i + 1] === '*') {
+      const end = cleaned.indexOf('*/', i + 2);
+      i = end === -1 ? cleaned.length : end + 2;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < cleaned.length) {
+      const hexMatch = /^\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/.exec(cleaned.slice(i));
+      if (hexMatch) {
+        const cp = Number.parseInt(hexMatch[1]!, 16);
+        scanned +=
+          Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff)
+            ? String.fromCodePoint(cp)
+            : '\ufffd';
+        i += hexMatch[0].length;
+        continue;
+      }
+      const nextChar = cleaned[i + 1]!;
+      if (!/[\r\n\f]/.test(nextChar)) {
+        scanned += nextChar;
+        i += 2;
+        continue;
+      }
+    }
+
+    scanned += ch;
+    i += 1;
+  }
+
+  let prev = scanned.trim();
+  for (let pass = 0; pass < 10; pass++) {
+    let next = prev
+      .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/<[^>]*>/g, '')
-      .replace(/@import\b[^;\n]*;?/gi, '')
-      .replace(/expression\s*\(/gi, '/* blocked */(')
-      .replace(/javascript\s*:/gi, '/* blocked */:')
-      .replace(/vbscript\s*:/gi, '/* blocked */:')
-      .replace(/behavior\s*:/gi, '/* blocked */:')
-      .replace(/-moz-binding\s*:/gi, '/* blocked */:');
+      .replace(
+        /@import\b\s*(?:url\s*\([\s\S]*?\)|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^;{}\r\n])*(?:;|$)/gi,
+        ''
+      )
+      .replace(/@import\b[^;{}\r\n]*;?/gi, '');
+    next = neutralizeUnsafeCssUrls(next)
+      .replace(/expression\s*\(/gi, 'blocked(')
+      .replace(/javascript\s*:/gi, 'blocked:')
+      .replace(/vbscript\s*:/gi, 'blocked:')
+      .replace(/behavior\s*:/gi, 'blocked:')
+      .replace(/-moz-binding\s*:/gi, 'blocked:');
     if (next === prev) {
-      return next.trim();
+      prev = next.trim();
+      break;
     }
     prev = next;
   }
-  return prev.trim();
+
+  const restored = prev.replace(/\uE000C(\d+)\uE001/g, (_m, idxStr: string) => {
+    const idx = Number(idxStr);
+    return protectedContents[idx] ?? '""';
+  });
+  return restored.trim();
 }
 
 /** Compiles a `SiteBoostConfig` into an injected CSS stylesheet string. */
@@ -95,12 +221,18 @@ export function normalizeBoostConfig(
   raw?: Partial<SiteBoostConfig> | null
 ): SiteBoostConfig {
   const { css: legacyCss, ...rest } = raw ?? {};
-  const customCss =
-    typeof rest.customCss === 'string' && rest.customCss.length > 0
-      ? rest.customCss
-      : typeof legacyCss === 'string'
-        ? legacyCss
-        : '';
+  const hasExplicitCustomCss = typeof rest.customCss === 'string';
+  const hasCompiledToggleFlags =
+    Boolean(rest.forceDark) ||
+    Boolean(rest.sepiaTint) ||
+    Boolean(rest.grayscale) ||
+    Boolean(rest.hideImages) ||
+    (typeof rest.readerTint === 'string' && rest.readerTint !== '' && rest.readerTint !== 'none');
+  const customCss = hasExplicitCustomCss
+    ? rest.customCss!
+    : typeof legacyCss === 'string' && legacyCss.trim().length > 0 && !hasCompiledToggleFlags
+      ? legacyCss
+      : '';
   const sepiaTint = Boolean(rest.sepiaTint ?? rest.readerTint === 'sepia');
   const grayscale = Boolean(rest.grayscale ?? rest.readerTint === 'grayscale');
   const readerTint =

@@ -68,10 +68,10 @@ pub use tab_hooks::{attach_chrome_webview_hooks, attach_tab_hooks, cleanup_tab_h
 pub use theme_eco::{
     apply_background_eco_throttle, apply_background_eco_throttle_for_tab, apply_user_agent_preset,
     build_background_eco_throttle_script, build_chromium_hardening_args, cleanup_tab_eco_script,
-    clear_webview2_browsing_data, clear_webview2_browsing_data_granular, control_tab_media,
-    control_tab_media_async, map_theme_to_color_scheme_name, resume_webview,
-    set_memory_usage_target_low, set_preferred_color_scheme, set_webview_muted, set_zoom_factor,
-    suspend_webview, update_tracking_prevention,
+    clear_webview2_browsing_data, clear_webview2_browsing_data_granular, control_tab_media_async,
+    map_theme_to_color_scheme_name, resume_webview, set_memory_usage_target_low,
+    set_preferred_color_scheme, set_webview_muted, set_zoom_factor, suspend_webview,
+    update_tracking_prevention,
 };
 
 pub(crate) fn escape_html(raw: &str) -> String {
@@ -129,19 +129,33 @@ mod nav_controls {
         }
     }
 
-    pub fn go_back(webview: &WebView) {
+    pub fn go_back(webview: &WebView) -> bool {
         unsafe {
             if let Ok(core) = webview.controller().CoreWebView2() {
-                let _ = core.GoBack();
+                let mut can = windows::core::BOOL(0);
+                return core.CanGoBack(&mut can).is_ok()
+                    && can.as_bool()
+                    && core.GoBack().is_ok();
             }
         }
+        false
     }
 
-    pub fn go_forward(webview: &WebView) {
+    pub fn go_forward(webview: &WebView) -> bool {
         unsafe {
             if let Ok(core) = webview.controller().CoreWebView2() {
-                let _ = core.GoForward();
+                let mut can = windows::core::BOOL(0);
+                return core.CanGoForward(&mut can).is_ok()
+                    && can.as_bool()
+                    && core.GoForward().is_ok();
             }
+        }
+        false
+    }
+
+    pub fn close_webview(webview: &WebView) {
+        unsafe {
+            let _ = webview.controller().Close();
         }
     }
 
@@ -173,13 +187,20 @@ mod nav_controls {
 
     pub fn focus_webview(_webview: &WebView) {}
     pub fn open_devtools(_webview: &WebView) {}
-    pub fn go_back(_webview: &WebView) {}
-    pub fn go_forward(_webview: &WebView) {}
+    pub fn go_back(_webview: &WebView) -> bool {
+        false
+    }
+    pub fn go_forward(_webview: &WebView) -> bool {
+        false
+    }
+    pub fn close_webview(_webview: &WebView) {}
     pub fn reload(_webview: &WebView, _ignore_cache: bool) {}
     pub fn stop(_webview: &WebView) {}
 }
 
-pub use nav_controls::{focus_webview, go_back, go_forward, open_devtools, reload, stop};
+pub use nav_controls::{
+    close_webview, focus_webview, go_back, go_forward, open_devtools, reload, stop,
+};
 
 #[cfg(test)]
 mod tests {

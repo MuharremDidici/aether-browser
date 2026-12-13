@@ -87,9 +87,10 @@ export const PermissionPromptBanner: React.FC = () => {
     <div
       role="dialog"
       aria-label={t('permissions.promptTitle')}
+      data-aether-permission-banner="true"
       data-aether-cutout="true"
       data-aether-cutout-persistent="true"
-      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] left-4 z-40 w-[340px] max-w-[calc(100vw-32px)] rounded-2xl bg-chrome-surface border border-chrome-strong p-4 space-y-3 text-chrome"
+      className="aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] left-4 z-40 w-[340px] max-w-[calc(100vw-var(--aether-sidebar-offset,0px)-32px)] rounded-2xl bg-chrome-surface border border-chrome-strong p-4 space-y-3 text-chrome"
     >
       <div className="flex items-start gap-2.5">
         <div className="w-8 h-8 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">

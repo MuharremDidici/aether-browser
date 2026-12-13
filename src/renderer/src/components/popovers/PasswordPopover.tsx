@@ -14,7 +14,7 @@ import {
   Sparkles,
   User,
 } from 'lucide-react';
-import { useOverlay, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useApi, useOverlay, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { scheduleClipboardAutoClear } from '../../utils/clipboard';
 import { AnchoredPopover } from '../AnchoredPopover';
@@ -46,7 +46,7 @@ function addNeverSaveOrigin(origin: string): void {
 }
 
 export const PasswordPopover: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { activeTabId, openInternalPage } = useTabsCore();
   const {
     activePopover,

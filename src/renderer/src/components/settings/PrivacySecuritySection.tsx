@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
@@ -14,15 +14,17 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  X,
   Zap,
 } from 'lucide-react';
 import { TOR_EXIT_COUNTRIES } from '@shared/constants';
 import type { FilterListInfo, FilterListsStatus, UserAgentPreset } from '@shared/types';
 import type { ShieldConfig, TunnelMode } from '@shared/security-types';
 import {
-  useOverlay,
+  useApi,
+  useOverlayCore,
   usePermissionPrompt,
-  useSettings,
+  useSettingsCore,
   useToast,
   useTunnel,
 } from '../../store/useBrowserStore';
@@ -61,10 +63,14 @@ function normalizeTimestampMs(ts?: number): number {
   return ts < 1_000_000_000_000 ? ts * 1000 : ts;
 }
 
-export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api, settings } = useSettings();
+export const PrivacySecuritySection: React.FC<{
+  compact?: boolean;
+  onSettingSaved?: () => void;
+}> = ({ compact = false, onSettingSaved }) => {
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { showToast } = useToast();
-  const { setClearDataModalOpen } = useOverlay();
+  const { setClearDataModalOpen } = useOverlayCore();
   const { toggleForgetfulDomain } = usePermissionPrompt();
   const {
     tunnelStatus,
@@ -98,9 +104,14 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
   const [panicConfirm, setPanicConfirm] = useState(false);
   const [burning, setBurning] = useState(false);
   const [customFilterUrlInput, setCustomFilterUrlInput] = useState('');
+  const [blockRuleError, setBlockRuleError] = useState('');
+  const [forgetfulError, setForgetfulError] = useState('');
   const [switchingMode, setSwitchingMode] = useState(false);
   const [rotatingCircuit, setRotatingCircuit] = useState(false);
   const [chunkSizeDraft, setChunkSizeDraft] = useState<number>(tunnelConfig.dpiChunkSize ?? 2);
+  const chunkTimerRef = useRef<number | null>(null);
+  const updateTunnelConfigRef = useRef(updateTunnelConfig);
+  updateTunnelConfigRef.current = updateTunnelConfig;
 
   useEffect(() => {
     setChunkSizeDraft(tunnelConfig.dpiChunkSize ?? 2);
@@ -124,17 +135,30 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
   }, [tunnelStatus.mode]);
 
   useEffect(() => {
+    let active = true;
     api.security
       .getFilterLists()
-      .then(setFilterStatus)
+      .then((res) => {
+        if (active) setFilterStatus(res);
+      })
       .catch((err) => {
-        showToast(err instanceof Error ? err.message : t('filters.title'), 'error');
+        if (active) {
+          showToast(err instanceof Error ? err.message : t('filters.title'), 'error');
+        }
       });
+    return () => {
+      active = false;
+      if (chunkTimerRef.current !== null) {
+        window.clearTimeout(chunkTimerRef.current);
+        chunkTimerRef.current = null;
+      }
+    };
   }, [api, showToast, t]);
 
   const updateShieldSafe = async (patch: Partial<ShieldConfig>) => {
     try {
       await api.security.updateShieldConfig(patch);
+      onSettingSaved?.();
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     }
@@ -279,13 +303,18 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
   const handleAddBlockRule = async (e: React.FormEvent) => {
     e.preventDefault();
     const rule = customRule.trim();
-    if (!rule) return;
+    if (!rule) {
+      setBlockRuleError(t('settings.customBlocklist'));
+      return;
+    }
+    setBlockRuleError('');
     if (settings.shield.customBlocklist.includes(rule)) return;
     try {
       await api.security.updateShieldConfig({
         customBlocklist: [...settings.shield.customBlocklist, rule],
       });
       setCustomRule('');
+      onSettingSaved?.();
       showToast(`${t('settings.addRule')}: ${rule}`, 'shield');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
@@ -295,7 +324,11 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
   const handleAddForgetfulDomain = async (e: React.FormEvent) => {
     e.preventDefault();
     const normalized = normalizeDomainInput(forgetfulInput);
-    if (!normalized) return;
+    if (!normalized) {
+      setForgetfulError(t('privacy.forgetfulPlaceholder'));
+      return;
+    }
+    setForgetfulError('');
     if (forgetfulDomains.some((d) => d.trim().replace(/\.+$/, '').toLowerCase() === normalized)) {
       setForgetfulInput('');
       return;
@@ -304,6 +337,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
       const res = await toggleForgetfulDomain(normalized);
       setForgetfulInput('');
       if (res.enabled) {
+        onSettingSaved?.();
         showToast(`${t('privacy.forgetfulTitle')}: ${res.domain || normalized}`, 'shield');
       }
     } catch {
@@ -324,11 +358,36 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
       await api.security.updateShieldConfig({
         dohCustomUrl: trimmed,
       });
+      onSettingSaved?.();
       showToast(t('doh.title'), 'shield');
     } catch (err) {
       const msg = err instanceof Error ? err.message : t('common.actionFailed');
       setDohError(msg);
       showToast(msg, 'error');
+    }
+  };
+
+  const handleSaveCustomProxy = async (skipConfirm = false) => {
+    const trimmed = customProxyDraft.trim();
+    if (!isValidCustomProxyUrl(trimmed)) {
+      const msg = t('tunnel.invalidProxyUrl');
+      setCustomProxyError(msg);
+      setConfirmProxySwitch(false);
+      showToast(msg, 'error');
+      return;
+    }
+    setCustomProxyError('');
+    if (!skipConfirm && tunnelStatus.mode !== 'proxy') {
+      setConfirmProxySwitch(true);
+      return;
+    }
+    setConfirmProxySwitch(false);
+    try {
+      await updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
+      onSettingSaved?.();
+      showToast(t('tunnel.saveCustomProxy'), 'shield');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     }
   };
 
@@ -634,10 +693,17 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                   step={1}
                   aria-label={t('tunnel.sniChunkSize')}
                   value={chunkSizeDraft}
-                  onChange={(e) => setChunkSizeDraft(Number(e.target.value))}
-                  onMouseUp={() => void updateTunnelConfig({ dpiChunkSize: chunkSizeDraft })}
-                  onTouchEnd={() => void updateTunnelConfig({ dpiChunkSize: chunkSizeDraft })}
-                  onKeyUp={() => void updateTunnelConfig({ dpiChunkSize: chunkSizeDraft })}
+                  onChange={(e) => {
+                    const nextVal = Number(e.target.value);
+                    setChunkSizeDraft(nextVal);
+                    if (chunkTimerRef.current !== null) {
+                      window.clearTimeout(chunkTimerRef.current);
+                    }
+                    chunkTimerRef.current = window.setTimeout(() => {
+                      chunkTimerRef.current = null;
+                      void updateTunnelConfigRef.current({ dpiChunkSize: nextVal });
+                    }, 180);
+                  }}
                   className="w-32 accent-[var(--aether-accent)]"
                 />
                 <span className="text-[10.5px] text-chrome-muted tabular-nums">32</span>
@@ -684,7 +750,13 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
             description={t('tunnel.customProxyHint')}
           >
             <div className="flex flex-col items-end gap-1 max-w-xs w-full">
-              <div className="flex items-center gap-1.5 w-full">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSaveCustomProxy(false);
+                }}
+                className="flex items-center gap-1.5 w-full"
+              >
                 <input
                   type="text"
                   value={customProxyDraft}
@@ -698,28 +770,14 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                   className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono text-chrome"
                 />
                 <button
-                  type="button"
+                  type="submit"
                   disabled={!customProxyDraft.trim()}
-                  onClick={() => {
-                    const trimmed = customProxyDraft.trim();
-                    if (!isValidCustomProxyUrl(trimmed)) {
-                      setCustomProxyError(t('tunnel.invalidProxyUrl'));
-                      setConfirmProxySwitch(false);
-                      return;
-                    }
-                    setCustomProxyError('');
-                    if (tunnelStatus.mode !== 'proxy') {
-                      setConfirmProxySwitch(true);
-                      return;
-                    }
-                    void updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
-                  }}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
                 >
                   <Check className="w-3 h-3" />
                   {t('tunnel.saveCustomProxy')}
                 </button>
-              </div>
+              </form>
               {confirmProxySwitch && (
                 <div className="w-full rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] p-2.5 space-y-2 text-[11px]">
                   <p className="text-[var(--aether-warning-fg)] leading-snug font-medium">
@@ -735,16 +793,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        const trimmed = customProxyDraft.trim();
-                        if (!isValidCustomProxyUrl(trimmed)) {
-                          setCustomProxyError(t('tunnel.invalidProxyUrl'));
-                          setConfirmProxySwitch(false);
-                          return;
-                        }
-                        setConfirmProxySwitch(false);
-                        void updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
-                      }}
+                      onClick={() => void handleSaveCustomProxy(true)}
                       className="px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] font-semibold hover:opacity-90"
                     >
                       {t('common.confirm')}
@@ -800,7 +849,13 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
               </select>
             </SettingRow>
             {settings.shield.dohProvider === 'custom' && (
-              <div className="space-y-1.5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSaveCustomDoh();
+                }}
+                className="space-y-1.5"
+              >
                 <label className="block text-[11px] text-chrome-muted">
                   {t('tunnel.customDohLabel')}
                 </label>
@@ -816,8 +871,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                     className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono outline-none focus:border-accent"
                   />
                   <button
-                    type="button"
-                    onClick={() => void handleSaveCustomDoh()}
+                    type="submit"
                     className="px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 shrink-0"
                   >
                     {t('common.save')}
@@ -826,7 +880,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                 {dohError && (
                   <p className="text-[11px] text-[var(--aether-danger-fg)]">{dohError}</p>
                 )}
-              </div>
+              </form>
             )}
           </div>
         )}
@@ -956,11 +1010,13 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
             <button
               key={ua.id}
               type="button"
+              aria-pressed={userAgentPreset === ua.id}
               onClick={async () => {
                 try {
                   await api.settings.update({
                     userAgentPreset: ua.id,
                   });
+                  onSettingSaved?.();
                   showToast(`${t('settings.userAgent')}: ${ua.label}`, 'shield');
                 } catch (err) {
                   showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
@@ -1123,9 +1179,9 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                     disabled={customFilterBusy}
                     aria-label={`${t('common.delete')} ${url}`}
                     onClick={() => void handleRemoveCustomFilterUrl(url)}
-                    className="text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0 disabled:opacity-50"
+                    className="p-1 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0 disabled:opacity-50"
                   >
-                    ×
+                    <X className="w-3 h-3" />
                   </button>
                 </div>
               ))}
@@ -1136,21 +1192,29 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
 
       {/* Forgetful Browsing (Auto-Burn Domains) */}
       <SettingCard title={t('privacy.forgetfulTitle')} description={t('privacy.forgetfulDesc')}>
-        <form onSubmit={handleAddForgetfulDomain} className="flex gap-2">
-          <input
-            aria-label={t('privacy.forgetfulTitle')}
-            value={forgetfulInput}
-            onChange={(e) => setForgetfulInput(e.target.value)}
-            placeholder={t('privacy.forgetfulPlaceholder')}
-            className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono outline-none focus:border-accent"
-          />
-          <button
-            type="submit"
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            {t('common.add')}
-          </button>
+        <form onSubmit={handleAddForgetfulDomain} className="space-y-1.5">
+          <div className="flex gap-2">
+            <input
+              aria-label={t('privacy.forgetfulTitle')}
+              value={forgetfulInput}
+              onChange={(e) => {
+                setForgetfulInput(e.target.value);
+                if (forgetfulError) setForgetfulError('');
+              }}
+              placeholder={t('privacy.forgetfulPlaceholder')}
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {t('common.add')}
+            </button>
+          </div>
+          {forgetfulError && (
+            <p className="text-[11px] text-[var(--aether-danger-fg)]">{forgetfulError}</p>
+          )}
         </form>
         {forgetfulDomains.length === 0 ? (
           <p className="text-[11px] text-chrome-muted pt-1">{t('privacy.forgetfulEmpty')}</p>
@@ -1171,9 +1235,9 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                       showToast(t('common.actionFailed'), 'error');
                     });
                   }}
-                  className="text-chrome-muted hover:text-[var(--aether-danger-fg)] ml-0.5"
+                  className="p-0.5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ml-0.5"
                 >
-                  ×
+                  <X className="w-3 h-3" />
                 </button>
               </span>
             ))}
@@ -1183,20 +1247,28 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
 
       {/* Custom Blocklist */}
       <SettingCard title={t('settings.customBlocklist')}>
-        <form onSubmit={handleAddBlockRule} className="flex gap-2">
-          <input
-            aria-label={t('settings.customBlocklist')}
-            value={customRule}
-            onChange={(e) => setCustomRule(e.target.value)}
-            placeholder="ads.example.com"
-            className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] outline-none focus:border-accent"
-          />
-          <button
-            type="submit"
-            className="px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0"
-          >
-            {t('settings.addRule')}
-          </button>
+        <form onSubmit={handleAddBlockRule} className="space-y-1.5">
+          <div className="flex gap-2">
+            <input
+              aria-label={t('settings.customBlocklist')}
+              value={customRule}
+              onChange={(e) => {
+                setCustomRule(e.target.value);
+                if (blockRuleError) setBlockRuleError('');
+              }}
+              placeholder="ads.example.com"
+              className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] outline-none focus:border-accent"
+            />
+            <button
+              type="submit"
+              className="px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold shrink-0"
+            >
+              {t('settings.addRule')}
+            </button>
+          </div>
+          {blockRuleError && (
+            <p className="text-[11px] text-[var(--aether-danger-fg)]">{blockRuleError}</p>
+          )}
         </form>
         {settings.shield.customBlocklist.length > 0 && (
           <div className="flex flex-wrap gap-1.5 pt-2">
@@ -1214,9 +1286,9 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                       customBlocklist: settings.shield.customBlocklist.filter((x) => x !== r),
                     })
                   }
-                  className="text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                  className="p-0.5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
                 >
-                  ×
+                  <X className="w-3 h-3" />
                 </button>
               </span>
             ))}

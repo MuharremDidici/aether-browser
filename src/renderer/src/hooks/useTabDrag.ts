@@ -37,9 +37,34 @@ export interface ActiveTabDragState {
   targetIndex: number;
   isDetaching: boolean;
   dropTarget: TabDropTarget | null;
+  is2DGrid?: boolean;
+  gridSlotOffsets?: Record<string, { dx: number; dy: number }>;
 }
 
 const DRAG_ACTIVATION_PX = 6;
+
+function is2DGridLayout(matching: TabCandidateRect[]): boolean {
+  const has2DCoords = matching.every(
+    (c) =>
+      typeof c.left === 'number' &&
+      typeof c.right === 'number' &&
+      typeof c.top === 'number' &&
+      typeof c.bottom === 'number'
+  );
+  return (
+    has2DCoords &&
+    matching.length > 1 &&
+    matching.some((a, i) =>
+      matching.some(
+        (b, j) =>
+          i !== j &&
+          Math.abs((a.top! + a.bottom!) / 2 - (b.top! + b.bottom!) / 2) <
+            Math.min(a.bottom! - a.top!, b.bottom! - b.top!) * 0.5 &&
+          Math.abs((a.left! + a.right!) / 2 - (b.left! + b.right!) / 2) > 4
+      )
+    )
+  );
+}
 
 /**
  * Computes each tab's live CSS transform during an active pointer drag so the dragged
@@ -64,8 +89,8 @@ export function getTabDragTransformStyle(
         transition: 'transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 120ms ease',
       };
     }
-    const tx = orientation === 'horizontal' ? dragState.deltaX : 0;
-    const ty = orientation === 'vertical' ? dragState.deltaY : 0;
+    const tx = dragState.is2DGrid || orientation === 'horizontal' ? dragState.deltaX : 0;
+    const ty = dragState.is2DGrid || orientation === 'vertical' ? dragState.deltaY : 0;
     return {
       transform: `translate3d(${Math.round(tx)}px, ${Math.round(ty)}px, 0) scale(1.02)`,
       transition: 'none',
@@ -79,6 +104,20 @@ export function getTabDragTransformStyle(
 
   const myIndex = orderedMatchingTabIds.indexOf(tabId);
   if (myIndex === -1) return undefined;
+
+  if (dragState.is2DGrid) {
+    const off = dragState.gridSlotOffsets?.[tabId];
+    if (!off || (off.dx === 0 && off.dy === 0)) {
+      return {
+        transform: 'translate3d(0px, 0px, 0)',
+        transition: 'transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+      };
+    }
+    return {
+      transform: `translate3d(${Math.round(off.dx)}px, ${Math.round(off.dy)}px, 0)`,
+      transition: 'transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)',
+    };
+  }
 
   const { draggedIndex, targetIndex, draggedSize } = dragState;
   const shiftUnit = draggedSize + (orientation === 'horizontal' ? 2 : 6);
@@ -153,28 +192,10 @@ export function resolveTabDropTarget(params: {
   const draggedIdx = matching.findIndex((c) => c.tabId === draggedTabId);
 
   // Detect 2D grid layout (e.g., Arc-style pinned Favorite tiles) when multiple items share a row
-  const has2DCoords =
+  const is2DGrid =
     typeof pointerX === 'number' &&
     typeof pointerY === 'number' &&
-    matching.every(
-      (c) =>
-        typeof c.left === 'number' &&
-        typeof c.right === 'number' &&
-        typeof c.top === 'number' &&
-        typeof c.bottom === 'number'
-    );
-  const is2DGrid =
-    has2DCoords &&
-    matching.length > 1 &&
-    matching.some((a, i) =>
-      matching.some(
-        (b, j) =>
-          i !== j &&
-          Math.abs((a.top! + a.bottom!) / 2 - (b.top! + b.bottom!) / 2) <
-            Math.min(a.bottom! - a.top!, b.bottom! - b.top!) * 0.5 &&
-          Math.abs((a.left! + a.right!) / 2 - (b.left! + b.right!) / 2) > 4
-      )
-    );
+    is2DGridLayout(matching);
 
   if (is2DGrid && typeof pointerX === 'number' && typeof pointerY === 'number') {
     let chosenIdx = matching.findIndex(
@@ -535,6 +556,7 @@ export function useTabDrag({
               });
 
           const matching = candidates.filter((c) => c.isPinned === tab.isPinned);
+          const is2DGrid = is2DGridLayout(matching);
           const draggedIndex = matching.findIndex((c) => c.tabId === tab.id);
           let targetIndex = draggedIndex;
           if (dropTarget && draggedIndex !== -1) {
@@ -548,6 +570,42 @@ export function useTabDrag({
             }
           }
 
+          let gridSlotOffsets: Record<string, { dx: number; dy: number }> | undefined;
+          if (is2DGrid && !isDetaching && draggedIndex !== -1 && targetIndex !== -1) {
+            gridSlotOffsets = {};
+            if (draggedIndex < targetIndex) {
+              for (let i = draggedIndex + 1; i <= targetIndex && i < matching.length; i++) {
+                const cur = matching[i];
+                const dst = matching[i - 1];
+                if (
+                  cur &&
+                  dst &&
+                  typeof cur.left === 'number' &&
+                  typeof cur.top === 'number' &&
+                  typeof dst.left === 'number' &&
+                  typeof dst.top === 'number'
+                ) {
+                  gridSlotOffsets[cur.tabId] = { dx: dst.left - cur.left, dy: dst.top - cur.top };
+                }
+              }
+            } else if (draggedIndex > targetIndex) {
+              for (let i = targetIndex; i < draggedIndex && i + 1 < matching.length; i++) {
+                const cur = matching[i];
+                const dst = matching[i + 1];
+                if (
+                  cur &&
+                  dst &&
+                  typeof cur.left === 'number' &&
+                  typeof cur.top === 'number' &&
+                  typeof dst.left === 'number' &&
+                  typeof dst.top === 'number'
+                ) {
+                  gridSlotOffsets[cur.tabId] = { dx: dst.left - cur.left, dy: dst.top - cur.top };
+                }
+              }
+            }
+          }
+
           const rawDeltaX = cx - startX + (orientation === 'horizontal' ? scrollDelta : 0);
           const rawDeltaY = cy - startY + (orientation === 'vertical' ? scrollDelta : 0);
 
@@ -556,13 +614,15 @@ export function useTabDrag({
             tab,
             clientX: cx,
             clientY: cy,
-            deltaX: orientation === 'horizontal' ? rawDeltaX : 0,
-            deltaY: orientation === 'vertical' ? rawDeltaY : 0,
+            deltaX: is2DGrid || orientation === 'horizontal' ? rawDeltaX : 0,
+            deltaY: is2DGrid || orientation === 'vertical' ? rawDeltaY : 0,
             draggedSize,
             draggedIndex,
             targetIndex,
             isDetaching,
             dropTarget,
+            is2DGrid,
+            gridSlotOffsets,
           };
           latestState = nextState;
           setDragState(nextState);

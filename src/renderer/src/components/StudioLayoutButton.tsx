@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, LayoutGrid, Maximize2 } from 'lucide-react';
 import type { ChromeStyleMode } from '@shared/types';
-import { useOverlay, useSettings, useToast } from '../store/useBrowserStore';
+import { useApi, useOverlayCore, useSettingsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { AnchoredPopover } from './AnchoredPopover';
 import { ToggleSwitch } from './ToggleSwitch';
@@ -87,8 +87,9 @@ const ShellMiniPreview: React.FC<{ mode: ChromeStyleMode; active: boolean }> = (
 
 export const StudioLayoutButton: React.FC<{ className?: string }> = React.memo(
   ({ className = '' }) => {
-    const { api, settings } = useSettings();
-    const { setZenMode, registerDismissHandler } = useOverlay();
+    const api = useApi();
+    const { settings } = useSettingsCore();
+    const { setZenMode, registerDismissHandler } = useOverlayCore();
     const { showToast } = useToast();
     const { t } = useI18n();
     const [open, setOpen] = useState(false);

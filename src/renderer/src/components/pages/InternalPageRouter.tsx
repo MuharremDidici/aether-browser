@@ -45,41 +45,43 @@ const PageFallback: React.FC = () => (
   </div>
 );
 
-export const InternalPageRouter: React.FC<{ url: string }> = React.memo(({ url }) => {
-  const host = (url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0] ?? '').toLowerCase();
+export const InternalPageRouter: React.FC<{ url: string; tabId?: string | null }> = React.memo(
+  ({ url, tabId }) => {
+    const host = (url.replace(/^aether:\/\//i, '').split(/[/?#]/)[0] ?? '').toLowerCase();
 
-  let content: React.ReactNode;
-  switch (host) {
-    case 'newtab':
-    case '':
-      content = <NewTabPage />;
-      break;
-    case 'performance':
-      content = <PerformancePage />;
-      break;
-    case 'bookmarks':
-      content = <BookmarksPage />;
-      break;
-    case 'history':
-      content = <HistoryPage />;
-      break;
-    case 'downloads':
-      content = <DownloadsPage />;
-      break;
-    case 'vault':
-      content = <VaultPage />;
-      break;
-    case 'settings':
-      content = <SettingsPage initialSection={parseSettingsSection(url)} />;
-      break;
-    case 'error':
-      content = <ErrorPage url={url} />;
-      break;
-    default:
-      content = <NewTabPage />;
-      break;
+    let content: React.ReactNode;
+    switch (host) {
+      case 'newtab':
+      case '':
+        content = <NewTabPage />;
+        break;
+      case 'performance':
+        content = <PerformancePage />;
+        break;
+      case 'bookmarks':
+        content = <BookmarksPage />;
+        break;
+      case 'history':
+        content = <HistoryPage />;
+        break;
+      case 'downloads':
+        content = <DownloadsPage />;
+        break;
+      case 'vault':
+        content = <VaultPage />;
+        break;
+      case 'settings':
+        content = <SettingsPage initialSection={parseSettingsSection(url)} />;
+        break;
+      case 'error':
+        content = <ErrorPage url={url} tabId={tabId} />;
+        break;
+      default:
+        content = <NewTabPage />;
+        break;
+    }
+
+    return <Suspense fallback={<PageFallback />}>{content}</Suspense>;
   }
-
-  return <Suspense fallback={<PageFallback />}>{content}</Suspense>;
-});
+);
 InternalPageRouter.displayName = 'InternalPageRouter';

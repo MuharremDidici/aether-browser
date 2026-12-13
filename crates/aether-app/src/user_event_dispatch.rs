@@ -30,6 +30,10 @@ pub(crate) fn handle_user_event(
             }
         }
         UserEvent::IpcRequest { window_id, raw } => {
+            if let Some(ipc_id) = crate::browser::try_parse_panic_burn_ipc_id(&raw) {
+                state.execute_panic_burn(window_id, &ipc_id);
+                return;
+            }
             let is_ready_hint =
                 raw.contains("\"app:get-snapshot\"") || raw.contains("\"chrome:ready\"");
             let reply = if let Some(bw) = state.windows.get_mut(&window_id) {
@@ -94,14 +98,10 @@ pub(crate) fn handle_user_event(
             }
         }
         UserEvent::ResolveIpc { id, ok, payload } => {
-            let target_wid = state
-                .ipc_owners
-                .remove(&id)
-                .map(|(wid, _)| wid)
-                .or(state.focused_window_id)
-                .or_else(|| state.windows.keys().next().copied());
-            if let Some(bw) = target_wid.and_then(|wid| state.windows.get(&wid)) {
-                resolve_ipc_in_chrome(&bw.chrome_webview, &id, ok, &payload);
+            if let Some((wid, _)) = state.ipc_owners.remove(&id) {
+                if let Some(bw) = state.windows.get(&wid) {
+                    resolve_ipc_in_chrome(&bw.chrome_webview, &id, ok, &payload);
+                }
             }
         }
         UserEvent::EmitEvent {

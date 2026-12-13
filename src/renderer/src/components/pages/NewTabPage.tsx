@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowRight,
@@ -6,15 +6,12 @@ import {
   Bot,
   Clock,
   Command,
-  Cpu,
   Download,
   Globe,
-  GlobeLock,
   History,
   KeyRound,
   Layers,
   Lock,
-  Moon,
   Palette,
   RotateCcw,
   Search,
@@ -35,14 +32,12 @@ import type {
   OmniboxSuggestion,
 } from '@shared/types';
 import {
+  useApi,
   useBookmarks,
-  useMetrics,
-  useOverlay,
-  useSettings,
-  useShieldStats,
+  useOverlayCore,
+  useSettingsCore,
   useTabsCore,
   useToast,
-  useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import {
@@ -71,8 +66,10 @@ import {
   shouldFetchRemoteOmniboxSuggestions,
 } from '../omnibox/omniboxUtils';
 import { NtpCustomizer } from './newtab/NtpCustomizer';
+import { NtpQuickControls } from './newtab/NtpQuickControls';
 import { NtpTelemetryBar } from './newtab/NtpTelemetryBar';
 import { QuickDialGrid } from './newtab/QuickDialGrid';
+import { setPrivatePendingAiPrompt } from '../panels/AiAssistantPanel';
 import {
   BACKDROP_KEY,
   BACKDROPS,
@@ -93,12 +90,10 @@ type NexusMode = 'search' | 'ai' | 'commands' | 'tabs';
 const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
 
 export const NewTabPage: React.FC = () => {
-  const { api, settings } = useSettings();
-  const { shieldStats } = useShieldStats();
-  const { metrics } = useMetrics();
-  const { tunnelStatus } = useTunnel();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { showToast } = useToast();
-  const { setCommandPaletteOpen, setSidebarPanel, setActivePopover, setZenMode } = useOverlay();
+  const { setCommandPaletteOpen, setSidebarPanel, setActivePopover, setZenMode } = useOverlayCore();
   const {
     tabs,
     workspaceTabs,
@@ -113,10 +108,17 @@ export const NewTabPage: React.FC = () => {
   const { t, lang } = useI18n();
 
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
-  const widgets: NtpWidgetConfig = {
-    ...DEFAULT_NTP_WIDGETS,
-    ...(settings.ntpWidgets ?? {}),
-  };
+  const widgets: NtpWidgetConfig = useMemo(
+    () => ({
+      ...DEFAULT_NTP_WIDGETS,
+      ...(settings.ntpWidgets ?? {}),
+    }),
+    [settings.ntpWidgets]
+  );
+  const widgetsRef = useRef(widgets);
+  widgetsRef.current = widgets;
+  const newTabPageSettingRef = useRef(settings.newTabPage);
+  newTabPageSettingRef.current = settings.newTabPage;
 
   const allSearchEngines = useMemo(
     () => [...SEARCH_ENGINES, ...(settings.customSearchEngines ?? [])],
@@ -173,25 +175,30 @@ export const NewTabPage: React.FC = () => {
   const [notesState, setNotesState] = useState<NotesStateV2>(() => parseNotesPayload(''));
   const [noteSaved, setNoteSaved] = useState(false);
 
+  const apiRef = useRef(api);
+  apiRef.current = api;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const instanceIdRef = useRef(`ntp-${Math.random().toString(36).slice(2)}`);
+
   const notesSaverRef = useRef(
     createNotesSaveController(
-      (serialized) => api.notes.save(serialized),
+      async (serialized) => {
+        await apiRef.current.notes.save(serialized);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('aether:notes-updated', {
+              detail: { sourceId: instanceIdRef.current, serialized },
+            })
+          );
+        }
+      },
       () => setNoteSaved(true),
-      () => showToast(t('common.actionFailed'), 'error')
+      () => showToastRef.current(tRef.current('common.actionFailed'), 'error')
     )
   );
-
-  useEffect(() => {
-    const prev = notesSaverRef.current;
-    if (prev) {
-      void prev.flush();
-    }
-    notesSaverRef.current = createNotesSaveController(
-      (serialized) => api.notes.save(serialized),
-      () => setNoteSaved(true),
-      () => showToast(t('common.actionFailed'), 'error')
-    );
-  }, [api, showToast, t]);
 
   useEffect(() => {
     if (!widgets.showNotes || isPrivateMode) return;
@@ -204,8 +211,28 @@ export const NewTabPage: React.FC = () => {
         }
       })
       .catch(() => showToast(t('common.actionFailed'), 'error'));
+
+    const onNotesUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ sourceId?: string; serialized?: string }>).detail;
+      if (!detail || detail.sourceId === instanceIdRef.current) return;
+      if (typeof detail.serialized === 'string') {
+        setNotesState(parseNotesPayload(detail.serialized));
+        return;
+      }
+      apiRef.current.notes
+        .get()
+        .then((txt) => {
+          if (active) {
+            setNotesState(parseNotesPayload(txt ?? ''));
+          }
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener('aether:notes-updated', onNotesUpdated);
     return () => {
       active = false;
+      window.removeEventListener('aether:notes-updated', onNotesUpdated);
     };
   }, [api, widgets.showNotes, isPrivateMode, showToast, t]);
 
@@ -371,31 +398,32 @@ export const NewTabPage: React.FC = () => {
     };
   }, []);
 
-  const updateWidgets = (patch: Partial<NtpWidgetConfig>) => {
-    api.settings
+  const updateWidgets = useCallback((patch: Partial<NtpWidgetConfig>) => {
+    apiRef.current.settings
       .update({
-        ntpWidgets: { ...widgets, ...patch },
+        ntpWidgets: { ...widgetsRef.current, ...patch },
       })
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
-  };
+      .catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
+  }, []);
 
-  const handleApplyWallpaper = (validUrl: string) => {
-    api.settings
+  const handleApplyWallpaper = useCallback((validUrl: string) => {
+    apiRef.current.settings
       .update({
         newTabPage: 'custom',
-        ntpWidgets: { ...widgets, customWallpaperUrl: validUrl },
+        ntpWidgets: { ...widgetsRef.current, customWallpaperUrl: validUrl },
       })
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
-  };
+      .catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
+  }, []);
 
-  const handleClearWallpaper = () => {
-    api.settings
+  const handleClearWallpaper = useCallback(() => {
+    const currentNewTabPage = newTabPageSettingRef.current;
+    apiRef.current.settings
       .update({
-        newTabPage: settings.newTabPage === 'custom' ? 'aether' : settings.newTabPage,
-        ntpWidgets: { ...widgets, customWallpaperUrl: '' },
+        newTabPage: currentNewTabPage === 'custom' ? 'aether' : currentNewTabPage,
+        ntpWidgets: { ...widgetsRef.current, customWallpaperUrl: '' },
       })
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
-  };
+      .catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
+  }, []);
 
   const activeNote = useMemo(
     () => notesState.notes.find((n) => n.id === notesState.activeId) ?? notesState.notes[0],
@@ -416,27 +444,33 @@ export const NewTabPage: React.FC = () => {
     notesSaverRef.current.schedule(serializeNotesPayload(nextState.notes, noteId), 150);
   };
 
-  const handleSelectBackdrop = (id: BackdropId) => {
-    setBackdrop(id);
-    try {
-      localStorage.setItem(BACKDROP_KEY, id);
-    } catch {
-      // ignore
-    }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('aether:ntp-backdrop-changed', { detail: id }));
-    }
-    if (widgets.customWallpaperUrl || settings.newTabPage === 'custom') {
-      handleClearWallpaper();
-    }
-  };
+  const handleSelectBackdrop = useCallback(
+    (id: BackdropId) => {
+      setBackdrop(id);
+      try {
+        localStorage.setItem(BACKDROP_KEY, id);
+      } catch {
+        // ignore
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('aether:ntp-backdrop-changed', { detail: id }));
+      }
+      if (widgetsRef.current.customWallpaperUrl || newTabPageSettingRef.current === 'custom') {
+        handleClearWallpaper();
+      }
+    },
+    [handleClearWallpaper]
+  );
 
-  const openUrl = (url: string) => {
-    const op = activeTabId
-      ? api.tabs.navigate(activeTabId, url)
-      : api.tabs.create({ url, activate: true });
-    void op.catch(() => showToast(t('common.actionFailed'), 'error'));
-  };
+  const openUrl = useCallback(
+    (url: string) => {
+      const op = activeTabId
+        ? apiRef.current.tabs.navigate(activeTabId, url)
+        : apiRef.current.tabs.create({ url, activate: true });
+      void op.catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
+    },
+    [activeTabId]
+  );
 
   const executeNtpSuggestion = async (item: OmniboxSuggestion) => {
     setSearchFocused(false);
@@ -470,10 +504,14 @@ export const NewTabPage: React.FC = () => {
 
     if (nexusMode === 'ai') {
       if (q) {
-        try {
-          sessionStorage.setItem(AI_PENDING_PROMPT_KEY, q);
-        } catch {
-          // ignore
+        if (isPrivateMode) {
+          setPrivatePendingAiPrompt(q);
+        } else {
+          try {
+            sessionStorage.setItem(AI_PENDING_PROMPT_KEY, q);
+          } catch {
+            // ignore
+          }
         }
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('aether:ai-prefill', { detail: q }));
@@ -549,11 +587,6 @@ export const NewTabPage: React.FC = () => {
       return;
     }
 
-    if (isDirectUrlOrBang(q)) {
-      openUrl(q);
-      return;
-    }
-
     const kwMatch = q.match(/^[@!]([a-z0-9_-]+)\s+(.+)$/i);
     if (kwMatch && kwMatch[1] && kwMatch[2]) {
       const kw = kwMatch[1].toLowerCase();
@@ -565,13 +598,18 @@ export const NewTabPage: React.FC = () => {
       }
     }
 
+    if (isDirectUrlOrBang(q)) {
+      openUrl(q);
+      return;
+    }
+
     openUrl(buildSearchUrlForEngine(activeEngine, q));
   };
 
-  const handleChangeDials = (next: QuickDial[]) => {
+  const handleChangeDials = useCallback((next: QuickDial[]) => {
     setDials(next);
     saveQuickDials(next);
-  };
+  }, []);
 
   const dismissImportCta = () => {
     setImportCtaDismissed(true);
@@ -1131,65 +1169,7 @@ export const NewTabPage: React.FC = () => {
               </section>
 
               {/* Single-Row Studio Pulse Bar */}
-              {showTelemetryCard && (
-                <section className="aether-ntp-surface rounded-2xl border border-chrome px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3 text-[11.5px]">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-chrome">
-                      <Cpu className="w-3.5 h-3.5 text-accent" />
-                      {t('newtab.quickControls')}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          const count = await api.tabs.hibernateInactive();
-                          showToast(
-                            count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
-                            'success'
-                          );
-                        } catch {
-                          showToast(t('common.actionFailed'), 'error');
-                        }
-                      }}
-                      className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
-                    >
-                      <Moon className="w-3 h-3 text-[var(--aether-warning-fg)]" />
-                      <span>{t('eco.hibernateNow')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          const res = await api.performance.trimMemory();
-                          showToast(
-                            t('limiter.memoryTrimmed', { mb: Math.round(res?.freedMB ?? 0) }),
-                            'success'
-                          );
-                        } catch {
-                          showToast(t('common.actionFailed'), 'error');
-                        }
-                      }}
-                      className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
-                    >
-                      <Sparkles className="w-3 h-3 text-[var(--aether-success-fg)]" />
-                      <span>{t('limiter.trimMemory')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActivePopover('tunnel')}
-                      className="aether-btn-secondary text-[11px] py-1 px-2.5 rounded-xl"
-                    >
-                      <GlobeLock className="w-3 h-3 text-accent" />
-                      <span>
-                        {t('tunnel.title')} · {tunnelStatus.mode.toUpperCase()}
-                      </span>
-                    </button>
-                  </div>
-                </section>
-              )}
+              {showTelemetryCard && <NtpQuickControls />}
 
               {/* Scratchpad Quick Notes Card */}
               {widgets.showNotes && activeNote && (
@@ -1287,8 +1267,6 @@ export const NewTabPage: React.FC = () => {
           )}
 
           <NtpTelemetryBar
-            shieldStats={shieldStats}
-            metrics={metrics}
             ecoLabel={ecoLabel}
             showShieldStats={widgets.showShieldStats}
             showEcoStats={widgets.showEcoStats}

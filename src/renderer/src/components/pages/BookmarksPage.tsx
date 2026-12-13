@@ -15,14 +15,16 @@ import {
   X,
 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
-import { useBookmarks, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useApi, useBookmarks, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { isSafeChromeImageSrc } from '../../utils/format';
 import { Checkbox } from '../Checkbox';
+import { normalizeQuickDialUrl as validateBookmarkUrl } from './newtab/ntpTypes';
 
 const DEFAULT_BOOKMARK_FOLDER = 'Bookmarks Bar';
 const CUSTOM_FOLDERS_STORAGE_KEY = 'aether.bookmarks.customFolders';
 const BOOKMARKS_PAGE_SIZE = 50;
+const MAX_IMPORT_HTML_BYTES = 20 * 1024 * 1024;
 
 function loadCustomFolders(): string[] {
   try {
@@ -51,37 +53,8 @@ function saveCustomFolders(list: string[]): void {
   }
 }
 
-function validateBookmarkUrl(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed || /[\r\n\0]/.test(trimmed)) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        return parsed.hostname ? parsed.toString() : null;
-      }
-      if (parsed.protocol === 'aether:') {
-        return parsed.toString();
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-  if (/\s/.test(trimmed)) return null;
-  try {
-    const candidate = new URL(`https://${trimmed}`);
-    if (!candidate.hostname || (!candidate.hostname.includes('.') && candidate.hostname !== 'localhost')) {
-      return null;
-    }
-    return candidate.toString();
-  } catch {
-    return null;
-  }
-}
-
 export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api } = useSettings();
+  const api = useApi();
   const { activeTabId } = useTabsCore();
   const { bookmarks, refreshBookmarks } = useBookmarks();
   const { showToast } = useToast();
@@ -97,10 +70,12 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const [formUrl, setFormUrl] = useState('');
   const [formFolder, setFormFolder] = useState(DEFAULT_BOOKMARK_FOLDER);
   const [urlError, setUrlError] = useState('');
+  const [titleError, setTitleError] = useState('');
 
   const [customFolders, setCustomFolders] = useState<string[]>(() => loadCustomFolders());
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [folderError, setFolderError] = useState('');
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
   const [renameFolderInput, setRenameFolderInput] = useState('');
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<string | null>(null);
@@ -147,16 +122,17 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   }, [search, selectedFolder]);
 
   useEffect(() => {
-    const validIds = new Set(bookmarks.map((b) => b.id));
+    const visibleIds = new Set(filtered.map((b) => b.id));
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev;
       const next = new Set<string>();
       for (const id of prev) {
-        if (validIds.has(id)) next.add(id);
+        if (visibleIds.has(id)) next.add(id);
       }
       return next.size === prev.size ? prev : next;
     });
-  }, [bookmarks]);
+    setConfirmBulkDelete(false);
+  }, [filtered]);
 
   const visibleBookmarks = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
   const canDragReorder = !search.trim();
@@ -183,7 +159,12 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     e.preventDefault();
     const titleVal = formTitle.trim();
     const validUrl = validateBookmarkUrl(formUrl);
-    if (!titleVal) return;
+    if (!titleVal) {
+      setTitleError(t('bookmarks.titlePlaceholder'));
+      showToast(t('bookmarks.titlePlaceholder'), 'error');
+      return;
+    }
+    setTitleError('');
     if (!validUrl) {
       setUrlError(t('bookmarks.invalidUrl'));
       showToast(t('bookmarks.invalidUrl'), 'error');
@@ -220,7 +201,11 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const handleCreateFolder = (e: React.FormEvent) => {
     e.preventDefault();
     const name = newFolderName.trim();
-    if (!name) return;
+    if (!name) {
+      setFolderError(t('bookmarks.folderNamePlaceholder'));
+      return;
+    }
+    setFolderError('');
     if (!folders.includes(name)) {
       setCustomFolders((prev) => {
         const next = prev.includes(name) ? prev : [...prev, name];
@@ -236,7 +221,11 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
 
   const handleRenameFolder = async (oldName: string) => {
     const nextName = renameFolderInput.trim();
-    if (!nextName || nextName === oldName || oldName === DEFAULT_BOOKMARK_FOLDER) {
+    if (!nextName) {
+      showToast(t('bookmarks.folderNamePlaceholder'), 'error');
+      return;
+    }
+    if (nextName === oldName || oldName === DEFAULT_BOOKMARK_FOLDER) {
       setRenamingFolder(null);
       return;
     }
@@ -338,6 +327,11 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_IMPORT_HTML_BYTES) {
+      showToast(t('common.actionFailed'), 'error');
+      e.target.value = '';
+      return;
+    }
     try {
       const text = await file.text();
       const count = await api.bookmarks.importHtml(text);
@@ -404,6 +398,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                   selectedFolder === 'ALL' ? DEFAULT_BOOKMARK_FOLDER : selectedFolder
                 );
                 setUrlError('');
+                setTitleError('');
                 setAdding(true);
               }}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 shadow-sm"
@@ -453,7 +448,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
         {creatingFolder && (
           <form
             onSubmit={handleCreateFolder}
-            className="flex items-center gap-2 p-2.5 rounded-xl bg-chrome-surface border border-accent shrink-0"
+            className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-chrome-surface border border-accent shrink-0"
           >
             <FolderPlus className="w-4 h-4 text-accent shrink-0" />
             <input
@@ -461,7 +456,10 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               required
               value={newFolderName}
               aria-label={t('bookmarks.folderNamePlaceholder')}
-              onChange={(e) => setNewFolderName(e.target.value)}
+              onChange={(e) => {
+                setNewFolderName(e.target.value);
+                if (folderError) setFolderError('');
+              }}
               placeholder={t('bookmarks.folderNamePlaceholder')}
               className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
@@ -473,11 +471,17 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
             </button>
             <button
               type="button"
-              onClick={() => setCreatingFolder(false)}
+              onClick={() => {
+                setCreatingFolder(false);
+                setFolderError('');
+              }}
               className="px-2.5 py-1 rounded-lg bg-chrome-elevated text-[12px] text-chrome-muted shrink-0"
             >
               {t('common.cancel')}
             </button>
+            {folderError && (
+              <p className="w-full text-[11px] text-[var(--aether-danger-fg)]">{folderError}</p>
+            )}
           </form>
         )}
 
@@ -715,7 +719,10 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                     required
                     aria-label={t('bookmarks.titlePlaceholder')}
                     value={formTitle}
-                    onChange={(e) => setFormTitle(e.target.value)}
+                    onChange={(e) => {
+                      setFormTitle(e.target.value);
+                      if (titleError) setTitleError('');
+                    }}
                     placeholder={t('bookmarks.titlePlaceholder')}
                     className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
                   />
@@ -744,8 +751,10 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                     ))}
                   </datalist>
                 </div>
-                {urlError && (
-                  <p className="text-[11px] text-[var(--aether-danger-fg)]">{urlError}</p>
+                {(titleError || urlError) && (
+                  <p className="text-[11px] text-[var(--aether-danger-fg)]">
+                    {titleError || urlError}
+                  </p>
                 )}
                 <div className="flex justify-end gap-2">
                   <button
@@ -754,6 +763,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                       setAdding(false);
                       setEditing(null);
                       setUrlError('');
+                      setTitleError('');
                     }}
                     className="px-3 py-1 rounded-lg bg-chrome-elevated text-[12px]"
                   >
@@ -881,7 +891,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                           className={`flex items-center gap-0.5 shrink-0 ${
                             confirmDeleteId === bm.id
                               ? 'opacity-100'
-                              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100'
+                              : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100'
                           }`}
                         >
                           <button

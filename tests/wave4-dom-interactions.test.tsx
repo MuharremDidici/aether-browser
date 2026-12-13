@@ -62,6 +62,7 @@ function makeTab(overrides: Partial<Tab> = {}): Tab {
     id: 'tab-1',
     title: 'Example',
     url: 'https://example.com/page',
+    favicon: '',
     isLoading: false,
     isPinned: false,
     isMuted: false,
@@ -70,7 +71,11 @@ function makeTab(overrides: Partial<Tab> = {}): Tab {
     isHibernated: false,
     canGoBack: false,
     canGoForward: false,
+    groupId: null,
     zoomFactor: 1,
+    memoryKB: 32_000,
+    cpuPercent: 0.2,
+    lastActiveAt: Date.now(),
     workspaceId: 'ws-default',
     ...overrides,
   };
@@ -212,6 +217,8 @@ function TestBrowserWrapper({
                                     isMaximized: false,
                                     isFullScreen: false,
                                     isFocused: true,
+                                    width: 1280,
+                                    height: 800,
                                   },
                                 }}
                               >
@@ -240,6 +247,7 @@ function TestBrowserWrapper({
                                             toggleForgetfulDomain: vi.fn(async () => ({
                                               domain: '',
                                               enabled: false,
+                                              forgetfulDomains: [],
                                             })),
                                           }}
                                         >
@@ -281,6 +289,7 @@ function TestBrowserWrapper({
                                                     enabled: false,
                                                     leftTabId: null,
                                                     rightTabId: null,
+                                                    activePane: 'left',
                                                     ratio: 0.5,
                                                   },
                                                   uncleanShutdown: false,
@@ -565,8 +574,11 @@ describe('VER-01: Interactive DOM Behavior Tests (happy-dom)', () => {
 
   it('5. ErrorPage: cert Proceed Unsafe shows confirmation modal with host before allowCertBypass, Cancel aborts, Confirm calls allowCertBypass', async () => {
     const api = createPreviewFallbackAPI();
+    const securityWithBypass = api.security as typeof api.security & {
+      allowCertBypass: NonNullable<AetherAPI['security']['allowCertBypass']>;
+    };
     const allowCertBypassSpy = vi
-      .spyOn(api.security, 'allowCertBypass')
+      .spyOn(securityWithBypass, 'allowCertBypass')
       .mockResolvedValue({ ok: true });
     const navigateSpy = vi.spyOn(api.tabs, 'navigate').mockResolvedValue(undefined);
 

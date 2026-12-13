@@ -49,10 +49,11 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
   });
 
   useEffect(() => {
+    if (!open) return;
     setWallpaperInput(widgets.customWallpaperUrl ?? '');
     setInvalidAttempt(false);
     setUploadError('');
-  }, [widgets.customWallpaperUrl]);
+  }, [widgets.customWallpaperUrl, open]);
 
   if (!open) return null;
 
@@ -246,6 +247,7 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
+                aria-label={t('newtab.uploadImage')}
                 accept="image/png,image/jpeg,image/webp,image/gif"
                 onChange={handleUploadWallpaperFile}
                 className="hidden"

@@ -10,10 +10,12 @@ import {
 import { SEARCH_ENGINES } from '@shared/constants';
 import type { OmniboxSuggestion } from '@shared/types';
 import {
+  useApi,
   useBookmarks,
+  useBoosts,
   useOmniboxOverlay,
-  useOverlay,
-  useSettings,
+  useOverlayCore,
+  useSettingsCore,
   useSiteSecurity,
   useTabsCore,
   useToast,
@@ -25,6 +27,7 @@ import {
   BookmarkEditPopover,
   OmniboxActions,
 } from './omnibox/OmniboxActions';
+import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { OmniboxSuggestions } from './omnibox/OmniboxSuggestions';
 import {
   buildOmniboxSuggestions,
@@ -46,7 +49,9 @@ export const Omnibox: React.FC<{
   sidebarEmbedded = false,
   captionInline = false,
 }) => {
-  const { api, settings, boosts } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
+  const { boosts } = useBoosts();
   const {
     tabs,
     activeTab,
@@ -59,7 +64,7 @@ export const Omnibox: React.FC<{
   const { activeSiteSecurity } = useSiteSecurity();
   const { bookmarks, refreshBookmarks } = useBookmarks();
   const { translateStates } = useTranslateStates();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const {
     omniboxDropdownOpen,
     setOmniboxDropdownOpen,
@@ -78,8 +83,9 @@ export const Omnibox: React.FC<{
   const [bookmarkPopoverOpen, setBookmarkPopoverOpen] = useState(false);
   const [bmTitle, setBmTitle] = useState('');
   const [bmFolder, setBmFolder] = useState('Bookmarks Bar');
-  const [captionDropdownBox, setCaptionDropdownBox] = useState<{
-    offsetLeft: number;
+  const [dropdownPos, setDropdownPos] = useState<{
+    top: number;
+    left: number;
     width: number;
   } | null>(null);
 
@@ -363,8 +369,8 @@ export const Omnibox: React.FC<{
   }, [inlineAutofill, isEditing, inputValue, inlineDisplayValue]);
 
   useLayoutEffect(() => {
-    if (!captionInline || !omniboxDropdownOpen || suggestions.length === 0 || typeof window === 'undefined') {
-      setCaptionDropdownBox(null);
+    if (!omniboxDropdownOpen || suggestions.length === 0 || typeof window === 'undefined') {
+      setDropdownPos(null);
       return;
     }
     const updateBox = () => {
@@ -373,17 +379,37 @@ export const Omnibox: React.FC<{
       const rect = el.getBoundingClientRect();
       const vw = window.innerWidth || 1280;
       const maxAllowedWidth = Math.max(160, vw - 24);
-      const desiredWidth = Math.min(maxAllowedWidth, Math.max(rect.width, Math.min(360, maxAllowedWidth)));
+      const desiredWidth = sidebarEmbedded
+        ? Math.min(440, Math.floor(vw * 0.82), maxAllowedWidth)
+        : Math.min(maxAllowedWidth, Math.max(rect.width, Math.min(360, maxAllowedWidth)));
       const clampedLeft = Math.max(12, Math.min(rect.left, vw - desiredWidth - 12));
-      setCaptionDropdownBox({
-        offsetLeft: Math.round(clampedLeft - rect.left),
+      const next = {
+        top: Math.round(rect.bottom + 6),
+        left: Math.round(clampedLeft),
         width: Math.round(desiredWidth),
-      });
+      };
+      setDropdownPos((prev) =>
+        prev && prev.top === next.top && prev.left === next.left && prev.width === next.width
+          ? prev
+          : next
+      );
     };
     updateBox();
+    const ro =
+      typeof ResizeObserver !== 'undefined' && omniboxContainerRef.current
+        ? new ResizeObserver(updateBox)
+        : null;
+    if (ro && omniboxContainerRef.current) {
+      ro.observe(omniboxContainerRef.current);
+    }
     window.addEventListener('resize', updateBox);
-    return () => window.removeEventListener('resize', updateBox);
-  }, [captionInline, omniboxDropdownOpen, suggestions.length, isEditing]);
+    window.addEventListener('scroll', updateBox, true);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateBox);
+      window.removeEventListener('scroll', updateBox, true);
+    };
+  }, [sidebarEmbedded, omniboxDropdownOpen, suggestions.length, isEditing]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -793,7 +819,7 @@ export const Omnibox: React.FC<{
     >
       <form
         onSubmit={handleSubmit}
-        className={`aether-omnibox flex items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-150 ${
+        className={`aether-omnibox app-no-drag flex items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-150 ${
           captionInline
             ? isCaptionActive
               ? 'h-[28px] px-2.5 gap-1.5 border-accent bg-chrome-surface shadow-[0_0_0_2px_var(--aether-accent-ring)]'
@@ -810,6 +836,7 @@ export const Omnibox: React.FC<{
         <button
           type="button"
           aria-label={t('omnibox.siteSecurity')}
+          aria-expanded={activePopover === 'site-info'}
           title={t('siteInfo.permissions')}
           onClick={() => setActivePopover(activePopover === 'site-info' ? 'none' : 'site-info')}
           className={`flex items-center justify-center rounded-full transition-colors shrink-0 ${
@@ -1031,47 +1058,24 @@ export const Omnibox: React.FC<{
       />
 
       {omniboxDropdownOpen && suggestions.length > 0 && (
-        captionInline ? (
-          <div
-            className="relative"
-            style={
-              captionDropdownBox
-                ? {
-                    left: `${captionDropdownBox.offsetLeft}px`,
-                    width: `${captionDropdownBox.width}px`,
-                  }
-                : undefined
-            }
-          >
-            <OmniboxSuggestions
-              suggestions={suggestions}
-              selectedIndex={safeSelectedIndex}
-              inputValue={inputValue}
-              activeWorkspaceId={activeWorkspaceId}
-              workspaceMap={workspaceMap}
-              panelClassName={
-                captionDropdownBox
-                  ? 'left-0 w-full max-w-[calc(100vw-24px)]'
-                  : 'left-0 right-0 max-w-[calc(100vw-24px)]'
-              }
-              onSelect={executeSuggestion}
-              onHover={(idx) => {
-                hasManualSelectionRef.current = true;
-                setSelectedIndex(idx);
-              }}
-            />
-          </div>
-        ) : (
+        <FloatingLayerPortal>
           <OmniboxSuggestions
             suggestions={suggestions}
             selectedIndex={safeSelectedIndex}
             inputValue={inputValue}
             activeWorkspaceId={activeWorkspaceId}
             workspaceMap={workspaceMap}
-            panelClassName={
-              sidebarEmbedded
-                ? 'left-0 w-[440px] max-w-[82vw]'
-                : 'left-0 right-0'
+            positionClassName="fixed z-50"
+            topClassName=""
+            panelClassName="max-w-[calc(100vw-24px)]"
+            style={
+              dropdownPos
+                ? {
+                    top: `${dropdownPos.top}px`,
+                    left: `${dropdownPos.left}px`,
+                    width: `${dropdownPos.width}px`,
+                  }
+                : undefined
             }
             onSelect={executeSuggestion}
             onHover={(idx) => {
@@ -1079,7 +1083,7 @@ export const Omnibox: React.FC<{
               setSelectedIndex(idx);
             }}
           />
-        )
+        </FloatingLayerPortal>
       )}
     </div>
   );

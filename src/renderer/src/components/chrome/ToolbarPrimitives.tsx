@@ -19,8 +19,8 @@ import {
   useDownloads,
   useFocusTimer,
   useMetrics,
-  useOverlay,
-  useSettings,
+  useOverlayCore,
+  useSettingsCore,
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
@@ -42,7 +42,7 @@ export function renderWorkspaceIcon(icon: string): React.ReactNode {
 
 export const FocusTimerPill: React.FC = () => {
   const { focusTimer } = useFocusTimer();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
 
   if (!focusTimer.running) return null;
@@ -65,8 +65,8 @@ export const FocusTimerPill: React.FC = () => {
 
 export const EcoStatusButton: React.FC<{ className?: string }> = ({ className = '' }) => {
   const { metrics } = useMetrics();
-  const { settings } = useSettings();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { settings } = useSettingsCore();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
 
   const ecoDotColors: Record<string, string> = {
@@ -114,7 +114,7 @@ export const TunnelStatusButton: React.FC<{
   compactLabelBreakpoint?: 'lg' | '2xl' | 'never';
 }> = ({ className = '', compactLabelBreakpoint = 'lg' }) => {
   const { tunnelStatus } = useTunnel();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
 
   const isOpen = activePopover === 'tunnel';
@@ -211,7 +211,7 @@ export const TunnelStatusButton: React.FC<{
 
 export const DownloadsBadgeButton: React.FC<{ className?: string }> = ({ className = '' }) => {
   const { downloads, hasUnreadDownload, clearUnreadDownload } = useDownloads();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
 
   const { activeCount, isIndeterminate, percent } = useMemo(
@@ -303,12 +303,13 @@ export const DownloadsBadgeButton: React.FC<{ className?: string }> = ({ classNa
 export const OverflowItem: React.FC<{
   icon: React.ReactNode;
   label: string;
+  className?: string;
   onClick: () => void;
-}> = ({ icon, label, onClick }) => (
+}> = ({ icon, label, className = '', onClick }) => (
   <button
     type="button"
     onClick={onClick}
-    className="w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-chrome-hover text-left transition-colors"
+    className={`w-full flex items-center gap-2.5 px-3 py-1.5 hover:bg-chrome-hover text-left transition-colors ${className}`}
   >
     <span className="shrink-0">{icon}</span>
     <span className="truncate">{label}</span>

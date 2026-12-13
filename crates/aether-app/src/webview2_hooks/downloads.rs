@@ -247,6 +247,25 @@ mod imp {
         }
     }
 
+    struct ComStaGuard(bool);
+
+    impl ComStaGuard {
+        fn enter() -> Self {
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            Self(hr.is_ok())
+        }
+    }
+
+    impl Drop for ComStaGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
     fn prompt_save_as_dialog(
         hwnd_owner: HWND,
         initial_dir: &Path,
@@ -371,6 +390,7 @@ mod imp {
                         });
                         let proxy_thread = proxy.clone();
                         std::thread::spawn(move || {
+                            let _com_guard = ComStaGuard::enter();
                             let chosen = prompt_save_as_dialog(
                                 HWND(root_owner_raw as *mut _),
                                 &live_dir,

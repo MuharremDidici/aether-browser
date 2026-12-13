@@ -28,23 +28,28 @@ pub(crate) struct CompiledEngines {
 }
 
 impl ShieldEngine {
-    /// Loads cached community filter lists from `cache_dir` + embedded fallback rules
-    /// and compiles them into multi-category `adblock::Engine` instances.
-    pub fn load_cached_lists(&mut self, cache_dir: &Path) -> usize {
-        let (categorized, statuses) = read_cached_categorized_lists(cache_dir);
-        self.apply_categorized_rules(categorized, statuses);
-        self.total_rule_count
+    pub(crate) fn load_filtered_cached_lists(
+        &self,
+        cache_dir: &Path,
+        disabled_ids: &[String],
+    ) -> (Vec<CategorizedRuleList>, Vec<FilterListStatus>) {
+        let (mut categorized, mut statuses) = read_cached_categorized_lists(cache_dir);
+        if !disabled_ids.is_empty() {
+            categorized.retain(|l| !disabled_ids.iter().any(|d| d == &l.id));
+            for status in &mut statuses {
+                if disabled_ids.iter().any(|d| d == &status.id) {
+                    status.enabled = false;
+                }
+            }
+        }
+        (categorized, statuses)
     }
 
-    /// Hot-swaps the compiled `adblock::Engine`s atomically with newly downloaded community lists.
-    pub fn apply_categorized_rules(
-        &mut self,
-        categorized: Vec<CategorizedRuleList>,
+    pub(crate) fn combine_filter_statuses(
+        config: &ShieldConfig,
         statuses: Vec<FilterListStatus>,
-    ) {
-        let embedded_count = count_embedded_rules(&self.config);
-        let compiled = compile_categorized_engines(&self.config, &categorized);
-
+    ) -> Vec<FilterListStatus> {
+        let embedded_count = count_embedded_rules(config);
         let mut combined_statuses = Vec::with_capacity(statuses.len() + 1);
         combined_statuses.push(FilterListStatus {
             id: "aether-embedded".to_string(),
@@ -56,6 +61,27 @@ impl ShieldEngine {
             last_modified: None,
         });
         combined_statuses.extend(statuses);
+        combined_statuses
+    }
+
+    /// Loads cached community filter lists from `cache_dir` + embedded fallback rules
+    /// and compiles them into multi-category `adblock::Engine` instances.
+    pub fn load_cached_lists(&mut self, cache_dir: &Path) -> usize {
+        self.cache_dir = Some(cache_dir.to_path_buf());
+        let (categorized, statuses) =
+            self.load_filtered_cached_lists(cache_dir, &self.config.disabled_filter_lists);
+        self.apply_categorized_rules(categorized, statuses);
+        self.total_rule_count
+    }
+
+    /// Hot-swaps the compiled `adblock::Engine`s atomically with newly downloaded community lists.
+    pub fn apply_categorized_rules(
+        &mut self,
+        categorized: Vec<CategorizedRuleList>,
+        statuses: Vec<FilterListStatus>,
+    ) {
+        let compiled = compile_categorized_engines(&self.config, &categorized);
+        let combined_statuses = Self::combine_filter_statuses(&self.config, statuses);
 
         self.ad_engine = compiled.ad_engine;
         self.tracker_engine = compiled.tracker_engine;
@@ -75,29 +101,24 @@ impl ShieldEngine {
         extra_rules: Vec<String>,
         statuses: Vec<FilterListStatus>,
     ) {
-        if extra_rules.is_empty() && statuses.iter().any(|s| s.rule_count > 0) {
+        if extra_rules.is_empty() && statuses.iter().any(|s| s.enabled && s.rule_count > 0) {
             let embedded_count = count_embedded_rules(&self.config);
-            let community_count: usize = statuses.iter().map(|s| s.rule_count).sum();
-            let mut combined_statuses = Vec::with_capacity(statuses.len() + 1);
-            combined_statuses.push(FilterListStatus {
-                id: "aether-embedded".to_string(),
-                name: "Aether Built-in Core (Ads, Trackers, Malware, Cookies)".to_string(),
-                rule_count: embedded_count,
-                last_updated: 0,
-                enabled: true,
-                etag: None,
-                last_modified: None,
-            });
-            combined_statuses.extend(statuses);
-            self.filter_statuses = combined_statuses;
+            let community_count: usize = statuses
+                .iter()
+                .filter(|s| s.enabled)
+                .map(|s| s.rule_count)
+                .sum();
+            self.filter_statuses = Self::combine_filter_statuses(&self.config, statuses);
             if self.total_rule_count < embedded_count + community_count {
                 self.total_rule_count = embedded_count + community_count;
             }
             return;
         }
 
-        let non_empty_ids: Vec<&FilterListStatus> =
-            statuses.iter().filter(|s| s.rule_count > 0).collect();
+        let non_empty_ids: Vec<&FilterListStatus> = statuses
+            .iter()
+            .filter(|s| s.enabled && s.rule_count > 0)
+            .collect();
 
         let categorized: Vec<CategorizedRuleList> = extra_rules
             .into_iter()
@@ -138,7 +159,11 @@ impl ShieldEngine {
             out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
             out.extend_from_slice(blob);
         }
-        let trailer = compute_snapshot_trailer(&out, &self.config.custom_blocklist);
+        let trailer = compute_snapshot_trailer(
+            &out,
+            &self.config.custom_blocklist,
+            &self.config.disabled_filter_lists,
+        );
         out.extend_from_slice(&trailer);
         out
     }
@@ -154,7 +179,11 @@ impl ShieldEngine {
         if &payload[..SNAPSHOT_MAGIC.len()] != SNAPSHOT_MAGIC {
             return Err("Invalid Aether Shield snapshot header".to_string());
         }
-        let expected_trailer = compute_snapshot_trailer(payload, &self.config.custom_blocklist);
+        let expected_trailer = compute_snapshot_trailer(
+            payload,
+            &self.config.custom_blocklist,
+            &self.config.disabled_filter_lists,
+        );
         let diff = trailer
             .iter()
             .zip(expected_trailer.iter())
@@ -236,7 +265,15 @@ impl ShieldEngine {
     pub fn load_snapshot_from_disk(&mut self, path: &Path) -> Result<(), String> {
         let bytes =
             std::fs::read(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
-        self.load_engine_snapshot(&bytes)
+        self.load_engine_snapshot(&bytes)?;
+        if let Some(parent) = path.parent() {
+            self.cache_dir = Some(parent.to_path_buf());
+            let (categorized, statuses) =
+                self.load_filtered_cached_lists(parent, &self.config.disabled_filter_lists);
+            self.cached_lists = categorized;
+            self.filter_statuses = Self::combine_filter_statuses(&self.config, statuses);
+        }
+        Ok(())
     }
 
     /// Returns `(total_active_rules, per_list_statuses)`.
@@ -303,7 +340,9 @@ pub(crate) fn compile_categorized_engines(
     // ONLY official built-in community lists receive `trusted_opts`; custom URLs & unknown lists
     // are parsed with `untrusted_opts` (`PermissionMask::default()`).
     for list in extra_lists {
-        if list.content.trim().is_empty() {
+        if list.content.trim().is_empty()
+            || config.disabled_filter_lists.iter().any(|id| id == &list.id)
+        {
             continue;
         }
         let is_official_community = !list.id.starts_with("custom-")
@@ -434,7 +473,10 @@ fn category_for_list_id(id: &str) -> FilterCategory {
     }
 }
 
-fn custom_blocklist_fingerprint(custom_blocklist: &[String]) -> [u8; 32] {
+fn custom_blocklist_fingerprint(
+    custom_blocklist: &[String],
+    disabled_filter_lists: &[String],
+) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"aether-shield:custom-blocklist:v1");
     hasher.update(&(custom_blocklist.len() as u64).to_le_bytes());
@@ -442,11 +484,20 @@ fn custom_blocklist_fingerprint(custom_blocklist: &[String]) -> [u8; 32] {
         hasher.update(&(entry.len() as u64).to_le_bytes());
         hasher.update(entry.as_bytes());
     }
+    hasher.update(&(disabled_filter_lists.len() as u64).to_le_bytes());
+    for entry in disabled_filter_lists {
+        hasher.update(&(entry.len() as u64).to_le_bytes());
+        hasher.update(entry.as_bytes());
+    }
     hasher.finalize()
 }
 
-pub(crate) fn compute_snapshot_trailer(payload: &[u8], custom_blocklist: &[String]) -> [u8; 32] {
-    let config_fp = custom_blocklist_fingerprint(custom_blocklist);
+pub(crate) fn compute_snapshot_trailer(
+    payload: &[u8],
+    custom_blocklist: &[String],
+    disabled_filter_lists: &[String],
+) -> [u8; 32] {
+    let config_fp = custom_blocklist_fingerprint(custom_blocklist, disabled_filter_lists);
     let mut hasher = Sha256::new();
     hasher.update(payload);
     hasher.update(&config_fp);
@@ -707,7 +758,7 @@ mod tests {
         let payload_len = snapshot.len() - SNAPSHOT_TRAILER_LEN;
         let mut forged_payload = snapshot[..payload_len].to_vec();
         forged_payload.extend_from_slice(&[1, 2, 3, 4]);
-        let forged_trailer = compute_snapshot_trailer(&forged_payload, &[]);
+        let forged_trailer = compute_snapshot_trailer(&forged_payload, &[], &[]);
         forged_payload.extend_from_slice(&forged_trailer);
         assert!(target.load_engine_snapshot(&forged_payload).is_err());
 
@@ -723,5 +774,94 @@ mod tests {
         };
         let mut stale_target = ShieldEngine::new_empty(stale_cfg);
         assert!(stale_target.load_engine_snapshot(&snapshot).is_err());
+    }
+
+    #[test]
+    fn snapshot_restore_rehydrates_cached_lists_and_statuses_across_update_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-shield-snap-rehydrate-{}",
+            aether_core::models::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("easylist.txt"), "||community-cached-ad.example^\n").unwrap();
+        let snap_path = dir.join("shield_snapshot.bin");
+
+        let mut source = ShieldEngine::new_empty(ShieldConfig::default());
+        source.load_cached_lists(&dir);
+        source.save_snapshot_to_disk(&snap_path).unwrap();
+
+        let mut restored = ShieldEngine::new_empty(ShieldConfig::default());
+        restored.load_snapshot_from_disk(&snap_path).unwrap();
+        let (_, statuses) = restored.filter_lists_status();
+        let easylist_status = statuses.iter().find(|s| s.id == "easylist").unwrap();
+        assert_eq!(easylist_status.rule_count, 1);
+
+        // Updating custom_blocklist must NOT wipe the community list loaded via snapshot
+        let mut next_cfg = restored.config().clone();
+        next_cfg.custom_blocklist = vec!["||user-added-rule.example^".to_string()];
+        restored.update_config(next_cfg);
+
+        assert!(
+            restored
+                .check_request_with_frame(
+                    "https://community-cached-ad.example/banner.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+        assert!(
+            restored
+                .check_request_with_frame(
+                    "https://user-added-rule.example/pop.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_downloaded_rules_skips_disabled_cached_lists_without_zip_misalignment() {
+        let mut shield = ShieldEngine::new(ShieldConfig::default());
+        let statuses = vec![
+            FilterListStatus {
+                id: "easylist".to_string(),
+                name: "EasyList".to_string(),
+                rule_count: 10,
+                last_updated: 1,
+                enabled: false, // disabled, but has cached rule_count > 0
+                etag: None,
+                last_modified: None,
+            },
+            FilterListStatus {
+                id: "urlhaus-malware".to_string(),
+                name: "URLHaus Malware Domains".to_string(),
+                rule_count: 1,
+                last_updated: 2,
+                enabled: true,
+                etag: None,
+                last_modified: None,
+            },
+        ];
+        // extra_rules contains ONLY the enabled list's rules (urlhaus-malware)
+        shield.apply_downloaded_rules(vec!["||misalign-malware.example^".to_string()], statuses);
+
+        // Must be mapped to Malware category (urlhaus-malware), NOT Ad (easylist)
+        let res = shield.check_request_with_frame(
+            "https://misalign-malware.example/payload.js",
+            "script",
+            "https://news.example/",
+            None,
+            false,
+        );
+        assert!(res.blocked);
+        assert_eq!(res.category.as_deref(), Some("malware"));
     }
 }

@@ -494,6 +494,15 @@ body,
     outline-offset: 2px;
     box-shadow: 0 0 0 5px var(--aether-accent);
   }
+
+  /* Smooth 140ms transitions for interactive elements (composited/visual properties only) */
+  button,
+  input,
+  select {
+    transition-property: color, background-color, border-color, opacity, transform;
+    transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition-duration: 140ms;
+  }
 }
 
 /* Compact Mode density class */
@@ -723,24 +732,24 @@ body,
 .aether-glass {
   background-color: var(--aether-glass-bg, var(--aether-surface));
   background-clip: padding-box;
-  -webkit-backdrop-filter: blur(26px) saturate(185%);
-  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
 }
 
 .aether-glass-popover {
   background-color: var(--aether-glass-popover, var(--aether-surface));
   background-clip: padding-box;
-  -webkit-backdrop-filter: blur(28px) saturate(190%);
-  backdrop-filter: blur(28px) saturate(190%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-popover);
 }
 
 .aether-glass-capsule {
   background-color: var(--aether-glass-elevated, var(--aether-elevated));
   background-clip: padding-box;
-  -webkit-backdrop-filter: blur(26px) saturate(185%);
-  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  backdrop-filter: blur(12px) saturate(140%);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), 0 8px 26px rgba(15, 23, 42, 0.10);
 }
 
@@ -993,15 +1002,6 @@ body,
     border: 1px solid var(--aether-border);
     color: var(--aether-text-muted);
   }
-}
-
-/* Smooth 140ms transitions for interactive elements (composited/visual properties only) */
-button,
-input,
-select {
-  transition-property: color, background-color, border-color, opacity, box-shadow, transform;
-  transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
-  transition-duration: 140ms;
 }
 
 @keyframes aether-indeterminate {

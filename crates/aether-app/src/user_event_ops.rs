@@ -7,7 +7,6 @@ use crate::window_manager::WindowManagerState;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tao::event_loop::{ControlFlow, EventLoopWindowTarget};
-use tao::window::WindowId;
 
 pub(crate) fn handle_user_event_ops(
     event: UserEvent,
@@ -174,22 +173,22 @@ pub(crate) fn handle_user_event_ops(
             page_url,
             page_text,
             summarize_lang,
+            is_private,
+            draft_config,
         } => {
-            let target_wid = state
-                .ipc_owners
-                .get(&ipc_id)
-                .map(|(w, _)| *w)
-                .or(state.focused_window_id)
-                .or_else(|| state.windows.keys().next().copied());
-            if let Some(bw) = target_wid.and_then(|wid| state.windows.get(&wid)) {
-                bw.engine.on_ai_page_context_ready(
-                    ipc_id,
-                    messages,
-                    page_title,
-                    page_url,
-                    page_text,
-                    summarize_lang,
-                );
+            if let Some((wid, _)) = state.ipc_owners.get(&ipc_id).copied() {
+                if let Some(bw) = state.windows.get(&wid) {
+                    bw.engine.on_ai_page_context_ready(browser::AiPageContextRequest {
+                        ipc_id,
+                        messages,
+                        page_title,
+                        page_url,
+                        page_text,
+                        summarize_lang,
+                        tab_is_private: is_private,
+                        draft_config,
+                    });
+                }
             }
         }
         UserEvent::PermissionPromptRequested {
@@ -333,24 +332,17 @@ pub(crate) fn handle_user_event_ops(
             browser_id,
             result,
         } => {
-            let target_wid = state
-                .ipc_owners
-                .get(&ipc_id)
-                .map(|(w, _)| *w)
-                .or(state.focused_window_id)
-                .or_else(|| state.windows.keys().next().copied());
-            if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
-                bw.engine.on_importer_finished(ipc_id, browser_id, result);
+            if let Some((wid, _)) = state.ipc_owners.get(&ipc_id).copied() {
+                if let Some(bw) = state.windows.get_mut(&wid) {
+                    bw.engine.on_importer_finished(ipc_id, browser_id, result);
+                }
             }
         }
         UserEvent::DownloadSaveAsChosen { request_id, chosen } => {
             webview2_hooks::complete_save_as_download(&request_id, chosen);
         }
         UserEvent::QuitApp => {
-            let wids: Vec<WindowId> = state.windows.keys().copied().collect();
-            for wid in wids {
-                state.close_browser_window(wid);
-            }
+            state.quit_all_windows();
             *control_flow = ControlFlow::Exit;
         }
         _ => {}

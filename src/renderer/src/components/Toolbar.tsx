@@ -25,8 +25,9 @@ import {
 } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
 import {
-  useOverlay,
-  useSettings,
+  useApi,
+  useOverlayCore,
+  useSettingsCore,
   useTabsCore,
   useWindowState,
 } from '../store/useBrowserStore';
@@ -44,9 +45,11 @@ import {
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
 import { isSafeChromeImageSrc } from '../utils/format';
+import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
 export const Toolbar: React.FC = React.memo(() => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { tabs, activeTab, activeTabId, activeWorkspace, activeWorkspaceId, splitView } = useTabsCore();
   const { windowState } = useWindowState();
   const {
@@ -56,7 +59,7 @@ export const Toolbar: React.FC = React.memo(() => {
     activePopover,
     setActivePopover,
     registerDismissHandler,
-  } = useOverlay();
+  } = useOverlayCore();
   const { t } = useI18n();
   const moreToolsLabel = t('toolbar.moreTools');
 
@@ -296,7 +299,7 @@ export const Toolbar: React.FC = React.memo(() => {
       </div>
 
       {/* Centered Omnibox */}
-      <div className="app-no-drag flex-1 min-w-0">
+      <div className="flex-1 min-w-0">
         <Omnibox />
       </div>
 
@@ -383,12 +386,14 @@ export const Toolbar: React.FC = React.memo(() => {
         {/* Unified Control Center Pill */}
         <button
           type="button"
+          data-control-center-anchor="toolbar"
           aria-label={t('controlCenter.title')}
           aria-expanded={activePopover === 'control-center'}
           title={t('controlCenter.title')}
-          onClick={() =>
-            setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center')
-          }
+          onClick={() => {
+            if (activePopover !== 'control-center') setControlCenterAnchorSource('toolbar');
+            setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
+          }}
           className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold shrink-0 transition-colors ${
             activePopover === 'control-center'
               ? 'bg-accent-soft border-accent text-accent'
@@ -545,6 +550,7 @@ export const Toolbar: React.FC = React.memo(() => {
             label={t('controlCenter.title')}
             onClick={() => {
               setOverflowMenuOpen(false);
+              setControlCenterAnchorSource(null);
               setActivePopover('control-center');
             }}
           />

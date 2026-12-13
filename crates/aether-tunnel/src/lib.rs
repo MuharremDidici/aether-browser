@@ -230,6 +230,8 @@ fn build_status(
         TunnelMode::Proxy => {
             if let Some(err) = mgr_err {
                 (TunnelConnectionState::Error, Some(err))
+            } else if let Some(cfg_err) = state.current_proxy_config_error() {
+                (TunnelConnectionState::Error, Some(cfg_err))
             } else if let Err(err) = parse_upstream_proxy_url(&cfg.custom_proxy_url) {
                 (TunnelConnectionState::Error, Some(err))
             } else {
@@ -406,6 +408,7 @@ impl TunnelManager {
         let doh_custom_str = doh_custom_url.into();
         let doh = Arc::new(DohResolver::new(&doh_provider_str, &doh_custom_str));
         let tor = Arc::new(TorEngine::new(data_dir_buf));
+        let proxy_config_err = validate_custom_proxy_url_error(&initial_config.custom_proxy_url);
         let mut clean_cfg = initial_config.sanitized();
         clean_cfg.mode = initial_mode.as_str().to_string();
         tor.set_exit_country(&clean_cfg.tor_exit_country);
@@ -424,6 +427,7 @@ impl TunnelManager {
             mode_epoch_tx,
             local_proxy_port: AtomicU16::new(bound_port),
             proxy_auth_token: RwLock::new(None),
+            proxy_config_error: RwLock::new(proxy_config_err),
         });
 
         let (shutdown_tx, _) = watch::channel(false);
@@ -559,6 +563,8 @@ impl TunnelManager {
     }
 
     pub fn update_config(&self, config: TunnelRuntimeConfig) -> TunnelStatus {
+        self.state
+            .set_proxy_config_error(validate_custom_proxy_url_error(&config.custom_proxy_url));
         let mut sanitized = config.sanitized();
         // Preserve active mode in config unless caller explicitly uses `set_mode` / `update_config_and_mode`.
         sanitized.mode = self.state.current_mode().as_str().to_string();
@@ -590,6 +596,8 @@ impl TunnelManager {
 
         let prev_mode = self.state.current_mode();
         let target_mode = next_mode.unwrap_or(prev_mode);
+        self.state
+            .set_proxy_config_error(validate_custom_proxy_url_error(&config.custom_proxy_url));
         let mut sanitized = config.sanitized();
         sanitized.mode = target_mode.as_str().to_string();
         self.state.tor.set_exit_country(&sanitized.tor_exit_country);
@@ -1204,6 +1212,9 @@ where
     let mut buf = Vec::with_capacity(max_bytes.min(4096));
     let mut chunk = [0u8; 1024];
     let _ = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut header_end_opt: Option<usize> = None;
+        let mut content_len_opt: Option<usize> = None;
+        let mut is_chunked = false;
         while buf.len() < max_bytes {
             let n = stream.read(&mut chunk).await?;
             if n == 0 {
@@ -1211,12 +1222,52 @@ where
             }
             let take = n.min(max_bytes - buf.len());
             buf.extend_from_slice(&chunk[..take]);
+            if header_end_opt.is_none() {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end_opt = Some(pos);
+                    if let Ok(head) = std::str::from_utf8(&buf[..pos]) {
+                        for line in head.split("\r\n").skip(1) {
+                            if let Some((name, val)) = line.split_once(':') {
+                                let name_lc = name.trim().to_ascii_lowercase();
+                                if name_lc == "content-length" {
+                                    if let Ok(len) = val.trim().parse::<usize>() {
+                                        content_len_opt = Some(len);
+                                    }
+                                } else if name_lc == "transfer-encoding"
+                                    && val.to_ascii_lowercase().contains("chunked")
+                                {
+                                    is_chunked = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(header_end) = header_end_opt {
+                let body_start = header_end + 4;
+                if let Some(len) = content_len_opt {
+                    if buf.len().saturating_sub(body_start) >= len {
+                        break;
+                    }
+                } else if is_chunked && decode_chunked_body(&buf[body_start..]).is_ok() {
+                    break;
+                }
+            }
         }
         Ok::<(), std::io::Error>(())
     })
     .await;
 
     parse_http_200_body(&buf)
+}
+
+fn validate_custom_proxy_url_error(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        parse_upstream_proxy_url(trimmed).err()
+    }
 }
 
 fn parse_http_200_body(raw: &[u8]) -> Option<String> {
@@ -1344,5 +1395,10 @@ mod tests {
             ))
         );
         assert!(parse_geo_probe_json(r#"{"ip":"93.184.216.34","success":false}"#).is_none());
+
+        // Invalid custom_proxy_url preserves specific validation error message before sanitized() clears it
+        assert!(validate_custom_proxy_url_error("").is_none());
+        let err = validate_custom_proxy_url_error("ftp://proxy.example:21").unwrap();
+        assert!(err.contains("Unsupported proxy scheme"));
     }
 }

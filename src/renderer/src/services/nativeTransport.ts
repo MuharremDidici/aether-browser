@@ -1,4 +1,4 @@
-import { IPC_EVENTS, IPC_INVOKE, type AetherAPI, type CreateTabOptions } from '@shared/ipc';
+import { IPC_EVENTS, IPC_INVOKE, type AetherAPI, type AiDraftConfig, type CreateTabOptions } from '@shared/ipc';
 import type {
   AiChatMessage,
   AiChatResponse,
@@ -345,6 +345,7 @@ const attachedWebViewListeners = new WeakMap<
   { webview: WebViewHostBridge; listener: (event: WebViewMessageListenerEvent) => void }
 >();
 const activeTransportCleanups = new WeakMap<object, () => void>();
+const trackedTransportWindows = new Set<WeakRef<object>>();
 
 function generateClientNonce(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -371,6 +372,21 @@ export function resetNativeTransportRefs(): void {
   nativeInvokeRef = null;
   nativeSubscribeRef = null;
   registerNativeClipboardBridge(null);
+  for (const ref of trackedTransportWindows) {
+    const win = ref.deref();
+    if (!win) continue;
+    activeTransportCleanups.get(win)?.();
+    activeTransportCleanups.delete(win);
+    const attached = attachedWebViewListeners.get(win);
+    if (attached) {
+      attached.webview.removeEventListener?.('message', attached.listener);
+      attachedWebViewListeners.delete(win);
+    }
+    const nativeWin = win as NativeIpcWindow;
+    delete nativeWin.__aetherResolve;
+    delete nativeWin.__aetherEmit;
+  }
+  trackedTransportWindows.clear();
 }
 
 export function isNativeRustBridgeAvailable(): boolean {
@@ -416,9 +432,11 @@ export function createNativeRustAPI(
       }
       entry.reject(new Error('IPC transport replaced'));
     }
+    eventListeners.clear();
   };
   if (targetWindow && typeof targetWindow === 'object') {
     activeTransportCleanups.set(targetWindow as object, disposePending);
+    trackedTransportWindows.add(new WeakRef(targetWindow as object));
   }
 
   const resolveResponse = (id: string, ok: boolean, payload: unknown) => {
@@ -605,8 +623,16 @@ export function createNativeRustAPI(
       setInsets: (insets: ChromeLayoutInsets) => invoke<void>(IPC_INVOKE.WINDOW_SET_INSETS, insets),
       setOverlayVisible: (visible: boolean) =>
         invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_VISIBLE, visible),
-      setOverlayCutouts: (rects: OverlayCutoutRect[], interactive: boolean) =>
-        invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_CUTOUTS, { rects, interactive }),
+      setOverlayCutouts: (
+        rects: OverlayCutoutRect[],
+        interactive: boolean,
+        preserveChromeFocus?: boolean
+      ) =>
+        invoke<void>(IPC_INVOKE.WINDOW_SET_OVERLAY_CUTOUTS, {
+          rects,
+          interactive,
+          preserveChromeFocus,
+        }),
     },
     tabs: {
       create: (options?: CreateTabOptions) => invoke<Tab>(IPC_INVOKE.TAB_CREATE, options),
@@ -1081,22 +1107,22 @@ export function createNativeRustAPI(
       },
       save: async (origin: string, config: SiteBoostConfig) => {
         const normalized = normalizeBoostConfig(origin, config);
-        const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
-        local[origin] = normalized;
-        writeStorageJson(BOOSTS_STORAGE_KEY, local);
         try {
           await invoke<void>(IPC_INVOKE.BOOSTS_SAVE, { origin, config: normalized });
+          const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
+          local[origin] = normalized;
+          writeStorageJson(BOOSTS_STORAGE_KEY, local);
         } catch (err) {
           console.error('[aetherClient] boosts.save failed:', err);
           throw err;
         }
       },
       delete: async (origin: string) => {
-        const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
-        delete local[origin];
-        writeStorageJson(BOOSTS_STORAGE_KEY, local);
         try {
           await invoke<void>(IPC_INVOKE.BOOSTS_DELETE, origin);
+          const local = readStorageJson<Record<string, SiteBoostConfig>>(BOOSTS_STORAGE_KEY, {});
+          delete local[origin];
+          writeStorageJson(BOOSTS_STORAGE_KEY, local);
         } catch (err) {
           console.error('[aetherClient] boosts.delete failed:', err);
           throw err;
@@ -1188,8 +1214,18 @@ export function createNativeRustAPI(
       },
     },
     ai: {
-      chat: (messages: AiChatMessage[], options?: { tabId?: string; includePageContext?: boolean }) =>
-        invoke<AiChatResponse>(IPC_INVOKE.AI_CHAT, { messages, ...(options ?? {}) }),
+      chat: (
+        messages: AiChatMessage[],
+        options?: { tabId?: string; includePageContext?: boolean; draftConfig?: AiDraftConfig },
+        draftConfig?: AiDraftConfig
+      ) => {
+        const resolvedDraft = draftConfig ?? options?.draftConfig;
+        return invoke<AiChatResponse>(IPC_INVOKE.AI_CHAT, {
+          messages,
+          ...(options ?? {}),
+          ...(resolvedDraft ? { draftConfig: resolvedDraft } : {}),
+        });
+      },
       summarizeTab: (tabId: string, language?: string) =>
         invoke<AiChatResponse>(IPC_INVOKE.AI_SUMMARIZE_TAB, { tabId, language }),
       listModels: (endpoint?: string) =>

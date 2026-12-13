@@ -778,13 +778,14 @@ where
     }
 }
 
-pub fn updates_dir() -> PathBuf {
-    StorageManager::default_data_dir().join("updates")
+pub fn updates_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("updates")
 }
 
 pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     state: &AppUpdateState,
     strict_signature: bool,
+    data_dir: &Path,
     mut on_progress: F,
 ) -> Result<AppUpdateState, String> {
     let download_url = state
@@ -817,7 +818,7 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
         |url, name| fetch_expected_sha256(url, name, &ua),
     )?;
 
-    let dir = updates_dir();
+    let dir = updates_dir(data_dir);
     fs::create_dir_all(&dir).map_err(|e| format!("Failed creating updates directory: {e}"))?;
 
     let part_path = dir.join(format!("aether-browser-{latest_ver}.exe.part"));
@@ -935,6 +936,7 @@ pub struct ApplyUpdateArgs {
     pub sha256: String,
     pub new_version: Option<String>,
     pub elevated: bool,
+    pub data_dir: Option<PathBuf>,
 }
 
 pub fn compute_binary_sha256_hex(path: &Path) -> Result<String, String> {
@@ -960,8 +962,8 @@ pub fn compute_binary_sha256_hex(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-pub fn cleanup_stale_update_artifacts() {
-    let dir = updates_dir();
+pub fn cleanup_stale_update_artifacts(data_dir: &Path) {
+    let dir = updates_dir(data_dir);
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -972,6 +974,7 @@ pub fn cleanup_stale_update_artifacts() {
                 .to_ascii_lowercase();
             if (name.starts_with("aether-updater-") && name.ends_with(".cmd"))
                 || (name.starts_with("aether-apply-update-") && name.ends_with(".exe"))
+                || name == "webview2loader.dll"
                 || name.ends_with(".part")
             {
                 let _ = fs::remove_file(&path);
@@ -1015,6 +1018,10 @@ pub fn build_apply_update_cli_args(args: &ApplyUpdateArgs) -> Vec<String> {
     }
     if args.elevated {
         out.push("--elevated".to_string());
+    }
+    if let Some(ref data_dir) = args.data_dir {
+        out.push("--data-dir".to_string());
+        out.push(data_dir.to_string_lossy().into_owned());
     }
     out
 }
@@ -1270,8 +1277,15 @@ fn update_uninstall_display_version(elevated: bool, version: &str) {
 
 #[cfg(target_os = "windows")]
 pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
-    let canon_staged =
-        validate_native_apply_update_paths(&args.staged_exe, &args.target_exe, &updates_dir())?;
+    let runtime_data_dir = args
+        .data_dir
+        .clone()
+        .unwrap_or_else(StorageManager::default_data_dir);
+    let canon_staged = validate_native_apply_update_paths(
+        &args.staged_exe,
+        &args.target_exe,
+        &updates_dir(&runtime_data_dir),
+    )?;
     let mut validated_args = args.clone();
     validated_args.staged_exe = canon_staged;
 
@@ -1301,6 +1315,7 @@ pub fn spawn_windows_self_updater(
     expected_sha256: Option<&str>,
     strict_signature: bool,
     new_version: Option<&str>,
+    data_dir: &Path,
 ) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     use windows::core::{HSTRING, PCWSTR};
@@ -1308,7 +1323,8 @@ pub fn spawn_windows_self_updater(
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let canon_staged = validate_staged_path_in_dir(staged_exe, &updates_dir())?;
+    let upd_dir = updates_dir(data_dir);
+    let canon_staged = validate_staged_path_in_dir(staged_exe, &upd_dir)?;
 
     if strict_signature && expected_sha256.map(str::trim).filter(|s| !s.is_empty()).is_none() {
         return Err("Strict update verification requires a verified SHA-256 checksum".into());
@@ -1340,11 +1356,11 @@ pub fn spawn_windows_self_updater(
         Err(_) => true,
     };
 
-    let dir = updates_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating updates folder: {e}"))?;
-    let helper_exe = dir.join(format!("aether-apply-update-{}.exe", std::process::id()));
+    fs::create_dir_all(&upd_dir).map_err(|e| format!("Failed creating updates folder: {e}"))?;
+    let helper_exe = upd_dir.join(format!("aether-apply-update-{}.exe", std::process::id()));
     fs::copy(&current_exe, &helper_exe)
         .map_err(|e| format!("Failed staging native update helper: {e}"))?;
+    crate::installer::copy_sibling_webview2_loader_if_present(&current_exe, &upd_dir);
 
     let apply_args = ApplyUpdateArgs {
         pid: std::process::id(),
@@ -1353,6 +1369,7 @@ pub fn spawn_windows_self_updater(
         sha256,
         new_version: new_version.map(String::from),
         elevated: needs_elevation,
+        data_dir: Some(data_dir.to_path_buf()),
     };
     let cli_args = build_apply_update_cli_args(&apply_args);
 
@@ -1408,6 +1425,7 @@ pub fn spawn_windows_self_updater(
     _expected_sha256: Option<&str>,
     _strict_signature: bool,
     _new_version: Option<&str>,
+    _data_dir: &Path,
 ) -> Result<(), String> {
     Err("Self-update relaunch is only supported on Windows".into())
 }
@@ -1573,6 +1591,7 @@ mod tests {
             sha256: good_sha.clone(),
             new_version: Some("v2.3.2".into()),
             elevated: true,
+            data_dir: None,
         };
         let cli = build_apply_update_cli_args(&args);
         assert_eq!(cli[0], "--apply-update");
@@ -1662,7 +1681,7 @@ mod tests {
                 .into(),
         );
         st.sha256_url = None;
-        let res = download_and_verify_update(&st, true, |_, _, _| {});
+        let res = download_and_verify_update(&st, true, &std::env::temp_dir(), |_, _, _| {});
         assert!(res.is_err());
     }
 
@@ -1761,6 +1780,7 @@ mod tests {
             sha256: "not-a-valid-sha256".to_string(),
             elevated: false,
             new_version: None,
+            data_dir: None,
         };
         let err = apply_staged_update_to_target(&bad).unwrap_err();
         assert!(err.contains("64-char SHA-256"));

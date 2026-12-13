@@ -22,9 +22,9 @@ import {
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroupColor } from '@shared/types';
 import {
+  useApi,
   useBookmarks,
-  useOverlay,
-  useSettings,
+  useOverlayCore,
   useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
@@ -41,11 +41,11 @@ function renderInFloatingLayer(node: React.ReactNode): React.ReactNode {
 }
 
 export const TabContextMenu: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { tabs, workspaceTabs, activeTabId, tabGroups, workspaces, activeWorkspaceId, closeTabsToRight } =
     useTabsCore();
   const { bookmarks, refreshBookmarks } = useBookmarks();
-  const { tabContextMenu, setTabContextMenu, registerDismissHandler } = useOverlay();
+  const { tabContextMenu, setTabContextMenu, registerDismissHandler } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
   const selectedTabIds = useSelectedTabIds();
@@ -265,7 +265,7 @@ export const TabContextMenu: React.FC = () => {
       <div
         ref={menuRef}
         tabIndex={-1}
-        role="menu"
+        role={creatingGroup ? 'dialog' : 'menu'}
         aria-label={getDisplayTabTitle(tab, t)}
         data-aether-cutout="true"
         data-cutout-interactive="true"
@@ -279,6 +279,7 @@ export const TabContextMenu: React.FC = () => {
             <span>{targetTabs.length} {t('tabs.openTabs')}</span>
             <button
               type="button"
+              role={creatingGroup ? undefined : 'menuitem'}
               onClick={() => {
                 clearTabSelection();
                 close();
@@ -294,7 +295,9 @@ export const TabContextMenu: React.FC = () => {
           icon={<RotateCw className="w-3.5 h-3.5" />}
           label={t('ctx.reloadTab')}
           onClick={() => {
-            targetTabs.forEach((item) => api.tabs.reload(item.id, false));
+            void Promise.all(
+              targetTabs.map((item) => Promise.resolve(api.tabs.reload(item.id, false)))
+            ).catch(() => showToast(t('common.actionFailed'), 'error'));
             close();
           }}
         />
@@ -317,7 +320,9 @@ export const TabContextMenu: React.FC = () => {
             icon={<Copy className="w-3.5 h-3.5" />}
             label={t('tabs.duplicate')}
             onClick={() => {
-              api.tabs.duplicate(tab.id);
+              void Promise.resolve(api.tabs.duplicate(tab.id)).catch(() =>
+                showToast(t('common.actionFailed'), 'error')
+              );
               close();
             }}
           />
@@ -326,7 +331,9 @@ export const TabContextMenu: React.FC = () => {
           icon={<Pin className="w-3.5 h-3.5" />}
           label={tab.isPinned ? t('tabs.unpin') : t('tabs.pin')}
           onClick={() => {
-            targetTabs.forEach((item) => api.tabs.togglePin(item.id));
+            void Promise.all(
+              targetTabs.map((item) => Promise.resolve(api.tabs.togglePin(item.id)))
+            ).catch(() => showToast(t('common.actionFailed'), 'error'));
             clearTabSelection();
             close();
           }}
@@ -341,7 +348,9 @@ export const TabContextMenu: React.FC = () => {
           }
           label={tab.isMuted ? t('tabs.unmute') : t('tabs.mute')}
           onClick={() => {
-            targetTabs.forEach((item) => api.tabs.toggleMute(item.id));
+            void Promise.all(
+              targetTabs.map((item) => Promise.resolve(api.tabs.toggleMute(item.id)))
+            ).catch(() => showToast(t('common.actionFailed'), 'error'));
             close();
           }}
         />
@@ -355,10 +364,13 @@ export const TabContextMenu: React.FC = () => {
           }
           label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
           onClick={() => {
-            targetTabs.forEach((item) => {
-              if (item.isHibernated) api.tabs.wake(item.id);
-              else api.tabs.hibernate(item.id);
-            });
+            void Promise.all(
+              targetTabs.map((item) =>
+                Promise.resolve(
+                  item.isHibernated ? api.tabs.wake(item.id) : api.tabs.hibernate(item.id)
+                )
+              )
+            ).catch(() => showToast(t('common.actionFailed'), 'error'));
             close();
           }}
         />
@@ -367,7 +379,9 @@ export const TabContextMenu: React.FC = () => {
             icon={<Columns2 className="w-3.5 h-3.5" />}
             label={t('tabs.openSplit')}
             onClick={() => {
-              api.splitView.enable(undefined, tab.id);
+              void Promise.resolve(api.splitView.enable(undefined, tab.id)).catch(() =>
+                showToast(t('common.actionFailed'), 'error')
+              );
               close();
             }}
           />
@@ -458,6 +472,7 @@ export const TabContextMenu: React.FC = () => {
                     {!isMultiSelect && (
                       <button
                         type="button"
+                        role={creatingGroup ? undefined : 'menuitem'}
                         aria-label={`${t('common.open')} → ${wsLabel}`}
                         title={`${t('common.open')} → ${wsLabel}`}
                         onClick={async () => {
@@ -500,7 +515,9 @@ export const TabContextMenu: React.FC = () => {
             role="menuitem"
             onClick={() => {
               const nextGroupId = !isMultiSelect && tab.groupId === g.id ? null : g.id;
-              targetTabs.forEach((item) => api.tabs.setGroup(item.id, nextGroupId));
+              void Promise.all(
+                targetTabs.map((item) => Promise.resolve(api.tabs.setGroup(item.id, nextGroupId)))
+              ).catch(() => showToast(t('common.actionFailed'), 'error'));
               clearTabSelection();
               close();
             }}
@@ -522,7 +539,9 @@ export const TabContextMenu: React.FC = () => {
             icon={<XCircle className="w-3.5 h-3.5" />}
             label={t('tabs.removeFromGroup')}
             onClick={() => {
-              targetTabs.forEach((item) => api.tabs.setGroup(item.id, null));
+              void Promise.all(
+                targetTabs.map((item) => Promise.resolve(api.tabs.setGroup(item.id, null)))
+              ).catch(() => showToast(t('common.actionFailed'), 'error'));
               clearTabSelection();
               close();
             }}
@@ -586,7 +605,9 @@ export const TabContextMenu: React.FC = () => {
           icon={<RotateCcw className="w-3.5 h-3.5" />}
           label={t('tabs.reopenClosed')}
           onClick={() => {
-            api.tabs.reopenClosed();
+            void Promise.resolve(api.tabs.reopenClosed()).catch(() =>
+              showToast(t('common.actionFailed'), 'error')
+            );
             close();
           }}
         />

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, KeyRound, Loader2, ShieldAlert } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { useSettings, useToast } from '../../store/useBrowserStore';
+import { useApi, useToast } from '../../store/useBrowserStore';
 import { ModalShell } from '../ModalShell';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 import { MIN_MASTER_PASSWORD_LENGTH, scorePasswordStrength } from './vaultUtils';
@@ -15,7 +15,7 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
   open,
   onClose,
 }) => {
-  const { api } = useSettings();
+  const api = useApi();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -110,6 +110,7 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
           <button
             type="button"
             aria-label={showChangeMaster ? t('vault.hidePassword') : t('vault.showPassword')}
+            aria-pressed={showChangeMaster}
             onClick={() => setShowChangeMaster((v) => !v)}
             className="absolute right-2.5 top-1/2 -translate-y-1/2 text-chrome-muted hover:text-chrome"
           >

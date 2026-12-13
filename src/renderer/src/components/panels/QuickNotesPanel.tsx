@@ -12,9 +12,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { useApi, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { isInternalUrl } from '../../utils/format';
+import { isInternalUrl, isSafeNavigationUrl } from '../../utils/format';
 import {
   createEmptyNote,
   createNotesSaveController,
@@ -36,7 +36,7 @@ export {
 };
 
 export const QuickNotesPanel: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { activeTab } = useTabsCore();
   const { showToast } = useToast();
   const { t } = useI18n();
@@ -56,11 +56,19 @@ export const QuickNotesPanel: React.FC = () => {
   const tRef = useRef(t);
   tRef.current = t;
   const undoTimerRef = useRef<number | null>(null);
+  const instanceIdRef = useRef(`panel-${Math.random().toString(36).slice(2)}`);
 
   const saveControllerRef = useRef(
     createNotesSaveController(
       async (serialized) => {
         await apiRef.current.notes.save(serialized);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('aether:notes-updated', {
+              detail: { sourceId: instanceIdRef.current, serialized },
+            })
+          );
+        }
       },
       () => setSavedIndicator(true),
       () => showToastRef.current(tRef.current('common.actionFailed'), 'error')
@@ -81,8 +89,31 @@ export const QuickNotesPanel: React.FC = () => {
       .catch(() => {
         if (active) showToast(t('common.actionFailed'), 'error');
       });
+
+    const onNotesUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ sourceId?: string; serialized?: string }>).detail;
+      if (!detail || detail.sourceId === instanceIdRef.current) return;
+      if (typeof detail.serialized === 'string') {
+        const parsed = parseNotesPayload(detail.serialized);
+        setNotes(parsed.notes);
+        setActiveId(parsed.activeId);
+        return;
+      }
+      apiRef.current.notes
+        .get()
+        .then((raw) => {
+          if (!active) return;
+          const parsed = parseNotesPayload(raw);
+          setNotes(parsed.notes);
+          setActiveId(parsed.activeId);
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener('aether:notes-updated', onNotesUpdated);
     return () => {
       active = false;
+      window.removeEventListener('aether:notes-updated', onNotesUpdated);
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
       }
@@ -138,6 +169,7 @@ export const QuickNotesPanel: React.FC = () => {
     const nextNotes = [created, ...notes];
     setNotes(nextNotes);
     setActiveId(created.id);
+    setSearchQuery('');
     setPreviewMode(false);
     setConfirmDeleteId(null);
     scheduleSave(nextNotes, created.id);
@@ -174,6 +206,7 @@ export const QuickNotesPanel: React.FC = () => {
     nextNotes.splice(insertAt, 0, deletedUndo.note);
     setNotes(nextNotes);
     setActiveId(deletedUndo.note.id);
+    setSearchQuery('');
     setDeletedUndo(null);
     if (undoTimerRef.current !== null) {
       window.clearTimeout(undoTimerRef.current);
@@ -431,11 +464,12 @@ export const QuickNotesPanel: React.FC = () => {
               emptyPlaceholder={t('notes.placeholder')}
               copyLabel={t('markdown.copyCode')}
               copiedLabel={t('markdown.copied')}
-              onOpenLink={(url) =>
+              onOpenLink={(url) => {
+                if (!isSafeNavigationUrl(url)) return;
                 void api.tabs
                   .create({ url, activate: true })
-                  .catch(() => showToast(t('common.actionFailed'), 'error'))
-              }
+                  .catch(() => showToast(t('common.actionFailed'), 'error'));
+              }}
             />
           </div>
         ) : (

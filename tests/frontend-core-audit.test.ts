@@ -366,7 +366,7 @@ describe('Frontend Core Performance & Transport Lifecycle', () => {
     expect(sent[sent.length - 1]?.args).toEqual(['example.com', null]);
 
     const previewApi = createPreviewFallbackAPI();
-    const wsWork = await previewApi.workspaces.create('Work', 'briefcase', 'blue');
+    const wsWork = await previewApi.workspaces.create('Work', 'briefcase', 'cyan');
     const wsIso = await previewApi.workspaces.create('Vaulted', 'lock', 'violet', false, true);
 
     const tDef = await previewApi.tabs.create({ url: 'https://example.com/a' });

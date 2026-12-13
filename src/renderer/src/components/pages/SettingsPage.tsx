@@ -24,8 +24,9 @@ import type {
   NtpWidgetConfig,
 } from '@shared/types';
 import {
+  useApi,
   useAppUpdate,
-  useSettings,
+  useSettingsCore,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
@@ -99,7 +100,8 @@ export const SettingsPage: React.FC<{
   compact?: boolean;
   initialSection?: SettingsSection;
 }> = ({ compact = false, initialSection }) => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { updateState } = useAppUpdate();
   const { activeTab, openInternalPage } = useTabsCore();
@@ -355,7 +357,10 @@ export const SettingsPage: React.FC<{
     const name = engName.trim();
     const keyword = engKeyword.trim().replace(/^[!@]+/, '');
     const searchUrl = engUrl.trim();
-    if (!name || !keyword || !searchUrl) return;
+    if (!name || !keyword || !searchUrl) {
+      showToast(t('settings.invalidSearchUrl'), 'error');
+      return;
+    }
     if (!/^[a-z0-9_-]+$/i.test(keyword)) {
       showToast(t('settings.invalidSearchUrl'), 'error');
       return;
@@ -397,6 +402,7 @@ export const SettingsPage: React.FC<{
       setEngName('');
       setEngKeyword('');
       setEngUrl('');
+      flashSaved();
       showToast(`${t('settings.addSearchEngine')}: ${name}`, 'success');
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -535,6 +541,7 @@ export const SettingsPage: React.FC<{
               compact={compact}
               ntpWidgets={ntpWidgets}
               onUpdateNtpWidgets={handleUpdateNtpWidgets}
+              onSettingSaved={flashSaved}
             />
           )}
 
@@ -562,6 +569,7 @@ export const SettingsPage: React.FC<{
                     <button
                       key={m}
                       type="button"
+                      aria-pressed={settings.eco.mode === m}
                       onClick={() => void runSettingUpdate(() => api.performance.setEcoMode(m))}
                       className={`py-2 px-3 rounded-xl border text-[12px] font-medium ${
                         settings.eco.mode === m
@@ -666,7 +674,7 @@ export const SettingsPage: React.FC<{
 
           {section === 'privacy' && (
             <Suspense fallback={<SectionFallback />}>
-              <PrivacySecuritySection compact={compact} />
+              <PrivacySecuritySection compact={compact} onSettingSaved={flashSaved} />
             </Suspense>
           )}
 
@@ -800,7 +808,7 @@ export const SettingsPage: React.FC<{
 
           {section === 'ai' && (
             <Suspense fallback={<SectionFallback />}>
-              <AiAssistantSection compact={compact} />
+              <AiAssistantSection compact={compact} onSettingSaved={flashSaved} />
             </Suspense>
           )}
 
@@ -812,19 +820,19 @@ export const SettingsPage: React.FC<{
 
           {section === 'startup' && (
             <Suspense fallback={<SectionFallback />}>
-              <StartupSection compact={compact} />
+              <StartupSection compact={compact} onSettingSaved={flashSaved} />
             </Suspense>
           )}
 
           {section === 'shortcuts' && (
             <Suspense fallback={<SectionFallback />}>
-              <ShortcutsSection />
+              <ShortcutsSection onSettingSaved={flashSaved} />
             </Suspense>
           )}
 
           {section === 'about' && (
             <Suspense fallback={<SectionFallback />}>
-              <UpdaterAboutSection />
+              <UpdaterAboutSection onSettingSaved={flashSaved} />
             </Suspense>
           )}
         </div>

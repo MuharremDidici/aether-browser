@@ -40,7 +40,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
-import { useBookmarks, useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
+import {
+  useApi,
+  useBookmarks,
+  useOverlayCore,
+  useSettingsCore,
+  useTabsCore,
+  useToast,
+} from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
@@ -79,7 +86,8 @@ const PaletteFavicon: React.FC<{ src?: string; fallback: React.ReactNode }> = ({
 };
 
 export const CommandPalette: React.FC = () => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const {
     tabs,
     activeTab,
@@ -101,7 +109,7 @@ export const CommandPalette: React.FC = () => {
     setVisualSwitcherOpen,
     setQrModalOpen,
     focusOmnibox,
-  } = useOverlay();
+  } = useOverlayCore();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
 
@@ -705,7 +713,9 @@ export const CommandPalette: React.FC = () => {
   const modalNode = (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] bg-black/45"
-      onClick={() => setCommandPaletteOpen(false)}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) setCommandPaletteOpen(false);
+      }}
     >
       <div
         ref={dialogRef}

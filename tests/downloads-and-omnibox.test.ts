@@ -290,8 +290,8 @@ describe('Omnibox Row 1 navigation & ? forced search', () => {
       customSearchEngines: [],
     });
 
-    expect(list[0].type).toBe('url');
-    expect(list[0].url).toBe('https://www.youtube.com/');
+    expect(list[0]!.type).toBe('url');
+    expect(list[0]!.url).toBe('https://www.youtube.com/');
     expect(shouldExecuteOmniboxSuggestion(list[0], false, false)).toBe(true);
     expect(shouldFetchRemoteOmniboxSuggestions('yo')).toBe(true);
   });
@@ -310,8 +310,8 @@ describe('Omnibox Row 1 navigation & ? forced search', () => {
     });
 
     expect(list).toHaveLength(1);
-    expect(list[0].type).toBe('search');
-    expect(list[0].url).toBe('https://www.google.com/search?q=yo');
+    expect(list[0]!.type).toBe('search');
+    expect(list[0]!.url).toBe('https://www.google.com/search?q=yo');
     expect(shouldFetchRemoteOmniboxSuggestions('? yo')).toBe(false);
     expect(shouldExecuteOmniboxSuggestion(list[0], false, false)).toBe(true);
   });

@@ -126,5 +126,13 @@ export function collectDownloadNotifications(
     }
   }
 
+  const currentIds = new Set(downloads.map((d) => d.id));
+  for (const id of startedIds) {
+    if (!currentIds.has(id)) startedIds.delete(id);
+  }
+  for (const id of terminalIds) {
+    if (!currentIds.has(id)) terminalIds.delete(id);
+  }
+
   return { events, clearUnread, markUnread };
 }

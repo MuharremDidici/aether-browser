@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Clock, Copy, ExternalLink, FilterX, Globe, Lock, Search, Trash2, X } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
 import {
-  useOverlay,
-  useSettings,
+  useApi,
+  useOverlayCore,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
@@ -15,9 +15,9 @@ import { Checkbox } from '../Checkbox';
 const HISTORY_PAGE_SIZE = 50;
 
 export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api } = useSettings();
+  const api = useApi();
   const { activeTab, activeTabId, workspaces, activeWorkspaceId, activeWorkspace } = useTabsCore();
-  const { clearDataModalOpen, setClearDataModalOpen } = useOverlay();
+  const { clearDataModalOpen, setClearDataModalOpen } = useOverlayCore();
   const { showToast } = useToast();
   const { t, lang } = useI18n();
 
@@ -312,6 +312,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                 <button
                   key={ws.id}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => setSelectedScope(ws.id)}
                   className={`flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors ${
                     active
@@ -329,6 +330,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
             })}
             <button
               type="button"
+              aria-pressed={effectiveScope === 'all'}
               onClick={() => setSelectedScope('all')}
               className={`flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11px] font-medium border transition-colors ${
                 effectiveScope === 'all'
@@ -508,7 +510,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                           className={`flex items-center gap-0.5 shrink-0 ${
                             isConfirmingDomain
                               ? 'opacity-100'
-                              : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100'
+                              : 'opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100'
                           }`}
                         >
                           {host && (

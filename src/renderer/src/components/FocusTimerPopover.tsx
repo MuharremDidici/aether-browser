@@ -8,7 +8,7 @@ import {
   RotateCcw,
   Timer,
 } from 'lucide-react';
-import { useFocusTimer, useOverlay } from '../store/useBrowserStore';
+import { useFocusTimer, useOverlayCore } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { formatCountdown } from '../utils/format';
 import { AnchoredPopover } from './AnchoredPopover';
@@ -38,7 +38,7 @@ function loadBool(key: string, fallback: boolean): boolean {
 }
 
 export const FocusTimerPopover: React.FC = () => {
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useFocusTimer();
   const { t } = useI18n();
 

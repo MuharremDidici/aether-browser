@@ -30,9 +30,10 @@ import {
 } from 'lucide-react';
 import type { Tab } from '@shared/types';
 import {
+  useApi,
   useOmniboxOverlay,
-  useOverlay,
-  useSettings,
+  useOverlayCore,
+  useSettingsCore,
   useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
@@ -44,6 +45,7 @@ import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
+import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
   clearTabSelection,
@@ -80,7 +82,8 @@ function loadSavedVerticalWidth(): number {
 }
 
 export const VerticalTabBar: React.FC = React.memo(() => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const {
     tabs,
     workspaceTabs,
@@ -109,7 +112,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     focusOmnibox,
     closeAllOverlays,
     invalidateCutouts,
-  } = useOverlay();
+  } = useOverlayCore();
   const { omniboxDropdownOpen } = useOmniboxOverlay();
   const { showToast } = useToast();
   const selectedTabIds = useSelectedTabIds();
@@ -1331,11 +1334,14 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"
+              data-control-center-anchor="vertical"
               aria-label={`${t('controlCenter.title')} (${t('toolbar.verticalTabs')})`}
+              aria-expanded={activePopover === 'control-center'}
               title={t('controlCenter.title')}
-              onClick={() =>
-                setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center')
-              }
+              onClick={() => {
+                if (activePopover !== 'control-center') setControlCenterAnchorSource('vertical');
+                setActivePopover(activePopover === 'control-center' ? 'none' : 'control-center');
+              }}
               className={`btn-ghost w-7 h-7 ${
                 activePopover === 'control-center' ? 'bg-accent-soft text-accent' : ''
               }`}

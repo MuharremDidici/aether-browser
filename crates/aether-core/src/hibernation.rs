@@ -101,7 +101,11 @@ pub fn select_tabs_for_ram_limit(
             break;
         }
         selected.push(tab.id.clone());
-        let tab_mb = (tab.memory_kb / 1024).max(ESTIMATED_MB_PER_HIBERNATED_TAB);
+        let tab_mb = if tab.memory_kb > 0 {
+            (tab.memory_kb / 1024).max(1)
+        } else {
+            ESTIMATED_MB_PER_HIBERNATED_TAB
+        };
         excess_mb = excess_mb.saturating_sub(tab_mb);
     }
     selected
@@ -311,6 +315,17 @@ mod tests {
 
         // Under limit -> nothing selected
         assert!(select_tabs_for_ram_limit(&tabs, &["active"], 900, 1000).is_empty());
+
+        // Tabs with measured small memory (< 85 MB) use measured MB instead of 85 MB floor
+        let mut small1 = sample_tab("s1", "https://s1.example", 1000);
+        small1.memory_kb = 20 * 1024;
+        let mut small2 = sample_tab("s2", "https://s2.example", 2000);
+        small2.memory_kb = 20 * 1024;
+        let mut small3 = sample_tab("s3", "https://s3.example", 3000);
+        small3.memory_kb = 20 * 1024;
+        let small_picked =
+            select_tabs_for_ram_limit(&[small1, small2, small3], &[], 150, 100);
+        assert_eq!(small_picked.len(), 3);
     }
 
     #[test]

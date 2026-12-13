@@ -72,6 +72,7 @@ impl BrowserEngine {
         if let Some(wv) = removed_wv {
             webview2_hooks::invalidate_webview_region_cache(&wv);
             let env_key = webview2_hooks::get_webview_env_key(&wv);
+            webview2_hooks::close_webview(&wv);
             drop(wv);
             if let Some(key) = env_key {
                 webview2_hooks::evict_extended_cache_for_env(key);
@@ -89,26 +90,57 @@ impl BrowserEngine {
         for id in &drain_ids {
             self.remove_tab_webview(id);
         }
+        for (_, wv) in self.pending_burn_webviews.drain() {
+            webview2_hooks::invalidate_webview_region_cache(&wv);
+            let env_key = webview2_hooks::get_webview_env_key(&wv);
+            webview2_hooks::close_webview(&wv);
+            drop(wv);
+            if let Some(key) = env_key {
+                webview2_hooks::evict_extended_cache_for_env(key);
+            }
+        }
     }
 
-    pub fn cleanup_private_profile(&mut self) {
+    pub fn cleanup_private_profile_with_mode(&mut self, sync_remove: bool) {
         let all_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
         for id in all_ids {
             self.remove_tab_webview(&id);
         }
+        for (_, wv) in self.pending_burn_webviews.drain() {
+            webview2_hooks::invalidate_webview_region_cache(&wv);
+            webview2_hooks::close_webview(&wv);
+            drop(wv);
+        }
         let _ = self.private_web_context.take();
         if let Some(dir) = self.private_profile_dir.take() {
-            self.runtime.release_private_profile_dir(&dir);
+            if sync_remove {
+                self.runtime.release_private_profile_dir_sync(&dir);
+            } else {
+                self.runtime.release_private_profile_dir(&dir);
+            }
         }
     }
 
+    #[allow(dead_code)]
+    pub fn cleanup_private_profile(&mut self) {
+        self.cleanup_private_profile_with_mode(false);
+    }
+
     pub(super) fn wipe_private_context_if_empty(&mut self) {
+        self.wipe_private_context_if_empty_with_mode(false);
+    }
+
+    pub(super) fn wipe_private_context_if_empty_with_mode(&mut self, sync_remove: bool) {
         if self.tabs.iter().any(|t| t.is_private) {
             return;
         }
         let _ = self.private_web_context.take();
         if let Some(dir) = self.private_profile_dir.take() {
-            self.runtime.release_private_profile_dir(&dir);
+            if sync_remove {
+                self.runtime.release_private_profile_dir_sync(&dir);
+            } else {
+                self.runtime.release_private_profile_dir(&dir);
+            }
         }
         self.purge_private_downloads_if_empty();
         webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope("private");
@@ -311,8 +343,11 @@ impl BrowserEngine {
     }
 
     pub(super) fn sanitize_and_validate_url(&self, candidate: String) -> Option<String> {
+        let trimmed = candidate.trim();
+        if trimmed.len() >= 12 && trimmed[..12].eq_ignore_ascii_case("view-source:") {
+            return aether_shield::is_valid_view_source_url(trimmed).then(|| trimmed.to_string());
+        }
         if candidate.starts_with(INTERNAL_PROTOCOL)
-            || candidate.starts_with("view-source:")
             || aether_shield::is_safe_local_file_url(&candidate)
         {
             return Some(candidate);

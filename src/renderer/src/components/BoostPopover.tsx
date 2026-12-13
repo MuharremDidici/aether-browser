@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EyeOff, Info, Moon, RotateCcw, Sparkles, Sun, Type } from 'lucide-react';
 import {
-  useOverlay,
-  useSettings,
+  useBoosts,
+  useOverlayCore,
   useTabsCore,
   useToast,
 } from '../store/useBrowserStore';
@@ -22,9 +22,9 @@ function getOriginSafe(url?: string): string {
 }
 
 export const BoostPopover: React.FC = () => {
-  const { boosts, updateSiteBoost, resetSiteBoost } = useSettings();
+  const { boosts, updateSiteBoost, resetSiteBoost } = useBoosts();
   const { activeTab, activeTabId } = useTabsCore();
-  const { activePopover, setActivePopover } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -39,11 +39,24 @@ export const BoostPopover: React.FC = () => {
 
   const [cssDraft, setCssDraft] = useState(current.customCss);
   const cssTimerRef = useRef<number | null>(null);
+  const cssTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const prevOriginRef = useRef(origin);
   const pendingCssRef = useRef<{ origin: string; config: SiteBoostConfig; tabId: string | null } | null>(null);
   const updateSiteBoostRef = useRef(updateSiteBoost);
   updateSiteBoostRef.current = updateSiteBoost;
 
   useEffect(() => {
+    const originChanged = prevOriginRef.current !== origin;
+    prevOriginRef.current = origin;
+    if (!originChanged) {
+      if (
+        cssTimerRef.current !== null ||
+        pendingCssRef.current !== null ||
+        (cssTextareaRef.current && document.activeElement === cssTextareaRef.current)
+      ) {
+        return;
+      }
+    }
     setCssDraft(current.customCss);
   }, [origin, current.customCss]);
 
@@ -67,6 +80,11 @@ export const BoostPopover: React.FC = () => {
 
   const patchBoost = (patch: Partial<SiteBoostConfig>) => {
     if (!origin) return;
+    if (cssTimerRef.current !== null) {
+      window.clearTimeout(cssTimerRef.current);
+      cssTimerRef.current = null;
+    }
+    pendingCssRef.current = null;
     void updateSiteBoost(origin, { ...current, customCss: cssDraft, ...patch }, activeTabId).catch(
       () => {}
     );
@@ -299,8 +317,10 @@ export const BoostPopover: React.FC = () => {
         >
           <label className="aether-section-label block">{t('boost.customCss')}</label>
           <textarea
+            ref={cssTextareaRef}
             rows={3}
             disabled={isDisabled}
+            aria-label={t('boost.customCss')}
             value={cssDraft}
             onChange={(e) => handleCssChange(e.target.value)}
             placeholder="body { max-width: 900px; margin: auto; }"

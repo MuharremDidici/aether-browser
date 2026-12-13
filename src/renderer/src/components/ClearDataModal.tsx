@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import { Loader2, Trash2 } from 'lucide-react';
-import { useOverlay, useSettings, useToast } from '../store/useBrowserStore';
+import { useApi, useOverlayCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { Checkbox } from './Checkbox';
 import { ModalShell } from './ModalShell';
 
 export const ClearDataModal: React.FC = () => {
-  const { api } = useSettings();
-  const { clearDataModalOpen, setClearDataModalOpen } = useOverlay();
+  const api = useApi();
+  const { clearDataModalOpen, setClearDataModalOpen } = useOverlayCore();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -48,7 +48,9 @@ export const ClearDataModal: React.FC = () => {
   return (
     <ModalShell
       isOpen={clearDataModalOpen}
-      onClose={() => setClearDataModalOpen(false)}
+      onClose={() => {
+        if (!busy) setClearDataModalOpen(false);
+      }}
       ariaLabel={t('settings.clearDataTitle')}
       maxWidthClassName="max-w-sm"
       scrim

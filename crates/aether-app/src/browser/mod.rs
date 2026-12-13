@@ -70,7 +70,9 @@ pub use ipc_data::compile_boost_css;
 use ipc_router::{arg_str, IpcMessage};
 pub use ipc_router::{merge_json_object_patch, IpcReply};
 #[allow(unused_imports)]
-use ipc_security::parse_shield_config_update;
+pub use ipc_security::{
+    parse_shield_config_update, spawn_unmounted_partition_wipes, try_parse_panic_burn_ipc_id,
+};
 #[allow(unused_imports)]
 use ipc_tabs::{reorder_tab_in_list, toggle_pin_and_reposition};
 pub use ipc_vault::extract_origin_strict;
@@ -83,8 +85,8 @@ pub use fullscreen_split::resolve_split_fallback_right;
 #[allow(unused_imports)]
 pub use proxy_record::{
     active_proxy_record_path, clear_active_proxy_file_if_owned, remove_dir_with_retry,
-    write_active_proxy_record, ActiveProxyRecord, DetachedLiveTab, DetachedWindowPayload,
-    ACTIVE_PROXY_FILE,
+    remove_dir_with_retry_sync, write_active_proxy_record, ActiveProxyRecord, DetachedLiveTab,
+    DetachedWindowPayload, ACTIVE_PROXY_FILE,
 };
 use proxy_record::TabMediaState;
 #[cfg(test)]
@@ -110,6 +112,16 @@ pub(super) const MAX_SELECTION_TEXT_LEN: usize = 8192;
 pub const SHIELD_SNAPSHOT_FILE: &str = "shield.snapshot";
 pub(super) const AI_EXTRACT_PREFIX: &str = "__aether_ai__:";
 
+pub use ipc_media_ai::AiPageContextRequest;
+
+#[derive(Debug, Clone, Default)]
+pub struct DraftAiConfig {
+    pub provider: Option<String>,
+    pub endpoint: Option<String>,
+    pub model: Option<String>,
+    pub api_key: Option<String>,
+}
+
 pub(super) struct PendingAiJob {
     pub(super) ipc_id: String,
     pub(super) tab_id: String,
@@ -117,6 +129,8 @@ pub(super) struct PendingAiJob {
     pub(super) page_title: String,
     pub(super) page_url: String,
     pub(super) summarize_lang: Option<String>,
+    pub(super) is_private: bool,
+    pub(super) draft_config: Option<DraftAiConfig>,
 }
 
 pub(super) struct PendingPasswordPrompt {
@@ -205,6 +219,40 @@ impl TabNavStack {
                 self.cursor = Some(cur + 1);
             }
         }
+    }
+
+    pub(crate) fn step_back_url(&mut self) -> Option<String> {
+        let cur = self.cursor?;
+        if cur > 0 {
+            self.cursor = Some(cur - 1);
+            self.entries.get(cur - 1).map(|e| e.url.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn step_forward_url(&mut self) -> Option<String> {
+        let cur = self.cursor?;
+        if cur + 1 < self.entries.len() {
+            self.cursor = Some(cur + 1);
+            self.entries.get(cur + 1).map(|e| e.url.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn can_go_back(&self) -> bool {
+        self.cursor.is_some_and(|cur| cur > 0)
+    }
+
+    pub(crate) fn can_go_forward(&self) -> bool {
+        self.cursor.is_some_and(|cur| cur + 1 < self.entries.len())
+    }
+
+    pub(crate) fn current_url(&self) -> Option<&str> {
+        self.cursor
+            .and_then(|cur| self.entries.get(cur))
+            .map(|e| e.url.as_str())
     }
 
     pub(crate) fn update_current_meta(

@@ -49,22 +49,12 @@ impl BrowserEngine {
             }
             "nav.back" => {
                 if let Some(id) = self.active_tab_id.clone() {
-                    if let Some(wv) = self.tab_webviews.get(&id) {
-                        if let Some(stack) = self.tab_nav_history.get_mut(&id) {
-                            stack.step_back();
-                        }
-                        webview2_hooks::go_back(wv);
-                    }
+                    self.go_back_tab(&id, window);
                 }
             }
             "nav.forward" => {
                 if let Some(id) = self.active_tab_id.clone() {
-                    if let Some(wv) = self.tab_webviews.get(&id) {
-                        if let Some(stack) = self.tab_nav_history.get_mut(&id) {
-                            stack.step_forward();
-                        }
-                        webview2_hooks::go_forward(wv);
-                    }
+                    self.go_forward_tab(&id, window);
                 }
             }
             "nav.home" => {

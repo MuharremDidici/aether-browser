@@ -72,9 +72,10 @@ fn main() {
     let _ = proxy.send_event(UserEvent::StartupInit);
 
     // Defer update artifact & orphan private profile process-table sweeps off the startup path.
-    std::thread::spawn(|| {
+    let cleanup_data_dir = runtime.data_dir.clone();
+    std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(3));
-        updater::cleanup_stale_update_artifacts();
+        updater::cleanup_stale_update_artifacts(&cleanup_data_dir);
         limiter::sweep_orphan_private_profiles();
     });
 

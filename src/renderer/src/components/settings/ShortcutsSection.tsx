@@ -7,7 +7,7 @@ import {
   resolveEffectiveShortcuts,
   type ShortcutActionId,
 } from '@shared/shortcuts';
-import { useSettings, useToast } from '../../store/useBrowserStore';
+import { useApi, useSettingsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { fuzzyMatch } from '../../utils/format';
 import { SectionTitle } from './SettingsPrimitives';
@@ -22,13 +22,17 @@ interface ShortcutGroupMeta {
   items: ShortcutItemMeta[];
 }
 
-export const ShortcutsSection: React.FC = () => {
-  const { api, settings } = useSettings();
+export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
+  onSettingSaved,
+}) => {
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { t } = useI18n();
 
   const [query, setQuery] = useState('');
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
+  const [disallowedHintId, setDisallowedHintId] = useState<ShortcutActionId | null>(null);
   const [conflictInfo, setConflictInfo] = useState<{
     actionId: ShortcutActionId;
     combo: string;
@@ -167,6 +171,7 @@ export const ShortcutsSection: React.FC = () => {
   const saveOverrides = async (nextOverrides: Record<string, string>): Promise<boolean> => {
     try {
       await api.settings.update({ shortcutOverrides: nextOverrides });
+      onSettingSaved?.();
       return true;
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -178,6 +183,7 @@ export const ShortcutsSection: React.FC = () => {
     const nextOverrides = { ...overrides };
     delete nextOverrides[actionId];
     setConflictInfo(null);
+    setDisallowedHintId(null);
     if (recordingId === actionId) setRecordingId(null);
     await saveOverrides(nextOverrides);
   };
@@ -185,6 +191,7 @@ export const ShortcutsSection: React.FC = () => {
   const handleUnbindAction = async (actionId: ShortcutActionId) => {
     const nextOverrides = { ...overrides, [actionId]: '' };
     setConflictInfo(null);
+    setDisallowedHintId(null);
     if (recordingId === actionId) setRecordingId(null);
     await saveOverrides(nextOverrides);
   };
@@ -192,6 +199,7 @@ export const ShortcutsSection: React.FC = () => {
   const handleResetAll = async () => {
     setRecordingId(null);
     setConflictInfo(null);
+    setDisallowedHintId(null);
     if (await saveOverrides({})) {
       showToast(t('settings.shortcutResetAll'), 'info');
     }
@@ -202,6 +210,7 @@ export const ShortcutsSection: React.FC = () => {
     if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       setRecordingId(null);
       setConflictInfo(null);
+      setDisallowedHintId(null);
       void api.shortcuts?.setRecording?.(false);
       return;
     }
@@ -211,13 +220,18 @@ export const ShortcutsSection: React.FC = () => {
     if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
       setRecordingId(null);
       setConflictInfo(null);
+      setDisallowedHintId(null);
       return;
     }
 
     const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(e.key);
     if (!e.ctrlKey && !e.metaKey && !e.altKey && !isFunctionKey) {
+      if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
+        setDisallowedHintId(actionId);
+      }
       return;
     }
+    setDisallowedHintId(null);
 
     const combo = eventToKeyCombo(e.nativeEvent);
     if (!combo) return;
@@ -324,9 +338,12 @@ export const ShortcutsSection: React.FC = () => {
                           aria-label={`${sc.label}: ${currentCombo}`}
                           onClick={() => {
                             setConflictInfo(null);
+                            setDisallowedHintId(null);
                             setRecordingId((prev) => (prev === sc.id ? null : sc.id));
                           }}
                           onBlur={() => {
+                            setConflictInfo(null);
+                            setDisallowedHintId(null);
                             if (recordingId === sc.id) {
                               setRecordingId(null);
                             }
@@ -392,6 +409,12 @@ export const ShortcutsSection: React.FC = () => {
                         )}
                       </div>
                     </div>
+
+                    {disallowedHintId === sc.id && isRecording && (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted text-[11px]">
+                        <span>{t('settings.shortcutPressKeys')} (Ctrl / Alt / F1–F12)</span>
+                      </div>
+                    )}
 
                     {rowConflict && (
                       <div

@@ -1,13 +1,13 @@
 # Aether Browser v2 — Performance & Resource Optimization Blueprint
 
 **Version:** 2.6.5 (Native Rust + System WebView2 + GX+ Resource Limiters + Aura Glass & Eco Split-Context UI)  
-**Targets:** ~0.1% Idle CPU · ~0% Idle GPU · 60–75% Lower RAM than Electron · 0 MB Hibernated Tab RAM · < 5 ms Warm Shield Init · ~10–15 MB Native Binary
+**Targets:** ~0.1% Idle CPU · ~0% Idle GPU · 60–75% Lower RAM than Electron · 0 MB Hibernated Tab RAM · < 5 ms Warm Shield Init · ~27–29 MB Native Binary
 
 ---
 
 ## 1. Why Native Rust + System WebView2 Beats Electron & Mainstream Browsers
 
-Aether v2 eliminates Electron entirely (`electron`, `electron-vite`, `src/main/`, `src/preload/` purged) and replaces it with a **~10–15 MB compiled Rust executable (`aether-browser.exe`)** driving Windows' shared evergreen **WebView2** runtime:
+Aether v2 eliminates Electron entirely (`electron`, `electron-vite`, `src/main/`, `src/preload/` purged) and replaces it with a **~27–29 MB compiled Rust executable (`aether-browser.exe`)** driving Windows' shared evergreen **WebView2** runtime:
 
 1. **Zero Node.js / Zero Bundled Chromium:** Shares Windows' OS WebView2 runtime across tabs, cutting baseline RAM by **60%–75%** and eliminating V8/Node main-process overhead.
 2. **Smart Delayed `ICoreWebView2_3::TrySuspend()`:** Suspends hidden background tabs at **0.0% CPU / 0.0% GPU** after the Eco profile's configured delay while strictly sparing active, split-view, pinned, audible, internal, and `about:blank` tabs. Resumes in **< 25 ms**.

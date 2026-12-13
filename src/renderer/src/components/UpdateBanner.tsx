@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useContext, useLayoutEffect, useState } from 'react';
 import { AlertCircle, ArrowDownToLine, CheckCircle2, RefreshCw, Sparkles, X } from 'lucide-react';
-import { useAppUpdate } from '../store/useBrowserStore';
+import { PermissionPromptContext, useAppUpdate } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 
 export const UpdateBanner: React.FC = () => {
@@ -12,8 +12,11 @@ export const UpdateBanner: React.FC = () => {
     downloadUpdate,
     installAndRestart,
   } = useAppUpdate();
+  const permCtx = useContext(PermissionPromptContext);
+  const hasPermissionBanner = Boolean(permCtx?.currentPrompt);
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
+  const [stackedTopPx, setStackedTopPx] = useState<number | null>(null);
 
   const visible =
     !bannerDismissed &&
@@ -21,6 +24,43 @@ export const UpdateBanner: React.FC = () => {
       updateState.status === 'downloading' ||
       updateState.status === 'ready' ||
       updateState.status === 'error');
+
+  useLayoutEffect(() => {
+    if (!visible || !hasPermissionBanner || typeof window === 'undefined') {
+      setStackedTopPx(null);
+      return;
+    }
+
+    const syncOverlap = () => {
+      const permEl = document.querySelector<HTMLElement>('[data-aether-permission-banner="true"]');
+      if (!permEl) {
+        setStackedTopPx(null);
+        return;
+      }
+      const permRect = permEl.getBoundingClientRect();
+      const sidebarOffset =
+        Number.parseFloat(
+          window.getComputedStyle(document.documentElement).getPropertyValue('--aether-sidebar-offset')
+        ) || 0;
+      const vw = window.innerWidth || 1280;
+      const maxBannerW = Math.max(0, vw - sidebarOffset - 32);
+      const bannerW = Math.min(340, maxBannerW);
+      const updateLeft = vw - sidebarOffset - 16 - bannerW;
+      const nextTop = permRect.right + 12 > updateLeft ? Math.round(permRect.bottom + 8) : null;
+      setStackedTopPx((prev) => (prev === nextTop ? prev : nextTop));
+    };
+
+    syncOverlap();
+    const permEl = document.querySelector<HTMLElement>('[data-aether-permission-banner="true"]');
+    const ro =
+      typeof ResizeObserver !== 'undefined' && permEl ? new ResizeObserver(syncOverlap) : null;
+    if (ro && permEl) ro.observe(permEl);
+    window.addEventListener('resize', syncOverlap);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncOverlap);
+    };
+  }, [visible, hasPermissionBanner]);
 
   if (!visible) return null;
 
@@ -64,7 +104,10 @@ export const UpdateBanner: React.FC = () => {
       aria-live="polite"
       data-aether-cutout="true"
       data-aether-cutout-persistent="true"
-      className={`aether-pop-in surface-popover fixed top-[calc(var(--aether-chrome-top)+8px)] right-4 z-40 w-[340px] max-w-[calc(100vw-32px)] rounded-2xl bg-chrome-surface border p-3.5 space-y-2.5 text-chrome ${
+      style={stackedTopPx !== null ? { top: `${stackedTopPx}px` } : undefined}
+      className={`aether-pop-in surface-popover fixed ${
+        stackedTopPx === null ? 'top-[calc(var(--aether-chrome-top)+8px)]' : ''
+      } right-[calc(var(--aether-sidebar-offset,0px)+16px)] z-40 w-[340px] max-w-[calc(100vw-var(--aether-sidebar-offset,0px)-32px)] rounded-2xl bg-chrome-surface border p-3.5 space-y-2.5 text-chrome ${
         isError ? 'border-[var(--aether-danger-border)]' : 'border-chrome-strong'
       }`}
     >

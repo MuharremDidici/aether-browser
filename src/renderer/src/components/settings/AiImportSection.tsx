@@ -16,7 +16,13 @@ import {
 import { DEFAULT_SIDEBAR_APPS } from '@shared/constants';
 import type { DetectedBrowser, ImportOptions, ImportResult, SidebarApp } from '@shared/types';
 import type { VaultStatus } from '@shared/security-types';
-import { useBookmarks, useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import {
+  useApi,
+  useBookmarks,
+  useSettingsCore,
+  useTabsCore,
+  useToast,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { Checkbox } from '../Checkbox';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -29,8 +35,12 @@ const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> 
   custom: { endpoint: '', model: '' },
 };
 
-export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
-  const { api, settings } = useSettings();
+export const AiAssistantSection: React.FC<{
+  compact?: boolean;
+  onSettingSaved?: () => void;
+}> = ({ compact = false, onSettingSaved }) => {
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -60,6 +70,7 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
 
   const [appName, setAppName] = useState('');
   const [appUrl, setAppUrl] = useState('');
+  const [appError, setAppError] = useState('');
 
   useEffect(() => {
     const prov = settings.aiProvider || 'ollama';
@@ -154,6 +165,7 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
     try {
       await api.settings.update(buildAiUpdatePatch());
       setAiKeyDirty(false);
+      onSettingSaved?.();
       showToast(`${t('ai.title')} — ${t('common.save')}`, 'success');
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -165,11 +177,16 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
     setTestingConnection(true);
     setConnectionResult(null);
     try {
-      await api.settings.update(buildAiUpdatePatch());
-      setAiKeyDirty(false);
+      const draftConfig = {
+        provider: aiProvider,
+        endpoint: aiEndpoint.trim() || undefined,
+        model: aiModel.trim() || undefined,
+        ...(aiKeyDirty ? { apiKey: aiApiKey.trim() } : {}),
+      };
       const res = await api.ai.chat(
         [{ role: 'user', content: 'Reply with OK.' }],
-        { includePageContext: false }
+        { includePageContext: false },
+        draftConfig
       );
       if (res.ok) {
         setConnectionResult({ ok: true, msg: t('ai.connectionOk') });
@@ -192,6 +209,7 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
     try {
       const next = sidebarApps.map((a) => (a.id === id ? { ...a, enabled } : a));
       await api.settings.update({ sidebarApps: next });
+      onSettingSaved?.();
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -201,16 +219,22 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
     e.preventDefault();
     const name = appName.trim();
     let url = appUrl.trim();
-    if (!name || !url) return;
+    if (!name || !url) {
+      setAppError(!name ? t('newtab.siteNamePlaceholder') : t('newtab.invalidUrl'));
+      return;
+    }
+    setAppError('');
     if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
     try {
       const parsed = new URL(url);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        setAppError(t('newtab.invalidUrl'));
         showToast(t('common.actionFailed'), 'error');
         return;
       }
       url = parsed.toString();
     } catch {
+      setAppError(t('newtab.invalidUrl'));
       showToast(t('common.actionFailed'), 'error');
       return;
     }
@@ -220,8 +244,10 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
     ];
     try {
       await api.settings.update({ sidebarApps: next });
+      onSettingSaved?.();
       setAppName('');
       setAppUrl('');
+      setAppError('');
       showToast(`${t('sidebarApps.title')}: ${name}`, 'success');
     } catch {
       showToast(t('common.actionFailed'), 'error');
@@ -232,6 +258,7 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
     try {
       const next = sidebarApps.filter((a) => a.id !== id);
       await api.settings.update({ sidebarApps: next });
+      onSettingSaved?.();
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -253,6 +280,7 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
               <button
                 key={prov.id}
                 type="button"
+                aria-pressed={aiProvider === prov.id}
                 onClick={() => handleProviderChange(prov.id)}
                 className={`px-3 py-2 rounded-xl border text-[12px] font-medium text-left transition-colors ${
                   aiProvider === prov.id
@@ -368,6 +396,7 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
                 <button
                   type="button"
                   aria-label={showApiKey ? t('ai.hideKey') : t('ai.showKey')}
+                  aria-pressed={showApiKey}
                   title={showApiKey ? t('ai.hideKey') : t('ai.showKey')}
                   onClick={() => setShowApiKey((v) => !v)}
                   className="p-2 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome shrink-0"
@@ -468,7 +497,10 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
             <input
               required
               value={appName}
-              onChange={(e) => setAppName(e.target.value)}
+              onChange={(e) => {
+                setAppName(e.target.value);
+                if (appError) setAppError('');
+              }}
               placeholder={t('newtab.siteNamePlaceholder')}
               aria-label={t('newtab.siteNamePlaceholder')}
               className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
@@ -476,12 +508,18 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
             <input
               required
               value={appUrl}
-              onChange={(e) => setAppUrl(e.target.value)}
+              onChange={(e) => {
+                setAppUrl(e.target.value);
+                if (appError) setAppError('');
+              }}
               placeholder="https://..."
               aria-label="URL"
               className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
             />
           </div>
+          {appError && (
+            <p className="text-[11px] text-[var(--aether-danger-fg)]">{appError}</p>
+          )}
           <button
             type="submit"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-medium"
@@ -496,7 +534,7 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
 };
 
 export const BrowserImporterSection: React.FC = () => {
-  const { api } = useSettings();
+  const api = useApi();
   const { openInternalPage } = useTabsCore();
   const { showToast } = useToast();
   const { refreshBookmarks } = useBookmarks();
@@ -548,11 +586,24 @@ export const BrowserImporterSection: React.FC = () => {
     return () => window.removeEventListener('focus', onFocus);
   }, [importPasswordsCsv, refreshVaultStatus]);
 
+  const vaultLockedForCsv =
+    importPasswordsCsv && vaultStatus !== null && (!vaultStatus.initialized || !vaultStatus.unlocked);
+
+  useEffect(() => {
+    if (vaultLockedForCsv) {
+      setPasswordsCsvText('');
+      setPasswordsCsvName('');
+    }
+  }, [vaultLockedForCsv]);
+
   const MAX_CSV_FILE_BYTES = 10 * 1024 * 1024;
 
   const handleCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || vaultLockedForCsv) {
+      e.target.value = '';
+      return;
+    }
     try {
       if (file.size > MAX_CSV_FILE_BYTES) {
         showToast(`${t('common.actionFailed')} (max 10 MB)`, 'error');
@@ -571,9 +622,9 @@ export const BrowserImporterSection: React.FC = () => {
   const buildImportOptions = (csvOnly = false): ImportOptions => ({
     bookmarks: csvOnly ? false : importBookmarks,
     history: csvOnly ? false : importHistory,
-    passwords: importPasswordsCsv && Boolean(passwordsCsvText.trim()),
+    passwords: csvOnly && importPasswordsCsv && Boolean(passwordsCsvText.trim()),
     passwordsCsv:
-      importPasswordsCsv && passwordsCsvText.trim() ? passwordsCsvText : undefined,
+      csvOnly && importPasswordsCsv && passwordsCsvText.trim() ? passwordsCsvText : undefined,
   });
 
   const handleRunImport = async (browserId: string, csvOnly = false) => {
@@ -581,6 +632,10 @@ export const BrowserImporterSection: React.FC = () => {
     try {
       const res = await api.importer.run(browserId, buildImportOptions(csvOnly));
       setLastImportResult(res);
+      if (csvOnly) {
+        setPasswordsCsvText('');
+        setPasswordsCsvName('');
+      }
       await refreshBookmarks();
       showToast(
         t('importer.summaryResult', {
@@ -593,18 +648,11 @@ export const BrowserImporterSection: React.FC = () => {
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     } finally {
-      setPasswordsCsvText('');
-      setPasswordsCsvName('');
       setImportingBrowserId(null);
     }
   };
 
-  const vaultLockedForCsv =
-    importPasswordsCsv && vaultStatus !== null && (!vaultStatus.initialized || !vaultStatus.unlocked);
-  const canImportAny =
-    importBookmarks ||
-    importHistory ||
-    (importPasswordsCsv && Boolean(passwordsCsvText.trim()) && !vaultLockedForCsv);
+  const canImportBrowser = importBookmarks || importHistory;
 
   return (
     <>
@@ -662,14 +710,16 @@ export const BrowserImporterSection: React.FC = () => {
                     ref={csvInputRef}
                     type="file"
                     accept=".csv,text/csv"
+                    disabled={vaultLockedForCsv}
                     aria-label={t('importer.importCsvFile')}
                     onChange={(e) => void handleCsvFileChange(e)}
                     className="hidden"
                   />
                   <button
                     type="button"
+                    disabled={vaultLockedForCsv || importingBrowserId !== null}
                     onClick={() => csvInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px] font-medium"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px] font-medium disabled:opacity-50"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5 text-accent" />
                     {t('importer.importCsvFile')}
@@ -755,8 +805,8 @@ export const BrowserImporterSection: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    disabled={busy || importingBrowserId !== null || !canImportAny}
-                    onClick={() => void handleRunImport(b.id)}
+                    disabled={busy || importingBrowserId !== null || !canImportBrowser}
+                    onClick={() => void handleRunImport(b.id, false)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
                   >
                     {busy ? (
