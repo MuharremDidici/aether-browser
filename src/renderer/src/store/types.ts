@@ -79,16 +79,22 @@ export interface TabContextMenuState {
 // 1. Settings Context
 // ---------------------------------------------------------------------------
 
-export interface SettingsContextValue {
-  api: AetherAPI;
+export interface SettingsCoreContextValue {
   settings: BrowserSettings;
   accentId: string;
   setAccentId: (id: string) => void;
   customAccentHex: string;
   setCustomAccentHex: (hex: string) => void;
+}
+
+export interface BoostsContextValue {
   boosts: Record<string, SiteBoostConfig>;
   updateSiteBoost: (origin: string, config: SiteBoostConfig, tabId?: string | null) => Promise<void>;
   resetSiteBoost: (origin: string, tabId?: string | null) => Promise<void>;
+}
+
+export interface SettingsContextValue extends SettingsCoreContextValue, BoostsContextValue {
+  api: AetherAPI;
 }
 
 export interface SettingsInternalDispatch {
@@ -211,6 +217,31 @@ export interface OverlayContextValue {
   cutoutCacheVersion?: number;
   invalidateCutouts?: () => void;
 }
+
+export interface CutoutVersionContextValue {
+  cutoutCacheVersion: number;
+  invalidateCutouts: () => void;
+}
+
+export interface AutofillOverlayContextValue {
+  autofillState: VaultAutofillStatePayload | null;
+  setAutofillState: (state: VaultAutofillStatePayload | null) => void;
+  passwordPrompt: VaultPasswordPromptPayload | null;
+  setPasswordPrompt: (prompt: VaultPasswordPromptPayload | null) => void;
+  lastScreenshot: ScreenshotResult | null;
+  setLastScreenshot: (result: ScreenshotResult | null) => void;
+}
+
+export type OverlayCoreContextValue = Omit<
+  OverlayContextValue,
+  | 'lastScreenshot'
+  | 'setLastScreenshot'
+  | 'passwordPrompt'
+  | 'setPasswordPrompt'
+  | 'autofillState'
+  | 'setAutofillState'
+  | 'cutoutCacheVersion'
+>;
 
 export interface OverlayInternalDispatch {
   setActivePopover: React.Dispatch<React.SetStateAction<ActivePopover>>;

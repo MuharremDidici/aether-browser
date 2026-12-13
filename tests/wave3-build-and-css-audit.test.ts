@@ -91,6 +91,26 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
     const popInRuleMatch = css.match(/\.aether-pop-in\s*\{[^}]*\}/);
     expect(popInRuleMatch?.[0]).toBeTruthy();
     expect(popInRuleMatch?.[0]).not.toContain('transform');
+
+    // WCP-03: Tailwind accent text utilities use WCAG contrast-adjusted --aether-accent-text
+    expect(css).toMatch(
+      /\.text-accent\{color:var\(--aether-accent-text,\s*var\(--aether-accent\)\)\}/
+    );
+    expect(css).toMatch(
+      /\.hover\\:text-accent:hover\{color:var\(--aether-accent-text,\s*var\(--aether-accent\)\)\}/
+    );
+    expect(css).toMatch(
+      /\.group:hover \.group-hover\\:text-accent\{color:var\(--aether-accent-text,\s*var\(--aether-accent\)\)\}/
+    );
+    expect(css.match(/\.border-chrome\{border-color:var\(--aether-border\)\}/g)).toHaveLength(1);
+
+    // WCP-04: button/input/select avoid implicit `all` transitions and glass disables blur in eco/reduced-motion
+    expect(css).toContain(
+      'transition-property:color,background-color,border-color,opacity,box-shadow,transform'
+    );
+    expect(css).toContain('html.aether-reduced-motion .aether-glass');
+    expect(css).toContain('html.aether-eco .aether-glass-popover');
+    expect(css).toContain('html.aether-eco .aether-glass-capsule');
   });
 
   it('verifies production JS bundle excludes previewFallback mock completely', () => {

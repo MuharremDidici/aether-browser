@@ -1,25 +1,39 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ApiContext,
+  AutofillOverlayContext,
   BookmarksContext,
+  BoostsContext,
   BrowserProvider,
+  CutoutVersionContext,
   DownloadsContext,
   FindResultContext,
   OmniboxOverlayContext,
   OverlayContext,
+  OverlayCoreContext,
+  SettingsCoreContext,
   SiteSecurityContext,
   TabsCoreContext,
   TranslateStatesContext,
   WindowStateContext,
   executeSiteSecurityRefresh,
   resolveEffectiveThemeAndAccent,
+  useApi,
+  useAutofillOverlay,
   useBookmarks,
+  useBoosts,
+  useCutoutVersion,
   useDownloads,
   useFindResult,
   useOmniboxOverlay,
   useOverlay,
+  useOverlayCore,
   useSettings,
+  useSettingsCore,
   useSiteSecurity,
   useTabs,
   useTabsCore,
@@ -47,6 +61,12 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       ['useTranslateStates', useTranslateStates, 'useTranslateStates must be used inside BrowserProvider'],
       ['useTabsCore', useTabsCore, 'useTabsCore must be used inside BrowserProvider'],
       ['useOmniboxOverlay', useOmniboxOverlay, 'useOmniboxOverlay must be used inside BrowserProvider'],
+      ['useApi', useApi, 'useApi must be used inside BrowserProvider'],
+      ['useSettingsCore', useSettingsCore, 'useSettingsCore must be used inside BrowserProvider'],
+      ['useBoosts', useBoosts, 'useBoosts must be used inside BrowserProvider'],
+      ['useCutoutVersion', useCutoutVersion, 'useCutoutVersion must be used inside BrowserProvider'],
+      ['useAutofillOverlay', useAutofillOverlay, 'useAutofillOverlay must be used inside BrowserProvider'],
+      ['useOverlayCore', useOverlayCore, 'useOverlayCore must be used inside BrowserProvider'],
     ];
 
     for (const [name, hook, expectedError] of hooks) {
@@ -61,6 +81,9 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
   it('exposes split slice contexts and isolates TabsCore and OmniboxOverlay from other slices', () => {
     // Distinct React Context instances guarantee updates in one slice never invalidate other slices
     const distinctContexts = new Set<unknown>([
+      ApiContext,
+      SettingsCoreContext,
+      BoostsContext,
       DownloadsContext,
       WindowStateContext,
       SiteSecurityContext,
@@ -69,12 +92,21 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       TranslateStatesContext,
       TabsCoreContext,
       OmniboxOverlayContext,
+      CutoutVersionContext,
+      AutofillOverlayContext,
+      OverlayCoreContext,
       OverlayContext,
     ]);
-    expect(distinctContexts.size).toBe(9);
+    expect(distinctContexts.size).toBe(15);
 
     function GoodProbe() {
+      const api = useApi();
+      const settingsCore = useSettingsCore();
+      const boosts = useBoosts();
       const settings = useSettings();
+      const cutout = useCutoutVersion();
+      const autofill = useAutofillOverlay();
+      const overlayCore = useOverlayCore();
       const downloads = useDownloads();
       const win = useWindowState();
       const sec = useSiteSecurity();
@@ -105,6 +137,12 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
         !('popModalOverlay' in overlayRecord);
 
       return React.createElement('div', {
+        'data-api-ok': String(typeof api.app.getSnapshot === 'function'),
+        'data-settings-core': String(settingsCore.accentId === settings.accentId),
+        'data-boosts-count': String(Object.keys(boosts.boosts).length),
+        'data-cutout-ver': String(cutout.cutoutCacheVersion),
+        'data-autofill-null': String(autofill.autofillState === null && autofill.passwordPrompt === null),
+        'data-overlay-core': String(overlayCore.activePopover === 'none'),
         'data-accent': settings.accentId,
         'data-has-custom-setter': String(typeof settings.setCustomAccentHex === 'function'),
         'data-downloads': String(downloads.downloads.length),
@@ -138,6 +176,12 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
     const html = renderToStaticMarkup(
       React.createElement(BrowserProvider, null, React.createElement(GoodProbe))
     );
+    expect(html).toContain('data-api-ok="true"');
+    expect(html).toContain('data-settings-core="true"');
+    expect(html).toContain('data-boosts-count="0"');
+    expect(html).toContain('data-cutout-ver="0"');
+    expect(html).toContain('data-autofill-null="true"');
+    expect(html).toContain('data-overlay-core="true"');
     expect(html).toContain('data-accent="indigo"');
     expect(html).toContain('data-has-custom-setter="true"');
     expect(html).toContain('data-downloads="0"');
@@ -414,5 +458,30 @@ describe('useBrowserStore split contexts & backwards compatibility', () => {
       setSiteSecurity,
     });
     expect(currentSecurity?.url).toBe('https://docs.example');
+  });
+
+  it('isolates BrowserShell from hot tunnel/autofill/cutout ticks, avoids observer teardown on split drag, and handles Pomodoro completion in store', () => {
+    const root = path.resolve(__dirname, '..');
+    const appSrc = fs.readFileSync(path.join(root, 'src/renderer/src/App.tsx'), 'utf8');
+    const storeSrc = fs.readFileSync(path.join(root, 'src/renderer/src/store/useBrowserStore.tsx'), 'utf8');
+
+    const shellStart = appSrc.indexOf('const BrowserShell: React.FC');
+    const shellBody = appSrc.slice(shellStart);
+    expect(shellBody).toContain('useApi()');
+    expect(shellBody).toContain('useSettingsCore()');
+    expect(shellBody).toContain('useOverlayCore()');
+    expect(shellBody).not.toContain('useTunnel()');
+    expect(shellBody).not.toContain('useAppUpdate()');
+    expect(shellBody).not.toContain('useOverlay()');
+    expect(shellBody).not.toContain('useSettings()');
+    expect(appSrc).toContain('TorConnectReloader');
+    expect(appSrc).toContain('AutofillToastWatcher');
+    expect(appSrc).toContain('UpdateBannerRegion');
+    expect(appSrc).toContain('scheduleSyncInsetsRef');
+
+    // WCU-04: store increments Pomodoro count, plays chime, and dispatches custom event
+    expect(storeSrc).toContain("localStorage.setItem(POMODORO_COUNT_KEY, String(nextCount))");
+    expect(storeSrc).toContain('playFocusChime()');
+    expect(storeSrc).toContain("new CustomEvent('aether:focus-timer-completed'");
   });
 });

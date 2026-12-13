@@ -1227,11 +1227,22 @@ export function createPreviewFallbackAPI(): AetherAPI {
         history = history.filter((h) => h.id !== id);
         return true;
       },
-      async deleteDomain(domain: string) {
+      async deleteDomain(domain: string, workspaceId?: string | null) {
         const target = normalizeForgetfulDomain(domain);
         if (!target) return 0;
+        const isolatedIds = new Set(
+          workspaces.filter((w) => w.strictIsolation || w.isPrivate).map((w) => w.id)
+        );
+        const targetWs = workspaceId && workspaceId !== 'all' ? workspaceId : null;
         const before = history.length;
-        history = history.filter((h) => normalizeForgetfulDomain(h.url) !== target);
+        history = history.filter((h) => {
+          if (normalizeForgetfulDomain(h.url) !== target) return true;
+          const effWs = h.workspaceId ?? 'ws-default';
+          if (targetWs) {
+            return effWs !== targetWs;
+          }
+          return isolatedIds.has(effWs);
+        });
         return before - history.length;
       },
       async deleteBatch(ids: string[]) {

@@ -345,6 +345,59 @@ describe('Frontend Core Performance & Transport Lifecycle', () => {
     expect(auxSrc).not.toMatch(/setFindBarOpen\(\(wasOpen\) =>/);
     expect(auxSrc).toContain('findBarOpenRef');
   });
+
+  it('scopes history.deleteDomain by workspaceId across nativeTransport, previewFallback, and HistoryPage', async () => {
+    const sent: Array<{ id: string; channel: string; args: unknown[] }> = [];
+    const win: NativeIpcWindow = {};
+    const nativeApi = createNativeRustAPI(
+      {
+        postMessage(raw: string) {
+          const parsed = JSON.parse(raw) as { id: string; channel: string; args: unknown[] };
+          sent.push(parsed);
+          queueMicrotask(() => win.__aetherResolve?.(parsed.id, true, 2));
+        },
+      },
+      win
+    );
+
+    expect(await nativeApi.history.deleteDomain('example.com', 'ws-work')).toBe(2);
+    expect(sent[sent.length - 1]?.args).toEqual(['example.com', 'ws-work']);
+    expect(await nativeApi.history.deleteDomain('example.com', null)).toBe(2);
+    expect(sent[sent.length - 1]?.args).toEqual(['example.com', null]);
+
+    const previewApi = createPreviewFallbackAPI();
+    const wsWork = await previewApi.workspaces.create('Work', 'briefcase', 'blue');
+    const wsIso = await previewApi.workspaces.create('Vaulted', 'lock', 'violet', false, true);
+
+    const tDef = await previewApi.tabs.create({ url: 'https://example.com/a' });
+    await previewApi.tabs.navigate(tDef.id, 'https://example.com/b');
+
+    await previewApi.workspaces.switch(wsWork.id);
+    const tWork = await previewApi.tabs.create({ url: 'https://example.com/work' });
+    await previewApi.tabs.navigate(tWork.id, 'https://example.com/work2');
+
+    await previewApi.workspaces.switch(wsIso.id);
+    const tIso = await previewApi.tabs.create({ url: 'https://example.com/secret' });
+    await previewApi.tabs.navigate(tIso.id, 'https://example.com/secret2');
+
+    await previewApi.workspaces.switch('ws-default');
+    expect(await previewApi.history.deleteDomain('example.com', wsWork.id)).toBe(2);
+    expect(await previewApi.history.query('example.com', 50, 'ws-default')).toHaveLength(2);
+
+    // Deleting across 'all' (null) deletes default workspace entries without wiping strictIsolation
+    expect(await previewApi.history.deleteDomain('example.com', null)).toBe(2);
+    expect(await previewApi.history.query('example.com', 50, 'ws-default')).toHaveLength(0);
+    await previewApi.workspaces.switch(wsIso.id);
+    expect(await previewApi.history.query('example.com', 50, wsIso.id)).toHaveLength(2);
+
+    const historySrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/src/components/pages/HistoryPage.tsx'),
+      'utf8'
+    );
+    expect(historySrc).toMatch(
+      /api\.history\.deleteDomain\(\s*host,\s*effectiveScope === 'all' \? null : effectiveScope/
+    );
+  });
 });
 
 describe('UX, Shortcuts, Formatting & i18n Hardening', () => {

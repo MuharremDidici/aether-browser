@@ -22,6 +22,17 @@ export default {
           text: 'var(--aether-accent-text)',
         },
       },
+      textColor: {
+        accent: {
+          DEFAULT: 'var(--aether-accent-text, var(--aether-accent))',
+        },
+      },
+      borderColor: {
+        chrome: {
+          DEFAULT: 'var(--aether-border)',
+          strong: 'var(--aether-border-strong)',
+        },
+      },
       fontFamily: {
         sans: ['Segoe UI Variable Text', 'Inter', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
         mono: ['Cascadia Code', 'Consolas', 'ui-monospace', 'monospace'],

@@ -482,7 +482,7 @@ export interface AetherAPI {
   history: {
     query(search?: string, limit?: number, workspaceId?: string | null): Promise<HistoryEntry[]>;
     delete(id: string): Promise<boolean>;
-    deleteDomain(domain: string): Promise<number>;
+    deleteDomain(domain: string, workspaceId?: string | null): Promise<number>;
     deleteBatch(ids: string[]): Promise<number>;
     clear(range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null): Promise<void>;
   };

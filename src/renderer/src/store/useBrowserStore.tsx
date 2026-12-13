@@ -42,14 +42,16 @@ import {
   TunnelProvider,
 } from './auxiliaryProviders';
 import {
+  ApiContext,
   BookmarksContext,
+  BoostsContext,
   DEFAULT_SHIELD_STATS,
   DownloadsContext,
   FindResultContext,
   FocusTimerContext,
   MetricsContext,
   OverlayDispatchContext,
-  SettingsContext,
+  SettingsCoreContext,
   SettingsDispatchContext,
   ShieldStatsContext,
   SiteSecurityContext,
@@ -61,15 +63,17 @@ import {
   TranslateStatesContext,
   WindowStateContext,
   resolveEffectiveThemeAndAccent,
+  useApi,
 } from './contexts';
 import type {
   BookmarksContextValue,
+  BoostsContextValue,
   DownloadsContextValue,
   FindResultContextValue,
   FocusTimerContextValue,
   FocusTimerState,
   MetricsContextValue,
-  SettingsContextValue,
+  SettingsCoreContextValue,
   SettingsInternalDispatch,
   ShieldStatsContextValue,
   SiteSecurityContextValue,
@@ -95,11 +99,48 @@ interface ErrorNotifierProps {
   onError?: (msg: string) => void;
 }
 
-const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } & ErrorNotifierProps> = ({
-  api,
+const POMODORO_COUNT_KEY = 'aether.focusTimer.completedCount';
+const CHIME_ENABLED_KEY = 'aether.focusTimer.chimeEnabled';
+
+function playFocusChime(): void {
+  try {
+    if (typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const playTone = (freq: number, startOffset: number, duration: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + startOffset + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.02);
+    };
+    playTone(587.33, 0, 0.28);
+    playTone(880.0, 0.16, 0.42);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 900);
+  } catch {
+    // Ignore audio context restriction errors
+  }
+}
+
+const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } & ErrorNotifierProps> = ({
+  api: apiProp,
   onError,
   children,
 }) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
   const [settings, setSettings] = useState<BrowserSettings>(DEFAULT_SETTINGS);
   const [accentId, setAccentIdState] = useState<string>(() => getSavedAccentId());
   const [customAccentHex, setCustomAccentHexState] = useState<string>(() =>
@@ -350,43 +391,42 @@ const SettingsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode } &
     [syncAccentFromSettings, setWorkspaceThemeOverride]
   );
 
-  const value = useMemo<SettingsContextValue>(
+  const coreValue = useMemo<SettingsCoreContextValue>(
     () => ({
-      api,
       settings,
       accentId,
       setAccentId,
       customAccentHex,
       setCustomAccentHex,
+    }),
+    [settings, accentId, setAccentId, customAccentHex, setCustomAccentHex]
+  );
+
+  const boostsValue = useMemo<BoostsContextValue>(
+    () => ({
       boosts,
       updateSiteBoost,
       resetSiteBoost,
     }),
-    [
-      api,
-      settings,
-      accentId,
-      setAccentId,
-      customAccentHex,
-      setCustomAccentHex,
-      boosts,
-      updateSiteBoost,
-      resetSiteBoost,
-    ]
+    [boosts, updateSiteBoost, resetSiteBoost]
   );
 
   return (
     <SettingsDispatchContext.Provider value={dispatch}>
-      <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>
+      <BoostsContext.Provider value={boostsValue}>
+        <SettingsCoreContext.Provider value={coreValue}>{children}</SettingsCoreContext.Provider>
+      </BoostsContext.Provider>
     </SettingsDispatchContext.Provider>
   );
 };
 
 const TelemetryProvider: React.FC<{
-  api: AetherAPI;
+  api?: AetherAPI;
   toastRef?: React.MutableRefObject<(msg: string, tone?: ToastTone) => void>;
   children: React.ReactNode;
-}> = ({ api, toastRef, children }) => {
+}> = ({ api: apiProp, toastRef, children }) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
   const settingsDispatch = useContext(SettingsDispatchContext);
   const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
   const langRef = settingsDispatch?.langRef ?? fallbackLangRef;
@@ -489,6 +529,25 @@ const TelemetryProvider: React.FC<{
   useEffect(() => {
     if (wasFocusRunningRef.current && !focusTimer.running && focusTimer.secondsLeft === 0) {
       showToast(translateCached(langRef.current, 'timer.done'), 'success');
+      let nextCount = 1;
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const raw = Number(localStorage.getItem(POMODORO_COUNT_KEY));
+          const current = Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+          nextCount = current + 1;
+          localStorage.setItem(POMODORO_COUNT_KEY, String(nextCount));
+          if (localStorage.getItem(CHIME_ENABLED_KEY) !== 'false') {
+            playFocusChime();
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('aether:focus-timer-completed', { detail: { count: nextCount } })
+        );
+      }
     }
     wasFocusRunningRef.current = focusTimer.running;
   }, [focusTimer.running, focusTimer.secondsLeft, showToast]);
@@ -562,10 +621,12 @@ const TelemetryProvider: React.FC<{
   );
 };
 
-const TabsProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
-  api,
+const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
   children,
 }) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
   const settingsDispatch = useContext(SettingsDispatchContext)!;
   const telemetryDispatch = useContext(TelemetryDispatchContext)!;
   const overlayDispatch = useContext(OverlayDispatchContext)!;
@@ -1160,20 +1221,22 @@ export const BrowserProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   return (
-    <SettingsProvider api={api} onError={handleProviderError}>
-      <TelemetryProvider api={api} toastRef={toastRef}>
-        <OmniboxOverlayProvider>
-          <OverlayProvider api={api}>
-            <PermissionPromptProvider api={api}>
-              <AppUpdateProvider api={api}>
-                <TunnelProvider api={api}>
-                  <TabsProvider api={api}>{children}</TabsProvider>
-                </TunnelProvider>
-              </AppUpdateProvider>
-            </PermissionPromptProvider>
-          </OverlayProvider>
-        </OmniboxOverlayProvider>
-      </TelemetryProvider>
-    </SettingsProvider>
+    <ApiContext.Provider value={api}>
+      <SettingsProvider onError={handleProviderError}>
+        <TelemetryProvider toastRef={toastRef}>
+          <OmniboxOverlayProvider>
+            <OverlayProvider>
+              <PermissionPromptProvider>
+                <AppUpdateProvider>
+                  <TunnelProvider>
+                    <TabsProvider>{children}</TabsProvider>
+                  </TunnelProvider>
+                </AppUpdateProvider>
+              </PermissionPromptProvider>
+            </OverlayProvider>
+          </OmniboxOverlayProvider>
+        </TelemetryProvider>
+      </SettingsProvider>
+    </ApiContext.Provider>
   );
 };

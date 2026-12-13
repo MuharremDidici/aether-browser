@@ -557,21 +557,6 @@ body,
 }
 
 /* Flagship surface utility classes (zero-blur, 0% idle GPU) */
-.border-chrome {
-  border-color: var(--aether-border);
-}
-
-.border-chrome-strong {
-  border-color: var(--aether-border-strong);
-}
-
-.text-accent,
-.hover\:text-accent:hover,
-.group:hover .group-hover\:text-accent,
-.focus\:text-accent:focus {
-  color: var(--aether-accent-text, var(--aether-accent));
-}
-
 .bg-accent-soft {
   background-color: var(--aether-accent-soft);
 }
@@ -1055,10 +1040,11 @@ body,
   }
 }
 
-/* Smooth 140ms transitions for interactive elements */
+/* Smooth 140ms transitions for interactive elements (composited/visual properties only) */
 button,
 input,
 select {
+  transition-property: color, background-color, border-color, opacity, box-shadow, transform;
   transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
   transition-duration: 140ms;
 }
@@ -1117,6 +1103,16 @@ select {
 .eco-reduced-motion .aether-glass-capsule,
 .eco-reduced-motion .aether-rail-card,
 .eco-reduced-motion .surface-popover,
+html.aether-reduced-motion .aether-glass,
+html.aether-reduced-motion .aether-glass-popover,
+html.aether-reduced-motion .aether-glass-capsule,
+html.aether-reduced-motion .aether-rail-card,
+html.aether-reduced-motion .surface-popover,
+html.aether-eco .aether-glass,
+html.aether-eco .aether-glass-popover,
+html.aether-eco .aether-glass-capsule,
+html.aether-eco .aether-rail-card,
+html.aether-eco .surface-popover,
 .high-contrast .aether-glass,
 .high-contrast .aether-glass-popover,
 .high-contrast .aether-glass-capsule,
@@ -1124,6 +1120,24 @@ select {
 .high-contrast .surface-popover {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+
+.eco-reduced-motion .aether-glass,
+.eco-reduced-motion .aether-glass-popover,
+html.aether-reduced-motion .aether-glass,
+html.aether-reduced-motion .aether-glass-popover,
+html.aether-eco .aether-glass,
+html.aether-eco .aether-glass-popover,
+.high-contrast .aether-glass,
+.high-contrast .aether-glass-popover {
+  background-color: var(--aether-surface);
+}
+
+.eco-reduced-motion .aether-glass-capsule,
+html.aether-reduced-motion .aether-glass-capsule,
+html.aether-eco .aether-glass-capsule,
+.high-contrast .aether-glass-capsule {
+  background-color: var(--aether-elevated);
 }
 
 /* Opacity-only pop-in so Win32 WebView2 cutouts never drift */
@@ -1145,5 +1159,14 @@ select {
   .aether-loading-bar,
   .download-pulse {
     animation: none;
+  }
+
+  .aether-glass,
+  .aether-glass-popover,
+  .aether-glass-capsule,
+  .aether-rail-card,
+  .surface-popover {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
 }

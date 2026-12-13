@@ -6,17 +6,18 @@ import {
   resolveEffectiveShortcuts,
   type ShortcutActionId,
 } from '@shared/shortcuts';
-import type { AetherAPI } from '@shared/ipc';
-import type { ChromeLayoutInsets } from '@shared/types';
 import {
   BrowserProvider,
+  useApi,
   useAppUpdate,
+  useAutofillOverlay,
   useBookmarks,
+  useCutoutVersion,
   useOmniboxOverlay,
   useOmniboxOverlayDispatch,
-  useOverlay,
+  useOverlayCore,
   usePermissionPrompt,
-  useSettings,
+  useSettingsCore,
   useStatusBar,
   useTabsCore,
   useToast,
@@ -37,6 +38,7 @@ import { VerticalTabBar } from './components/VerticalTabBar';
 import { Sidebar } from './components/Sidebar';
 import { ToastContainer } from './components/ToastContainer';
 import { InternalPageRouter } from './components/pages/InternalPageRouter';
+import type { ChromeLayoutInsets } from '@shared/types';
 import { isInternalUrl } from './utils/format';
 
 const TabContextMenu = lazy(() =>
@@ -139,8 +141,68 @@ const StatusBarPill: React.FC = React.memo(() => {
 });
 StatusBarPill.displayName = 'StatusBarPill';
 
+/** Isolated Tor-connection reload watcher so tunnel status ticks never re-render BrowserShell. */
+const TorConnectReloader: React.FC = React.memo(() => {
+  const api = useApi();
+  const { tunnelStatus } = useTunnel();
+  const { activeTab } = useTabsCore();
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const prevTunnelStateRef = useRef(tunnelStatus.state);
+
+  useEffect(() => {
+    const prev = prevTunnelStateRef.current;
+    prevTunnelStateRef.current = tunnelStatus.state;
+    const currentTab = activeTabRef.current;
+    if (
+      prev === 'connecting' &&
+      tunnelStatus.state === 'connected' &&
+      tunnelStatus.mode === 'tor' &&
+      currentTab &&
+      !isInternalUrl(currentTab.url)
+    ) {
+      api.tabs.reload(currentTab.id, true).catch(() => {});
+    }
+  }, [api, tunnelStatus.state, tunnelStatus.mode]);
+
+  return null;
+});
+TorConnectReloader.displayName = 'TorConnectReloader';
+
+/** Isolated autofill toast watcher so vault autofill ticks never re-render BrowserShell. */
+const AutofillToastWatcher: React.FC = React.memo(() => {
+  const { autofillState } = useAutofillOverlay();
+  const { showToast } = useToast();
+  const { t } = useI18n();
+  const lastAutofillStateRef = useRef<typeof autofillState>(null);
+
+  useEffect(() => {
+    if (autofillState && autofillState !== lastAutofillStateRef.current) {
+      lastAutofillStateRef.current = autofillState;
+      if (autofillState.autoFilled) {
+        showToast(t('vault.autofilledToast'), 'shield');
+      }
+    }
+  }, [autofillState, showToast, t]);
+
+  return null;
+});
+AutofillToastWatcher.displayName = 'AutofillToastWatcher';
+
+/** Isolated app-update banner slot so download progress ticks never re-render BrowserShell. */
+const UpdateBannerRegion: React.FC<{ isFullScreen: boolean }> = React.memo(({ isFullScreen }) => {
+  const { updateState, bannerDismissed } = useAppUpdate();
+  const showUpdateBanner =
+    !bannerDismissed &&
+    (updateState.status === 'available' ||
+      updateState.status === 'downloading' ||
+      updateState.status === 'ready' ||
+      updateState.status === 'error');
+  return <>{!isFullScreen && showUpdateBanner && <UpdateBanner />}</>;
+});
+UpdateBannerRegion.displayName = 'UpdateBannerRegion';
+
 interface OverlayCutoutSyncProps {
-  api: AetherAPI;
   hasVisibleWebTab: boolean;
   hasReaderContent: boolean;
   hasRegionCapture: boolean;
@@ -151,7 +213,6 @@ interface OverlayCutoutSyncProps {
   tabLayout: string;
   chromeStyle: string;
   zenMode: boolean;
-  cutoutCacheVersion: number;
   splitViewEnabled: boolean;
   splitViewRatio: number;
   isFullScreen: boolean;
@@ -164,10 +225,9 @@ interface OverlayCutoutSyncProps {
   radiusCacheRef: React.MutableRefObject<WeakMap<HTMLElement, number>>;
 }
 
-/** Isolated cutout observer so Omnibox dropdown flips never re-render BrowserShell. */
+/** Isolated cutout observer so Omnibox dropdown & split-drag updates never tear down DOM observers. */
 const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
   ({
-    api,
     hasVisibleWebTab,
     hasReaderContent,
     hasRegionCapture,
@@ -178,10 +238,9 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     tabLayout,
     chromeStyle,
     zenMode,
-    cutoutCacheVersion,
     splitViewEnabled,
     splitViewRatio,
-    isFullScreen,
+    isFullScreen: isFullScreenProp,
     viewportRef,
     viewportEl,
     overlayRegionRef,
@@ -190,41 +249,112 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
     verticalRegionRef,
     radiusCacheRef,
   }) => {
+    const api = useApi();
     const { omniboxDropdownOpen } = useOmniboxOverlay();
+    const { cutoutCacheVersion } = useCutoutVersion();
+    const { updateState, bannerDismissed } = useAppUpdate();
     const lastCutoutSigRef = useRef<string>('');
-    const hasActiveFloatingUi = hasStaticFloatingUi || omniboxDropdownOpen;
+    const showUpdateBanner =
+      !bannerDismissed &&
+      (updateState.status === 'available' ||
+        updateState.status === 'downloading' ||
+        updateState.status === 'ready' ||
+        updateState.status === 'error');
+    const hasActiveFloatingUi = hasStaticFloatingUi || showUpdateBanner || omniboxDropdownOpen;
 
+    const stateRef = useRef({
+      isFullScreen: isFullScreenProp,
+      hasVisibleWebTab,
+      hasReaderContent,
+      hasRegionCapture,
+      showBookmarksBar,
+      viewportEl,
+    });
+    stateRef.current = {
+      isFullScreen: isFullScreenProp,
+      hasVisibleWebTab,
+      hasReaderContent,
+      hasRegionCapture,
+      showBookmarksBar,
+      viewportEl,
+    };
+
+    const scheduleSyncRef = useRef<() => void>(() => {});
+    const ensureObserversRef = useRef<() => void>(() => {});
+
+    // Attach observers & listeners ONCE; volatile state is read via stateRef.
     useEffect(() => {
-      if (isFullScreen) {
-        if (lastCutoutSigRef.current !== 'empty-fs') {
-          lastCutoutSigRef.current = 'empty-fs';
-          api.window.setOverlayCutouts([], false).catch(() => {});
-        }
-        return;
-      }
-      if (!hasVisibleWebTab || hasReaderContent || hasRegionCapture) {
-        if (lastCutoutSigRef.current !== 'empty') {
-          lastCutoutSigRef.current = 'empty';
-          api.window.setOverlayCutouts([], false).catch(() => {});
-        }
-        return;
-      }
-
       let rafId = 0;
       const observedCutouts = new Set<HTMLElement>();
+      const observedMoRoots = new WeakSet<HTMLElement>();
+      const observedViewports = new WeakSet<HTMLElement>();
+
+      const scheduleSync = () => {
+        if (!rafId) {
+          rafId = window.requestAnimationFrame(syncCutouts);
+        }
+      };
+
       const ro =
         typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => scheduleSync()) : null;
+      const mo = new MutationObserver(scheduleSync);
 
-      const targetViewport = viewportEl ?? viewportRef.current;
-      if (ro && targetViewport) {
-        ro.observe(targetViewport);
-      }
+      const attributeObserveOptions: MutationObserverInit = {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: [
+          'style',
+          'class',
+          'data-aether-cutout',
+          'data-cutout-interactive',
+          'data-aether-cutout-persistent',
+        ],
+      };
 
-      const collectCutoutNodes = (): HTMLElement[] => {
+      const ensureObservers = () => {
+        const s = stateRef.current;
+        const targetViewport = s.viewportEl ?? viewportRef.current;
+        if (ro && targetViewport && !observedViewports.has(targetViewport)) {
+          observedViewports.add(targetViewport);
+          ro.observe(targetViewport);
+        }
+        if (overlayRegionRef.current && !observedMoRoots.has(overlayRegionRef.current)) {
+          observedMoRoots.add(overlayRegionRef.current);
+          mo.observe(overlayRegionRef.current, attributeObserveOptions);
+        }
+        const floatingLayer = document.getElementById('aether-floating-layer');
+        if (
+          floatingLayer &&
+          floatingLayer !== overlayRegionRef.current &&
+          !observedMoRoots.has(floatingLayer)
+        ) {
+          observedMoRoots.add(floatingLayer);
+          mo.observe(floatingLayer, attributeObserveOptions);
+        }
+        if (
+          s.showBookmarksBar &&
+          bookmarksRegionRef.current &&
+          !observedMoRoots.has(bookmarksRegionRef.current)
+        ) {
+          observedMoRoots.add(bookmarksRegionRef.current);
+          mo.observe(bookmarksRegionRef.current, { childList: true, subtree: true });
+        }
+        if (toolbarRegionRef.current && !observedMoRoots.has(toolbarRegionRef.current)) {
+          observedMoRoots.add(toolbarRegionRef.current);
+          mo.observe(toolbarRegionRef.current, { childList: true, subtree: true });
+        }
+        if (verticalRegionRef.current && !observedMoRoots.has(verticalRegionRef.current)) {
+          observedMoRoots.add(verticalRegionRef.current);
+          mo.observe(verticalRegionRef.current, { childList: true, subtree: true });
+        }
+      };
+
+      const collectCutoutNodes = (showBmBar: boolean): HTMLElement[] => {
         const nodes: HTMLElement[] = [];
         const regions: Array<HTMLElement | null> = [
           overlayRegionRef.current,
-          showBookmarksBar ? bookmarksRegionRef.current : null,
+          showBmBar ? bookmarksRegionRef.current : null,
           toolbarRegionRef.current,
           verticalRegionRef.current,
         ];
@@ -237,10 +367,29 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         return nodes;
       };
 
-      const syncCutouts = () => {
+      function syncCutouts() {
         rafId = 0;
+        const current = stateRef.current;
+        const { isFullScreen } = current;
+
+        if (isFullScreen) {
+          if (lastCutoutSigRef.current !== 'empty-fs') {
+            lastCutoutSigRef.current = 'empty-fs';
+            api.window.setOverlayCutouts([], false).catch(() => {});
+          }
+          return;
+        }
+        if (!current.hasVisibleWebTab || current.hasReaderContent || current.hasRegionCapture) {
+          if (lastCutoutSigRef.current !== 'empty') {
+            lastCutoutSigRef.current = 'empty';
+            api.window.setOverlayCutouts([], false).catch(() => {});
+          }
+          return;
+        }
         if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
-        const nodes = collectCutoutNodes();
+
+        ensureObservers();
+        const nodes = collectCutoutNodes(current.showBookmarksBar);
         const activeSet = new Set<HTMLElement>(nodes);
 
         if (ro) {
@@ -268,7 +417,7 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           kind?: string;
         }> = [];
         let interactive = false;
-        const vpRect = (viewportEl ?? viewportRef.current)?.getBoundingClientRect() ?? null;
+        const vpRect = (current.viewportEl ?? viewportRef.current)?.getBoundingClientRect() ?? null;
 
         for (const el of nodes) {
           const r = el.getBoundingClientRect();
@@ -319,48 +468,12 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
           lastCutoutSigRef.current = sig;
           api.window.setOverlayCutouts(rects, interactive).catch(() => {});
         }
-      };
-
-      function scheduleSync() {
-        if (!rafId) {
-          rafId = window.requestAnimationFrame(syncCutouts);
-        }
       }
 
-      // Re-sync after layout/sidebar/cutoutCacheVersion shifts
-      lastCutoutSigRef.current = '';
+      scheduleSyncRef.current = scheduleSync;
+      ensureObserversRef.current = ensureObservers;
+      ensureObservers();
       scheduleSync();
-
-      const attributeObserveOptions: MutationObserverInit = {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: [
-          'style',
-          'class',
-          'data-aether-cutout',
-          'data-cutout-interactive',
-          'data-aether-cutout-persistent',
-        ],
-      };
-
-      const mo = new MutationObserver(scheduleSync);
-      if (overlayRegionRef.current) {
-        mo.observe(overlayRegionRef.current, attributeObserveOptions);
-      }
-      const floatingLayer = document.getElementById('aether-floating-layer');
-      if (floatingLayer && floatingLayer !== overlayRegionRef.current) {
-        mo.observe(floatingLayer, attributeObserveOptions);
-      }
-      if (showBookmarksBar && bookmarksRegionRef.current) {
-        mo.observe(bookmarksRegionRef.current, { childList: true, subtree: true });
-      }
-      if (toolbarRegionRef.current) {
-        mo.observe(toolbarRegionRef.current, { childList: true, subtree: true });
-      }
-      if (verticalRegionRef.current) {
-        mo.observe(verticalRegionRef.current, { childList: true, subtree: true });
-      }
 
       const unsubDismiss = api.on.dismissOverlays(() => {
         lastCutoutSigRef.current = '';
@@ -372,6 +485,8 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       document.addEventListener('visibilitychange', scheduleSync);
       return () => {
         if (rafId) window.cancelAnimationFrame(rafId);
+        scheduleSyncRef.current = () => {};
+        ensureObserversRef.current = () => {};
         unsubDismiss();
         mo.disconnect();
         ro?.disconnect();
@@ -382,6 +497,33 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       };
     }, [
       api,
+      viewportRef,
+      overlayRegionRef,
+      bookmarksRegionRef,
+      toolbarRegionRef,
+      verticalRegionRef,
+      radiusCacheRef,
+    ]);
+
+    // Invalidate last sig only on structural layout/cache shifts (never on 60fps splitRatio drag).
+    useEffect(() => {
+      lastCutoutSigRef.current = '';
+    }, [
+      showBookmarksBar,
+      sidebarPanel,
+      verticalTabsCollapsed,
+      tabLayout,
+      chromeStyle,
+      zenMode,
+      cutoutCacheVersion,
+      splitViewEnabled,
+    ]);
+
+    // Lightweight trigger when layout or overlay flags change (zero observer teardown).
+    useEffect(() => {
+      ensureObserversRef.current();
+      scheduleSyncRef.current();
+    }, [
       hasVisibleWebTab,
       hasReaderContent,
       hasRegionCapture,
@@ -396,14 +538,8 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
       cutoutCacheVersion,
       splitViewEnabled,
       splitViewRatio,
-      isFullScreen,
-      viewportRef,
+      isFullScreenProp,
       viewportEl,
-      overlayRegionRef,
-      bookmarksRegionRef,
-      toolbarRegionRef,
-      verticalRegionRef,
-      radiusCacheRef,
     ]);
 
     return null;
@@ -412,7 +548,8 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
 OverlayCutoutSync.displayName = 'OverlayCutoutSync';
 
 const BrowserShell: React.FC = () => {
-  const { api, settings } = useSettings();
+  const api = useApi();
+  const { settings } = useSettingsCore();
   const { windowState } = useWindowState();
   const {
     tabs,
@@ -454,39 +591,10 @@ const BrowserShell: React.FC = () => {
     setFindBarOpen,
     setClearDataModalOpen,
     closeAllOverlays,
-    autofillState,
-    cutoutCacheVersion = 0,
-  } = useOverlay();
+  } = useOverlayCore();
   const { showToast } = useToast();
   const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
-  const { updateState, bannerDismissed } = useAppUpdate();
-  const { tunnelStatus } = useTunnel();
   const { t } = useI18n();
-
-  const prevTunnelStateRef = useRef(tunnelStatus.state);
-  useEffect(() => {
-    const prev = prevTunnelStateRef.current;
-    prevTunnelStateRef.current = tunnelStatus.state;
-    if (
-      prev === 'connecting' &&
-      tunnelStatus.state === 'connected' &&
-      tunnelStatus.mode === 'tor' &&
-      activeTab &&
-      !isInternalUrl(activeTab.url)
-    ) {
-      api.tabs.reload(activeTab.id, true).catch(() => {});
-    }
-  }, [api, tunnelStatus.state, tunnelStatus.mode, activeTab]);
-
-  const lastAutofillStateRef = useRef<typeof autofillState>(null);
-  useEffect(() => {
-    if (autofillState && autofillState !== lastAutofillStateRef.current) {
-      lastAutofillStateRef.current = autofillState;
-      if (autofillState.autoFilled) {
-        showToast(t('vault.autofilledToast'), 'shield');
-      }
-    }
-  }, [autofillState, showToast, t]);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
@@ -573,42 +681,38 @@ const BrowserShell: React.FC = () => {
     api.window.setInsets(payload).catch(() => {});
   }, [api]);
 
+  const scheduleSyncInsetsRef = useRef<() => void>(() => {});
   useEffect(() => {
     const el = viewportEl;
     if (!el) return;
-    syncInsets();
-    let raf = window.requestAnimationFrame(() => {
-      raf = 0;
-      syncInsets();
-    });
+    let raf = 0;
     const onSyncInsets = () => {
-      syncInsets();
-      if (raf) window.cancelAnimationFrame(raf);
+      if (raf) return;
       raf = window.requestAnimationFrame(() => {
         raf = 0;
         syncInsets();
       });
     };
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => syncInsets()) : null;
+    scheduleSyncInsetsRef.current = onSyncInsets;
+    onSyncInsets();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onSyncInsets) : null;
     ro?.observe(el);
-    window.addEventListener('resize', syncInsets);
+    window.addEventListener('resize', onSyncInsets);
     window.addEventListener('aether:sync-insets', onSyncInsets);
-    document.addEventListener('visibilitychange', syncInsets);
+    document.addEventListener('visibilitychange', onSyncInsets);
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
+      scheduleSyncInsetsRef.current = () => {};
       ro?.disconnect();
-      window.removeEventListener('resize', syncInsets);
+      window.removeEventListener('resize', onSyncInsets);
       window.removeEventListener('aether:sync-insets', onSyncInsets);
-      document.removeEventListener('visibilitychange', syncInsets);
+      document.removeEventListener('visibilitychange', onSyncInsets);
     };
   }, [syncInsets, viewportEl]);
 
   useEffect(() => {
-    syncInsets();
-    const raf = window.requestAnimationFrame(() => syncInsets());
-    return () => window.cancelAnimationFrame(raf);
+    scheduleSyncInsetsRef.current();
   }, [
-    syncInsets,
     settings.tabLayout,
     settings.chromeStyle,
     settings.framedCanvas,
@@ -1253,12 +1357,6 @@ const BrowserShell: React.FC = () => {
 
   // Live zero-freeze WebView2 cutout sync: scoped to overlay/toast/status/bookmarks regions
   // (never observing document.body) and caches borderRadius per element to avoid style recalcs.
-  const showUpdateBanner =
-    !bannerDismissed &&
-    (updateState.status === 'available' ||
-      updateState.status === 'downloading' ||
-      updateState.status === 'ready' ||
-      updateState.status === 'error');
   const hasStaticFloatingUi =
     activePopover !== 'none' ||
     commandPaletteOpen ||
@@ -1268,7 +1366,6 @@ const BrowserShell: React.FC = () => {
     regionCaptureOpen ||
     tabContextMenu !== null ||
     currentPrompt !== null ||
-    showUpdateBanner ||
     gestureHud !== null;
 
   const effectiveRatio = draggingSplitRatio ?? splitView.ratio;
@@ -1511,8 +1608,9 @@ const BrowserShell: React.FC = () => {
         settings.compactMode ? 'compact-mode' : ''
       }`}
     >
+      <TorConnectReloader />
+      <AutofillToastWatcher />
       <OverlayCutoutSync
-        api={api}
         hasVisibleWebTab={hasVisibleWebTab}
         hasReaderContent={readerContent !== null}
         hasRegionCapture={regionCaptureOpen}
@@ -1523,7 +1621,6 @@ const BrowserShell: React.FC = () => {
         tabLayout={settings.tabLayout}
         chromeStyle={effectiveChromeStyle}
         zenMode={zenMode}
-        cutoutCacheVersion={cutoutCacheVersion}
         splitViewEnabled={isSplitActive}
         splitViewRatio={effectiveRatio}
         isFullScreen={isFullScreen}
@@ -1631,7 +1728,7 @@ const BrowserShell: React.FC = () => {
           {commandPaletteOpen && <CommandPalette />}
           {tabContextMenu && <TabContextMenu />}
           {!isFullScreen && currentPrompt && <PermissionPromptBanner />}
-          {!isFullScreen && showUpdateBanner && <UpdateBanner />}
+          <UpdateBannerRegion isFullScreen={isFullScreen} />
         </Suspense>
 
         {/* Zen Mode 2.0 Floating Hover Command Island */}

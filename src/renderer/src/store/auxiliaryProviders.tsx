@@ -15,27 +15,34 @@ import type {
 import { normalizeLang, translateCached } from '../i18n/localeCache';
 import type { LanguageCode } from '../i18n/types';
 import {
+  ApiContext,
   AppUpdateContext,
+  AutofillOverlayContext,
+  CutoutVersionContext,
   DEFAULT_APP_UPDATE_STATE,
   DEFAULT_TUNNEL_CONFIG,
   DEFAULT_TUNNEL_STATUS,
   OmniboxOverlayContext,
   OmniboxOverlayDispatchContext,
-  OverlayContext,
+  OverlayCoreContext,
   OverlayDispatchContext,
   PermissionPromptContext,
   SettingsContext,
+  SettingsCoreContext,
   SettingsDispatchContext,
   TelemetryDispatchContext,
   TunnelContext,
+  useApi,
 } from './contexts';
 import type {
   ActivePopover,
   AppUpdateContextValue,
+  AutofillOverlayContextValue,
+  CutoutVersionContextValue,
   ExtendedSidebarPanel,
   OmniboxOverlayContextValue,
   OmniboxOverlayInternalDispatch,
-  OverlayContextValue,
+  OverlayCoreContextValue,
   OverlayInternalDispatch,
   PermissionPromptContextValue,
   TabContextMenuState,
@@ -78,10 +85,13 @@ export const OmniboxOverlayProvider: React.FC<{ children: React.ReactNode }> = (
   );
 };
 
-export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
-  api,
+export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
   children,
 }) => {
+  const ctxApi = useContext(ApiContext);
+  const api = apiProp ?? ctxApi;
+  if (!api) throw new Error('OverlayProvider must be used inside BrowserProvider');
   const omniboxDispatch = useContext(OmniboxOverlayDispatchContext);
   const [sidebarPanel, setSidebarPanel] = useState<ExtendedSidebarPanel>('none');
   const [verticalTabsCollapsed, setVerticalTabsCollapsed] = useState(false);
@@ -211,7 +221,7 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
     []
   );
 
-  const value = useMemo<OverlayContextValue>(
+  const coreValue = useMemo<OverlayCoreContextValue>(
     () => ({
       sidebarPanel,
       setSidebarPanel,
@@ -237,20 +247,13 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
       setQrModalOpen,
       regionCaptureOpen,
       setRegionCaptureOpen,
-      lastScreenshot,
-      setLastScreenshot,
       readerContent,
       setReaderContent,
       tabContextMenu,
       setTabContextMenu,
       hasOverlay,
-      passwordPrompt,
-      setPasswordPrompt,
-      autofillState,
-      setAutofillState,
       closeAllOverlays,
       registerDismissHandler,
-      cutoutCacheVersion,
       invalidateCutouts,
     }),
     [
@@ -267,30 +270,49 @@ export const OverlayProvider: React.FC<{ api: AetherAPI; children: React.ReactNo
       visualSwitcherOpen,
       qrModalOpen,
       regionCaptureOpen,
-      lastScreenshot,
       readerContent,
       tabContextMenu,
       hasOverlay,
-      passwordPrompt,
-      autofillState,
       closeAllOverlays,
       registerDismissHandler,
-      cutoutCacheVersion,
       invalidateCutouts,
     ]
   );
 
+  const cutoutValue = useMemo<CutoutVersionContextValue>(
+    () => ({ cutoutCacheVersion, invalidateCutouts }),
+    [cutoutCacheVersion, invalidateCutouts]
+  );
+
+  const autofillValue = useMemo<AutofillOverlayContextValue>(
+    () => ({
+      autofillState,
+      setAutofillState,
+      passwordPrompt,
+      setPasswordPrompt,
+      lastScreenshot,
+      setLastScreenshot,
+    }),
+    [autofillState, passwordPrompt, lastScreenshot]
+  );
+
   return (
     <OverlayDispatchContext.Provider value={dispatch}>
-      <OverlayContext.Provider value={value}>{children}</OverlayContext.Provider>
+      <CutoutVersionContext.Provider value={cutoutValue}>
+        <AutofillOverlayContext.Provider value={autofillValue}>
+          <OverlayCoreContext.Provider value={coreValue}>{children}</OverlayCoreContext.Provider>
+        </AutofillOverlayContext.Provider>
+      </CutoutVersionContext.Provider>
     </OverlayDispatchContext.Provider>
   );
 };
 
-export const PermissionPromptProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
-  api,
+export const PermissionPromptProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
   children,
 }) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
   const settingsDispatch = useContext(SettingsDispatchContext);
   const telemetryDispatch = useContext(TelemetryDispatchContext);
   const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
@@ -396,10 +418,12 @@ export const PermissionPromptProvider: React.FC<{ api: AetherAPI; children: Reac
   );
 };
 
-export const AppUpdateProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
-  api,
+export const AppUpdateProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
   children,
 }) => {
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
   const telemetryDispatch = useContext(TelemetryDispatchContext);
   const settingsDispatch = useContext(SettingsDispatchContext);
   const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
@@ -509,11 +533,14 @@ export const AppUpdateProvider: React.FC<{ api: AetherAPI; children: React.React
   return <AppUpdateContext.Provider value={value}>{children}</AppUpdateContext.Provider>;
 };
 
-export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNode }> = ({
-  api,
+export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = ({
+  api: apiProp,
   children,
 }) => {
-  const settingsCtx = useContext(SettingsContext);
+  const ctxApi = useApi();
+  const api = apiProp ?? ctxApi;
+  const settingsCoreCtx = useContext(SettingsCoreContext);
+  const legacySettingsCtx = useContext(SettingsContext);
   const settingsDispatch = useContext(SettingsDispatchContext);
   const telemetryDispatch = useContext(TelemetryDispatchContext);
   const fallbackLangRef = useRef<LanguageCode>(normalizeLang());
@@ -528,7 +555,7 @@ export const TunnelProvider: React.FC<{ api: AetherAPI; children: React.ReactNod
   const prevStateRef = useRef<TunnelStatus['state']>('off');
   const statusEpochRef = useRef(0);
 
-  const settingsTunnelCfg = settingsCtx?.settings.tunnel;
+  const settingsTunnelCfg = (settingsCoreCtx ?? legacySettingsCtx)?.settings.tunnel;
   const fallbackTunnelMode = settingsTunnelCfg ? undefined : tunnelStatus.mode;
   const tunnelConfig = useMemo<TunnelConfig>(() => {
     if (!settingsTunnelCfg) {

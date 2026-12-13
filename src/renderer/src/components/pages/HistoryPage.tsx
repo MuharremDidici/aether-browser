@@ -215,7 +215,10 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
     if (!host) return;
     setConfirmDomainKey(null);
     try {
-      const deleted = await api.history.deleteDomain(host);
+      const deleted = await api.history.deleteDomain(
+        host,
+        effectiveScope === 'all' ? null : effectiveScope
+      );
       await load();
       showToast(t('history.deletedDomainToast', { count: deleted, domain: host }), 'info');
     } catch {

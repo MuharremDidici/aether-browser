@@ -9,10 +9,14 @@ import type {
 } from '@shared/types';
 import type { ShieldStats, TunnelConfig, TunnelStatus } from '@shared/security-types';
 import { resolveScheduledTheme } from '../utils/theme';
+import type { AetherAPI } from '@shared/ipc';
 import type {
   AppUpdateContextValue,
+  AutofillOverlayContextValue,
   BookmarksContextValue,
+  BoostsContextValue,
   BrowserContextValue,
+  CutoutVersionContextValue,
   DownloadsContextValue,
   FindResultContextValue,
   FocusTimerContextValue,
@@ -20,9 +24,11 @@ import type {
   OmniboxOverlayContextValue,
   OmniboxOverlayInternalDispatch,
   OverlayContextValue,
+  OverlayCoreContextValue,
   OverlayInternalDispatch,
   PermissionPromptContextValue,
   SettingsContextValue,
+  SettingsCoreContextValue,
   SettingsInternalDispatch,
   ShieldStatsContextValue,
   SiteSecurityContextValue,
@@ -116,6 +122,9 @@ export function resolveEffectiveThemeAndAccent(
 // Context Instances
 // ---------------------------------------------------------------------------
 
+export const ApiContext = createContext<AetherAPI | null>(null);
+export const SettingsCoreContext = createContext<SettingsCoreContextValue | null>(null);
+export const BoostsContext = createContext<BoostsContextValue | null>(null);
 export const SettingsContext = createContext<SettingsContextValue | null>(null);
 export const SettingsDispatchContext = createContext<SettingsInternalDispatch | null>(null);
 
@@ -131,6 +140,9 @@ export const OmniboxOverlayContext = createContext<OmniboxOverlayContextValue | 
 export const OmniboxOverlayDispatchContext = createContext<OmniboxOverlayInternalDispatch | null>(
   null
 );
+export const CutoutVersionContext = createContext<CutoutVersionContextValue | null>(null);
+export const AutofillOverlayContext = createContext<AutofillOverlayContextValue | null>(null);
+export const OverlayCoreContext = createContext<OverlayCoreContextValue | null>(null);
 export const OverlayContext = createContext<OverlayContextValue | null>(null);
 export const OverlayDispatchContext = createContext<OverlayInternalDispatch | null>(null);
 
@@ -150,10 +162,44 @@ export const TunnelContext = createContext<TunnelContextValue | null>(null);
 // Granular Slice Hooks
 // ---------------------------------------------------------------------------
 
-export function useSettings(): SettingsContextValue {
-  const ctx = useContext(SettingsContext);
-  if (!ctx) throw new Error('useSettings must be used inside BrowserProvider');
+export function useApi(): AetherAPI {
+  const ctx = useContext(ApiContext);
+  if (!ctx) throw new Error('useApi must be used inside BrowserProvider');
   return ctx;
+}
+
+export function useSettingsCore(): SettingsCoreContextValue {
+  const core = useContext(SettingsCoreContext);
+  const legacy = useContext(SettingsContext);
+  if (core) return core;
+  if (legacy) return legacy;
+  throw new Error('useSettingsCore must be used inside BrowserProvider');
+}
+
+export function useBoosts(): BoostsContextValue {
+  const ctx = useContext(BoostsContext);
+  if (!ctx) throw new Error('useBoosts must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useSettingsDispatch(): SettingsInternalDispatch {
+  const ctx = useContext(SettingsDispatchContext);
+  if (!ctx) throw new Error('useSettingsDispatch must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useSettings(): SettingsContextValue {
+  const legacy = useContext(SettingsContext);
+  const api = useContext(ApiContext);
+  const core = useContext(SettingsCoreContext);
+  const boostsCtx = useContext(BoostsContext);
+  const composed = useMemo<SettingsContextValue | null>(
+    () => (api && core && boostsCtx ? { api, ...core, ...boostsCtx } : null),
+    [api, core, boostsCtx]
+  );
+  if (legacy) return legacy;
+  if (composed) return composed;
+  throw new Error('useSettings must be used inside BrowserProvider');
 }
 
 export function useMetrics(): MetricsContextValue {
@@ -242,10 +288,46 @@ export function useOmniboxOverlayDispatch(): OmniboxOverlayInternalDispatch {
   return ctx;
 }
 
-export function useOverlay(): OverlayContextValue {
-  const ctx = useContext(OverlayContext);
-  if (!ctx) throw new Error('useOverlay must be used inside BrowserProvider');
+export function useCutoutVersion(): CutoutVersionContextValue {
+  const ctx = useContext(CutoutVersionContext);
+  if (!ctx) throw new Error('useCutoutVersion must be used inside BrowserProvider');
   return ctx;
+}
+
+export function useAutofillOverlay(): AutofillOverlayContextValue {
+  const ctx = useContext(AutofillOverlayContext);
+  if (!ctx) throw new Error('useAutofillOverlay must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useOverlayCore(): OverlayCoreContextValue {
+  const core = useContext(OverlayCoreContext);
+  const legacy = useContext(OverlayContext);
+  if (core) return core;
+  if (legacy) return legacy;
+  throw new Error('useOverlayCore must be used inside BrowserProvider');
+}
+
+export function useOverlay(): OverlayContextValue {
+  const legacy = useContext(OverlayContext);
+  const core = useContext(OverlayCoreContext);
+  const cutout = useContext(CutoutVersionContext);
+  const autofill = useContext(AutofillOverlayContext);
+  const composed = useMemo<OverlayContextValue | null>(
+    () =>
+      core && cutout && autofill
+        ? {
+            ...core,
+            cutoutCacheVersion: cutout.cutoutCacheVersion,
+            invalidateCutouts: cutout.invalidateCutouts,
+            ...autofill,
+          }
+        : null,
+    [core, cutout, autofill]
+  );
+  if (legacy) return legacy;
+  if (composed) return composed;
+  throw new Error('useOverlay must be used inside BrowserProvider');
 }
 
 export function useDownloads(): DownloadsContextValue {

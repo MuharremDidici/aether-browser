@@ -870,8 +870,10 @@ export function createNativeRustAPI(
       query: (search?: string, limit?: number, workspaceId?: string | null) =>
         invoke<HistoryEntry[]>(IPC_INVOKE.HISTORY_QUERY, search, limit, workspaceId ?? undefined),
       delete: (id: string) => invoke<boolean>(IPC_INVOKE.HISTORY_DELETE, id),
-      deleteDomain: (domain: string) =>
-        invoke<number>(IPC_INVOKE.HISTORY_DELETE_DOMAIN, domain),
+      deleteDomain: (domain: string, workspaceId?: string | null) =>
+        workspaceId === undefined
+          ? invoke<number>(IPC_INVOKE.HISTORY_DELETE_DOMAIN, domain)
+          : invoke<number>(IPC_INVOKE.HISTORY_DELETE_DOMAIN, domain, workspaceId ?? null),
       deleteBatch: (ids: string[]) => invoke<number>(IPC_INVOKE.HISTORY_DELETE_BATCH, ids),
       clear: (range?: 'hour' | 'day' | 'week' | 'all', workspaceId?: string | null) =>
         invoke<void>(IPC_INVOKE.HISTORY_CLEAR, range, workspaceId ?? undefined),
