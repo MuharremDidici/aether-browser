@@ -510,10 +510,9 @@ export const Omnibox: React.FC<{
         settings.customSearchEngines.find((e) => e.id === settings.defaultSearchEngineId) ??
         SEARCH_ENGINES.find((e) => e.id === settings.defaultSearchEngineId) ??
         SEARCH_ENGINES[0]!;
-      const destination =
-        !looksLikeUrlInput(raw) && !raw.startsWith('!') && !raw.startsWith('@')
-          ? buildSearchUrlForEngine(defaultEngine, raw)
-          : raw;
+      const destination = !looksLikeUrlInput(raw)
+        ? buildSearchUrlForEngine(defaultEngine, raw)
+        : raw;
 
       finishNavigationUi();
       if (!openInNewTab && activeTabId) {
@@ -788,11 +787,7 @@ export const Omnibox: React.FC<{
           : sidebarEmbedded
             ? 'relative w-full min-w-0'
             : compactIsland
-              ? `relative min-w-0 shrink transition-[width] duration-150 ${
-                  isEditing || omniboxDropdownOpen
-                    ? 'w-[clamp(170px,34vw,330px)] md:w-[clamp(240px,38vw,420px)] lg:w-[480px]'
-                    : 'w-[clamp(130px,20vw,210px)] md:w-[clamp(180px,24vw,250px)] lg:w-[300px]'
-                }`
+              ? 'relative w-full min-w-0 transition-[width] duration-150'
               : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
       }
     >

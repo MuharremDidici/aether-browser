@@ -2,6 +2,16 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useI18n } from '../i18n';
+
+function useOptionalCloseLabel(): string {
+  try {
+    const { t } = useI18n();
+    return t('common.close');
+  } catch {
+    return 'Close';
+  }
+}
 
 export interface AnchorRectLike {
   left: number;
@@ -112,11 +122,13 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   icon,
   headerExtra,
   footer,
-  closeLabel = 'Close',
+  closeLabel,
   initialFocusRef,
   autoFocus = true,
   children,
 }) => {
+  const defaultCloseLabel = useOptionalCloseLabel();
+  const resolvedCloseLabel = closeLabel ?? defaultCloseLabel;
   const panelRef = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number } | null>(
     null
@@ -168,14 +180,19 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
 
     updatePosition();
     const panel = panelRef.current;
+    const anchorEl = anchorRef?.current ?? null;
     const ro =
-      panel && typeof ResizeObserver !== 'undefined'
+      typeof ResizeObserver !== 'undefined'
         ? new ResizeObserver(() => updatePosition())
         : null;
     if (ro && panel) ro.observe(panel);
+    if (ro && anchorEl) ro.observe(anchorEl);
+    const onTransitionEnd = () => updatePosition();
+    anchorEl?.addEventListener('transitionend', onTransitionEnd);
     window.addEventListener('resize', updatePosition);
     return () => {
       ro?.disconnect();
+      anchorEl?.removeEventListener('transitionend', onTransitionEnd);
       window.removeEventListener('resize', updatePosition);
     };
   }, [isOpen, anchorRect, anchorRef, align, side, offset, fallbackTop, fallbackRight]);
@@ -246,7 +263,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
               {headerExtra}
               <button
                 type="button"
-                aria-label={closeLabel}
+                aria-label={resolvedCloseLabel}
                 onClick={onClose}
                 className="btn-ghost w-7 h-7"
               >

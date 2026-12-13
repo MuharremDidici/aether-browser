@@ -41,7 +41,6 @@ import {
 } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
 import { useBookmarks, useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
-import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
@@ -136,7 +135,7 @@ export const CommandPalette: React.FC = () => {
     : settings.theme;
   const isDarkPolarity = resolveThemePolarity(effectiveTheme) === 'dark';
 
-  const actions = useMemo<PaletteAction[]>(() => {
+  const allActions = useMemo<PaletteAction[]>(() => {
     const cmdCat = t('menu.commandPalette');
     const cmds: PaletteAction[] = [
       {
@@ -487,11 +486,12 @@ export const CommandPalette: React.FC = () => {
         icon: <BookMarked className="w-4 h-4 text-accent" />,
         run: async () => {
           if (!activeTab || isInternalUrl(activeTab.url)) return;
-          await aetherExtras.readingList.add({
+          await api.readingList.add({
             url: activeTab.url,
             title: activeTab.title || activeTab.url,
             favicon: activeTab.favicon,
           });
+          window.dispatchEvent(new CustomEvent('aether:reading-list-updated'));
           showToast(t('toolbar.saveReadingList'), 'success');
         },
       },
@@ -630,21 +630,7 @@ export const CommandPalette: React.FC = () => {
           : api.tabs.create({ url: h.url, activate: true }),
     }));
 
-    const all = [...cmds, ...tabActions, ...bmActions, ...histActions];
-    if (!query.trim()) return all.slice(0, 14);
-
-    return all
-      .map((item) => ({
-        item,
-        score: Math.max(
-          fuzzyMatch(query, item.label),
-          item.subtitle ? fuzzyMatch(query, item.subtitle) * 0.8 : 0
-        ),
-      }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 14)
-      .map((x) => x.item);
+    return [...cmds, ...tabActions, ...bmActions, ...histActions];
   }, [
     api,
     tabs,
@@ -663,7 +649,6 @@ export const CommandPalette: React.FC = () => {
     isDarkPolarity,
     splitView.enabled,
     zenMode,
-    query,
     lang,
     t,
     toggleReaderMode,
@@ -677,6 +662,24 @@ export const CommandPalette: React.FC = () => {
     focusOmnibox,
     showToast,
   ]);
+
+  const actions = useMemo<PaletteAction[]>(() => {
+    const trimmed = query.trim();
+    if (!trimmed) return allActions.slice(0, 14);
+
+    return allActions
+      .map((item) => ({
+        item,
+        score: Math.max(
+          fuzzyMatch(trimmed, item.label),
+          item.subtitle ? fuzzyMatch(trimmed, item.subtitle) * 0.8 : 0
+        ),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 14)
+      .map((x) => x.item);
+  }, [allActions, query]);
 
   useEffect(() => {
     setSelectedIdx(0);

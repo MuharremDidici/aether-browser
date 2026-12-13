@@ -18,6 +18,11 @@ import { formatKB, fuzzyMatch, getHostname, isInternalUrl, isSafeChromeImageSrc 
 import { getContrastTextColor, getGroupColorHex } from '../utils/theme';
 import { getLocalizedWorkspaceName } from './TabItem';
 
+const SWITCHER_CARD_CONTAINMENT: React.CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 116px',
+};
+
 const SwitcherCardIcon: React.FC<{
   url: string;
   title: string;
@@ -368,6 +373,7 @@ export const VisualTabSwitcher: React.FC = () => {
               return (
                 <div
                   key={tab.id}
+                  style={SWITCHER_CARD_CONTAINMENT}
                   onFocus={() => setSelectedIdx(idx)}
                   onMouseEnter={() => setSelectedIdx(idx)}
                   className={`relative surface-specular group flex flex-col justify-between p-3.5 rounded-2xl border overflow-hidden transition-[background-color,border-color,box-shadow] ${

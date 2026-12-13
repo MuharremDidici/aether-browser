@@ -1,17 +1,11 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { ExternalLink, Globe, Moon, Shield, Sparkles, Volume2, VolumeX } from 'lucide-react';
 import type { Tab, Workspace } from '@shared/types';
 import { useI18n } from '../i18n';
 import { formatKB, getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
 import { getGroupColorHex } from '../utils/theme';
+import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { getLocalizedWorkspaceName } from './TabItem';
-
-function renderInFloatingLayer(node: React.ReactNode): React.ReactNode {
-  if (typeof document === 'undefined') return node;
-  const host = document.getElementById('aether-floating-layer');
-  return host ? createPortal(node, host) : node;
-}
 
 interface TabHoverCardProps {
   tab: Tab;
@@ -67,9 +61,10 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
   const wsHex = workspace ? getGroupColorHex(workspace.color) : null;
   const showWs = workspace && workspace.id !== 'ws-default';
 
-  return renderInFloatingLayer(
-    <div
-      ref={cardRef}
+  return (
+    <FloatingLayerPortal>
+      <div
+        ref={cardRef}
       data-aether-cutout="true"
       className="aether-pop-in surface-popover pointer-events-none fixed z-50 w-[268px] rounded-xl bg-chrome-surface border border-chrome-strong p-3 text-[11px] text-chrome space-y-2"
       style={{ left, top }}
@@ -149,6 +144,7 @@ export const TabHoverCard: React.FC<TabHoverCardProps> = ({
         )}
       </div>
     </div>
+    </FloatingLayerPortal>
   );
 };
 
@@ -177,9 +173,10 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
   const title = getDisplayTabTitle(tab, t);
   const host = getHostname(tab.url) || tab.url;
 
-  return renderInFloatingLayer(
-    <div
-      data-aether-cutout="true"
+  return (
+    <FloatingLayerPortal>
+      <div
+        data-aether-cutout="true"
       className="surface-popover pointer-events-none fixed z-50 w-[264px] rounded-2xl overflow-hidden bg-chrome-surface border border-accent/70 text-[11px] text-chrome"
       style={{ left, top }}
     >
@@ -229,5 +226,6 @@ export const TabDragGhost: React.FC<TabDragGhostProps> = ({
         </div>
       </div>
     </div>
+    </FloatingLayerPortal>
   );
 };

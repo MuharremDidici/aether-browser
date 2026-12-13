@@ -37,9 +37,10 @@ import {
   useToast,
 } from '../store/useBrowserStore';
 import { segmentUnpinnedIntoIslands, useTabIslands } from '../store/tabIslands';
-import { aetherExtras, startWindowDrag } from '../services/aetherClient';
+import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
+import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
@@ -59,6 +60,10 @@ const VERTICAL_WIDTH_KEY = 'aether.verticalTabsWidth';
 const DEFAULT_VERTICAL_WIDTH = 244;
 const MIN_VERTICAL_WIDTH = 180;
 const MAX_VERTICAL_WIDTH = 380;
+const VERTICAL_ROW_CONTAINMENT: React.CSSProperties = {
+  contentVisibility: 'auto',
+  containIntrinsicSize: 'auto 36px',
+};
 
 function loadSavedVerticalWidth(): number {
   try {
@@ -124,7 +129,6 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     window.dispatchEvent(new CustomEvent('aether:sync-insets'));
   }, [widthPx, verticalTabsCollapsed]);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
-  const headerDragCleanupRef = useRef<(() => void) | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{ tabId: string; rect: DOMRect } | null>(null);
   const [groupContextMenu, setGroupContextMenu] = useState<GroupContextMenuState | null>(null);
   const [externalDropPreview, setExternalDropPreview] = useState<{
@@ -151,7 +155,6 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     () => () => {
       clearHoverTimer();
       resizeCleanupRef.current?.();
-      headerDragCleanupRef.current?.();
     },
     [clearHoverTimer]
   );
@@ -199,9 +202,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
 
   const handleReorder = useCallback(
     async (fromId: string, toId: string, placeAfter: boolean) => {
-      await aetherExtras.reorderTabs(fromId, toId, placeAfter);
+      await api.tabs.reorder(fromId, toId, placeAfter);
     },
-    []
+    [api]
   );
 
   const handleDetachToWindow = useCallback(
@@ -321,8 +324,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   // Exact DOM-ordered visible unpinned tab IDs for useTabDrag & shift-selection
   const visibleUnpinnedIds = useMemo(() => {
     const ids: string[] = [];
+    const hasFilter = Boolean(filter.trim());
     for (const group of workspaceGroups) {
-      if (group.collapsed) continue;
+      if (group.collapsed && !hasFilter) continue;
       for (const tab of unpinnedTabs) {
         if (tab.groupId === group.id) ids.push(tab.id);
       }
@@ -339,7 +343,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
       }
     }
     return ids;
-  }, [workspaceGroups, unpinnedTabs, ungroupedSegments, activeTabId, collapsedDomains, verticalTabsCollapsed]);
+  }, [workspaceGroups, unpinnedTabs, ungroupedSegments, activeTabId, collapsedDomains, verticalTabsCollapsed, filter]);
 
   const allVisibleTabIds = useMemo(
     () => [...pinnedIds, ...visibleUnpinnedIds],
@@ -443,17 +447,27 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     }
 
     let latestWidth = startWidth;
+    let pendingWidth = startWidth;
+    let rafId: number | null = null;
     const onMove = (ev: PointerEvent) => {
       const next = Math.max(
         MIN_VERTICAL_WIDTH,
         Math.min(MAX_VERTICAL_WIDTH, Math.round(startWidth + (ev.clientX - startX)))
       );
       latestWidth = next;
-      setWidthPx(next);
-      window.dispatchEvent(new CustomEvent('aether:sync-insets'));
-      invalidateCutouts?.();
+      pendingWidth = next;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          setWidthPx(pendingWidth);
+        });
+      }
     };
     const cleanup = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       setIsResizing(false);
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onUp, true);
@@ -472,6 +486,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     };
     const onUp = () => {
       cleanup();
+      setWidthPx(latestWidth);
       try {
         localStorage.setItem(VERTICAL_WIDTH_KEY, String(latestWidth));
       } catch {
@@ -490,6 +505,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
   const isClassicVertical =
     (settings.chromeStyle ?? 'island') === 'classic' && settings.tabLayout === 'vertical';
+  const handleHeaderMouseDown = useWindowDragHandle({
+    onToggleMaximize: () => api.window.toggleMaximize(),
+    tabId: activeTabId ?? undefined,
+    disabled: isClassicVertical,
+  });
 
   return (
     <aside
@@ -502,47 +522,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     >
       {/* Top Draggable Aura Navigation & Workspace Switcher Row */}
       <div
-        onMouseDown={
-          isClassicVertical
-            ? undefined
-            : (e) => {
-                if (e.button !== 0) return;
-                const target = e.target as HTMLElement | null;
-                if (target?.closest('button, input, a, [role="button"]')) return;
-                if (e.detail === 2) {
-                  e.preventDefault();
-                  headerDragCleanupRef.current?.();
-                  headerDragCleanupRef.current = null;
-                  void api.window.toggleMaximize();
-                  return;
-                }
-                const startX = e.clientX;
-                const startY = e.clientY;
-                headerDragCleanupRef.current?.();
-                const cleanup = () => {
-                  window.removeEventListener('mousemove', onMouseMove);
-                  window.removeEventListener('mouseup', cleanup);
-                  window.removeEventListener('blur', cleanup);
-                  if (headerDragCleanupRef.current === cleanup) {
-                    headerDragCleanupRef.current = null;
-                  }
-                };
-                const onMouseMove = (ev: MouseEvent) => {
-                  if ((ev.buttons & 1) !== 1) {
-                    cleanup();
-                    return;
-                  }
-                  if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
-                    cleanup();
-                    startWindowDrag(activeTabId ?? undefined);
-                  }
-                };
-                headerDragCleanupRef.current = cleanup;
-                window.addEventListener('mousemove', onMouseMove);
-                window.addEventListener('mouseup', cleanup);
-                window.addEventListener('blur', cleanup);
-              }
-        }
+        onMouseDown={isClassicVertical ? undefined : handleHeaderMouseDown}
         className={`flex items-center gap-1 pt-2 pb-1.5 border-b border-chrome ${
           isClassicVertical && !verticalTabsCollapsed ? 'justify-end' : 'justify-between'
         } ${isNarrowWidth && !verticalTabsCollapsed ? 'px-2' : 'px-2.5'}`}
@@ -790,6 +770,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         {workspaceGroups.map((group) => {
           const groupTabs = unpinnedTabs.filter((tab) => tab.groupId === group.id);
           if (groupTabs.length === 0) return null;
+          const hasFilterMatches = Boolean(filter.trim()) && groupTabs.length > 0;
+          const isGroupCollapsed = group.collapsed && !hasFilterMatches;
           const hex = getGroupColorHex(group.color);
           return (
             <div key={group.id} className="space-y-1">
@@ -827,7 +809,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                   }}
                   className="flex items-center gap-1.5 w-full px-2 py-1 rounded-lg text-[11px] font-semibold text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
                 >
-                  {group.collapsed ? (
+                  {isGroupCollapsed ? (
                     <ChevronRight className="w-3 h-3" />
                   ) : (
                     <ChevronDown className="w-3 h-3" />
@@ -837,7 +819,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                   <span className="text-[10px] tabular-nums">{groupTabs.length}</span>
                 </button>
               )}
-              {!group.collapsed &&
+              {!isGroupCollapsed &&
                 groupTabs.map((tab) => (
                   <TabItem
                     key={tab.id}
@@ -861,13 +843,15 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     onPointerDownTab={handleTabPointerDown}
                     isDragging={dragState?.tabId === tab.id}
                     isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
-                    dragStyle={getTabDragTransformStyle(
-                      dragState,
-                      tab.id,
-                      false,
-                      'vertical',
-                      visibleUnpinnedIds
-                    )}
+                    dragStyle={
+                      getTabDragTransformStyle(
+                        dragState,
+                        tab.id,
+                        false,
+                        'vertical',
+                        visibleUnpinnedIds
+                      ) ?? VERTICAL_ROW_CONTAINMENT
+                    }
                     dropIndicator={
                       dragState &&
                       !dragState.isDetaching &&
@@ -924,13 +908,15 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 onPointerDownTab={handleTabPointerDown}
                 isDragging={dragState?.tabId === tab.id}
                 isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
-                dragStyle={getTabDragTransformStyle(
-                  dragState,
-                  tab.id,
-                  false,
-                  'vertical',
-                  visibleUnpinnedIds
-                )}
+                dragStyle={
+                  getTabDragTransformStyle(
+                    dragState,
+                    tab.id,
+                    false,
+                    'vertical',
+                    visibleUnpinnedIds
+                  ) ?? VERTICAL_ROW_CONTAINMENT
+                }
                 dropIndicator={
                   dragState && !dragState.isDetaching && dragState.dropTarget?.targetTabId === tab.id
                     ? dragState.dropTarget.placeAfter
@@ -1020,13 +1006,15 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                     onPointerDownTab={handleTabPointerDown}
                     isDragging={dragState?.tabId === tab.id}
                     isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
-                    dragStyle={getTabDragTransformStyle(
-                      dragState,
-                      tab.id,
-                      false,
-                      'vertical',
-                      visibleUnpinnedIds
-                    )}
+                    dragStyle={
+                      getTabDragTransformStyle(
+                        dragState,
+                        tab.id,
+                        false,
+                        'vertical',
+                        visibleUnpinnedIds
+                      ) ?? VERTICAL_ROW_CONTAINMENT
+                    }
                     dropIndicator={
                       dragState &&
                       !dragState.isDetaching &&
@@ -1248,7 +1236,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         <div
           className={
             verticalTabsCollapsed
-              ? 'flex flex-col items-center gap-1.5 w-full'
+              ? 'flex flex-col items-center gap-1.5 w-full max-h-[168px] overflow-y-auto no-scrollbar py-0.5'
               : 'grid grid-cols-4 gap-1'
           }
         >
@@ -1280,9 +1268,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                       }
                     : undefined
                 }
-                className={`relative flex items-center justify-center rounded-xl border transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
+                className={`relative flex items-center justify-center rounded-xl border transition-[background-color,border-color,color,transform] active:scale-[0.97] shrink-0 ${
                   verticalTabsCollapsed
-                    ? 'w-9 h-8'
+                    ? 'w-9 h-8 gap-0.5'
                     : isNarrowWidth
                       ? 'h-8 px-1 gap-0.5'
                       : 'h-8 px-1.5 gap-1'
@@ -1293,14 +1281,12 @@ export const VerticalTabBar: React.FC = React.memo(() => {
                 }`}
               >
                 <span
-                  className="w-2 h-2 rounded-full shrink-0"
+                  className={`${verticalTabsCollapsed ? 'w-1.5 h-1.5' : 'w-2 h-2'} rounded-full shrink-0`}
                   style={{ backgroundColor: wsHex }}
                 />
-                {!verticalTabsCollapsed && (
-                  <span className="text-chrome-secondary shrink-0">
-                    {renderWorkspaceIcon(ws.icon)}
-                  </span>
-                )}
+                <span className="text-chrome-secondary shrink-0">
+                  {renderWorkspaceIcon(ws.icon)}
+                </span>
                 {wsCount > 0 && !verticalTabsCollapsed && (
                   <span className="text-[9.5px] tabular-nums text-chrome-muted">
                     {wsCount}
@@ -1317,13 +1303,17 @@ export const VerticalTabBar: React.FC = React.memo(() => {
         <button
           type="button"
           onClick={async () => {
-            const count = await api.tabs.hibernateInactive();
-            showToast(
-              count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
-              'success'
-            );
+            try {
+              const count = await api.tabs.hibernateInactive();
+              showToast(
+                count > 0 ? `${count} ${t('tabs.hibernated')}` : t('eco.hibernateNow'),
+                'success'
+              );
+            } catch {
+              showToast(t('common.actionFailed'), 'error');
+            }
           }}
-          aria-label={t('eco.hibernateNow')}
+          aria-label={t('tabs.sleepIdle')}
           title={t('eco.hibernateNow')}
           className={`btn-ghost h-8 gap-1.5 text-[11px] shrink-0 ${
             verticalTabsCollapsed ? 'w-9 mx-auto' : isNarrowWidth ? 'w-7 px-0' : 'px-2 min-w-0'
@@ -1332,7 +1322,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
           {!verticalTabsCollapsed && (
             <span className={isNarrowWidth ? 'sr-only' : 'truncate'}>
-              {t('tabs.sleepIdle')} {hibernatedCount > 0 ? `(${hibernatedCount})` : ''}
+              {hibernatedCount > 0 ? `${t('tabs.sleepIdle')} (${hibernatedCount})` : t('tabs.sleepIdle')}
             </span>
           )}
         </button>

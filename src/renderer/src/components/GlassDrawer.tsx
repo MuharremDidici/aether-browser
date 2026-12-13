@@ -32,7 +32,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
     workspaces,
     activeWorkspaceId,
   } = useTabsCore();
-  const { setGlassDrawerOpen } = useOverlay();
+  const { setGlassDrawerOpen, focusOmnibox } = useOverlay();
   const { shieldStats } = useShieldStats();
   const { metrics } = useMetrics();
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
@@ -64,6 +64,12 @@ export const GlassDrawer: React.FC = React.memo(() => {
   return (
     <aside
       aria-label={t('glassDrawer.title')}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          setGlassDrawerOpen?.(false);
+        }
+      }}
       className={`${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass'} w-[264px] shrink-0 h-full flex flex-col select-none z-20 overflow-hidden ${
         framedCanvas
           ? 'aether-rail-card rounded-[14px] border border-chrome'
@@ -136,8 +142,9 @@ export const GlassDrawer: React.FC = React.memo(() => {
             </span>
             <button
               type="button"
-              onClick={() => {
-                void api.tabs.create({ workspaceId: activeWorkspaceId });
+              onClick={async () => {
+                await api.tabs.create({ workspaceId: activeWorkspaceId });
+                focusOmnibox();
               }}
               aria-label={t('tabs.newTab')}
               title={t('tabs.newTab')}

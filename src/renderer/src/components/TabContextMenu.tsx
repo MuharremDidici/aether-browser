@@ -410,6 +410,8 @@ export const TabContextMenu: React.FC = () => {
             <div className="my-1 border-t border-chrome" />
             <button
               type="button"
+              role="menuitem"
+              aria-expanded={showContainers}
               onClick={() => setShowContainers((s) => !s)}
               className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
             >
@@ -432,6 +434,7 @@ export const TabContextMenu: React.FC = () => {
                   >
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={async () => {
                         try {
                           await Promise.all(
@@ -494,6 +497,7 @@ export const TabContextMenu: React.FC = () => {
           <button
             key={g.id}
             type="button"
+            role="menuitem"
             onClick={() => {
               const nextGroupId = !isMultiSelect && tab.groupId === g.id ? null : g.id;
               targetTabs.forEach((item) => api.tabs.setGroup(item.id, nextGroupId));
@@ -603,6 +607,10 @@ export const TabContextMenu: React.FC = () => {
             <MenuItem
               icon={<X className="w-3.5 h-3.5" />}
               label={t('tabs.closeOthers')}
+              disabled={
+                workspaceTabs.length <= 1 ||
+                workspaceTabs.every((x) => targetTabs.some((sel) => sel.id === x.id) || x.isPinned)
+              }
               onClick={() => void handleCloseOthers()}
             />
             <MenuItem
@@ -649,6 +657,7 @@ const MenuItem: React.FC<{
 }> = ({ icon, label, disabled = false, onClick }) => (
   <button
     type="button"
+    role="menuitem"
     disabled={disabled}
     onClick={onClick}
     className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-left transition-colors ${

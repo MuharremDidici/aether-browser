@@ -109,15 +109,16 @@ function getMaxBytesForSpec(spec: QrVersionSpec): number {
   return Math.floor((spec.totalDataBytes * 8 - headerBits) / 8);
 }
 
-function generateQrMatrix(text: string): { matrix: boolean[][]; truncated: boolean } {
+function generateQrMatrix(text: string): { matrix: boolean[][]; exceeded: boolean } {
   const rawBytes = new TextEncoder().encode(text);
-  const truncated = rawBytes.length > MAX_QR_PAYLOAD_BYTES;
+  if (rawBytes.length > MAX_QR_PAYLOAD_BYTES) {
+    return { matrix: [], exceeded: true };
+  }
 
   const spec =
     QR_VERSIONS.find((s) => rawBytes.length <= getMaxBytesForSpec(s)) ??
     QR_VERSIONS[QR_VERSIONS.length - 1]!;
-  const maxBytes = getMaxBytesForSpec(spec);
-  const payload = rawBytes.slice(0, maxBytes);
+  const payload = rawBytes;
   const lenFieldBits = spec.v >= 10 ? 16 : 8;
 
   // Encode Byte-mode bitstream: [0100][8/16-bit len][bytes][0000 terminator][pad]
@@ -305,7 +306,7 @@ function generateQrMatrix(text: string): { matrix: boolean[][]; truncated: boole
     }
   }
 
-  return { matrix: grid, truncated };
+  return { matrix: grid, exceeded: false };
 }
 
 export const QrCodeModal: React.FC = () => {
@@ -319,10 +320,25 @@ export const QrCodeModal: React.FC = () => {
   const isInternal = !activeTab || isInternalUrl(activeTab.url);
   const url = !isInternal && activeTab?.url ? activeTab.url : '';
 
-  const { matrix, truncated } = useMemo(() => {
-    if (!qrModalOpen || !url) return { matrix: [] as boolean[][], truncated: false };
+  const { matrix, exceeded } = useMemo(() => {
+    if (!qrModalOpen || !url) return { matrix: [] as boolean[][], exceeded: false };
     return generateQrMatrix(url);
   }, [qrModalOpen, url]);
+
+  const qrPathD = useMemo(() => {
+    if (matrix.length === 0) return '';
+    const segments: string[] = [];
+    for (let r = 0; r < matrix.length; r++) {
+      const row = matrix[r];
+      if (!row) continue;
+      for (let c = 0; c < row.length; c++) {
+        if (row[c]) {
+          segments.push(`M${c} ${r}h1v1h-1z`);
+        }
+      }
+    }
+    return segments.join('');
+  }, [matrix]);
 
   if (!qrModalOpen) return null;
 
@@ -409,6 +425,27 @@ export const QrCodeModal: React.FC = () => {
             <div className="text-[12.5px] font-semibold text-chrome">{t('siteInfo.internal')}</div>
             <p className="text-[11.5px] text-chrome-muted">{t('reader.webOnly')}</p>
           </div>
+        ) : exceeded ? (
+          <div className="space-y-3">
+            <div className="py-4 px-3 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-left text-[var(--aether-warning-fg)]">
+              <div className="flex items-start gap-2 text-[12px] font-semibold">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{t('qr.capacityExceeded', { max: MAX_QR_PAYLOAD_BYTES })}</span>
+              </div>
+              <p className="text-[11px] opacity-90 pl-6">{t('qr.capacityWarning')}</p>
+            </div>
+            <div className="text-[11px] font-mono text-chrome truncate px-2 py-1 rounded-lg bg-chrome-bg border border-chrome">
+              {url}
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCopyCleanUrl()}
+              className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              {t('qr.copyClean')}
+            </button>
+          </div>
         ) : (
           <>
             <div className="inline-block p-3 rounded-2xl bg-white border border-chrome shadow-sm">
@@ -417,28 +454,13 @@ export const QrCodeModal: React.FC = () => {
                 xmlns="http://www.w3.org/2000/svg"
                 width={200}
                 height={200}
-                viewBox={`-2 -2 ${size + 4} ${size + 4}`}
+                viewBox={`-4 -4 ${size + 8} ${size + 8}`}
                 shapeRendering="crispEdges"
               >
-                <rect x={-2} y={-2} width={size + 4} height={size + 4} fill="#ffffff" />
-                {matrix.map((row, r) =>
-                  row.map((dark, c) =>
-                    dark ? (
-                      <rect key={`${r}-${c}`} x={c} y={r} width={1} height={1} fill="#090a0f" />
-                    ) : null
-                  )
-                )}
+                <rect x={-4} y={-4} width={size + 8} height={size + 8} fill="#ffffff" />
+                <path d={qrPathD} fill="#090a0f" />
               </svg>
             </div>
-
-            {truncated && (
-              <div className="flex items-start gap-2 text-left px-2.5 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] text-[var(--aether-warning-fg)]">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                <span>
-                  URL exceeds {MAX_QR_PAYLOAD_BYTES} bytes QR capacity and was truncated.
-                </span>
-              </div>
-            )}
 
             <div className="space-y-1">
               <div className="text-[12px] text-chrome-muted">{t('qr.subtitle')}</div>

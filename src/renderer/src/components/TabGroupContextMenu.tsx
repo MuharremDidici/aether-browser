@@ -1,5 +1,4 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Trash2, Ungroup } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroup, TabGroupColor } from '@shared/types';
@@ -7,17 +6,12 @@ import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrow
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { getGroupColorHex } from '../utils/theme';
+import { FloatingLayerPortal } from './FloatingLayerPortal';
 
 export interface GroupContextMenuState {
   group: TabGroup;
   x: number;
   y: number;
-}
-
-function renderInFloatingLayer(node: React.ReactNode): React.ReactNode {
-  if (typeof document === 'undefined') return node;
-  const host = document.getElementById('aether-floating-layer');
-  return host ? createPortal(node, host) : node;
 }
 
 export const TabGroupContextMenu: React.FC<{
@@ -109,9 +103,10 @@ export const TabGroupContextMenu: React.FC<{
   const left = clampedPos?.left ?? Math.max(8, Math.min(state.x, window.innerWidth - 248));
   const top = clampedPos?.top ?? Math.max(8, Math.min(state.y, window.innerHeight - 240));
 
-  return renderInFloatingLayer(
-    <div
-      className="fixed inset-0 z-50"
+  return (
+    <FloatingLayerPortal>
+      <div
+        className="fixed inset-0 z-50"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -201,5 +196,6 @@ export const TabGroupContextMenu: React.FC<{
         </div>
       </div>
     </div>
+    </FloatingLayerPortal>
   );
 };

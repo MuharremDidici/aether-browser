@@ -25,9 +25,10 @@ import {
   getTabIslandKey,
   useTabIslands,
 } from '../store/tabIslands';
-import { aetherExtras, startWindowDrag } from '../services/aetherClient';
+import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
+import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
@@ -125,9 +126,9 @@ export const Titlebar: React.FC = React.memo(() => {
 
   const handleReorder = useCallback(
     async (fromId: string, toId: string, placeAfter: boolean) => {
-      await aetherExtras.reorderTabs(fromId, toId, placeAfter);
+      await api.tabs.reorder(fromId, toId, placeAfter);
     },
-    []
+    [api]
   );
 
   const handleDetachToWindow = useCallback(
@@ -659,56 +660,81 @@ export const Titlebar: React.FC = React.memo(() => {
     t,
   ]);
 
-  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const renderedPinnedTabs = useMemo(() => {
+    if (!isHorizontal) return null;
+    return pinnedTabs.map((tab, pIdx) => {
+      const nextPinned = pinnedTabs[pIdx + 1];
+      const showPinnedSep =
+        nextPinned &&
+        tab.id !== activeTabId &&
+        nextPinned.id !== activeTabId &&
+        dragState?.tabId !== tab.id &&
+        dragState?.tabId !== nextPinned.id;
+      return (
+        <React.Fragment key={tab.id}>
+          <TabItem
+            tab={tab}
+            isActive={tab.id === activeTabId}
+            isSelected={selectedSet.has(tab.id)}
+            tabIndex={tab.id === activeTabId ? 0 : -1}
+            isInSplit={
+              splitView.enabled &&
+              (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+            }
+            variant="horizontal"
+            reducedMotion={ecoReducedMotion}
+            workspaceColorHex={workspaceColorHex}
+            onActivate={handleActivate}
+            onMultiSelect={handleMultiSelect}
+            onClose={handleClose}
+            onToggleMute={handleToggleMute}
+            onContextMenu={handleContextMenu}
+            onPointerDownTab={handleTabPointerDown}
+            isDragging={dragState?.tabId === tab.id}
+            isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+            dragStyle={getTabDragTransformStyle(
+              dragState,
+              tab.id,
+              tab.isPinned,
+              'horizontal',
+              pinnedIds
+            )}
+            dropIndicator={null}
+            onHoverStart={handleHoverStart}
+            onHoverEnd={handleHoverEnd}
+          />
+          {showPinnedSep && (
+            <div
+              aria-hidden="true"
+              className="w-px h-3.5 mb-2 bg-[var(--aether-border)] shrink-0"
+            />
+          )}
+        </React.Fragment>
+      );
+    });
+  }, [
+    isHorizontal,
+    pinnedTabs,
+    pinnedIds,
+    activeTabId,
+    selectedSet,
+    splitView,
+    ecoReducedMotion,
+    workspaceColorHex,
+    handleActivate,
+    handleMultiSelect,
+    handleClose,
+    handleToggleMute,
+    handleContextMenu,
+    handleTabPointerDown,
+    dragState,
+    handleHoverStart,
+    handleHoverEnd,
+  ]);
 
-  useEffect(() => {
-    return () => {
-      dragCleanupRef.current?.();
-    };
-  }, []);
-
-  const handleTitlebarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, a, [role="tab"], [data-tab-id], .app-no-drag')) return;
-
-    if (e.detail === 2) {
-      e.preventDefault();
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
-      api.window.toggleMaximize();
-      return;
-    }
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    dragCleanupRef.current?.();
-
-    const cleanup = () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', cleanup);
-      window.removeEventListener('blur', cleanup);
-      if (dragCleanupRef.current === cleanup) {
-        dragCleanupRef.current = null;
-      }
-    };
-
-    const onMouseMove = (ev: MouseEvent) => {
-      if ((ev.buttons & 1) !== 1) {
-        cleanup();
-        return;
-      }
-      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
-        cleanup();
-        startWindowDrag();
-      }
-    };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', cleanup);
-    window.addEventListener('blur', cleanup);
-  };
+  const handleTitlebarMouseDown = useWindowDragHandle({
+    onToggleMaximize: () => api.window.toggleMaximize(),
+  });
 
   // Only Floating Deck ('classic') horizontal mode uses the separate 40px Titlebar row
   if (!isHorizontal || (settings.chromeStyle ?? 'island') !== 'classic') {
@@ -833,56 +859,7 @@ export const Titlebar: React.FC = React.memo(() => {
               }}
             />
           )}
-          {pinnedTabs.map((tab, pIdx) => {
-            const nextPinned = pinnedTabs[pIdx + 1];
-            const showPinnedSep =
-              nextPinned &&
-              tab.id !== activeTabId &&
-              nextPinned.id !== activeTabId &&
-              dragState?.tabId !== tab.id &&
-              dragState?.tabId !== nextPinned.id;
-            return (
-              <React.Fragment key={tab.id}>
-                <TabItem
-                  tab={tab}
-                  isActive={tab.id === activeTabId}
-                  isSelected={selectedSet.has(tab.id)}
-                  tabIndex={tab.id === activeTabId ? 0 : -1}
-                  isInSplit={
-                    splitView.enabled &&
-                    (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
-                  }
-                  variant="horizontal"
-                  reducedMotion={ecoReducedMotion}
-                  workspaceColorHex={workspaceColorHex}
-                  onActivate={handleActivate}
-                  onMultiSelect={handleMultiSelect}
-                  onClose={handleClose}
-                  onToggleMute={handleToggleMute}
-                  onContextMenu={handleContextMenu}
-                  onPointerDownTab={handleTabPointerDown}
-                  isDragging={dragState?.tabId === tab.id}
-                  isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
-                  dragStyle={getTabDragTransformStyle(
-                    dragState,
-                    tab.id,
-                    tab.isPinned,
-                    'horizontal',
-                    pinnedIds
-                  )}
-                  dropIndicator={null}
-                  onHoverStart={handleHoverStart}
-                  onHoverEnd={handleHoverEnd}
-                />
-                {showPinnedSep && (
-                  <div
-                    aria-hidden="true"
-                    className="w-px h-3.5 mb-2 bg-[var(--aether-border)] shrink-0"
-                  />
-                )}
-              </React.Fragment>
-            );
-          })}
+          {renderedPinnedTabs}
 
           {pinnedTabs.length > 0 && unpinnedTabs.length > 0 && (
             <div className="w-px h-4 mb-2 bg-[var(--aether-border-strong)] mx-1 shrink-0" />

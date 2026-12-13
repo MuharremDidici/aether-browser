@@ -22,6 +22,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
           </span>
           <button
             type="button"
+            aria-pressed={splitView.activePane === 'left'}
             onClick={() => api.splitView.setActivePane('left')}
             title={`${t('split.left')}: ${leftTab?.title || '—'}`}
             className={`min-w-0 flex-1 max-w-[210px] px-2 py-0.5 rounded-lg truncate border transition-colors text-left ${
@@ -43,6 +44,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
           </button>
           <button
             type="button"
+            aria-pressed={splitView.activePane === 'right'}
             onClick={() => api.splitView.setActivePane('right')}
             title={`${t('split.right')}: ${rightTab?.title || '—'}`}
             className={`min-w-0 flex-1 max-w-[210px] px-2 py-0.5 rounded-lg truncate border transition-colors text-left ${
@@ -62,6 +64,7 @@ export const SplitViewBar: React.FC = React.memo(() => {
               <button
                 key={r}
                 type="button"
+                aria-pressed={Math.abs(splitView.ratio - r) < 0.05}
                 onClick={() => api.splitView.setRatio(r)}
                 className={`px-1.5 sm:px-2 py-0.5 rounded-md text-[10.5px] tabular-nums transition-colors ${
                   Math.abs(splitView.ratio - r) < 0.05

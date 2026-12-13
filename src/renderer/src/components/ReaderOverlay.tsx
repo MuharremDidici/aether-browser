@@ -28,6 +28,7 @@ type InlineNode =
 
 type ReaderBlock =
   | { tag: 'h1' | 'h2' | 'h3' | 'p' | 'blockquote' | 'li'; nodes: InlineNode[]; plainText: string }
+  | { tag: 'ul' | 'ol'; items: { nodes: InlineNode[]; plainText: string }[]; plainText: string }
   | { tag: 'pre'; plainText: string }
   | { tag: 'img'; src: string; alt: string; plainText: string };
 
@@ -40,7 +41,7 @@ interface ReaderPrefs {
 }
 
 const READER_PREFS_STORAGE_KEY = 'aether.reader.prefs';
-const ALLOWED_BLOCK_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'P', 'BLOCKQUOTE', 'PRE', 'LI', 'IMG']);
+const ALLOWED_BLOCK_TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'P', 'BLOCKQUOTE', 'PRE', 'LI', 'UL', 'OL', 'IMG']);
 
 function isSafeHttpUrl(raw: string): boolean {
   const trimmed = raw.trim();
@@ -257,6 +258,15 @@ function parseSafeReaderBlocks(contentHtml?: string, textContent?: string): Read
         .querySelectorAll('script, style, iframe, object, embed, noscript, svg')
         .forEach((n) => n.remove());
       const blocks: ReaderBlock[] = [];
+      const pushNestedImages = (el: Element) => {
+        el.querySelectorAll('img').forEach((imgEl) => {
+          const src = imgEl.getAttribute('src') ?? '';
+          const alt = (imgEl.getAttribute('alt') ?? '').trim();
+          if (isSafeHttpUrl(src)) {
+            blocks.push({ tag: 'img', src, alt, plainText: alt });
+          }
+        });
+      };
       const walk = (node: Element) => {
         for (const child of Array.from(node.children)) {
           if (ALLOWED_BLOCK_TAGS.has(child.tagName)) {
@@ -268,22 +278,53 @@ function parseSafeReaderBlocks(contentHtml?: string, textContent?: string): Read
               }
               continue;
             }
+            if (child.tagName === 'UL' || child.tagName === 'OL') {
+              const listItems = Array.from(child.children).filter((c) => c.tagName === 'LI');
+              if (listItems.length > 0) {
+                const items: { nodes: InlineNode[]; plainText: string }[] = [];
+                for (const li of listItems) {
+                  const liText = (li.textContent || '').replace(/\s+/g, ' ').trim();
+                  if (liText) {
+                    items.push({
+                      nodes: extractInlineFromDom(li),
+                      plainText: liText,
+                    });
+                  }
+                }
+                if (items.length > 0) {
+                  blocks.push({
+                    tag: child.tagName.toLowerCase() as 'ul' | 'ol',
+                    items,
+                    plainText: items.map((item) => item.plainText).join('. '),
+                  });
+                }
+                for (const li of listItems) {
+                  pushNestedImages(li);
+                }
+              } else {
+                walk(child);
+              }
+              continue;
+            }
             const text = (child.textContent || '').replace(/\s+/g, ' ').trim();
             if (text) {
               const lower = child.tagName.toLowerCase();
               if (lower === 'pre') {
                 blocks.push({ tag: 'pre', plainText: child.textContent || text });
               } else {
-                const tag: Exclude<ReaderBlock['tag'], 'pre' | 'img'> =
+                const tag: Exclude<ReaderBlock['tag'], 'pre' | 'img' | 'ul' | 'ol'> =
                   lower === 'h4'
                     ? 'h3'
-                    : (lower as Exclude<ReaderBlock['tag'], 'pre' | 'img'>);
+                    : (lower as Exclude<ReaderBlock['tag'], 'pre' | 'img' | 'ul' | 'ol'>);
                 blocks.push({
                   tag,
                   nodes: extractInlineFromDom(child),
                   plainText: text,
                 });
               }
+            }
+            if (child.tagName !== 'PRE') {
+              pushNestedImages(child);
             }
           } else {
             walk(child);
@@ -473,7 +514,7 @@ export const ReaderOverlay: React.FC = () => {
     const rates = [0.75, 1, 1.25, 1.5, 2];
     const next = rates[(rates.indexOf(ttsRate) + 1) % rates.length] ?? 1;
     setTtsRate(next);
-    if (ttsState === 'playing') {
+    if (ttsState === 'playing' || ttsState === 'paused') {
       speakFromIndex(ttsIndexRef.current, next);
     }
   };
@@ -830,6 +871,22 @@ export const ReaderOverlay: React.FC = () => {
                     >
                       <code>{block.plainText}</code>
                     </pre>
+                  );
+                case 'ul':
+                  return (
+                    <ul key={idx} className="list-disc pl-6 space-y-1.5 my-2">
+                      {block.items.map((item, itemIdx) => (
+                        <li key={itemIdx}>{renderInlineNodes(item.nodes, openArticleLink)}</li>
+                      ))}
+                    </ul>
+                  );
+                case 'ol':
+                  return (
+                    <ol key={idx} className="list-decimal pl-6 space-y-1.5 my-2">
+                      {block.items.map((item, itemIdx) => (
+                        <li key={itemIdx}>{renderInlineNodes(item.nodes, openArticleLink)}</li>
+                      ))}
+                    </ol>
                   );
                 case 'li':
                   return (

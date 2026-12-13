@@ -2,11 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Globe, Moon, RotateCcw, Search, Sparkles, Sun, Volume2, VolumeX, X } from 'lucide-react';
 import type { ClosedTabEntry } from '@shared/types';
 import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
-import { aetherExtras } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { formatRelativeTime, fuzzyMatch, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
 import { AnchoredPopover } from './AnchoredPopover';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './popovers/usePopoverAnchor';
+import { getLocalizedWorkspaceName } from './TabItem';
 
 const TabSearchFavicon: React.FC<{
   src?: string;
@@ -61,17 +61,17 @@ export const TabSearchPopover: React.FC = () => {
       return;
     }
     setSelectedIdx(0);
-    aetherExtras
-      .getClosedTabs()
+    api.tabs
+      .getClosed()
       .then(setClosedTabs)
       .catch(() => setClosedTabs([]));
-  }, [isOpen]);
+  }, [isOpen, api]);
 
   const wsMap = useMemo(() => {
     const m = new Map<string, string>();
-    workspaces.forEach((w) => m.set(w.id, w.name));
+    workspaces.forEach((w) => m.set(w.id, getLocalizedWorkspaceName(w, t)));
     return m;
-  }, [workspaces]);
+  }, [workspaces, t]);
 
   const filteredOpen = useMemo(() => {
     const q = query.trim();

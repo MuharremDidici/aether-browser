@@ -135,6 +135,7 @@ export const Sidebar: React.FC = React.memo(() => {
   );
   const [panelWidth, setPanelWidth] = useState<number>(() => loadSidebarWidth());
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const isResizingRef = useRef(false);
 
   const enabledApps = (settings.sidebarApps ?? []).filter((a) => a.enabled);
   const showRail = !railCollapsed && (railPinned || enabledApps.length > 0);
@@ -157,7 +158,9 @@ export const Sidebar: React.FC = React.memo(() => {
     const panelW = isPanelOpen ? Math.min(panelWidth, Math.round(window.innerWidth * 0.85)) : 0;
     const railW = showRail ? 44 : 0;
     document.documentElement.style.setProperty('--aether-sidebar-offset', `${panelW + railW}px`);
-    invalidateCutouts?.();
+    if (!isResizingRef.current) {
+      invalidateCutouts?.();
+    }
     return () => {
       document.documentElement.style.setProperty('--aether-sidebar-offset', '0px');
     };
@@ -207,6 +210,7 @@ export const Sidebar: React.FC = React.memo(() => {
     if (e.button !== 0 || !isPanelOpen) return;
     e.preventDefault();
     resizeCleanupRef.current?.();
+    isResizingRef.current = true;
     const startX = e.clientX;
     const startW = panelWidth;
     const targetEl = e.currentTarget;
@@ -217,15 +221,26 @@ export const Sidebar: React.FC = React.memo(() => {
       // ignore
     }
     let latestW = startW;
+    let rafId: number | null = null;
     const onMove = (ev: PointerEvent) => {
       const next = Math.max(
         MIN_SIDEBAR_WIDTH,
         Math.min(MAX_SIDEBAR_WIDTH, Math.round(startW + (startX - ev.clientX)))
       );
       latestW = next;
-      setPanelWidth(next);
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          setPanelWidth(latestW);
+        });
+      }
     };
     const cleanup = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      isResizingRef.current = false;
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onUp, true);
@@ -243,6 +258,7 @@ export const Sidebar: React.FC = React.memo(() => {
     };
     const onUp = () => {
       cleanup();
+      setPanelWidth(latestW);
       try {
         localStorage.setItem(SIDEBAR_WIDTH_KEY, String(latestW));
       } catch {
@@ -327,11 +343,17 @@ export const Sidebar: React.FC = React.memo(() => {
           />
 
           <div className="flex items-center justify-between px-2 h-10 border-b border-chrome shrink-0">
-            <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar">
+            <div
+              role="tablist"
+              aria-label={t('toolbar.sidebar')}
+              className="flex items-center gap-0.5 overflow-x-auto no-scrollbar"
+            >
               {panelTabs.map((pt) => (
                 <button
                   key={pt.id}
                   type="button"
+                  role="tab"
+                  aria-selected={sidebarPanel === pt.id}
                   title={pt.label}
                   aria-label={pt.label}
                   onClick={() => setSidebarPanel(pt.id)}

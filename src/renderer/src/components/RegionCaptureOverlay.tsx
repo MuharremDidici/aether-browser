@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Crop, Download, Loader2, RotateCcw, X } from 'lucide-react';
+import { Copy, Crop, Download, Loader2, RotateCcw, X } from 'lucide-react';
 import type { ScreenshotClip } from '@shared/types';
 import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
@@ -491,9 +491,6 @@ export const RegionCaptureOverlay: React.FC<{
           >
             <X className="w-3.5 h-3.5" />
           </button>
-          <span className="sr-only">
-            <Check className="w-3 h-3" />
-          </span>
         </div>
       )}
     </div>

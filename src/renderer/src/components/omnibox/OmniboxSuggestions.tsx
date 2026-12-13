@@ -12,6 +12,7 @@ import type { OmniboxSuggestion, Workspace } from '@shared/types';
 import { useI18n } from '../../i18n';
 import { getGroupColorHex, normalizeHexColor } from '../../utils/theme';
 import { isSafeChromeImageSrc } from '../../utils/format';
+import { getLocalizedWorkspaceName } from '../TabItem';
 import { formatDisplaySubtitle, getHighlightSegments } from './omniboxUtils';
 
 interface OmniboxSuggestionsProps {
@@ -166,7 +167,7 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
                   className="w-1.5 h-1.5 rounded-full shrink-0"
                   style={{ backgroundColor: wsColor }}
                 />
-                {ws.name}
+                {getLocalizedWorkspaceName(ws, t)}
               </span>
             )}
 

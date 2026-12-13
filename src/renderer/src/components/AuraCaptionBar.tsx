@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { Copy, Minus, SlidersHorizontal, Square, X } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { startWindowDrag } from '../services/aetherClient';
+import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import {
   useOverlay,
   useSettings,
@@ -25,62 +25,10 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   const { tunnelStatus } = useTunnel();
   const { activeTabId, activeWorkspace } = useTabsCore();
   const { activePopover, setActivePopover } = useOverlay();
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    return () => {
-      dragCleanupRef.current?.();
-    };
-  }, []);
-
-  const handleBarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement | null;
-    if (
-      target?.closest(
-        'button, a, input, select, textarea, [role="button"], [data-no-drag="true"]'
-      )
-    ) {
-      return;
-    }
-
-    if (e.detail === 2) {
-      e.preventDefault();
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
-      void api.window.toggleMaximize();
-      return;
-    }
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    dragCleanupRef.current?.();
-
-    const cleanup = () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', cleanup);
-      window.removeEventListener('blur', cleanup);
-      if (dragCleanupRef.current === cleanup) {
-        dragCleanupRef.current = null;
-      }
-    };
-
-    const onMouseMove = (ev: MouseEvent) => {
-      if ((ev.buttons & 1) !== 1) {
-        cleanup();
-        return;
-      }
-      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
-        cleanup();
-        startWindowDrag(activeTabId ?? undefined);
-      }
-    };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', cleanup);
-    window.addEventListener('blur', cleanup);
-  };
+  const handleBarMouseDown = useWindowDragHandle({
+    onToggleMaximize: () => api.window.toggleMaximize(),
+    tabId: activeTabId ?? undefined,
+  });
 
   const wsColor = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)

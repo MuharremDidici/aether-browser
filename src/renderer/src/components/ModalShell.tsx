@@ -2,6 +2,16 @@ import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useI18n } from '../i18n';
+
+function useOptionalCloseLabel(): string {
+  try {
+    const { t } = useI18n();
+    return t('common.close');
+  } catch {
+    return 'Close';
+  }
+}
 
 export interface ModalShellProps {
   isOpen: boolean;
@@ -30,7 +40,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   icon,
   headerExtra,
   footer,
-  closeLabel = 'Close',
+  closeLabel,
   maxWidthClassName = 'max-w-md',
   className = '',
   scrim = false,
@@ -38,6 +48,8 @@ export const ModalShell: React.FC<ModalShellProps> = ({
   autoFocus = true,
   children,
 }) => {
+  const defaultCloseLabel = useOptionalCloseLabel();
+  const resolvedCloseLabel = closeLabel ?? defaultCloseLabel;
   const dialogRef = useRef<HTMLDivElement>(null);
 
   useFocusTrap(isOpen, dialogRef, {
@@ -97,7 +109,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
               {headerExtra}
               <button
                 type="button"
-                aria-label={closeLabel}
+                aria-label={resolvedCloseLabel}
                 onClick={onClose}
                 className="btn-ghost w-7 h-7"
               >

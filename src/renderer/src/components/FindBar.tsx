@@ -4,9 +4,50 @@ import { useFindResult, useOverlay, useSettings, useTabsCore } from '../store/us
 import { useI18n } from '../i18n';
 
 const FIND_MARK_ATTR = 'data-aether-find-mark';
+const FIND_HIGHLIGHT_KEY = 'aether-find';
+const FIND_ACTIVE_HIGHLIGHT_KEY = 'aether-find-active';
+const FIND_HIGHLIGHT_STYLE_ID = 'aether-find-highlight-style';
+
+type InternalMatch =
+  | { kind: 'range'; range: Range }
+  | { kind: 'mark'; element: HTMLElement };
+
+interface CssHighlightRegistryLike {
+  set: (name: string, highlight: unknown) => void;
+  delete: (name: string) => void;
+}
+
+function getCssHighlightsRegistry(): CssHighlightRegistryLike | null {
+  if (
+    typeof CSS !== 'undefined' &&
+    'highlights' in CSS &&
+    typeof Highlight !== 'undefined'
+  ) {
+    return (CSS as unknown as { highlights?: CssHighlightRegistryLike }).highlights ?? null;
+  }
+  return null;
+}
+
+function ensureCssHighlightStyles(): void {
+  if (typeof document === 'undefined' || document.getElementById(FIND_HIGHLIGHT_STYLE_ID)) {
+    return;
+  }
+  const style = document.createElement('style');
+  style.id = FIND_HIGHLIGHT_STYLE_ID;
+  style.textContent = [
+    `::highlight(${FIND_HIGHLIGHT_KEY}) { background-color: rgba(250, 204, 21, 0.35); color: inherit; }`,
+    `::highlight(${FIND_ACTIVE_HIGHLIGHT_KEY}) { background-color: var(--aether-accent); color: var(--aether-accent-fg); }`,
+  ].join('\n');
+  document.head?.appendChild(style);
+}
 
 function clearInternalHighlights(): void {
   if (typeof document === 'undefined') return;
+  const registry = getCssHighlightsRegistry();
+  if (registry) {
+    registry.delete(FIND_HIGHLIGHT_KEY);
+    registry.delete(FIND_ACTIVE_HIGHLIGHT_KEY);
+  }
   const marks = document.querySelectorAll(`mark[${FIND_MARK_ATTR}="true"]`);
   marks.forEach((mark) => {
     const parent = mark.parentNode;
@@ -16,13 +57,54 @@ function clearInternalHighlights(): void {
   });
 }
 
-function applyActiveMarkStyle(marks: HTMLElement[], activeIdx: number): void {
-  marks.forEach((el, idx) => {
+function getPreferredScrollBehavior(): ScrollBehavior {
+  if (typeof window === 'undefined') return 'auto';
+  const prefersReduced = Boolean(
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  );
+  return prefersReduced ? 'auto' : 'smooth';
+}
+
+function applyActiveMatchStyle(matches: InternalMatch[], activeIdx: number): void {
+  const scrollBehavior = getPreferredScrollBehavior();
+  const registry = getCssHighlightsRegistry();
+
+  if (registry && matches.every((m) => m.kind === 'range')) {
+    ensureCssHighlightStyles();
+    const inactiveRanges: Range[] = [];
+    let activeRange: Range | null = null;
+    matches.forEach((m, idx) => {
+      if (m.kind !== 'range') return;
+      if (idx === activeIdx) activeRange = m.range;
+      else inactiveRanges.push(m.range);
+    });
+    if (inactiveRanges.length > 0) {
+      registry.set(FIND_HIGHLIGHT_KEY, new Highlight(...inactiveRanges));
+    } else {
+      registry.delete(FIND_HIGHLIGHT_KEY);
+    }
+    if (activeRange) {
+      registry.set(FIND_ACTIVE_HIGHLIGHT_KEY, new Highlight(activeRange));
+      const container = (activeRange as Range).startContainer;
+      const targetEl =
+        container.nodeType === Node.ELEMENT_NODE
+          ? (container as HTMLElement)
+          : container.parentElement;
+      targetEl?.scrollIntoView?.({ block: 'center', behavior: scrollBehavior });
+    } else {
+      registry.delete(FIND_ACTIVE_HIGHLIGHT_KEY);
+    }
+    return;
+  }
+
+  matches.forEach((m, idx) => {
+    if (m.kind !== 'mark') return;
+    const el = m.element;
     if (idx === activeIdx) {
       el.style.backgroundColor = 'var(--aether-accent)';
       el.style.color = 'var(--aether-accent-fg)';
       el.style.borderRadius = '2px';
-      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      el.scrollIntoView({ block: 'center', behavior: scrollBehavior });
     } else {
       el.style.backgroundColor = 'rgba(250, 204, 21, 0.35)';
       el.style.color = 'inherit';
@@ -31,7 +113,7 @@ function applyActiveMarkStyle(marks: HTMLElement[], activeIdx: number): void {
   });
 }
 
-function highlightInternalMatches(query: string, matchCase: boolean): HTMLElement[] {
+function highlightInternalMatches(query: string, matchCase: boolean): InternalMatch[] {
   clearInternalHighlights();
   if (!query || typeof document === 'undefined') return [];
   const root = document.querySelector<HTMLElement>('[data-aether-internal-root="true"]');
@@ -58,7 +140,26 @@ function highlightInternalMatches(query: string, matchCase: boolean): HTMLElemen
     current = walker.nextNode();
   }
 
-  const createdMarks: HTMLElement[] = [];
+  // Prefer non-destructive CSS Custom Highlight API so React-owned text nodes stay intact
+  if (getCssHighlightsRegistry()) {
+    const matches: InternalMatch[] = [];
+    for (const textNode of textNodes) {
+      const value = textNode.nodeValue ?? '';
+      const haystack = matchCase ? value : value.toLowerCase();
+      let idx = haystack.indexOf(needle);
+      while (idx !== -1) {
+        const range = document.createRange();
+        range.setStart(textNode, idx);
+        range.setEnd(textNode, idx + query.length);
+        matches.push({ kind: 'range', range });
+        idx = haystack.indexOf(needle, idx + query.length);
+      }
+    }
+    return matches;
+  }
+
+  // Fallback for environments lacking CSS.highlights
+  const createdMarks: InternalMatch[] = [];
   for (const textNode of textNodes) {
     const value = textNode.nodeValue ?? '';
     const haystack = matchCase ? value : value.toLowerCase();
@@ -75,7 +176,7 @@ function highlightInternalMatches(query: string, matchCase: boolean): HTMLElemen
       mark.setAttribute(FIND_MARK_ATTR, 'true');
       mark.textContent = value.slice(idx, idx + query.length);
       frag.appendChild(mark);
-      createdMarks.push(mark);
+      createdMarks.push({ kind: 'mark', element: mark });
       cursor = idx + query.length;
       idx = haystack.indexOf(needle, cursor);
     }
@@ -100,21 +201,45 @@ export const FindBar: React.FC = () => {
     active: 0,
     total: 0,
   });
-  const internalMarksRef = useRef<HTMLElement[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const internalMatchesRef = useRef<InternalMatch[]>([]);
   const internalIdxRef = useRef(0);
+  const searchSeqRef = useRef(0);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const isInternal = Boolean(!activeTab || activeTab.url.startsWith('aether://'));
 
   useEffect(() => {
     if (findBarOpen) {
+      if (!wasOpenRef.current && typeof document !== 'undefined') {
+        const active = document.activeElement;
+        previousFocusRef.current = active instanceof HTMLElement ? active : null;
+      }
+      wasOpenRef.current = true;
       inputRef.current?.focus();
       inputRef.current?.select();
     } else {
+      if (wasOpenRef.current) {
+        wasOpenRef.current = false;
+        const prev = previousFocusRef.current;
+        previousFocusRef.current = null;
+        if (prev && prev.isConnected) {
+          prev.focus();
+        }
+      }
       clearInternalHighlights();
-      internalMarksRef.current = [];
+      internalMatchesRef.current = [];
       setInternalState({ active: 0, total: 0 });
+      setIsSearching(false);
     }
   }, [findBarOpen]);
+
+  useEffect(() => {
+    if (findResult && findResult.tabId === activeTabId) {
+      setIsSearching(false);
+    }
+  }, [findResult, activeTabId]);
 
   useEffect(() => {
     return () => {
@@ -123,14 +248,14 @@ export const FindBar: React.FC = () => {
   }, []);
 
   const stepInternalMatch = useCallback((forward: boolean) => {
-    const marks = internalMarksRef.current;
-    if (marks.length === 0) return;
+    const matches = internalMatchesRef.current;
+    if (matches.length === 0) return;
     const next = forward
-      ? (internalIdxRef.current + 1) % marks.length
-      : (internalIdxRef.current - 1 + marks.length) % marks.length;
+      ? (internalIdxRef.current + 1) % matches.length
+      : (internalIdxRef.current - 1 + matches.length) % matches.length;
     internalIdxRef.current = next;
-    applyActiveMarkStyle(marks, next);
-    setInternalState({ active: next + 1, total: marks.length });
+    applyActiveMatchStyle(matches, next);
+    setInternalState({ active: next + 1, total: matches.length });
   }, []);
 
   const findNext = useCallback(
@@ -141,9 +266,16 @@ export const FindBar: React.FC = () => {
         return;
       }
       if (!activeTabId) return;
+      const seq = ++searchSeqRef.current;
+      setIsSearching(true);
       api.tabs
         .findInPage(activeTabId, query, { forward, matchCase, findNext: true })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (searchSeqRef.current === seq) {
+            setIsSearching(false);
+          }
+        });
     },
     [api, activeTabId, query, matchCase, isInternal, stepInternalMatch]
   );
@@ -168,20 +300,21 @@ export const FindBar: React.FC = () => {
   useEffect(() => {
     if (!findBarOpen) return;
     if (isInternal) {
+      setIsSearching(false);
       if (activeTabId) api.tabs.stopFind(activeTabId).catch(() => {});
       const timer = window.setTimeout(() => {
         if (!query) {
           clearInternalHighlights();
-          internalMarksRef.current = [];
+          internalMatchesRef.current = [];
           setInternalState({ active: 0, total: 0 });
           return;
         }
-        const marks = highlightInternalMatches(query, matchCase);
-        internalMarksRef.current = marks;
+        const matches = highlightInternalMatches(query, matchCase);
+        internalMatchesRef.current = matches;
         internalIdxRef.current = 0;
-        if (marks.length > 0) {
-          applyActiveMarkStyle(marks, 0);
-          setInternalState({ active: 1, total: marks.length });
+        if (matches.length > 0) {
+          applyActiveMatchStyle(matches, 0);
+          setInternalState({ active: 1, total: matches.length });
         } else {
           setInternalState({ active: 0, total: 0 });
         }
@@ -192,25 +325,39 @@ export const FindBar: React.FC = () => {
     }
 
     clearInternalHighlights();
-    internalMarksRef.current = [];
-    if (!activeTabId) return;
+    internalMatchesRef.current = [];
+    if (!activeTabId) {
+      setIsSearching(false);
+      return;
+    }
     if (!query) {
+      setIsSearching(false);
       api.tabs.stopFind(activeTabId).catch(() => {});
       return;
     }
+    const seq = ++searchSeqRef.current;
+    setIsSearching(true);
     const timer = window.setTimeout(() => {
       api.tabs
         .findInPage(activeTabId, query, { forward: true, matchCase, findNext: false })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (searchSeqRef.current === seq) {
+            setIsSearching(false);
+          }
+        });
     }, 60);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+    };
   }, [api, activeTabId, activeTab?.url, query, matchCase, findBarOpen, isInternal]);
 
   if (!findBarOpen) return null;
 
   const handleClose = () => {
     clearInternalHighlights();
-    internalMarksRef.current = [];
+    internalMatchesRef.current = [];
+    setIsSearching(false);
     setFindBarOpen(false);
     if (activeTabId) api.tabs.stopFind(activeTabId).catch(() => {});
   };
@@ -218,6 +365,7 @@ export const FindBar: React.FC = () => {
   const hasNoMatches = isInternal
     ? Boolean(query) && internalState.total === 0
     : Boolean(query) &&
+      !isSearching &&
       findResult !== null &&
       findResult.tabId === activeTabId &&
       findResult.matches === 0;
@@ -226,11 +374,13 @@ export const FindBar: React.FC = () => {
     ? query
       ? `${internalState.active}/${internalState.total}`
       : ''
-    : query && findResult && findResult.tabId === activeTabId
-      ? `${findResult.activeMatchOrdinal}/${findResult.matches}`
-      : query
-        ? '0/0'
-        : '';
+    : !query
+      ? ''
+      : isSearching
+        ? '…'
+        : findResult && findResult.tabId === activeTabId
+          ? `${findResult.activeMatchOrdinal}/${findResult.matches}`
+          : '0/0';
 
   return (
     <div

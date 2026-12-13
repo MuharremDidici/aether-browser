@@ -142,17 +142,25 @@ export const BookmarksBar: React.FC = React.memo(() => {
     if (barWidth <= 0) return;
 
     const rightWidth = allBookmarksRef.current?.offsetWidth ?? 110;
-    const foldersReserve = folderNames.length * 120;
+    const bookmarkEls = Array.from(
+      measureEl.querySelectorAll<HTMLElement>('[data-measure-kind="bookmark"]')
+    );
+    const folderEls = Array.from(
+      measureEl.querySelectorAll<HTMLElement>('[data-measure-kind="folder"]')
+    );
+    const gap = 4;
+    let foldersReserve = 0;
+    for (let i = 0; i < folderEls.length; i++) {
+      foldersReserve += (i > 0 || bookmarkEls.length > 0 ? gap : 0) + (folderEls[i]?.offsetWidth || 0);
+    }
     const horizontalChrome = 28; // px-2.5 + gap buffers
     const moreBtnReserve = 52;
     const availWithoutMore = Math.max(0, barWidth - horizontalChrome - rightWidth - foldersReserve);
     const availWithMore = Math.max(0, availWithoutMore - moreBtnReserve);
 
-    const children = Array.from(measureEl.children) as HTMLElement[];
-    const gap = 4;
     let totalAll = 0;
-    for (let i = 0; i < children.length; i++) {
-      totalAll += (i > 0 ? gap : 0) + (children[i]?.offsetWidth || 100);
+    for (let i = 0; i < bookmarkEls.length; i++) {
+      totalAll += (i > 0 ? gap : 0) + (bookmarkEls[i]?.offsetWidth || 100);
     }
 
     if (totalAll <= availWithoutMore) {
@@ -162,15 +170,15 @@ export const BookmarksBar: React.FC = React.memo(() => {
 
     let used = 0;
     let count = 0;
-    for (let i = 0; i < children.length; i++) {
-      const w = children[i]?.offsetWidth || 100;
+    for (let i = 0; i < bookmarkEls.length; i++) {
+      const w = bookmarkEls[i]?.offsetWidth || 100;
       const nextUsed = used + (i > 0 ? gap : 0) + w;
       if (nextUsed > availWithMore) break;
       used = nextUsed;
       count++;
     }
     setVisibleCount(count);
-  }, [allBarBookmarks.length, folderNames.length]);
+  }, [allBarBookmarks.length, folderNames]);
 
   useEffect(() => {
     recomputeVisibleCount();
@@ -254,6 +262,38 @@ export const BookmarksBar: React.FC = React.memo(() => {
     }
   };
 
+  const handleCtxMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setCtxMenu(null);
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') {
+      return;
+    }
+    const container = ctxMenuRef.current;
+    if (!container) return;
+    const items = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')
+    );
+    if (items.length === 0) return;
+    e.preventDefault();
+    const target = e.target as HTMLElement | null;
+    const currentIdx = target ? items.indexOf(target as HTMLButtonElement) : -1;
+    let nextIdx = 0;
+    if (e.key === 'ArrowDown') {
+      nextIdx = currentIdx === -1 ? 0 : (currentIdx + 1) % items.length;
+    } else if (e.key === 'ArrowUp') {
+      nextIdx = currentIdx <= 0 ? items.length - 1 : currentIdx - 1;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = items.length - 1;
+    }
+    items[nextIdx]?.focus();
+  };
+
   const renderContextMenu = () => {
     if (!ctxMenu) return null;
     const menuNode = (
@@ -269,37 +309,46 @@ export const BookmarksBar: React.FC = React.memo(() => {
       >
         <div
           ref={ctxMenuRef}
+          tabIndex={-1}
           role="menu"
+          aria-label={ctxMenu.bm.title || t('bookmarks.title')}
           data-aether-cutout="true"
           data-cutout-interactive="true"
-          className="surface-popover fixed w-48 max-w-[calc(100vw-16px)] rounded-xl bg-chrome-surface border border-chrome py-1.5 text-[12px] text-chrome"
+          className="surface-popover fixed w-48 max-w-[calc(100vw-16px)] rounded-xl bg-chrome-surface border border-chrome py-1.5 text-[12px] text-chrome outline-none"
           style={{
             left: Math.max(8, Math.min(ctxMenu.x, window.innerWidth - 200)),
             top: Math.max(8, Math.min(ctxMenu.y, window.innerHeight - 170)),
           }}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={handleCtxMenuKeyDown}
         >
           <button
             type="button"
+            role="menuitem"
+            tabIndex={-1}
             onClick={() => {
               void api.tabs.create({ url: ctxMenu.bm.url, activate: true });
               setCtxMenu(null);
             }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover focus-visible:bg-chrome-hover text-left outline-none"
           >
             <ExternalLink className="w-3.5 h-3.5 text-chrome-muted" />
             {t('bookmarks.openNewTab')}
           </button>
           <button
             type="button"
+            role="menuitem"
+            tabIndex={-1}
             onClick={() => openEditModal(ctxMenu.bm)}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover focus-visible:bg-chrome-hover text-left outline-none"
           >
             <Pencil className="w-3.5 h-3.5 text-chrome-muted" />
             {t('common.edit')}
           </button>
           <button
             type="button"
+            role="menuitem"
+            tabIndex={-1}
             onClick={async () => {
               try {
                 await navigator.clipboard.writeText(ctxMenu.bm.url);
@@ -309,7 +358,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
               }
               setCtxMenu(null);
             }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
+            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover focus-visible:bg-chrome-hover text-left outline-none"
           >
             <Copy className="w-3.5 h-3.5 text-chrome-muted" />
             {t('bookmarks.copyUrl')}
@@ -317,6 +366,8 @@ export const BookmarksBar: React.FC = React.memo(() => {
           <div className="my-1 border-t border-chrome" />
           <button
             type="button"
+            role="menuitem"
+            tabIndex={-1}
             onClick={async () => {
               try {
                 await api.bookmarks.remove(ctxMenu.bm.id);
@@ -327,7 +378,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
               }
               setCtxMenu(null);
             }}
-            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-left"
+            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--aether-danger-bg)] focus-visible:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-left outline-none"
           >
             <Trash2 className="w-3.5 h-3.5" />
             {t('bookmarks.deleteBookmark')}
@@ -345,10 +396,10 @@ export const BookmarksBar: React.FC = React.memo(() => {
   return (
     <div
       ref={barRef}
-      className="relative flex items-center h-8 px-2.5 gap-1 bg-chrome-surface border-t border-chrome overflow-hidden shrink-0"
+      className="relative flex items-center h-8 px-2.5 gap-1 bg-chrome-surface overflow-hidden shrink-0"
     >
       {/* Hidden measurement strip so dynamic ResizeObserver overflow never flickers */}
-      {allBarBookmarks.length > 0 && (
+      {(allBarBookmarks.length > 0 || folderNames.length > 0) && (
         <div
           ref={measureRef}
           aria-hidden="true"
@@ -357,10 +408,22 @@ export const BookmarksBar: React.FC = React.memo(() => {
           {allBarBookmarks.map((bm) => (
             <span
               key={`m-${bm.id}`}
+              data-measure-kind="bookmark"
               className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-[12px] shrink-0 max-w-[160px]"
             >
               <span className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">{bm.title}</span>
+            </span>
+          ))}
+          {folderNames.map((folderName) => (
+            <span
+              key={`m-folder-${folderName}`}
+              data-measure-kind="folder"
+              className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[12px] shrink-0 max-w-[140px]"
+            >
+              <span className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{folderName}</span>
+              <span className="w-3 h-3 shrink-0" />
             </span>
           ))}
         </div>

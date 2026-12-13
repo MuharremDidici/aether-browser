@@ -188,6 +188,11 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
 
     const title = getDisplayTabTitle(tab, t);
     const isSleeping = Boolean(tab.isHibernated || tab.isSuspended);
+    const sleepTooltip = tab.isHibernated
+      ? t('tabs.hibernated')
+      : tab.isSuspended
+        ? t('eco.sleeping')
+        : undefined;
     const accentLineColor = groupColorHex || islandColorHex || workspaceColorHex;
 
     const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -270,6 +275,21 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
         </span>
       );
     };
+
+    const renderStatusIconSlot = (sizeClass = 'w-4 h-4') => (
+      <div
+        title={sleepTooltip}
+        className={`relative flex items-center justify-center ${sizeClass} shrink-0`}
+      >
+        {renderIcon()}
+        {tab.isSuspended && !tab.isHibernated && (
+          <span
+            title={t('eco.sleeping')}
+            className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400 ring-1 ring-[var(--aether-surface)]"
+          />
+        )}
+      </div>
+    );
 
     const renderCornerAudioBadge = (posClass: string) => {
       if (!tab.isAudible && !tab.isMuted) return null;
@@ -370,15 +390,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
           )}
 
           {/* Favicon / Loader / Hibernation / Suspended dot / Letter fallback */}
-          <div className="relative flex items-center justify-center w-4 h-4 shrink-0">
-            {renderIcon()}
-            {tab.isSuspended && !tab.isHibernated && (
-              <span
-                title={t('eco.sleeping')}
-                className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400 ring-1 ring-[var(--aether-surface)]"
-              />
-            )}
-          </div>
+          {renderStatusIconSlot('w-4 h-4')}
 
           {tab.isPinned && renderCornerAudioBadge('bottom-0.5 right-0.5')}
 
@@ -479,12 +491,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
               className="pointer-events-none absolute bottom-0 left-1.5 right-1.5 h-[2px] rounded-full bg-accent z-20"
             />
           )}
-          <div className="relative flex items-center justify-center w-5 h-5">
-            {renderIcon()}
-            {tab.isSuspended && !tab.isHibernated && (
-              <span className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
-            )}
-          </div>
+          {renderStatusIconSlot('w-5 h-5')}
           {renderCornerAudioBadge('bottom-0.5 right-0.5')}
         </div>
       );
@@ -540,12 +547,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             className="pointer-events-none absolute bottom-0 left-2 right-2 h-[2px] rounded-full bg-accent z-20"
           />
         )}
-        <div className="relative flex items-center justify-center w-4 h-4 shrink-0">
-          {renderIcon()}
-          {tab.isSuspended && !tab.isHibernated && (
-            <span className="absolute -bottom-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-amber-400" />
-          )}
-        </div>
+        {renderStatusIconSlot('w-4 h-4')}
 
         {collapsed && renderCornerAudioBadge('bottom-0.5 right-0.5')}
 

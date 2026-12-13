@@ -26,8 +26,8 @@ import {
   useShieldStats,
   useToast,
 } from '../../store/useBrowserStore';
-import { aetherExtras } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
+import { getLocalizedWorkspaceName } from '../TabItem';
 import {
   computeAccessibleAccentText,
   getEffectiveSurfaceHex,
@@ -174,7 +174,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
             className="w-1.5 h-1.5 rounded-full shrink-0"
             style={{ backgroundColor: activeWorkspaceHex }}
           />
-          <span className="max-w-[72px] truncate">{activeWorkspace.name}</span>
+          <span className="max-w-[72px] truncate">{getLocalizedWorkspaceName(activeWorkspace, t)}</span>
         </button>
       )}
 
@@ -377,7 +377,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
                 setPageActionsOpen(false);
                 if (!activeTab) return;
                 try {
-                  await aetherExtras.readingList.add({
+                  await api.readingList.add({
                     url: activeTab.url,
                     title: activeTab.title || activeTab.url,
                     favicon: activeTab.favicon,

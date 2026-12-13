@@ -44,9 +44,10 @@ import {
   getTabIslandKey,
   useTabIslands,
 } from '../store/tabIslands';
-import { aetherExtras, startWindowDrag } from '../services/aetherClient';
+import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
 import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
+import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { getContrastTextColor, getGroupColorHex, normalizeHexColor, resolveThemePolarity } from '../utils/theme';
 import { isSafeChromeImageSrc } from '../utils/format';
 import { AnchoredPopover } from './AnchoredPopover';
@@ -118,7 +119,6 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
   const hoverTimerRef = useRef<number | null>(null);
   const lastHoverClosedAtRef = useRef<number>(0);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
   const backBtnRef = useRef<HTMLButtonElement>(null);
   const forwardBtnRef = useRef<HTMLButtonElement>(null);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
@@ -155,7 +155,6 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
     () => () => {
       clearHoverTimer();
       clearLongPress();
-      dragCleanupRef.current?.();
     },
     [clearHoverTimer, clearLongPress]
   );
@@ -207,9 +206,9 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
   const handleReorder = useCallback(
     async (fromId: string, toId: string, placeAfter: boolean) => {
-      await aetherExtras.reorderTabs(fromId, toId, placeAfter);
+      await api.tabs.reorder(fromId, toId, placeAfter);
     },
-    []
+    [api]
   );
 
   const handleDetachToWindow = useCallback(
@@ -749,50 +748,66 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
     t,
   ]);
 
-  const handleBarMouseDown = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, a, form, [role="tab"], [data-tab-id], .app-no-drag')) {
-      return;
-    }
+  const renderedPinnedTabs = useMemo(
+    () =>
+      pinnedTabs.map((tab) => (
+        <TabItem
+          key={tab.id}
+          tab={tab}
+          isActive={tab.id === activeTabId}
+          isSelected={selectedSet.has(tab.id)}
+          tabIndex={tab.id === activeTabId ? 0 : -1}
+          isInSplit={
+            splitView.enabled &&
+            (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+          }
+          variant="horizontal"
+          capsule
+          reducedMotion={ecoReducedMotion}
+          workspaceColorHex={workspaceColorHex}
+          onActivate={handleActivate}
+          onMultiSelect={handleMultiSelect}
+          onClose={handleClose}
+          onToggleMute={handleToggleMute}
+          onContextMenu={handleContextMenu}
+          onPointerDownTab={handleTabPointerDown}
+          isDragging={dragState?.tabId === tab.id}
+          isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+          dragStyle={getTabDragTransformStyle(
+            dragState,
+            tab.id,
+            tab.isPinned,
+            'horizontal',
+            pinnedIds
+          )}
+          dropIndicator={null}
+          onHoverStart={handleHoverStart}
+          onHoverEnd={handleHoverEnd}
+        />
+      )),
+    [
+      pinnedTabs,
+      pinnedIds,
+      activeTabId,
+      selectedSet,
+      splitView,
+      ecoReducedMotion,
+      workspaceColorHex,
+      handleActivate,
+      handleMultiSelect,
+      handleClose,
+      handleToggleMute,
+      handleContextMenu,
+      handleTabPointerDown,
+      dragState,
+      handleHoverStart,
+      handleHoverEnd,
+    ]
+  );
 
-    if (e.detail === 2) {
-      e.preventDefault();
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
-      void api.window.toggleMaximize();
-      return;
-    }
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    dragCleanupRef.current?.();
-
-    const cleanup = () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', cleanup);
-      window.removeEventListener('blur', cleanup);
-      if (dragCleanupRef.current === cleanup) {
-        dragCleanupRef.current = null;
-      }
-    };
-
-    const onMouseMove = (ev: MouseEvent) => {
-      if ((ev.buttons & 1) !== 1) {
-        cleanup();
-        return;
-      }
-      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
-        cleanup();
-        startWindowDrag();
-      }
-    };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', cleanup);
-    window.addEventListener('blur', cleanup);
-  };
+  const handleBarMouseDown = useWindowDragHandle({
+    onToggleMaximize: () => api.window.toggleMaximize(),
+  });
 
   const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
   const moreToolsLabel = t('toolbar.moreTools');
@@ -936,7 +951,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       )}
 
       {/* Morphing Smart Address Capsule */}
-      <div className="app-no-drag shrink-0">
+      <div className="app-no-drag flex-1 min-w-[180px] max-w-[340px] lg:max-w-[440px]">
         <Omnibox compactIsland />
       </div>
 
@@ -1010,41 +1025,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
             />
           )}
 
-          {pinnedTabs.map((tab) => (
-            <TabItem
-              key={tab.id}
-              tab={tab}
-              isActive={tab.id === activeTabId}
-              isSelected={selectedSet.has(tab.id)}
-              tabIndex={tab.id === activeTabId ? 0 : -1}
-              isInSplit={
-                splitView.enabled &&
-                (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
-              }
-              variant="horizontal"
-              capsule
-              reducedMotion={ecoReducedMotion}
-              workspaceColorHex={workspaceColorHex}
-              onActivate={handleActivate}
-              onMultiSelect={handleMultiSelect}
-              onClose={handleClose}
-              onToggleMute={handleToggleMute}
-              onContextMenu={handleContextMenu}
-              onPointerDownTab={handleTabPointerDown}
-              isDragging={dragState?.tabId === tab.id}
-              isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
-              dragStyle={getTabDragTransformStyle(
-                dragState,
-                tab.id,
-                tab.isPinned,
-                'horizontal',
-                pinnedIds
-              )}
-              dropIndicator={null}
-              onHoverStart={handleHoverStart}
-              onHoverEnd={handleHoverEnd}
-            />
-          ))}
+          {renderedPinnedTabs}
 
           {pinnedTabs.length > 0 && unpinnedTabs.length > 0 && (
             <div className="w-px h-4 bg-[var(--aether-border-strong)] mx-0.5 shrink-0" />
@@ -1122,7 +1103,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         {tunnelStatus.mode !== 'off' && (
           <TunnelStatusButton compactLabelBreakpoint="2xl" />
         )}
-        <DownloadsBadgeButton className="hidden md:inline-flex" />
+        <DownloadsBadgeButton className="hidden min-[1080px]:inline-flex" />
 
         <span className="hidden min-[1080px]:inline-flex items-center gap-0.5">
           <NavButton
@@ -1186,7 +1167,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
         <NavButton
           label={t('controlCenter.switchToVertical')}
-          className="hidden sm:inline-flex"
+          className="hidden min-[1080px]:inline-flex"
           onClick={() =>
             void api.settings.update({
               tabLayout: 'vertical',
@@ -1199,7 +1180,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
 
         <NavButton
           label={t('controlCenter.toggleTheme')}
-          className="hidden sm:inline-flex"
+          className="hidden min-[1080px]:inline-flex"
           onClick={() =>
             void api.settings.update({
               theme: isDarkTheme ? 'light' : 'dark',
@@ -1330,14 +1311,6 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       >
         <div className="py-1.5 text-[12px] text-chrome">
           <OverflowItem
-            icon={<SlidersHorizontal className="w-4 h-4 text-accent" />}
-            label={t('controlCenter.title')}
-            onClick={() => {
-              setOverflowMenuOpen(false);
-              setActivePopover('control-center');
-            }}
-          />
-          <OverflowItem
             icon={<Search className="w-4 h-4 text-accent" />}
             label={t('tabs.searchTabs')}
             onClick={() => {
@@ -1345,14 +1318,16 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               setActivePopover('tab-search');
             }}
           />
-          <OverflowItem
-            icon={<GlobeLock className="w-4 h-4 text-accent" />}
-            label={t('tunnel.title')}
-            onClick={() => {
-              setOverflowMenuOpen(false);
-              setActivePopover('tunnel');
-            }}
-          />
+          {tunnelStatus.mode === 'off' && (
+            <OverflowItem
+              icon={<GlobeLock className="w-4 h-4 text-accent" />}
+              label={t('tunnel.title')}
+              onClick={() => {
+                setOverflowMenuOpen(false);
+                setActivePopover('tunnel');
+              }}
+            />
+          )}
           <OverflowItem
             icon={<Leaf className="w-4 h-4 text-[var(--aether-success-fg)]" />}
             label={t('eco.title')}
@@ -1369,16 +1344,6 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
               setActivePopover('downloads');
             }}
           />
-          {mediaTabCount > 0 && (
-            <OverflowItem
-              icon={<Headphones className="w-4 h-4 text-[var(--aether-success-fg)]" />}
-              label={`${t('media.title')} (${mediaTabCount})`}
-              onClick={() => {
-                setOverflowMenuOpen(false);
-                setActivePopover('media');
-              }}
-            />
-          )}
           <div className="my-1 border-t border-chrome" />
           <OverflowItem
             icon={<Sparkles className="w-4 h-4 text-accent" />}

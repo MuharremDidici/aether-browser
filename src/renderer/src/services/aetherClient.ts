@@ -2,7 +2,6 @@
 import type { AetherAPI } from '@shared/ipc';
 import type {
   BrowserSettings,
-  ClosedTabEntry,
   CustomSearchEngine,
   FilterListInfo,
   FilterListsStatus,
@@ -18,7 +17,6 @@ import type {
   UserAgentPreset,
 } from '@shared/types';
 import type {
-  ClearBrowsingDataOptions,
   FolderPickResult,
   ForgetfulDomainToggleResult,
   PermissionPromptPayload,
@@ -126,64 +124,3 @@ export function resetAetherAPICache(): void {
 export function startWindowDrag(tabId?: string): void {
   getAetherAPI().window.startDrag(tabId);
 }
-
-/**
- * @deprecated Use `getAetherAPI()` directly. Retained temporarily until Wave 2 component migration completes.
- */
-export const aetherExtras = {
-  async reorderTabs(fromId: string, toId: string, placeAfter = false): Promise<void> {
-    await getAetherAPI().tabs.reorder(fromId, toId, placeAfter);
-  },
-  async getClosedTabs(): Promise<ClosedTabEntry[]> {
-    return getAetherAPI().tabs.getClosed();
-  },
-  async pip(tabId: string): Promise<{ ok: boolean }> {
-    return getAetherAPI().tabs.togglePip(tabId);
-  },
-  async savePdf(tabId: string): Promise<{ ok: boolean; path?: string }> {
-    const res = await getAetherAPI().tabs.printToPdf(tabId);
-    return { ok: res.ok, path: res.path ?? undefined };
-  },
-  async translate(tabId: string, targetLang: string): Promise<void> {
-    await getAetherAPI().tabs.translate(tabId, targetLang);
-  },
-  async clearBrowsingData(options?: ClearBrowsingDataOptions): Promise<void> {
-    await getAetherAPI().security.clearBrowsingData(options ?? {});
-  },
-  readingList: {
-    list: () => getAetherAPI().readingList.list(),
-    add: (item: { url: string; title: string; favicon?: string }) =>
-      getAetherAPI().readingList.add(item),
-    toggleRead: (id: string) => getAetherAPI().readingList.toggleRead(id),
-    delete: (id: string) => getAetherAPI().readingList.delete(id),
-  },
-  notes: {
-    get: () => getAetherAPI().notes.get(),
-    save: (text: string) => getAetherAPI().notes.save(text),
-  },
-  onStatusBarText: (cb: (payload: { text: string }) => void) =>
-    getAetherAPI().on.statusBarText(cb),
-  translateInPlace: (tabId: string, targetLang: string) =>
-    getAetherAPI().tabs.translateInPlace(tabId, targetLang),
-  translateRestore: (tabId: string) => getAetherAPI().tabs.translateRestore(tabId),
-  translateText: (text: string, targetLang: string) =>
-    getAetherAPI().tabs.translateText(text, targetLang),
-  pageContextAction: (tabId: string, action: string, payload?: string) =>
-    getAetherAPI().tabs.contextAction(tabId, action, payload),
-  onTranslateState: (cb: (payload: TranslateStatePayload) => void) =>
-    getAetherAPI().on.translateState(cb),
-  applyBoost: (tabId: string, css: string) => getAetherAPI().boosts.apply(tabId, css),
-  listBoosts: () => getAetherAPI().boosts.list(),
-  saveBoost: (origin: string, config: SiteBoostConfig) =>
-    getAetherAPI().boosts.save(origin, config),
-  deleteBoost: (origin: string) => getAetherAPI().boosts.delete(origin),
-  copyCleanUrl: (tabId: string, fallbackUrl: string) =>
-    getAetherAPI().tabs.copyCleanUrl(tabId, fallbackUrl),
-  getFilterLists: () => getAetherAPI().security.getFilterLists(),
-  updateFilterLists: () => getAetherAPI().security.updateFilterLists(),
-  listSessions: () => getAetherAPI().sessions.list(),
-  saveSession: (name: string, fallbackTabs?: Array<{ url: string; title: string }>) =>
-    getAetherAPI().sessions.save(name, fallbackTabs),
-  restoreSession: (id: string) => getAetherAPI().sessions.restore(id),
-  deleteSession: (id: string) => getAetherAPI().sessions.delete(id),
-};

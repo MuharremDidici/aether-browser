@@ -30,9 +30,15 @@ export function buildSearchUrlForEngine(
   query: string
 ): string {
   const encoded = encodeURIComponent(query);
-  return engine.searchUrl.includes('{query}')
-    ? engine.searchUrl.replace('{query}', encoded)
-    : `${engine.searchUrl}${encoded}`;
+  if (engine.searchUrl.includes('{query}')) {
+    return engine.searchUrl.replace('{query}', encoded);
+  }
+  if (engine.searchUrl.includes('%s')) {
+    return engine.searchUrl.replace('%s', encoded);
+  }
+  if (!query) return engine.searchUrl;
+  const sep = engine.searchUrl.includes('?') ? '&' : '?';
+  return `${engine.searchUrl}${sep}q=${encoded}`;
 }
 
 export function shouldFetchRemoteOmniboxSuggestions(raw: string): boolean {
@@ -263,7 +269,7 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
       ce.keyword.toLowerCase().startsWith(prefix)
     );
     for (const ce of matchedCustom.slice(0, 5)) {
-      const targetUrl = ce.searchUrl.replace('{query}', encodeURIComponent(queryText));
+      const targetUrl = buildSearchUrlForEngine(ce, queryText);
       list.push({
         type: 'bang',
         title: queryText ? `${ce.name}: "${queryText}"` : `@${ce.keyword} — ${ce.name}`,
@@ -359,7 +365,8 @@ export function buildOmniboxSuggestions(params: BuildSuggestionsParams): Omnibox
     }
   }
 
-  if (!hasFallbackSearchOrDirectUrl && !q.startsWith('!') && !q.startsWith('@')) {
+  const hasBangMatch = list.some((s) => s.type === 'bang');
+  if (!hasFallbackSearchOrDirectUrl && !hasBangMatch) {
     list.push({
       type: looksLikeUrl ? 'url' : 'search',
       title: looksLikeUrl ? q : `${defaultEngine.name}: "${q}"`,
