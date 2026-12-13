@@ -620,7 +620,9 @@ describe('Static Security Invariants (Rust Tunnel Engine, WebView2 Args, Fronten
     }
 
     const proxySrc = prodByFile.get('crates/aether-tunnel/src/proxy.rs') ?? '';
-    expect(proxySrc).toContain('SocketAddr::from(([127, 0, 0, 1], 0))');
+    expect(proxySrc).toContain('bind_std_loopback_listener');
+    expect(proxySrc).toContain('SocketAddr::from(([127, 0, 0, 1], port))');
+    expect(proxySrc).toContain('SO_EXCLUSIVEADDRUSE');
     expect(proxySrc).toContain('Semaphore::new(MAX_CONCURRENT_CONNECTIONS)');
     expect(proxySrc).toContain('MAX_HEADER_BYTES');
     expect(proxySrc).toContain('503');
