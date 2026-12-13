@@ -439,14 +439,19 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
   });
 
   it('maintains interval stability, [] media response handling, and cross-layout anchors in popovers', () => {
+    const mediaHookSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/hooks/useMediaSessions.ts'),
+      'utf8'
+    );
+    expect(mediaHookSrc).toContain('tabsRef.current = tabs;');
+    expect(mediaHookSrc).toContain('if (Array.isArray(remote))');
+
     const ccSrc = readComponent(path.join('popovers', 'ControlCenterPopover.tsx'));
-    expect(ccSrc).toContain('tabsRef.current = tabs;');
-    expect(ccSrc).toContain('if (Array.isArray(remote))');
+    expect(ccSrc).toContain('useMediaSessions(');
     expect(ccSrc).toContain('themeScheduleEnabled: false');
 
     const mhSrc = readComponent(path.join('popovers', 'MediaHubPopover.tsx'));
-    expect(mhSrc).toContain('tabsRef.current = tabs;');
-    expect(mhSrc).toContain('if (Array.isArray(remote))');
+    expect(mhSrc).toContain('useMediaSessions(');
     expect(mhSrc).toContain("t('controlCenter.title')");
 
     const tabSearchSrc = readComponent('TabSearchPopover.tsx');

@@ -521,16 +521,22 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     );
     expect(tunnelErrorHtml).toContain('bg-[var(--aether-danger-fg)]');
 
+    const dragHookSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/hooks/useWindowDragHandle.ts'),
+      'utf8'
+    );
+    expect(dragHookSrc).toContain('Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4');
+
     const auraSrc = fs.readFileSync(
       path.join(ROOT, 'src/renderer/src/components/AuraCaptionBar.tsx'),
       'utf8'
     );
-    expect(auraSrc).toContain('Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4');
+    expect(auraSrc).toContain('useWindowDragHandle(');
     const verticalSrc = fs.readFileSync(
       path.join(ROOT, 'src/renderer/src/components/VerticalTabBar.tsx'),
       'utf8'
     );
-    expect(verticalSrc).toContain('Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4');
+    expect(verticalSrc).toContain('useWindowDragHandle(');
     expect(verticalSrc).toContain('data-popover-trigger="workspace"');
   });
 
@@ -594,12 +600,18 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     expect((AuraCaptionBar as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
     expect((GlassDrawer as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
 
+    const dragHookSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/hooks/useWindowDragHandle.ts'),
+      'utf8'
+    );
+    expect(dragHookSrc).toContain('e.detail === 2');
+
     const auraSrc = fs.readFileSync(
       path.join(ROOT, 'src/renderer/src/components/AuraCaptionBar.tsx'),
       'utf8'
     );
     expect(auraSrc).not.toContain('onDoubleClick=');
-    expect(auraSrc).toContain('e.detail === 2');
+    expect(auraSrc).toContain('useWindowDragHandle(');
 
     const ecoSettings: SettingsContextValue = {
       api: createPreviewFallbackAPI(),
