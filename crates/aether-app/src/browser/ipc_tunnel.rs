@@ -156,16 +156,9 @@ impl BrowserEngine {
                     };
                     match tunnel.set_mode(mode) {
                         Ok(status) => {
-                            let safe_saved = {
-                                let mut storage = self.storage_lock();
-                                let mut settings = storage.settings();
-                                settings.tunnel.mode = mode.as_str().to_string();
-                                let saved = storage.update_settings(settings);
-                                let mut safe = saved.redacted_for_ipc();
-                                safe.ai_api_key_configured = storage.has_ai_api_key();
-                                safe
-                            };
-                            self.emit("event:settings-updated", json!(safe_saved));
+                            let mut settings = self.storage_lock().settings();
+                            settings.tunnel.mode = mode.as_str().to_string();
+                            self.save_and_emit_settings(settings);
                             Ok(json!(status))
                         }
                         Err(err) => Err(err),
@@ -195,14 +188,7 @@ impl BrowserEngine {
                             Err(err) => return Some(Err(err)),
                         };
                         settings.tunnel = next_cfg;
-                        let safe_saved = {
-                            let mut storage = self.storage_lock();
-                            let saved = storage.update_settings(settings);
-                            let mut safe = saved.redacted_for_ipc();
-                            safe.ai_api_key_configured = storage.has_ai_api_key();
-                            safe
-                        };
-                        self.emit("event:settings-updated", json!(safe_saved));
+                        self.save_and_emit_settings(settings);
                         Ok(json!(status))
                     }
                     Err(err) => Err(err),

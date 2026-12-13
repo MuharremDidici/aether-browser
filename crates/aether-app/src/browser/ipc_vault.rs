@@ -759,21 +759,18 @@ impl BrowserEngine {
                     Ok(m) => {
                         let minutes = u32::try_from(m).unwrap_or(u32::MAX);
                         self.vault_lock().set_auto_lock_minutes(minutes);
-                        let safe_opt = {
-                            let mut storage = self.storage_lock();
+                        let next_settings = {
+                            let storage = self.storage_lock();
                             let mut s = storage.settings();
                             if s.vault_auto_lock_minutes != minutes {
                                 s.vault_auto_lock_minutes = minutes;
-                                let saved = storage.update_settings(s);
-                                let mut safe = saved.redacted_for_ipc();
-                                safe.ai_api_key_configured = storage.has_ai_api_key();
-                                Some(safe)
+                                Some(s)
                             } else {
                                 None
                             }
                         };
-                        if let Some(safe) = safe_opt {
-                            self.emit("event:settings-updated", json!(safe));
+                        if let Some(s) = next_settings {
+                            self.save_and_emit_settings(s);
                         }
                         let locked = self.check_vault_auto_lock();
                         let status = self.vault_lock().status();
@@ -1130,9 +1127,21 @@ impl BrowserEngine {
             return json!({ "ok": false });
         }
         if let Some(wv) = self.tab_webviews.get(&target_tab_id) {
+            let mut resumed = false;
+            if tab.is_suspended {
+                webview2_hooks::resume_webview(wv);
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == target_tab_id) {
+                    t.is_suspended = false;
+                }
+                self.pending_suspend_tabs.remove(&target_tab_id);
+                resumed = true;
+            }
             webview2_hooks::fill_credentials_in_tab(wv, &entry.username, &entry.password);
             zeroize_vault_entry(&mut entry);
             let _ = self.vault_lock().touch_last_used(&entry_id, now_millis());
+            if resumed {
+                self.emit_tabs_throttled();
+            }
             return json!({ "ok": true });
         }
         zeroize_vault_entry(&mut entry);

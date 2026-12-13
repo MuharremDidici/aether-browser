@@ -549,6 +549,28 @@ impl BrowserEngine {
         self.runtime.sync_translator_proxy();
     }
 
+    pub(super) fn redact_settings_with_key_status(
+        storage: &StorageManager,
+        saved: &aether_core::models::BrowserSettings,
+    ) -> aether_core::models::BrowserSettings {
+        let mut safe = saved.redacted_for_ipc();
+        safe.ai_api_key_configured = storage.has_ai_api_key();
+        safe
+    }
+
+    pub(super) fn save_and_emit_settings(
+        &mut self,
+        settings: aether_core::models::BrowserSettings,
+    ) -> aether_core::models::BrowserSettings {
+        let safe_saved = {
+            let mut storage = self.storage_lock();
+            let saved = storage.update_settings(settings);
+            Self::redact_settings_with_key_status(&storage, &saved)
+        };
+        self.emit("event:settings-updated", json!(&safe_saved));
+        safe_saved
+    }
+
     pub(super) fn emit(&self, channel: &str, payload: Value) {
         if let Some(window_id) = self.window_id {
             let _ = self.proxy.send_event(UserEvent::EmitEvent {

@@ -6,13 +6,37 @@ use super::tab_ops::{
     compute_redock_insert_index, prepare_adopted_live_tab, select_next_tab_in_workspace,
     stamp_outgoing_active_tab,
 };
-use super::{get_cursor_screen_pos, BrowserEngine, DetachedLiveTab};
+use super::{get_cursor_screen_pos, BrowserEngine, DetachedLiveTab, TabNavStack};
 use crate::events::UserEvent;
 use crate::webview2_hooks;
 use aether_core::models::{now_millis, Workspace};
 use serde_json::json;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 use tao::window::Window;
+
+const MAX_PENDING_TRANSFERRED_NAV_HISTORY: usize = 32;
+
+static PENDING_TRANSFERRED_NAV_HISTORY: LazyLock<Mutex<HashMap<String, TabNavStack>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) fn stash_nav_history(tab_id: &str, stack: TabNavStack) {
+    if let Ok(mut map) = PENDING_TRANSFERRED_NAV_HISTORY.lock() {
+        if map.len() >= MAX_PENDING_TRANSFERRED_NAV_HISTORY && !map.contains_key(tab_id) {
+            if let Some(evict_key) = map.keys().next().cloned() {
+                map.remove(&evict_key);
+            }
+        }
+        map.insert(tab_id.to_string(), stack);
+    }
+}
+
+pub(crate) fn take_nav_history(tab_id: &str) -> Option<TabNavStack> {
+    PENDING_TRANSFERRED_NAV_HISTORY
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(tab_id))
+}
 
 pub(crate) fn resolve_redock_workspace_and_parity(
     workspaces: &[Workspace],
@@ -113,7 +137,9 @@ impl BrowserEngine {
         self.pending_suspend_tabs.remove(tab_id);
         self.tab_visual_state.remove(tab_id);
         self.pending_allowed_local_files.remove(tab_id);
-        self.tab_nav_history.remove(tab_id);
+        if let Some(stack) = self.tab_nav_history.remove(tab_id) {
+            stash_nav_history(tab_id, stack);
+        }
         self.pending_ai_jobs.retain(|_, job| job.tab_id != tab_id);
         if self
             .pending_password_prompt
@@ -230,6 +256,9 @@ impl BrowserEngine {
         if detached.has_password_form {
             self.password_form_tabs.insert(tab_id.clone());
         }
+        if let Some(stack) = take_nav_history(&tab_id) {
+            self.tab_nav_history.insert(tab_id.clone(), stack);
+        }
 
         if tab.group_id.as_ref().is_some_and(|gid| {
             !self
@@ -307,6 +336,9 @@ impl BrowserEngine {
         }
         if detached.has_password_form {
             self.password_form_tabs.insert(tab_id.clone());
+        }
+        if let Some(stack) = take_nav_history(&tab_id) {
+            self.tab_nav_history.insert(tab_id.clone(), stack);
         }
 
         if tab.group_id.as_ref().is_some_and(|gid| {

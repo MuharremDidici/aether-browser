@@ -57,6 +57,7 @@ impl BrowserEngine {
         self.burn_forgetful_origins_for_closing_tabs(&all_tab_ids);
         self.storage_lock().flush();
 
+        self.drain_all_tab_webviews(&all_tab_ids);
         self.tabs.clear();
         self.tab_webviews.clear();
         self.pending_burn_webviews.clear();
@@ -92,6 +93,7 @@ impl BrowserEngine {
             self.storage_lock().flush();
         }
 
+        self.drain_all_tab_webviews(&all_tab_ids);
         self.tabs.clear();
         self.tab_webviews.clear();
         self.pending_burn_webviews.clear();

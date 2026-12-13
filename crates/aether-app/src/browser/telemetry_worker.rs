@@ -69,6 +69,33 @@ pub fn spawn_telemetry_worker(proxy: EventLoopProxy<UserEvent>) -> Sender<Teleme
     tx
 }
 
+/// Resets per-tab resource telemetry and sums `memory_kb` and `cpu_percent` across all
+/// renderer processes attributed to the same `tab_id`. Returns `true` if any tab changed.
+pub(crate) fn aggregate_tab_process_metrics(
+    tabs: &mut [aether_core::models::Tab],
+    processes: &[aether_core::models::ProcessMetric],
+) -> bool {
+    let prev: Vec<(u64, f32)> = tabs
+        .iter()
+        .map(|t| (t.memory_kb, t.cpu_percent))
+        .collect();
+    for tab in tabs.iter_mut() {
+        tab.memory_kb = 0;
+        tab.cpu_percent = 0.0;
+    }
+    for proc_m in processes {
+        if let Some(ref tid) = proc_m.tab_id {
+            if let Some(tab) = tabs.iter_mut().find(|t| &t.id == tid) {
+                tab.memory_kb = tab.memory_kb.saturating_add(proc_m.memory_kb);
+                tab.cpu_percent += proc_m.cpu_percent;
+            }
+        }
+    }
+    tabs.iter().zip(prev.iter()).any(|(tab, &(old_mem, old_cpu))| {
+        tab.memory_kb != old_mem || (tab.cpu_percent - old_cpu).abs() > 0.1
+    })
+}
+
 impl super::BrowserEngine {
     pub fn request_background_metrics(&mut self, window: &tao::window::Window) {
         if self.shutdown_done || window.is_minimized() {
@@ -113,20 +140,7 @@ impl super::BrowserEngine {
             self.tracked_pids = pids;
         }
 
-        let mut tab_changed = false;
-        for proc_m in &metrics.processes {
-            if let Some(ref tid) = proc_m.tab_id {
-                if let Some(tab) = self.tabs.iter_mut().find(|t| &t.id == tid) {
-                    if tab.memory_kb != proc_m.memory_kb
-                        || (tab.cpu_percent - proc_m.cpu_percent).abs() > 0.1
-                    {
-                        tab.memory_kb = proc_m.memory_kb;
-                        tab.cpu_percent = proc_m.cpu_percent;
-                        tab_changed = true;
-                    }
-                }
-            }
-        }
+        let tab_changed = aggregate_tab_process_metrics(&mut self.tabs, &metrics.processes);
         if tab_changed {
             self.emit_tabs_throttled();
         }

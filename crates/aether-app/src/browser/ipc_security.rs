@@ -26,6 +26,38 @@ pub fn parse_shield_config_update(
         .map_err(|e| format!("Invalid ShieldConfig payload: {e}"))
 }
 
+/// Normalizes `raw_host` via `normalize_domain_host` and builds/merges an optional `SiteShieldOverride`.
+pub(crate) fn parse_site_override_payload(
+    raw_host: &str,
+    existing: Option<&SiteShieldOverride>,
+    override_arg: Option<&Value>,
+) -> Result<(String, Option<SiteShieldOverride>), String> {
+    let host = normalize_domain_host(raw_host);
+    if host.is_empty() {
+        return Err("Invalid host for site override".into());
+    }
+    let parsed_override = match override_arg {
+        None | Some(Value::Null) => None,
+        Some(val) => {
+            if !val.is_object() {
+                return Err("Invalid SiteShieldOverride payload: expected JSON object".into());
+            }
+            let base = existing
+                .cloned()
+                .unwrap_or_else(|| SiteShieldOverride::for_host(&host));
+            let mut merged = serde_json::to_value(base).unwrap_or(json!({}));
+            merge_json_object_patch(&mut merged, Some(val), "SiteShieldOverride")?;
+            if let Some(dst) = merged.as_object_mut() {
+                dst.insert("host".into(), json!(host));
+            }
+            let ov = serde_json::from_value::<SiteShieldOverride>(merged)
+                .map_err(|e| format!("Invalid SiteShieldOverride payload: {e}"))?;
+            Some(ov)
+        }
+    };
+    Ok((host, parsed_override))
+}
+
 pub(super) fn complete_permission_deferral(request_id: &str, allow: bool) {
     let _ = webview2_hooks::resolve_pending_permission(request_id, allow);
 }
@@ -364,57 +396,27 @@ impl BrowserEngine {
                             .unwrap_or(next);
                         webview2_hooks::resource_filter::set_shield_enabled_hint(applied.enabled);
                         self.refresh_all_tab_shields();
-                        let safe_saved = {
-                            let mut storage = self.storage_lock();
-                            let mut settings = storage.settings();
-                            settings.shield = applied.clone();
-                            let saved = storage.update_settings(settings);
-                            let mut safe = saved.redacted_for_ipc();
-                            safe.ai_api_key_configured = storage.has_ai_api_key();
-                            safe
-                        };
-                        self.emit("event:settings-updated", json!(safe_saved));
+                        let mut settings = self.storage_lock().settings();
+                        settings.shield = applied.clone();
+                        self.save_and_emit_settings(settings);
                         Ok(json!(applied))
                     }
                     Err(e) => Err(e),
                 }
             }
             "security:set-site-override" => {
-                let host = arg_str(args, 0);
-                let override_arg = args.get(1);
-                let parsed_override = match override_arg {
-                    None | Some(Value::Null) => None,
-                    Some(val) => {
-                        if !val.is_object() {
-                            return Some(Err(
-                                "Invalid SiteShieldOverride payload: expected JSON object".into(),
-                            ));
-                        }
-                        let base = self
-                            .shield
-                            .lock()
-                            .ok()
-                            .and_then(|sh| sh.config().site_overrides.get(&host).cloned())
-                            .unwrap_or_else(|| SiteShieldOverride::for_host(&host));
-                        let mut merged = serde_json::to_value(base).unwrap_or(json!({}));
-                        if let Err(e) =
-                            merge_json_object_patch(&mut merged, Some(val), "SiteShieldOverride")
-                        {
-                            return Some(Err(e));
-                        }
-                        if let Some(dst) = merged.as_object_mut() {
-                            dst.insert("host".into(), json!(host));
-                        }
-                        match serde_json::from_value::<SiteShieldOverride>(merged) {
-                            Ok(ov) => Some(ov),
-                            Err(e) => {
-                                return Some(Err(format!(
-                                    "Invalid SiteShieldOverride payload: {e}"
-                                )));
-                            }
-                        }
-                    }
-                };
+                let raw_host = arg_str(args, 0);
+                let norm_host = normalize_domain_host(&raw_host);
+                let existing = self
+                    .shield
+                    .lock()
+                    .ok()
+                    .and_then(|sh| sh.config().site_overrides.get(&norm_host).cloned());
+                let (host, parsed_override) =
+                    match parse_site_override_payload(&raw_host, existing.as_ref(), args.get(1)) {
+                        Ok(v) => v,
+                        Err(e) => return Some(Err(e)),
+                    };
                 let applied_cfg = if let Ok(mut sh) = self.shield.lock() {
                     match parsed_override {
                         None => {
@@ -429,16 +431,9 @@ impl BrowserEngine {
                     return Some(Err("Shield lock poisoned".to_string()));
                 };
                 self.refresh_all_tab_shields();
-                let safe_saved = {
-                    let mut storage = self.storage_lock();
-                    let mut settings = storage.settings();
-                    settings.shield = applied_cfg.clone();
-                    let saved = storage.update_settings(settings);
-                    let mut safe = saved.redacted_for_ipc();
-                    safe.ai_api_key_configured = storage.has_ai_api_key();
-                    safe
-                };
-                self.emit("event:settings-updated", json!(safe_saved));
+                let mut settings = self.storage_lock().settings();
+                settings.shield = applied_cfg.clone();
+                self.save_and_emit_settings(settings);
                 Ok(json!(applied_cfg))
             }
             "security:toggle-whitelist" => {
@@ -450,16 +445,9 @@ impl BrowserEngine {
                     (false, self.storage_lock().settings().shield)
                 };
                 self.refresh_all_tab_shields();
-                let safe_saved = {
-                    let mut storage = self.storage_lock();
-                    let mut settings = storage.settings();
-                    settings.shield = cfg;
-                    let saved = storage.update_settings(settings);
-                    let mut safe = saved.redacted_for_ipc();
-                    safe.ai_api_key_configured = storage.has_ai_api_key();
-                    safe
-                };
-                self.emit("event:settings-updated", json!(safe_saved));
+                let mut settings = self.storage_lock().settings();
+                settings.shield = cfg;
+                self.save_and_emit_settings(settings);
                 Ok(json!(added))
             }
             "security:toggle-forgetful-domain" => {
@@ -475,8 +463,7 @@ impl BrowserEngine {
                     let mut storage = self.storage_lock();
                     let (d, en, saved) =
                         toggle_forgetful_domain_and_persist(&mut storage, &self.shield, raw_domain);
-                    let mut safe = saved.redacted_for_ipc();
-                    safe.ai_api_key_configured = storage.has_ai_api_key();
+                    let safe = Self::redact_settings_with_key_status(&storage, &saved);
                     (d, en, safe)
                 };
                 if !domain.is_empty() {
@@ -544,17 +531,10 @@ impl BrowserEngine {
                 if let Ok(mut sh) = self.shield.lock() {
                     sh.update_config(settings.shield.clone());
                 }
-                let safe_saved = {
-                    let mut storage = self.storage_lock();
-                    let saved = storage.update_settings(settings);
-                    let mut safe = saved.redacted_for_ipc();
-                    safe.ai_api_key_configured = storage.has_ai_api_key();
-                    safe
-                };
+                self.save_and_emit_settings(settings);
                 self.refresh_all_tab_shields();
                 self.save_shield_snapshot_bg();
                 self.emit_shield_stats_now();
-                self.emit("event:settings-updated", json!(safe_saved));
                 Ok(json!({ "ok": true, "totalRules": total_rules, "lists": lists }))
             }
             "shield:add-custom-filter-url" => {
@@ -580,13 +560,7 @@ impl BrowserEngine {
                 if let Ok(mut sh) = self.shield.lock() {
                     sh.update_config(settings.shield.clone());
                 }
-                let safe_saved = {
-                    let mut storage = self.storage_lock();
-                    let saved = storage.update_settings(settings);
-                    let mut safe = saved.redacted_for_ipc();
-                    safe.ai_api_key_configured = storage.has_ai_api_key();
-                    safe
-                };
+                self.save_and_emit_settings(settings);
                 let (total_rules, lists) = if let Ok(mut sh) = self.shield.lock() {
                     sh.load_cached_lists(&filters_dir);
                     sh.filter_lists_status()
@@ -594,7 +568,6 @@ impl BrowserEngine {
                     (0, Vec::new())
                 };
                 self.save_shield_snapshot_bg();
-                self.emit("event:settings-updated", json!(safe_saved));
                 // Kick off non-blocking background refresh so newly added custom URL downloads rules
                 let proxy_url = self.runtime.active_http_proxy_url();
                 let proxy = self.proxy.clone();
@@ -634,13 +607,7 @@ impl BrowserEngine {
                 if let Ok(mut sh) = self.shield.lock() {
                     sh.update_config(settings.shield.clone());
                 }
-                let safe_saved = {
-                    let mut storage = self.storage_lock();
-                    let saved = storage.update_settings(settings);
-                    let mut safe = saved.redacted_for_ipc();
-                    safe.ai_api_key_configured = storage.has_ai_api_key();
-                    safe
-                };
+                self.save_and_emit_settings(settings);
                 let (total_rules, lists) = if let Ok(mut sh) = self.shield.lock() {
                     sh.load_cached_lists(&filters_dir);
                     sh.filter_lists_status()
@@ -650,7 +617,6 @@ impl BrowserEngine {
                 self.refresh_all_tab_shields();
                 self.save_shield_snapshot_bg();
                 self.emit_shield_stats_now();
-                self.emit("event:settings-updated", json!(safe_saved));
                 Ok(json!({ "ok": true, "totalRules": total_rules, "lists": lists }))
             }
             "security:reset-shield-stats" => {
@@ -961,14 +927,15 @@ impl BrowserEngine {
                     .unwrap_or(true)
                     || active_ws_is_private
                 {
-                    let next = self
+                    if let Some(next) = self
                         .tabs
                         .iter()
                         .find(|t| t.workspace_id == self.active_workspace_id)
                         .or_else(|| self.tabs.first())
                         .map(|t| t.id.clone())
-                        .unwrap();
-                    self.activate_tab(&next, window);
+                    {
+                        self.activate_tab(&next, window);
+                    }
                 } else {
                     self.layout_webviews(window);
                     self.emit_tabs_now();

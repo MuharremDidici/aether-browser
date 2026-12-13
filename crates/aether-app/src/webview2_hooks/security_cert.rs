@@ -463,8 +463,12 @@ pub(super) unsafe fn attach_certificate_handlers(
 mod tests {
     use super::*;
 
+    static CERT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn cert_bypass_canonicalizes_https_origins_and_rejects_non_https() {
+        let _guard = CERT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_all_temp_cert_bypasses();
         assert_eq!(
             canonical_cert_origin("HTTPS://Expired.Example.COM/path?q=1").as_deref(),
             Some("https://expired.example.com:443")
@@ -485,6 +489,7 @@ mod tests {
 
     #[test]
     fn scoped_cert_bypass_isolates_private_and_workspaces_and_clears_cleanly() {
+        let _guard = CERT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_all_temp_cert_bypasses();
         let url = "https://self-signed.example:8443/login";
 

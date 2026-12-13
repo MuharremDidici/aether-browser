@@ -1,5 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{LazyLock, Mutex};
 
@@ -122,6 +122,7 @@ impl RegionSignature {
 #[derive(Debug, Default)]
 pub(crate) struct RegionSignatureCache {
     entries: HashMap<isize, RegionSignature>,
+    order: VecDeque<isize>,
 }
 
 impl RegionSignatureCache {
@@ -130,14 +131,29 @@ impl RegionSignatureCache {
     }
 
     pub(crate) fn record(&mut self, hwnd_key: isize, sig: RegionSignature) {
-        if self.entries.len() >= 512 && !self.entries.contains_key(&hwnd_key) {
-            self.entries.clear();
+        if self.entries.contains_key(&hwnd_key) {
+            self.order.retain(|&k| k != hwnd_key);
+            self.order.push_back(hwnd_key);
+            self.entries.insert(hwnd_key, sig);
+            return;
         }
+        while self.entries.len() >= 512 {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(hwnd_key);
         self.entries.insert(hwnd_key, sig);
     }
 
     pub(crate) fn invalidate(&mut self, hwnd_key: isize) -> bool {
-        self.entries.remove(&hwnd_key).is_some()
+        let removed = self.entries.remove(&hwnd_key).is_some();
+        if removed {
+            self.order.retain(|&k| k != hwnd_key);
+        }
+        removed
     }
 }
 
@@ -661,5 +677,29 @@ mod tests {
 
         super::invalidate_hwnd_region_cache(hwnd);
         assert!(!super::region_cache_matches(hwnd, &sig));
+    }
+
+    #[test]
+    fn region_signature_cache_evicts_oldest_bounded_at_512() {
+        let mut cache = RegionSignatureCache::default();
+        let make_sig = |x: i32| RegionSignature::new(x, 40, 800, 600, 12, 1.0, &[]).unwrap();
+
+        for i in 1..=512isize {
+            cache.record(i, make_sig(i as i32));
+        }
+        assert!(cache.matches(1, &make_sig(1)));
+        assert!(cache.matches(512, &make_sig(512)));
+
+        // Refreshing an existing key keeps size at 512 and moves it to the back of FIFO order.
+        cache.record(1, make_sig(1001));
+        assert!(cache.matches(1, &make_sig(1001)));
+        assert!(cache.matches(2, &make_sig(2)));
+
+        // Adding a 513th distinct key evicts only the oldest entry (key 2), preserving the rest.
+        cache.record(513, make_sig(513));
+        assert!(!cache.matches(2, &make_sig(2)));
+        assert!(cache.matches(1, &make_sig(1001)));
+        assert!(cache.matches(3, &make_sig(3)));
+        assert!(cache.matches(513, &make_sig(513)));
     }
 }

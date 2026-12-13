@@ -191,7 +191,7 @@ pub fn reorder_tab_in_list(
                 tabs.insert(from_idx, item);
                 return false;
             };
-            let last_sib = *matching_positions.last().unwrap();
+            let last_sib = matching_positions.last().copied().unwrap_or(first_sib);
             let clamped = idx.clamp(first_sib, last_sib + 1).min(tabs.len());
             if clamped == from_idx {
                 tabs.insert(from_idx, item);

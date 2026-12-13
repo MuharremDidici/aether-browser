@@ -88,6 +88,42 @@ pub(crate) fn resolve_permission_decision(
         })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExternalUriAction {
+    Allow,
+    Deny,
+    Prompt(String),
+}
+
+/// Evaluates whether an external URI scheme launch should be allowed, denied, or deferred to Aether's
+/// `"openExternal"` permission prompt. Never falls through to an unprompted native launch.
+pub(crate) fn resolve_external_uri_action(
+    permissions: &HashMap<(String, String), String>,
+    is_private: bool,
+    initiating_origin: &str,
+    uri: &str,
+) -> ExternalUriAction {
+    if is_private || is_blocked_external_scheme(uri) {
+        return ExternalUriAction::Deny;
+    }
+    let origin = if !initiating_origin.trim().is_empty() {
+        canonical_permission_origin(initiating_origin)
+    } else {
+        canonical_permission_origin(uri)
+    };
+    let Some(origin) = origin else {
+        return ExternalUriAction::Deny;
+    };
+    match permissions
+        .get(&(origin.clone(), "openExternal".to_string()))
+        .map(String::as_str)
+    {
+        Some("allow") => ExternalUriAction::Allow,
+        Some("deny") => ExternalUriAction::Deny,
+        _ => ExternalUriAction::Prompt(origin),
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::PermissionsStore;
@@ -96,7 +132,8 @@ mod imp {
     use std::sync::{Mutex, OnceLock};
     use tao::event_loop::EventLoopProxy;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Deferral, ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_18,
+        ICoreWebView2Deferral, ICoreWebView2LaunchingExternalUriSchemeEventArgs,
+        ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_18,
         COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
         COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
         COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
@@ -113,9 +150,14 @@ mod imp {
     use windows::core::{Interface, PWSTR};
     use wry::{WebView, WebViewExtWindows};
 
+    enum PendingPermissionTarget {
+        Permission(ICoreWebView2PermissionRequestedEventArgs),
+        ExternalUri(ICoreWebView2LaunchingExternalUriSchemeEventArgs),
+    }
+
     struct PendingPermission {
         tab_id: String,
-        args: ICoreWebView2PermissionRequestedEventArgs,
+        target: PendingPermissionTarget,
         deferral: ICoreWebView2Deferral,
     }
 
@@ -170,13 +212,20 @@ mod imp {
         let Some(entry) = pending else {
             return false;
         };
-        let state = if allow {
-            COREWEBVIEW2_PERMISSION_STATE_ALLOW
-        } else {
-            COREWEBVIEW2_PERMISSION_STATE_DENY
-        };
         unsafe {
-            let _ = entry.args.SetState(state);
+            match entry.target {
+                PendingPermissionTarget::Permission(args) => {
+                    let state = if allow {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    };
+                    let _ = args.SetState(state);
+                }
+                PendingPermissionTarget::ExternalUri(args) => {
+                    let _ = args.SetCancel(!allow);
+                }
+            }
             let _ = entry.deferral.Complete();
         }
         true
@@ -202,7 +251,14 @@ mod imp {
 
         for entry in cancelled {
             unsafe {
-                let _ = entry.args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                match entry.target {
+                    PendingPermissionTarget::Permission(args) => {
+                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                    }
+                    PendingPermissionTarget::ExternalUri(args) => {
+                        let _ = args.SetCancel(true);
+                    }
+                }
                 let _ = entry.deferral.Complete();
             }
         }
@@ -258,6 +314,7 @@ mod imp {
                 .ok()
                 .and_then(|map| map.get(&core_ptr).cloned());
 
+            let tab_ctx_ext = tab_ctx.clone();
             let perms_req = permissions_store.clone();
             let handler =
                 PermissionRequestedEventHandler::create(Box::new(move |_sender, args| {
@@ -317,7 +374,7 @@ mod imp {
                                                 request_id.clone(),
                                                 PendingPermission {
                                                     tab_id: ctx.tab_id.clone(),
-                                                    args: args.clone(),
+                                                    target: PendingPermissionTarget::Permission(args.clone()),
                                                     deferral,
                                                 },
                                             );
@@ -368,35 +425,63 @@ mod imp {
                         } else {
                             String::new()
                         };
-                        if is_private || super::is_blocked_external_scheme(&uri) {
-                            let _ = args.SetCancel(true);
-                            return Ok(());
-                        }
-                        let origin = if !initiating.trim().is_empty() {
-                            match super::canonical_permission_origin(&initiating) {
-                                Some(o) => Some(o),
-                                None => {
-                                    let _ = args.SetCancel(true);
-                                    return Ok(());
-                                }
-                            }
-                        } else {
-                            super::canonical_permission_origin(&uri)
-                        };
-                        let decision = origin.and_then(|o| {
-                            perms_ext
-                                .lock()
-                                .ok()
-                                .and_then(|map| map.get(&(o, "openExternal".to_string())).cloned())
-                        });
-                        match decision.as_deref() {
-                            Some("allow") => {
+                        let action = perms_ext
+                            .lock()
+                            .ok()
+                            .map(|map| {
+                                super::resolve_external_uri_action(
+                                    &map,
+                                    is_private,
+                                    &initiating,
+                                    &uri,
+                                )
+                            })
+                            .unwrap_or(super::ExternalUriAction::Deny);
+                        match action {
+                            super::ExternalUriAction::Allow => {
                                 let _ = args.SetCancel(false);
                             }
-                            Some("deny") => {
+                            super::ExternalUriAction::Deny => {
                                 let _ = args.SetCancel(true);
                             }
-                            _ => {}
+                            super::ExternalUriAction::Prompt(origin) => {
+                                // Cancel by default until the user explicitly approves via Aether's prompt.
+                                let _ = args.SetCancel(true);
+                                if let Some(ref ctx) = tab_ctx_ext {
+                                    if let Ok(deferral) = args.GetDeferral() {
+                                        let request_id = uuid::Uuid::new_v4().to_string();
+                                        let inserted = pending_registry()
+                                            .lock()
+                                            .map(|mut map| {
+                                                map.insert(
+                                                    request_id.clone(),
+                                                    PendingPermission {
+                                                        tab_id: ctx.tab_id.clone(),
+                                                        target: PendingPermissionTarget::ExternalUri(
+                                                            args.clone(),
+                                                        ),
+                                                        deferral,
+                                                    },
+                                                );
+                                                true
+                                            })
+                                            .unwrap_or(false);
+                                        if inserted
+                                            && ctx
+                                                .proxy
+                                                .send_event(UserEvent::PermissionPromptRequested {
+                                                    request_id: request_id.clone(),
+                                                    tab_id: ctx.tab_id.clone(),
+                                                    origin,
+                                                    permission: "openExternal".to_string(),
+                                                })
+                                                .is_err()
+                                        {
+                                            let _ = resolve_pending_permission(&request_id, false);
+                                        }
+                                    }
+                                }
+                            }
                         }
                         Ok(())
                     },
@@ -519,5 +604,75 @@ mod tests {
         assert!(is_blocked_external_scheme("aether://settings"));
         assert!(!is_blocked_external_scheme("mailto:user@example.com"));
         assert!(!is_blocked_external_scheme("zoommtg://zoom.us/join?confno=123"));
+    }
+
+    #[test]
+    fn external_uri_action_never_silently_allows_unknown_or_unprompted_requests() {
+        use super::{resolve_external_uri_action, ExternalUriAction};
+
+        let mut store = HashMap::new();
+        // No stored decision with valid initiating origin -> prompts (and cancels until approved)
+        assert_eq!(
+            resolve_external_uri_action(
+                &store,
+                false,
+                "https://App.Example.COM/meet",
+                "zoommtg://zoom.us/join?confno=123"
+            ),
+            ExternalUriAction::Prompt("https://app.example.com".to_string())
+        );
+
+        // Missing initiating origin + non-http external URI -> denied by default (no silent allow)
+        assert_eq!(
+            resolve_external_uri_action(&store, false, "", "mailto:user@example.com"),
+            ExternalUriAction::Deny
+        );
+
+        // Private tabs and dangerous schemes -> always denied
+        store.insert(
+            ("https://app.example.com".to_string(), "openExternal".to_string()),
+            "allow".to_string(),
+        );
+        assert_eq!(
+            resolve_external_uri_action(
+                &store,
+                true,
+                "https://app.example.com",
+                "zoommtg://zoom.us/join"
+            ),
+            ExternalUriAction::Deny
+        );
+        assert_eq!(
+            resolve_external_uri_action(
+                &store,
+                false,
+                "https://app.example.com",
+                "ms-msdt:/id"
+            ),
+            ExternalUriAction::Deny
+        );
+        assert_eq!(
+            resolve_external_uri_action(
+                &store,
+                false,
+                "https://app.example.com",
+                "zoommtg://zoom.us/join"
+            ),
+            ExternalUriAction::Allow
+        );
+
+        store.insert(
+            ("https://app.example.com".to_string(), "openExternal".to_string()),
+            "deny".to_string(),
+        );
+        assert_eq!(
+            resolve_external_uri_action(
+                &store,
+                false,
+                "https://app.example.com",
+                "zoommtg://zoom.us/join"
+            ),
+            ExternalUriAction::Deny
+        );
     }
 }

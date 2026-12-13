@@ -92,6 +92,132 @@ pub(crate) fn is_canonical_file_within_roots(canon_file: &Path, roots: &[PathBuf
     })
 }
 
+/// Strips dangerous constructs (`</style`, `<style`, `@import`, `expression(`, `javascript:`,
+/// `behavior:`, `-moz-binding`) in a multi-pass loop so nested/obfuscated tokens cannot survive.
+pub(crate) fn sanitize_boost_css(raw: &str) -> String {
+    let mut s: String = raw
+        .chars()
+        .filter(|&c| !c.is_control() || c == '\n' || c == '\r' || c == '\t')
+        .collect();
+
+    fn strip_style_tags_once(input: &str) -> (String, bool) {
+        let lower = input.to_ascii_lowercase();
+        let mut out = String::with_capacity(input.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+        while pos < input.len() {
+            let next_close = lower[pos..].find("</style").map(|o| (pos + o, 7usize));
+            let next_open = lower[pos..].find("<style").map(|o| (pos + o, 6usize));
+            let next = match (next_close, next_open) {
+                (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+                (Some(a), None) | (None, Some(a)) => Some(a),
+                (None, None) => None,
+            };
+            let Some((idx, tag_len)) = next else {
+                out.push_str(&input[pos..]);
+                break;
+            };
+            out.push_str(&input[pos..idx]);
+            let after = idx + tag_len;
+            let bytes = input.as_bytes();
+            let mut end = after;
+            if let Some(&b) = bytes.get(after) {
+                if b == b'>' {
+                    end = after + 1;
+                } else if b.is_ascii_whitespace() || b == b'/' {
+                    // Consume tag attributes up to closing `>` unless another `<` starts first.
+                    let mut cursor = after;
+                    while cursor < bytes.len() {
+                        if bytes[cursor] == b'>' {
+                            end = cursor + 1;
+                            break;
+                        }
+                        if bytes[cursor] == b'<' {
+                            break;
+                        }
+                        cursor += 1;
+                    }
+                }
+            }
+            pos = end;
+            changed = true;
+        }
+        (out, changed)
+    }
+
+    fn strip_ci_literal_once(input: &str, needle_lower: &str) -> (String, bool) {
+        let lower = input.to_ascii_lowercase();
+        let mut out = String::with_capacity(input.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+        while let Some(rel) = lower[pos..].find(needle_lower) {
+            let idx = pos + rel;
+            out.push_str(&input[pos..idx]);
+            pos = idx + needle_lower.len();
+            changed = true;
+        }
+        out.push_str(&input[pos..]);
+        (out, changed)
+    }
+
+    fn strip_ci_with_ws_delim_once(
+        input: &str,
+        keyword_lower: &str,
+        delim: u8,
+        delim_optional: bool,
+    ) -> (String, bool) {
+        let lower = input.to_ascii_lowercase();
+        let bytes = lower.as_bytes();
+        let mut out = String::with_capacity(input.len());
+        let mut pos = 0usize;
+        let mut changed = false;
+        while let Some(rel) = lower[pos..].find(keyword_lower) {
+            let idx = pos + rel;
+            let mut end = idx + keyword_lower.len();
+            while end < bytes.len() && bytes[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            if bytes.get(end) == Some(&delim) {
+                out.push_str(&input[pos..idx]);
+                pos = end + 1;
+                changed = true;
+            } else if delim_optional {
+                out.push_str(&input[pos..idx]);
+                pos = idx + keyword_lower.len();
+                changed = true;
+            } else {
+                let step = idx + keyword_lower.len();
+                out.push_str(&input[pos..step]);
+                pos = step;
+            }
+        }
+        out.push_str(&input[pos..]);
+        (out, changed)
+    }
+
+    for _ in 0..32 {
+        let mut any_changed = false;
+        let (next, c1) = strip_style_tags_once(&s);
+        any_changed |= c1;
+        let (next, c2) = strip_ci_literal_once(&next, "@import");
+        any_changed |= c2;
+        let (next, c3) = strip_ci_with_ws_delim_once(&next, "expression", b'(', false);
+        any_changed |= c3;
+        let (next, c4) = strip_ci_with_ws_delim_once(&next, "javascript", b':', false);
+        any_changed |= c4;
+        let (next, c5) = strip_ci_with_ws_delim_once(&next, "behavior", b':', false);
+        any_changed |= c5;
+        let (next, c6) = strip_ci_with_ws_delim_once(&next, "-moz-binding", b':', true);
+        any_changed |= c6;
+        s = next;
+        if !any_changed {
+            break;
+        }
+    }
+
+    s.trim().to_string()
+}
+
 /// Compiles a typed `SiteBoostConfig` into live CSS matching `aetherClient.ts::compileBoostCss`.
 pub fn compile_boost_css(cfg: &SiteBoostConfig, raw_extra: Option<&Value>) -> String {
     if !cfg.enabled {
@@ -148,7 +274,15 @@ pub fn compile_boost_css(cfg: &SiteBoostConfig, raw_extra: Option<&Value>) -> St
         rules.push("img, picture, svg, video { opacity: 0.04 !important; }".into());
     }
     if !cfg.custom_css.trim().is_empty() {
-        rules.push(cfg.custom_css.trim().to_string());
+        let clean = sanitize_boost_css(&cfg.custom_css);
+        if !clean.is_empty() {
+            rules.push(clean);
+        }
+    } else if let Some(ref legacy_css) = cfg.css {
+        let clean = sanitize_boost_css(legacy_css);
+        if !clean.is_empty() {
+            rules.push(clean);
+        }
     }
     rules.join("\n")
 }
@@ -166,6 +300,10 @@ pub fn parse_site_boost_payload(
         cfg.host = origin.to_string();
     }
     cfg.normalize_legacy_css(config_val.get("customCss").is_some());
+    cfg.custom_css = sanitize_boost_css(&cfg.custom_css);
+    if let Some(ref mut raw_css) = cfg.css {
+        *raw_css = sanitize_boost_css(raw_css);
+    }
     Ok(cfg)
 }
 
@@ -1112,16 +1250,9 @@ impl BrowserEngine {
                 let policy = self.hibernation_lock().set_eco_mode(mode);
                 self.block_heavy_media
                     .store(policy.block_heavy_media, Ordering::Relaxed);
-                let safe_saved = {
-                    let mut storage = self.storage_lock();
-                    let mut s = storage.settings();
-                    s.eco = policy.clone();
-                    let saved = storage.update_settings(s);
-                    let mut safe = saved.redacted_for_ipc();
-                    safe.ai_api_key_configured = storage.has_ai_api_key();
-                    safe
-                };
-                self.emit("event:settings-updated", json!(safe_saved));
+                let mut s = self.storage_lock().settings();
+                s.eco = policy.clone();
+                self.save_and_emit_settings(s);
                 self.apply_memory_target_all();
                 self.apply_eco_throttle_all();
                 self.layout_webviews(window);
@@ -1140,16 +1271,9 @@ impl BrowserEngine {
                 let policy = self.hibernation_lock().update_policy(next);
                 self.block_heavy_media
                     .store(policy.block_heavy_media, Ordering::Relaxed);
-                let safe_saved = {
-                    let mut storage = self.storage_lock();
-                    let mut s = storage.settings();
-                    s.eco = policy.clone();
-                    let saved = storage.update_settings(s);
-                    let mut safe = saved.redacted_for_ipc();
-                    safe.ai_api_key_configured = storage.has_ai_api_key();
-                    safe
-                };
-                self.emit("event:settings-updated", json!(safe_saved));
+                let mut s = self.storage_lock().settings();
+                s.eco = policy.clone();
+                self.save_and_emit_settings(s);
                 self.apply_memory_target_all();
                 self.apply_eco_throttle_all();
                 Ok(json!(policy))
@@ -1177,16 +1301,9 @@ impl BrowserEngine {
                         window,
                     );
                 }
-                let safe_saved = {
-                    let mut storage = self.storage_lock();
-                    let mut s = storage.settings();
-                    s.resource_limiter = next.clone();
-                    let saved = storage.update_settings(s);
-                    let mut safe = saved.redacted_for_ipc();
-                    safe.ai_api_key_configured = storage.has_ai_api_key();
-                    safe
-                };
-                self.emit("event:settings-updated", json!(safe_saved));
+                let mut s = self.storage_lock().settings();
+                s.resource_limiter = next.clone();
+                self.save_and_emit_settings(s);
                 Ok(json!(next))
             }
             "perf:trim-memory" => {
@@ -1280,7 +1397,7 @@ impl BrowserEngine {
 
             // Site Boosts (Full SiteBoostConfig persistence + live CSS compilation)
             "tab:apply-boost" => {
-                let (id, css) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
+                let (id, raw_css) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
                     (
                         obj.get("tabId")
                             .and_then(|v| v.as_str())
@@ -1295,6 +1412,7 @@ impl BrowserEngine {
                 } else {
                     (arg_str(args, 0), arg_str(args, 1))
                 };
+                let css = sanitize_boost_css(&raw_css);
                 if let Some(wv) = self.tab_webviews.get(&id) {
                     webview2_hooks::apply_site_boost_css(wv, &css);
                 }
@@ -1334,9 +1452,8 @@ impl BrowserEngine {
                     let effective_css = cfg
                         .css
                         .as_deref()
-                        .map(str::trim)
+                        .map(sanitize_boost_css)
                         .filter(|s| !s.is_empty() && cfg.enabled)
-                        .map(String::from)
                         .unwrap_or_else(|| compile_boost_css(&cfg, Some(&config_val)));
 
                     if let Ok(mut map) = self.boost_css_map.lock() {
@@ -1716,23 +1833,19 @@ impl BrowserEngine {
         }
         let prev_ua = prev.user_agent_preset.clone();
         let next_ua = next.user_agent_preset.clone();
-        let (saved, ipc_safe) = {
-            let mut storage = self.storage_lock();
-            if explicit_key_patch.as_deref() == Some("") {
-                storage.clear_unreadable_ai_api_key();
-            }
-            let saved = storage.update_settings(next);
-            let mut safe = saved.redacted_for_ipc();
-            safe.ai_api_key_configured = storage.has_ai_api_key();
-            (saved, safe)
-        };
+        if explicit_key_patch.as_deref() == Some("") {
+            self.storage_lock().clear_unreadable_ai_api_key();
+        }
+        let ipc_safe = self.save_and_emit_settings(next);
 
-        if prev.shortcut_overrides != saved.shortcut_overrides || prev.language != saved.language {
+        if prev.shortcut_overrides != ipc_safe.shortcut_overrides
+            || prev.language != ipc_safe.language
+        {
             self.runtime
-                .sync_shortcuts_and_locale(&saved.shortcut_overrides, &saved.language);
+                .sync_shortcuts_and_locale(&ipc_safe.shortcut_overrides, &ipc_safe.language);
         }
 
-        if theme_or_schedule_changed(&prev, &saved) {
+        if theme_or_schedule_changed(&prev, &ipc_safe) {
             for (tid, wv) in &self.tab_webviews {
                 let ws_id = self
                     .tabs
@@ -1758,7 +1871,6 @@ impl BrowserEngine {
             }
         }
         self.sync_download_settings();
-        self.emit("event:settings-updated", json!(ipc_safe));
         Ok(json!(ipc_safe))
     }
 

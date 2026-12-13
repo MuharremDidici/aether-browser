@@ -97,9 +97,11 @@ impl BrowserEngine {
         };
         if let Some(ref wv) = self.chrome_webview {
             webview2_hooks::sync_webview_to_client_rect(wv, phys_w, phys_h);
-            if is_fullscreen {
-                webview2_hooks::send_webview_to_bottom(wv);
-            }
+            // Cutout layering keeps chrome_webview at HWND_BOTTOM beneath visible tab WebViews
+            // (which carve transparent SetWindowRgn holes for popovers/toasts to show through).
+            // Re-assert bottom ordering on every layout (including fullscreen exit) so Z-order
+            // never drifts regardless of external subclassing.
+            webview2_hooks::send_webview_to_bottom(wv);
         }
 
         let visible_ids = self.visible_tab_ids();
@@ -234,9 +236,9 @@ impl BrowserEngine {
                 false,
                 effective_radius,
             );
-            if is_fullscreen {
-                webview2_hooks::cutouts::bring_webview_to_top(wv);
-            }
+            // Keep visible tab WebViews explicitly above the bottom chrome_webview in both
+            // fullscreen and normal/cutout modes so exiting fullscreen restores Z-order cleanly.
+            webview2_hooks::cutouts::bring_webview_to_top(wv);
             if !prev.visible {
                 let _ = wv.set_visible(true);
             }

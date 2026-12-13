@@ -10,6 +10,27 @@ pub struct ProcessExtendedInfo {
     pub frame_urls: Vec<String>,
 }
 
+/// Enriches live `sync_pids` with cached frame URLs without re-appending exited PIDs.
+pub(crate) fn merge_sync_pids_with_cached_frames(
+    sync_pids: Vec<(u32, String)>,
+    cached: &[ProcessExtendedInfo],
+) -> Vec<ProcessExtendedInfo> {
+    let mut merged: Vec<ProcessExtendedInfo> = Vec::with_capacity(sync_pids.len());
+    for (pid, kind) in sync_pids {
+        let frame_urls = cached
+            .iter()
+            .find(|c| c.pid == pid)
+            .map(|c| c.frame_urls.clone())
+            .unwrap_or_default();
+        merged.push(ProcessExtendedInfo {
+            pid,
+            kind,
+            frame_urls,
+        });
+    }
+    merged
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::ProcessExtendedInfo;
@@ -290,26 +311,8 @@ mod imp {
         };
 
         // Merge synchronous GetProcessInfos (instantaneous for newly spawned PIDs) with cached
-        // extended frame URLs so neither new PIDs nor frame attribution are lost.
-        let mut merged: Vec<ProcessExtendedInfo> = Vec::with_capacity(sync_pids.len().max(cached.len()));
-        for (pid, kind) in sync_pids {
-            let frame_urls = cached
-                .iter()
-                .find(|c| c.pid == pid)
-                .map(|c| c.frame_urls.clone())
-                .unwrap_or_default();
-            merged.push(ProcessExtendedInfo {
-                pid,
-                kind,
-                frame_urls,
-            });
-        }
-        for item in cached {
-            if !merged.iter().any(|m| m.pid == item.pid) {
-                merged.push(item);
-            }
-        }
-        merged
+        // extended frame URLs for live PIDs only (never re-append exited PIDs from cache).
+        super::merge_sync_pids_with_cached_frames(sync_pids, &cached)
     }
 }
 
@@ -336,3 +339,35 @@ pub use imp::{
     evict_extended_cache_for_env, get_webview_env_key, get_webview_process_extended_infos,
     get_webview_process_pids, prune_extended_cache,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::{merge_sync_pids_with_cached_frames, ProcessExtendedInfo};
+
+    #[test]
+    fn merge_sync_pids_enriches_live_pids_and_drops_exited_cached_pids() {
+        let sync_pids = vec![
+            (101, "renderer".to_string()),
+            (202, "renderer".to_string()),
+        ];
+        let cached = vec![
+            ProcessExtendedInfo {
+                pid: 101,
+                kind: "renderer".to_string(),
+                frame_urls: vec!["https://example.com".to_string()],
+            },
+            ProcessExtendedInfo {
+                pid: 999, // exited PID absent from sync_pids
+                kind: "renderer".to_string(),
+                frame_urls: vec!["https://exited.example".to_string()],
+            },
+        ];
+        let merged = merge_sync_pids_with_cached_frames(sync_pids, &cached);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].pid, 101);
+        assert_eq!(merged[0].frame_urls, vec!["https://example.com".to_string()]);
+        assert_eq!(merged[1].pid, 202);
+        assert!(merged[1].frame_urls.is_empty());
+        assert!(!merged.iter().any(|p| p.pid == 999));
+    }
+}

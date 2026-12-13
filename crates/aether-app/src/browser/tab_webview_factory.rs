@@ -15,17 +15,14 @@ use wry::{Rect, WebContext, WebViewBuilder, WebViewBuilderExtWindows};
 
 impl BrowserEngine {
     pub(super) fn ensure_private_web_context(&mut self) -> &mut WebContext {
-        if self.private_web_context.is_none() {
-            let dir = self
-                .private_profile_dir
-                .get_or_insert_with(|| self.runtime.acquire_private_profile_dir())
-                .clone();
+        let dir = self
+            .private_profile_dir
+            .get_or_insert_with(|| self.runtime.acquire_private_profile_dir())
+            .clone();
+        self.private_web_context.get_or_insert_with(|| {
             let _ = std::fs::create_dir_all(&dir);
-            self.private_web_context = Some(WebContext::new(Some(dir)));
-        }
-        self.private_web_context
-            .as_mut()
-            .expect("private_web_context initialized above")
+            WebContext::new(Some(dir))
+        })
     }
 
     pub(super) fn cleanup_tab_metadata_and_hooks(&mut self, tab_id: &str) {
@@ -79,6 +76,18 @@ impl BrowserEngine {
             if let Some(key) = env_key {
                 webview2_hooks::evict_extended_cache_for_env(key);
             }
+        }
+    }
+
+    pub(super) fn drain_all_tab_webviews(&mut self, extra_tab_ids: &[String]) {
+        let mut drain_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
+        for id in extra_tab_ids {
+            if !drain_ids.contains(id) {
+                drain_ids.push(id.clone());
+            }
+        }
+        for id in &drain_ids {
+            self.remove_tab_webview(id);
         }
     }
 

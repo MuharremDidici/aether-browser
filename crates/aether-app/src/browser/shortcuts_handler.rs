@@ -145,32 +145,7 @@ impl BrowserEngine {
                 }
             }
             _ => {
-                if matches!(
-                    shortcut_id,
-                    "tab.new"
-                        | "nav.focusOmnibox"
-                        | "nav.focus-omnibox"
-                        | "nav.focusSearch"
-                        | "view.commandPalette"
-                        | "ui.command-palette"
-                        | "tools.findInPage"
-                        | "tab.find"
-                        | "tab.search"
-                        | "tab.visual-switcher"
-                        | "privacy.clear-data"
-                        | "app.settings"
-                        | "app.bookmarks"
-                        | "app.history"
-                        | "app.downloads"
-                        | "tools.bookmarks"
-                        | "tools.bookmark"
-                        | "tools.history"
-                        | "tools.downloads"
-                        | "tools.screenshot"
-                        | "security.shieldPopover"
-                        | "view.readerMode"
-                        | "view.sidebar"
-                ) {
+                if shortcut_requires_chrome_focus(shortcut_id) {
                     // Synchronously focus the Chrome WebView2 BEFORE emitting the shortcut
                     // so Ctrl+L / Ctrl+T / Ctrl+K / Ctrl+F and Chrome panels accept keystrokes immediately.
                     self.focus_chrome_ui();
@@ -179,4 +154,34 @@ impl BrowserEngine {
             }
         }
     }
+}
+
+pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
+    matches!(
+        shortcut_id,
+        "tab.new"
+            | "nav.focusOmnibox"
+            | "nav.focus-omnibox"
+            | "nav.focusSearch"
+            | "view.commandPalette"
+            | "ui.command-palette"
+            | "tools.findInPage"
+            | "tab.find"
+            | "tab.search"
+            | "tab.visual-switcher"
+            | "privacy.clear-data"
+            | "privacy.shieldPanel"
+            | "app.settings"
+            | "app.bookmarks"
+            | "app.history"
+            | "app.downloads"
+            | "tools.bookmarks"
+            | "tools.bookmark"
+            | "tools.history"
+            | "tools.downloads"
+            | "tools.screenshot"
+            | "security.shieldPopover"
+            | "view.readerMode"
+            | "view.sidebar"
+    )
 }

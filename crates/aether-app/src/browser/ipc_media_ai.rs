@@ -45,6 +45,98 @@ pub(crate) fn check_ai_page_context_allowed(
     Ok(())
 }
 
+pub(crate) fn validate_ollama_list_models_endpoint(endpoint: &str) -> Result<String, String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Ok("http://127.0.0.1:11434".to_string());
+    }
+    let parsed = url::Url::parse(trimmed).map_err(|_| "Invalid Ollama endpoint".to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Ollama endpoint must not include credentials".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Ollama endpoint must not include query parameters or fragments".to_string());
+    }
+    let Some(host) = parsed.host() else {
+        return Err("Ollama endpoint must include a host".to_string());
+    };
+    let is_loopback = match &host {
+        url::Host::Ipv4(v4) => v4.is_loopback(),
+        url::Host::Ipv6(v6) => v6.is_loopback(),
+        url::Host::Domain(d) => {
+            let dl = d.trim_end_matches('.').to_ascii_lowercase();
+            dl == "localhost" || dl == "ip6-localhost" || dl.ends_with(".localhost")
+        }
+    };
+    match parsed.scheme() {
+        "http" => {
+            if !is_loopback {
+                return Err(
+                    "Ollama http:// endpoints are restricted to loopback hosts; use https:// for remote hosts"
+                        .to_string(),
+                );
+            }
+        }
+        "https" => {
+            if !is_loopback {
+                match host {
+                    url::Host::Ipv4(v4) => {
+                        if translator::is_forbidden_ssrf_ip(std::net::IpAddr::V4(v4)) {
+                            return Err("Blocked private/loopback/link-local IPv4 host".to_string());
+                        }
+                    }
+                    url::Host::Ipv6(v6) => {
+                        if translator::is_forbidden_ssrf_ip(std::net::IpAddr::V6(v6)) {
+                            return Err("Blocked private/loopback/link-local IPv6 host".to_string());
+                        }
+                    }
+                    url::Host::Domain(d) => {
+                        let dl = d.trim_end_matches('.').to_ascii_lowercase();
+                        if dl.is_empty()
+                            || dl.ends_with(".local")
+                            || dl.ends_with(".internal")
+                            || dl.ends_with(".arpa")
+                            || matches!(
+                                dl.as_str(),
+                                "metadata.google.internal"
+                                    | "metadata.goog"
+                                    | "instance-data"
+                                    | "metadata.azure.com"
+                            )
+                            || dl.ends_with(".metadata.google.internal")
+                            || dl.ends_with(".metadata.goog")
+                            || dl.ends_with(".instance-data")
+                            || dl.ends_with(".metadata.azure.com")
+                        {
+                            return Err("Blocked private/internal host".to_string());
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            return Err("Ollama endpoint must use http (loopback) or https".to_string());
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+pub(crate) fn should_update_media_paused(
+    has_known_media: bool,
+    current_paused: bool,
+    action: &str,
+) -> Option<bool> {
+    if !has_known_media {
+        return None;
+    }
+    match action {
+        "play" => Some(false),
+        "pause" => Some(true),
+        "toggle" => Some(!current_paused),
+        _ => None,
+    }
+}
+
 pub(crate) fn build_google_translate_url(page_url: &str, target_lang: &str) -> String {
     let encoded_tl: String =
         url::form_urlencoded::byte_serialize(target_lang.as_bytes()).collect();
@@ -567,8 +659,18 @@ impl BrowserEngine {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from);
-                let endpoint = requested_endpoint
+                let raw_endpoint = requested_endpoint
                     .unwrap_or_else(|| self.storage_lock().settings().ai_endpoint);
+                let endpoint = match validate_ollama_list_models_endpoint(&raw_endpoint) {
+                    Ok(valid) => valid,
+                    Err(err) => {
+                        return Some(IpcReply::Immediate(
+                            msg.id.clone(),
+                            true,
+                            json!({ "ok": false, "models": [], "error": err }),
+                        ));
+                    }
+                };
                 let ipc_id = msg.id.clone();
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
@@ -602,20 +704,58 @@ impl BrowserEngine {
                         msg.args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     )
                 };
-                if action == "pip" {
+                if matches!(action.as_str(), "pip" | "play" | "pause" | "toggle") {
+                    let is_hibernated = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .map(|t| t.is_hibernated)
+                        .unwrap_or(false);
+                    if is_hibernated {
+                        return Some(IpcReply::Immediate(
+                            msg.id.clone(),
+                            true,
+                            json!({ "ok": false, "error": "Tab is hibernated" }),
+                        ));
+                    }
                     if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.is_suspended) {
-                            webview2_hooks::resume_webview(wv);
-                            tab.is_suspended = false;
-                            self.pending_suspend_tabs.remove(&tab_id);
+                        let has_pip = self
+                            .tab_media_states
+                            .get(&tab_id)
+                            .is_some_and(|m| m.is_pip);
+                        let mut tabs_changed = false;
+                        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+                            if tab.is_suspended {
+                                webview2_hooks::resume_webview(wv);
+                                tab.is_suspended = false;
+                                self.pending_suspend_tabs.remove(&tab_id);
+                                tabs_changed = true;
+                            }
+                            if action != "pip" {
+                                let has_known_media =
+                                    tab.is_audible || tab.is_muted || tab.media_paused || has_pip;
+                                if let Some(next_paused) = should_update_media_paused(
+                                    has_known_media,
+                                    tab.media_paused,
+                                    &action,
+                                ) {
+                                    if tab.media_paused != next_paused {
+                                        tab.media_paused = next_paused;
+                                        tabs_changed = true;
+                                    }
+                                }
+                            }
                         }
                         webview2_hooks::control_tab_media_async(
                             wv,
                             tab_id,
-                            "pip",
+                            &action,
                             msg.id.clone(),
                             self.proxy.clone(),
                         );
+                        if tabs_changed {
+                            self.emit_tabs_now();
+                        }
                         return Some(IpcReply::Deferred);
                     }
                     return Some(IpcReply::Immediate(
@@ -774,17 +914,25 @@ impl BrowserEngine {
                             if is_hibernated {
                                 false
                             } else {
+                                let has_pip = self
+                                    .tab_media_states
+                                    .get(&tab_id)
+                                    .is_some_and(|m| m.is_pip);
                                 if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                                     if t.is_suspended {
                                         webview2_hooks::resume_webview(wv);
                                         t.is_suspended = false;
                                         self.pending_suspend_tabs.remove(&tab_id);
                                     }
-                                    t.media_paused = match action.as_str() {
-                                        "play" => false,
-                                        "pause" => true,
-                                        _ => !t.media_paused,
-                                    };
+                                    let has_known_media =
+                                        t.is_audible || t.is_muted || t.media_paused || has_pip;
+                                    if let Some(next_paused) = should_update_media_paused(
+                                        has_known_media,
+                                        t.media_paused,
+                                        &action,
+                                    ) {
+                                        t.media_paused = next_paused;
+                                    }
                                 }
                                 webview2_hooks::control_tab_media(wv, &action);
                                 self.emit_tabs_now();

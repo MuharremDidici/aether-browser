@@ -1049,3 +1049,220 @@
         assert!(should_emit_download_progress(10, 1000, 1000, false));
         assert!(should_emit_download_progress(5, 100, 1000, true));
     }
+
+    #[test]
+    fn shortcuts_handler_focuses_chrome_for_shield_panel_and_popover() {
+        use super::shortcuts_handler::shortcut_requires_chrome_focus;
+
+        assert!(shortcut_requires_chrome_focus("privacy.shieldPanel"));
+        assert!(shortcut_requires_chrome_focus("security.shieldPopover"));
+        assert!(shortcut_requires_chrome_focus("nav.focusOmnibox"));
+        assert!(shortcut_requires_chrome_focus("tab.new"));
+        assert!(!shortcut_requires_chrome_focus("nav.reload"));
+    }
+
+    #[test]
+    fn compile_boost_css_sanitizes_custom_and_legacy_css_multipass() {
+        use aether_core::models::SiteBoostConfig;
+
+        let nested_evil = "</st</style>yle><STYLE type=\"text/css\">@im@importport url(https://evil.test/x.css); body { width: expreexpression(ssion(1)); background: url(javajavascript:script:alert(1)); behavbehavior:ior: url(x.htc); -moz--moz-bindingbinding: url(x.xml); color: red; }";
+        let cfg_custom = SiteBoostConfig {
+            host: "https://example.com".into(),
+            enabled: true,
+            custom_css: nested_evil.into(),
+            ..Default::default()
+        };
+        let compiled_custom = compile_boost_css(&cfg_custom, None);
+        let lower_custom = compiled_custom.to_ascii_lowercase();
+        assert!(!lower_custom.contains("</style"));
+        assert!(!lower_custom.contains("<style"));
+        assert!(!lower_custom.contains("@import"));
+        assert!(!lower_custom.contains("expression("));
+        assert!(!lower_custom.contains("javascript:"));
+        assert!(!lower_custom.contains("behavior:"));
+        assert!(!lower_custom.contains("-moz-binding"));
+        assert!(compiled_custom.contains("color: red;"));
+
+        // Legacy `cfg.css` when `custom_css` is empty must also be sanitized.
+        let cfg_legacy = SiteBoostConfig {
+            host: "https://example.com".into(),
+            enabled: true,
+            force_dark: true,
+            custom_css: String::new(),
+            css: Some(format!("@IMPORT 'bad.css';</STYLE>{nested_evil}")),
+            ..Default::default()
+        };
+        let compiled_legacy = compile_boost_css(&cfg_legacy, None);
+        let lower_legacy = compiled_legacy.to_ascii_lowercase();
+        assert!(!lower_legacy.contains("</style"));
+        assert!(!lower_legacy.contains("<style"));
+        assert!(!lower_legacy.contains("@import"));
+        assert!(!lower_legacy.contains("expression("));
+        assert!(!lower_legacy.contains("javascript:"));
+        assert!(!lower_legacy.contains("behavior:"));
+        assert!(!lower_legacy.contains("-moz-binding"));
+        assert!(compiled_legacy.contains("color: red;"));
+
+        // `parse_site_boost_payload` sanitizes stored config fields too.
+        let parsed = parse_site_boost_payload(
+            "https://example.com",
+            &json!({ "enabled": true, "css": "</style>@import url(x); p { color: blue; }" }),
+        )
+        .expect("payload should parse");
+        assert!(!parsed.custom_css.to_ascii_lowercase().contains("</style"));
+        assert!(!parsed.custom_css.to_ascii_lowercase().contains("@import"));
+        assert!(parsed.custom_css.contains("p { color: blue; }"));
+    }
+
+    #[test]
+    fn telemetry_worker_sums_multi_renderer_metrics_and_resets_stale_tabs() {
+        use super::telemetry_worker::aggregate_tab_process_metrics;
+        use aether_core::models::ProcessMetric;
+
+        let mut tabs = vec![
+            dummy_tab("t1", "ws-default", false, 10),
+            dummy_tab("t2", "ws-default", false, 20),
+        ];
+        tabs[1].memory_kb = 9999;
+        tabs[1].cpu_percent = 5.0;
+
+        let procs = vec![
+            ProcessMetric {
+                pid: 1001,
+                proc_type: "renderer".into(),
+                name: "msedgewebview2.exe".into(),
+                cpu_percent: 1.5,
+                memory_kb: 120_000,
+                tab_id: Some("t1".into()),
+                tab_title: Some("Main frame".into()),
+            },
+            ProcessMetric {
+                pid: 1002,
+                proc_type: "renderer".into(),
+                name: "msedgewebview2.exe".into(),
+                cpu_percent: 2.25,
+                memory_kb: 45_000,
+                tab_id: Some("t1".into()),
+                tab_title: Some("Subframe".into()),
+            },
+            ProcessMetric {
+                pid: 1003,
+                proc_type: "gpu".into(),
+                name: "msedgewebview2.exe".into(),
+                cpu_percent: 4.0,
+                memory_kb: 80_000,
+                tab_id: None,
+                tab_title: None,
+            },
+        ];
+
+        assert!(aggregate_tab_process_metrics(&mut tabs, &procs));
+        assert_eq!(tabs[0].memory_kb, 165_000);
+        assert!((tabs[0].cpu_percent - 3.75).abs() < 1e-5);
+        // Stale tab with no active processes resets cleanly to 0
+        assert_eq!(tabs[1].memory_kb, 0);
+        assert_eq!(tabs[1].cpu_percent, 0.0);
+
+        // Identical second tick reports no change
+        assert!(!aggregate_tab_process_metrics(&mut tabs, &procs));
+    }
+
+    #[test]
+    fn ai_list_models_validates_loopback_http_and_public_https_endpoints() {
+        use super::ipc_media_ai::validate_ollama_list_models_endpoint;
+
+        assert_eq!(
+            validate_ollama_list_models_endpoint("").unwrap(),
+            "http://127.0.0.1:11434"
+        );
+        assert!(validate_ollama_list_models_endpoint("http://127.0.0.1:11434").is_ok());
+        assert!(validate_ollama_list_models_endpoint("http://localhost:11434").is_ok());
+        assert!(validate_ollama_list_models_endpoint("http://[::1]:11434").is_ok());
+        assert!(validate_ollama_list_models_endpoint("https://ollama.example.com").is_ok());
+
+        // Non-loopback http:// and private/internal/metadata https:// rejected
+        assert!(validate_ollama_list_models_endpoint("http://192.168.1.50:11434").is_err());
+        assert!(validate_ollama_list_models_endpoint("http://ollama.example.com:11434").is_err());
+        assert!(validate_ollama_list_models_endpoint("https://10.0.0.5:11434").is_err());
+        assert!(validate_ollama_list_models_endpoint("https://169.254.169.254/latest").is_err());
+        assert!(validate_ollama_list_models_endpoint("https://metadata.google.internal").is_err());
+
+        // Credentials, query, fragment, and non-HTTP schemes rejected
+        assert!(validate_ollama_list_models_endpoint("http://user:pass@localhost:11434").is_err());
+        assert!(validate_ollama_list_models_endpoint("http://localhost:11434?x=1").is_err());
+        assert!(validate_ollama_list_models_endpoint("http://localhost:11434#frag").is_err());
+        assert!(validate_ollama_list_models_endpoint("file:///C:/Windows/win.ini").is_err());
+    }
+
+    #[test]
+    fn media_control_never_fabricates_paused_state_without_known_media() {
+        use super::ipc_media_ai::should_update_media_paused;
+
+        assert_eq!(should_update_media_paused(false, false, "pause"), None);
+        assert_eq!(should_update_media_paused(false, false, "toggle"), None);
+        assert_eq!(should_update_media_paused(false, false, "play"), None);
+
+        assert_eq!(should_update_media_paused(true, false, "pause"), Some(true));
+        assert_eq!(should_update_media_paused(true, true, "play"), Some(false));
+        assert_eq!(should_update_media_paused(true, false, "toggle"), Some(true));
+        assert_eq!(should_update_media_paused(true, true, "toggle"), Some(false));
+        assert_eq!(should_update_media_paused(true, false, "unknown"), None);
+    }
+
+    #[test]
+    fn set_site_override_normalizes_host_before_merging_and_storing() {
+        use super::ipc_security::parse_site_override_payload;
+        use aether_core::models::SiteShieldOverride;
+
+        let mut existing = SiteShieldOverride::for_host("example.com");
+        existing.block_ads = false;
+
+        let (norm_host, parsed) = parse_site_override_payload(
+            "HTTPS://Example.COM./login?q=1",
+            Some(&existing),
+            Some(&json!({ "blockScripts": true })),
+        )
+        .expect("valid host should normalize and merge");
+
+        assert_eq!(norm_host, "example.com");
+        let ov = parsed.expect("override payload present");
+        assert_eq!(ov.host, "example.com");
+        assert!(!ov.block_ads);
+        assert!(ov.block_scripts);
+
+        let (del_host, del_ov) =
+            parse_site_override_payload("https://Example.COM.", None, None).unwrap();
+        assert_eq!(del_host, "example.com");
+        assert!(del_ov.is_none());
+
+        assert!(parse_site_override_payload("   ", None, None).is_err());
+    }
+
+    #[test]
+    fn tab_transfer_preserves_nav_history_and_bounds_side_table_to_32() {
+        use super::tab_transfer::{stash_nav_history, take_nav_history};
+        use super::TabNavStack;
+
+        let tid = format!("transfer-test-{}", Uuid::new_v4());
+        let mut stack = TabNavStack::default();
+        stack.record_navigation(&tid, "https://one.example".into(), "One".into(), None, 1);
+        stack.record_navigation(&tid, "https://two.example".into(), "Two".into(), None, 2);
+        stack.step_back();
+
+        stash_nav_history(&tid, stack);
+        let restored = take_nav_history(&tid).expect("stashed TabNavStack should be restored");
+        assert_eq!(restored.entries_for_dir("forward").len(), 1);
+        assert_eq!(restored.entries_for_dir("forward")[0].url, "https://two.example");
+        assert!(take_nav_history(&tid).is_none());
+
+        // Stashing >32 entries stays bounded to 32 without panicking or growing unbounded.
+        let prefix = format!("bound-{}", Uuid::new_v4());
+        let mut ids = Vec::new();
+        for i in 0..40usize {
+            let id = format!("{prefix}-{i}");
+            stash_nav_history(&id, TabNavStack::default());
+            ids.push(id);
+        }
+        let remaining = ids.iter().filter(|id| take_nav_history(id).is_some()).count();
+        assert!(remaining <= 32, "expected <= 32 entries, got {remaining}");
+    }

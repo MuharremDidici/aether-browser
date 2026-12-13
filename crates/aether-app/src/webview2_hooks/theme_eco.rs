@@ -187,22 +187,24 @@ pub fn build_background_eco_throttle_script(
     )
 }
 
+const SHADOW_DOM_MEDIA_COLLECTOR_JS: &str = "const collect = (tag) => { const out = []; const seen = new Set(); const walk = (root, d) => { if (!root || d > 4 || out.length >= 32) return; root.querySelectorAll(tag).forEach((el) => { if (!seen.has(el)) { seen.add(el); out.push(el); } }); if (d < 4) { const all = root.querySelectorAll('*'); const cap = Math.min(all.length, 400); for (let i = 0; i < cap && out.length < 32; i++) { const sr = all[i] && all[i].shadowRoot; if (sr) walk(sr, d + 1); } } }; walk(document, 0); return out; };";
+
 /// Builds a bounded, Shadow-DOM-aware JS snippet for HTML5 media control (`play | pause | toggle | pip`).
 /// Returns `None` for unsupported actions.
-pub fn build_media_control_script(action: &str) -> Option<&'static str> {
+pub fn build_media_control_script(action: &str) -> Option<String> {
     match action {
-        "play" => Some(
-            "(() => { const collect = (tag) => { const out = []; const seen = new Set(); const walk = (root, d) => { if (!root || d > 4 || out.length >= 32) return; root.querySelectorAll(tag).forEach((el) => { if (!seen.has(el)) { seen.add(el); out.push(el); } }); if (d < 4) { const all = root.querySelectorAll('*'); const cap = Math.min(all.length, 400); for (let i = 0; i < cap && out.length < 32; i++) { const sr = all[i] && all[i].shadowRoot; if (sr) walk(sr, d + 1); } } }; walk(document, 0); return out; }; const list = collect('video,audio'); const targets = list.filter((m) => !m.ended); (targets.length ? targets : list).forEach((m) => { try { const p = m.play(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) {} }); })()",
-        ),
-        "pause" => Some(
-            "(() => { const collect = (tag) => { const out = []; const seen = new Set(); const walk = (root, d) => { if (!root || d > 4 || out.length >= 32) return; root.querySelectorAll(tag).forEach((el) => { if (!seen.has(el)) { seen.add(el); out.push(el); } }); if (d < 4) { const all = root.querySelectorAll('*'); const cap = Math.min(all.length, 400); for (let i = 0; i < cap && out.length < 32; i++) { const sr = all[i] && all[i].shadowRoot; if (sr) walk(sr, d + 1); } } }; walk(document, 0); return out; }; collect('video,audio').forEach((m) => { try { m.pause(); } catch (_) {} }); })()",
-        ),
-        "toggle" => Some(
-            "(() => { const collect = (tag) => { const out = []; const seen = new Set(); const walk = (root, d) => { if (!root || d > 4 || out.length >= 32) return; root.querySelectorAll(tag).forEach((el) => { if (!seen.has(el)) { seen.add(el); out.push(el); } }); if (d < 4) { const all = root.querySelectorAll('*'); const cap = Math.min(all.length, 400); for (let i = 0; i < cap && out.length < 32; i++) { const sr = all[i] && all[i].shadowRoot; if (sr) walk(sr, d + 1); } } }; walk(document, 0); return out; }; const list = collect('video,audio'); const playing = list.some((m) => !m.paused && !m.ended); if (playing) { list.forEach((m) => { try { m.pause(); } catch (_) {} }); } else { const targets = list.filter((m) => !m.ended); (targets.length ? targets : list).forEach((m) => { try { const p = m.play(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) {} }); } })()",
-        ),
-        "pip" => Some(
-            "(async () => { try { const collect = (tag) => { const out = []; const seen = new Set(); const walk = (root, d) => { if (!root || d > 4 || out.length >= 32) return; root.querySelectorAll(tag).forEach((el) => { if (!seen.has(el)) { seen.add(el); out.push(el); } }); if (d < 4) { const all = root.querySelectorAll('*'); const cap = Math.min(all.length, 400); for (let i = 0; i < cap && out.length < 32; i++) { const sr = all[i] && all[i].shadowRoot; if (sr) walk(sr, d + 1); } } }; walk(document, 0); return out; }; if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return; } const vids = collect('video'); const score = (v) => { const r = v.getBoundingClientRect(); return (r.width || 0) * (r.height || 0); }; const playing = vids.filter((v) => !v.paused && !v.ended).sort((a, b) => score(b) - score(a)); const v = playing[0] || vids.sort((a, b) => score(b) - score(a))[0]; if (!v) return; await v.requestPictureInPicture(); } catch (_) {} })()",
-        ),
+        "play" => Some(format!(
+            "(() => {{ {SHADOW_DOM_MEDIA_COLLECTOR_JS} const list = collect('video,audio'); const targets = list.filter((m) => !m.ended); (targets.length ? targets : list).forEach((m) => {{ try {{ const p = m.play(); if (p && typeof p.catch === 'function') p.catch(() => {{}}); }} catch (_) {{}} }}); }})()"
+        )),
+        "pause" => Some(format!(
+            "(() => {{ {SHADOW_DOM_MEDIA_COLLECTOR_JS} collect('video,audio').forEach((m) => {{ try {{ m.pause(); }} catch (_) {{}} }}); }})()"
+        )),
+        "toggle" => Some(format!(
+            "(() => {{ {SHADOW_DOM_MEDIA_COLLECTOR_JS} const list = collect('video,audio'); const playing = list.some((m) => !m.paused && !m.ended); if (playing) {{ list.forEach((m) => {{ try {{ m.pause(); }} catch (_) {{}} }}); }} else {{ const targets = list.filter((m) => !m.ended); (targets.length ? targets : list).forEach((m) => {{ try {{ const p = m.play(); if (p && typeof p.catch === 'function') p.catch(() => {{}}); }} catch (_) {{}} }}); }} }})()"
+        )),
+        "pip" => Some(format!(
+            "(async () => {{ try {{ {SHADOW_DOM_MEDIA_COLLECTOR_JS} if (document.pictureInPictureElement) {{ await document.exitPictureInPicture(); return; }} const vids = collect('video'); const score = (v) => {{ const r = v.getBoundingClientRect(); return (r.width || 0) * (r.height || 0); }}; const playing = vids.filter((v) => !v.paused && !v.ended).sort((a, b) => score(b) - score(a)); const v = playing[0] || vids.sort((a, b) => score(b) - score(a))[0]; if (!v) return; await v.requestPictureInPicture(); }} catch (_) {{}} }})()"
+        )),
         _ => None,
     }
 }
@@ -407,11 +409,11 @@ mod imp {
         let Some(script) = super::build_media_control_script(action) else {
             return;
         };
-        let _ = webview.evaluate_script(script);
+        let _ = webview.evaluate_script(&script);
     }
 
-    /// Async media control handler that awaits Picture-in-Picture via CDP `Runtime.evaluate`
-    /// and resolves IPC with exact success/error status.
+    /// Async media control handler that awaits `play`/`pause`/`toggle`/`pip` via CDP `Runtime.evaluate`
+    /// and resolves IPC with confirmed DOM media state (`hasMedia`, `isPlaying`, `isPaused`, or `active` for PiP).
     pub fn control_tab_media_async(
         webview: &WebView,
         tab_id: String,
@@ -419,54 +421,76 @@ mod imp {
         ipc_id: String,
         proxy: EventLoopProxy<UserEvent>,
     ) {
-        if action != "pip" {
-            control_tab_media(webview, action);
-            if !ipc_id.is_empty() {
-                let _ = proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: true,
-                    payload: serde_json::json!({ "ok": true }),
-                });
-            }
-            return;
-        }
-        let expr = r#"(async () => {
-  try {
-    if (document.pictureInPictureElement) {
+        let expr = match action {
+            "pip" => format!(
+                r#"(async () => {{
+  try {{
+    if (document.pictureInPictureElement) {{
       await document.exitPictureInPicture();
-      return { ok: true, active: false };
-    }
-    const collect = (tag) => {
-      const out = [];
-      const seen = new Set();
-      const walk = (root, d) => {
-        if (!root || d > 4 || out.length >= 32) return;
-        root.querySelectorAll(tag).forEach((el) => {
-          if (!seen.has(el)) { seen.add(el); out.push(el); }
-        });
-        if (d < 4) {
-          const all = root.querySelectorAll('*');
-          const cap = Math.min(all.length, 400);
-          for (let i = 0; i < cap && out.length < 32; i++) {
-            const sr = all[i] && all[i].shadowRoot;
-            if (sr) walk(sr, d + 1);
-          }
-        }
-      };
-      walk(document, 0);
-      return out;
-    };
+      return {{ ok: true, active: false }};
+    }}
+    {SHADOW_DOM_MEDIA_COLLECTOR_JS}
     const vids = collect('video');
-    const area = (v) => { const r = v.getBoundingClientRect(); return (r.width || 0) * (r.height || 0); };
+    const area = (v) => {{ const r = v.getBoundingClientRect(); return (r.width || 0) * (r.height || 0); }};
     const playing = vids.filter(v => !v.paused && !v.ended).sort((a, b) => area(b) - area(a));
     const target = playing[0] || vids.sort((a, b) => area(b) - area(a))[0];
-    if (!target) return { ok: false, error: 'No video element found on page' };
+    if (!target) return {{ ok: false, error: 'No video element found on page' }};
     await target.requestPictureInPicture();
-    return { ok: true, active: true };
-  } catch (e) {
-    return { ok: false, error: String(e && e.message ? e.message : e) };
-  }
-})()"#;
+    return {{ ok: true, active: true }};
+  }} catch (e) {{
+    return {{ ok: false, error: String(e && e.message ? e.message : e) }};
+  }}
+}})()"#
+            ),
+            "play" | "pause" | "toggle" => format!(
+                r#"(async () => {{
+  try {{
+    {SHADOW_DOM_MEDIA_COLLECTOR_JS}
+    const list = collect('video,audio');
+    if (!list.length) return {{ ok: false, hasMedia: false, isPlaying: false, isPaused: false, error: 'No media element found on page' }};
+    const act = {action_json};
+    const doPlay = async () => {{
+      const targets = list.filter((m) => !m.ended);
+      await Promise.allSettled((targets.length ? targets : list).map((m) => {{
+        try {{
+          const p = m.play();
+          return p && typeof p.then === 'function' ? p : Promise.resolve();
+        }} catch (e) {{
+          return Promise.reject(e);
+        }}
+      }}));
+    }};
+    const doPause = () => {{
+      list.forEach((m) => {{ try {{ m.pause(); }} catch (_) {{}} }});
+    }};
+    if (act === 'play') {{
+      await doPlay();
+    }} else if (act === 'pause') {{
+      doPause();
+    }} else if (list.some((m) => !m.paused && !m.ended)) {{
+      doPause();
+    }} else {{
+      await doPlay();
+    }}
+    const isPlaying = list.some((m) => !m.paused && !m.ended);
+    return {{ ok: true, hasMedia: true, isPlaying, isPaused: !isPlaying }};
+  }} catch (e) {{
+    return {{ ok: false, error: String(e && e.message ? e.message : e) }};
+  }}
+}})()"#,
+                action_json = serde_json::to_string(action).unwrap_or_else(|_| "\"toggle\"".into()),
+            ),
+            _ => {
+                if !ipc_id.is_empty() {
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: serde_json::json!({ "ok": false, "error": "Unsupported media action" }),
+                    });
+                }
+                return;
+            }
+        };
         let params = serde_json::json!({
             "expression": expr,
             "awaitPromise": true,
