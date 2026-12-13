@@ -1,6 +1,6 @@
 # Aether Browser v2 — Product Requirements Document (PRD)
 
-**Version:** 2.0 (Native Rust + System WebView2 Architecture)  
+**Version:** 2.6.4 (Native Rust + System WebView2 Architecture)  
 **Status:** Implemented & Verified Specification  
 **Target Platform:** Windows 10 / 11 (x64)  
 **Runtime Stack:** Native Rust (`stable-x86_64-pc-windows-msvc` · `tao` + `wry` + `webview2-com` + `adblock-rust`) · System WebView2 · React 19 + TypeScript + Pure Vite + Tailwind Chrome UI
@@ -35,7 +35,7 @@ Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB R
 | Metric | v2.0 Target | Measurement / Mechanism |
 | :--- | :--- | :--- |
 | **Idle CPU Usage** (10 open tabs, 1 active static page) | **~0.1% (strictly < 0.5%)** | Aether-PID-scoped `sysinfo` telemetry over 60 s idle. |
-| **Idle GPU Usage** (browser focused, static page) | **~0% (strictly < 0.5%)** | Zero `backdrop-blur` / `backdrop-filter` / `animate-pulse` in Chrome UI; suspended background WebViews. |
+| **Idle GPU Usage** (browser focused, static page) | **~0% (strictly < 0.5%)** | Eco/Ultra-Eco `backdrop-filter: none` fallback, no decorative idle pulse animations, and suspended background WebViews. |
 | **Suspended Tab CPU / GPU** (`TrySuspend()`) | **0.0% CPU / 0.0% GPU** | Smart delayed `ICoreWebView2_3::TrySuspend()` skipping active/split/pinned/audible tabs. |
 | **Hibernated Tab RAM Footprint** | **0 MB renderer RAM** (~2 KB Rust struct) | Child `WebView2` completely destroyed; zero OS renderer PID until restored. |
 | **Filter Engine Cold Init** | **< 5 ms** (warm cache) | Pre-serialized `adblock-rust` binary snapshot cache on disk. |
@@ -90,12 +90,12 @@ Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB R
 | **1-Click Browser Data Importer** | P0 | Detects installed **Chrome, Edge, Brave, Opera, Opera GX, and Firefox** profiles (`importer:detect`) and imports bookmarks/profiles (`importer:run`) without locking running browsers. |
 | **Bookmarks, History, Downloads, Boosts & Sessions** | P0 | 250 ms debounced async atomic JSON persistence in `%APPDATA%\AetherBrowser`; Netscape HTML bookmark import/export; searchable History; streaming SHA-256 + NTFS MOTW (`Zone.Identifier`) + safe `ShellExecuteW` Downloads; persistent per-site **Site Boosts** (Force Dark/CSS); **Quick Notes**, **Reading List**, **Focus Timer**, **QR Share**, **Saved Sessions**, and **Crash Recovery Banner**. |
 
-### 3.5 Performance Monitor, GX+ Limiters & Zero-GPU Chrome UI
+### 3.5 Performance Monitor, GX+ Limiters & Aura Glass + Eco Chrome UI
 | Feature | Priority | Detailed Requirement |
 | :--- | :--- | :--- |
 | **GX+ Resource Limiter & Live Task Manager** | P0 | Real-time Win32 Job Object **CPU Limiter** (10–100%), progressive **RAM Limiter** (256–16384 MB + Hard Limit + `EmptyWorkingSet` + `SetMemoryUsageTargetLevel`), CDP **Network Limiter** (Down/Up KB/s), one-click **Trim Memory**, and per-process/per-tab CPU/RAM table with Hibernate, Wake, and Kill Tab Process. |
-| **Eco Mode Profiles** | P0 | `Performance`, `Balanced`, `Eco` (default), and `Ultra-Eco` profiles controlling `trySuspendDelaySecs`, `hibernateAfterMinutes`, `memoryTrimEnabled`, `memoryUsageTargetLow`, and motion reduction. |
-| **Zero-GPU Chrome UI & Instant 5-Language i18n** | P0 | Granular split React contexts (`Settings`, `Telemetry`, `Overlay`, `Tabs`), conditional overlay mounting, matte `.surface-popover` depth (zero `backdrop-blur`/`animate-pulse`), customizable New Tab Page widgets (`ntpWidgets`), Dark / Light / Midnight OLED / System themes, and 100% key-parity localization across `TR`, `EN`, `DE`, `FR`, and `ES`. |
+| **Eco Mode Profiles** | P0 | `Performance`, `Balanced`, `Eco` (default), and `Ultra-Eco` profiles controlling `trySuspendDelaySecs`, `hibernateAfterMinutes`, `memoryTrimEnabled`, `memoryUsageTargetLow`, and motion/blur reduction. |
+| **Aura Glass + Eco Chrome UI & Instant 5-Language i18n** | P0 | Granular split React contexts (`Settings`, `Telemetry`, `Overlay`, `Tabs`), conditional overlay mounting, Aura Glass translucent `backdrop-filter` chrome surfaces on active overlays/rails with automatic `backdrop-filter: none` fallback under Eco/Ultra-Eco and `prefers-reduced-motion`, strictly conditional non-idle status indicators (no continuous decorative pulse animations), customizable New Tab Page widgets (`ntpWidgets`), multi-theme system, and 100% key-parity localization across `TR`, `EN`, `DE`, `FR`, and `ES`. |
 
 ---
 
@@ -103,7 +103,7 @@ Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB R
 
 1. **Elena — Senior Systems / Full-Stack Engineer ("40-Tab Power User"):** Runs Rust/Docker/VS Code alongside 40+ docs and localhost tabs. Uses Work/Research Containers, Split View, Auto Tab Islands, and RAM/CPU Limiters so builds never swap to disk.
 2. **Marcus — Privacy Researcher ("Zero-Track Maximalist"):** Relies on 4-engine `adblock-rust` + 37+ scriptlets, DoH, default-on Anti-Fingerprinting, Panic Burn, and the offline pure-Rust Vault Pro (with built-in TOTP & Health auditing).
-3. **Priya — Mobile/Laptop Executive ("All-Day Battery"):** Uses delayed `ICoreWebView2_3::TrySuspend()`, `Eco`/`Ultra-Eco` modes, Reader View Read Aloud, and the Zero-GPU matte UI for maximum Windows laptop battery life.
+3. **Priya — Mobile/Laptop Executive ("All-Day Battery"):** Uses delayed `ICoreWebView2_3::TrySuspend()`, `Eco`/`Ultra-Eco` modes, Reader View Read Aloud, and the Eco-fallback Aura Glass UI (`backdrop-filter: none` under Eco) for maximum Windows laptop battery life.
 4. **David — Security Architect ("Hardened Desktop Auditor"):** Audits memory-safe Rust host code, zero Electron/Node.js host attack surface, authenticated CSPRNG WebMessage boundaries, NTFS MOTW download tagging, and strict CSP on `aether://localhost`.
 
 ---

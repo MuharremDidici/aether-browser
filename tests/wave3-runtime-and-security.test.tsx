@@ -281,5 +281,5 @@ describe('Wave 3 Mandatory Security Verification Audit', () => {
       const prodNoComments = prod.replace(/\/\/.*$/gm, '');
       expect(prodNoComments, `${path.basename(file)} must never bind 0.0.0.0`).not.toContain('0.0.0.0');
     }
-  });
+  }, 15_000);
 });

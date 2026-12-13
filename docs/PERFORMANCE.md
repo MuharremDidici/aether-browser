@@ -1,6 +1,6 @@
 # Aether Browser v2 — Performance & Resource Optimization Blueprint
 
-**Version:** 2.0 (Native Rust + System WebView2 + GX+ Resource Limiters + Zero-GPU Split-Context UI)  
+**Version:** 2.6.4 (Native Rust + System WebView2 + GX+ Resource Limiters + Aura Glass & Eco Split-Context UI)  
 **Targets:** ~0.1% Idle CPU · ~0% Idle GPU · 60–75% Lower RAM than Electron · 0 MB Hibernated Tab RAM · < 5 ms Warm Shield Init · ~10–15 MB Native Binary
 
 ---
@@ -13,13 +13,13 @@ Aether v2 eliminates Electron entirely (`electron`, `electron-vite`, `src/main/`
 2. **Smart Delayed `ICoreWebView2_3::TrySuspend()`:** Suspends hidden background tabs at **0.0% CPU / 0.0% GPU** after the Eco profile's configured delay while strictly sparing active, split-view, pinned, audible, internal, and `about:blank` tabs. Resumes in **< 25 ms**.
 3. **Active Opera GX+ Resource Limiters:** Real Win32 Job Object CPU caps, progressive RAM limiters (`EmptyWorkingSet` + `SetMemoryUsageTargetLevel(LOW)` + Hard Limit tab hibernation), and real CDP Network throttling (`Network.emulateNetworkConditions`).
 4. **< 5 ms Warm Adblock Engine Init:** `aether-shield` persists a pre-compiled `adblock-rust` binary snapshot cache on disk so startup avoids re-parsing tens of thousands of text rules.
-5. **Zero-GPU Split-Context Chrome UI:** Granular React contexts (`Settings`, `Telemetry`, `Overlay`, `Tabs`), conditional popover/modal mounting, matte `.surface-popover` surfaces, zero `backdrop-blur`/`backdrop-filter`, and zero idle CSS animations (`animate-pulse` forbidden).
+5. **Aura Glass + Eco Split-Context Chrome UI:** Granular React contexts (`Settings`, `Telemetry`, `Overlay`, `Tabs`), conditional popover/modal mounting, Aura Glass translucent `backdrop-filter` chrome surfaces on active overlays and rails (`.aether-glass`, `.aether-glass-popover`, `.aether-glass-capsule`, `.aether-rail-card`, `.surface-popover`) with automatic `backdrop-filter: none` fallback under Eco/Ultra-Eco (`.eco-reduced-motion`, `html.aether-eco`), `.high-contrast`, and `prefers-reduced-motion`, plus strictly conditional non-idle status indicators (no continuous decorative pulse animations).
 
 ---
 
 ## 2. Two-Tier Background Tab Governance
 
-Orchestrated by `crates/aether-core/src/hibernation.rs`, `crates/aether-app/src/browser.rs`, and `crates/aether-app/src/webview2_hooks.rs`:
+Orchestrated by `crates/aether-core/src/hibernation.rs`, `crates/aether-app/src/browser/`, and `crates/aether-app/src/webview2_hooks/`:
 
 ### Tier 1 — Smart Delayed OS Suspension (`ICoreWebView2_3::TrySuspend()`)
 - **Selection (`select_tabs_to_suspend`):** Runs periodically and suspends background tabs only once `now - tab.last_active_at >= policy.try_suspend_delay_secs * 1000` **and** `policy.throttle_background_tabs == true`.
@@ -38,7 +38,7 @@ Orchestrated by `crates/aether-core/src/hibernation.rs`, `crates/aether-app/src/
 
 ---
 
-## 3. Eco Mode Profiles (`src/shared/constants.ts` & `crates/aether-core/src/models.rs`)
+## 3. Eco Mode Profiles (`src/shared/constants.ts` & `crates/aether-core/src/models/`)
 
 Switchable live from the Toolbar Eco Popover, Command Palette (`Ctrl+K`), Settings, or Performance Page:
 
@@ -54,7 +54,7 @@ Switchable live from the Toolbar Eco Popover, Command Palette (`Ctrl+K`), Settin
 | **`blockHeavyMedia`** | `false` | `false` | `false` | `true` |
 | **`hardwareAcceleration`** | `true` | `true` | `true` | `false` (`--disable-gpu`) |
 | **`suspendAudiolessBackgroundMedia`** | `false` | `true` | `true` | `true` |
-| **Chrome UI Motion** | Smooth 150 ms | Smooth 150 ms | Smooth 150 ms | `.eco-reduced-motion` (`0.001ms`) |
+| **Chrome UI Motion & Glass** | Aura Glass + Smooth 150 ms | Aura Glass + Smooth 150 ms | `backdrop-filter: none` + Reduced Motion (`html.aether-eco`) | `backdrop-filter: none` + `.eco-reduced-motion` (`0.001ms`) |
 
 ---
 
@@ -82,7 +82,7 @@ Every commercial news/social site loads 20–60 third-party ad, analytics, sessi
 
 ## 6. Storage I/O & Telemetry Architecture
 
-### 6.1 Debounced Background Async Storage (`crates/aether-core/src/storage.rs`)
+### 6.1 Debounced Background Async Storage (`crates/aether-core/src/storage/`)
 - All JSON mutations (`settings.json`, `history.json`, `bookmarks.json`, `session.json`, `permissions.json`, `boosts.json`, etc.) enqueue onto a dedicated **`aether-storage-writer`** background thread that coalesces rapid writes over a **250 ms** debounce window and commits atomically (`*.tmp` → `rename`).
 - `record_history()` uses O(1) move-to-front ordering, and `import_bookmarks_html()` batches all imported bookmarks into a single disk write — eliminating UI thread stalls during navigation or large imports.
 - Explicit `flush()` on clean exit guarantees zero data loss and removes the `session.active` crash sentinel.
@@ -94,11 +94,11 @@ Every commercial news/social site loads 20–60 third-party ad, analytics, sessi
 
 ---
 
-## 7. Zero-GPU Split-Context Chrome UI (`src/renderer/`)
+## 7. Aura Glass + Eco Split-Context Chrome UI (`src/renderer/`)
 
-Electron and glassmorphic web shells frequently burn 5%–15% integrated GPU on `backdrop-filter: blur(...)`, idle CSS animations, and full-tree React re-renders. Aether v2 enforces strict zero-GPU & zero-re-render-storm rules:
-- **Zero `backdrop-blur-*` / `backdrop-filter`:** All chrome surfaces use crisp matte tokens (`--aether-bg`, `--aether-surface`, `--aether-elevated`) with 1 px hairline borders and `.surface-popover` / `.surface-specular` depth (no heavy `shadow-2xl`/`shadow-xl`).
-- **Zero Idle Animations:** `animate-pulse` is strictly forbidden; `animate-spin` is permitted **only** while an operation is actively loading/updating (`tab.isLoading`, `updatingLists`, `trimming`, `importing`, `scanning`, `aiLoading`).
+Electron and unoptimized glassmorphic web shells frequently burn 5%–15% integrated GPU on unconditional `backdrop-filter: blur(...)`, continuous idle CSS animations, and full-tree React re-renders. Aether v2.6.4 pairs an **Aura Glass** visual craft with strict **Eco + GPU discipline**:
+- **Aura Glass with Automatic Eco / Reduced-Motion Fallback:** Active overlays, popovers, capsules, and rails use translucent `backdrop-filter` chrome surfaces (`.aether-glass`, `.aether-glass-popover`, `.aether-glass-capsule`, `.aether-rail-card`, `.surface-popover`), while static New Tab cards (`.aether-ntp-surface`) avoid offscreen blur render targets. Under `Eco` / `Ultra-Eco` (`html.aether-eco`, `.eco-reduced-motion`), `.high-contrast`, `html.aether-reduced-motion`, or `@media (prefers-reduced-motion: reduce)`, all glass surfaces automatically degrade to `backdrop-filter: none !important` with solid/elevated surface tokens.
+- **Zero Decorative Idle Animations:** Continuous decorative pulse animations are disallowed; status indicators (such as active Tunnel connecting dots in `AuraCaptionBar.tsx`) and `animate-spin` spinners are strictly conditional on non-idle work and suppressed when `Eco` / `Ultra-Eco` reduced-motion is active.
 - **Zero Idle Timers:** Focus Timer, TOTP countdown, Vault lockout countdown, and New Tab Clock intervals run **only** when their respective feature is active/visible and clean up immediately on unmount/lock.
 - **Split Contexts + Conditional Mounting:** High-frequency telemetry (`TelemetryContext`) is isolated from `SettingsContext`, `TabsContext`, and `OverlayContext`, and all 17 popovers/modals in `App.tsx` mount conditionally only when open.
 - **Ref-Counted Overlay Yielding:** `OverlayContext` (`pushModalOverlay`/`popModalOverlay`) calls `window:set-overlay-visible(true)` only while overlays are active so WebView2 hides cleanly behind chrome popovers without flicker or races.

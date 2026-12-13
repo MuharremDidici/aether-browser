@@ -1211,19 +1211,12 @@ fn wait_for_parent_exit(pid: u32) {
 
 #[cfg(target_os = "windows")]
 fn update_uninstall_display_version(elevated: bool, version: &str) {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use crate::limiter::to_wide_str;
     use windows::core::PCWSTR;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
         HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_SZ,
     };
-
-    fn to_wide(s: &str) -> Vec<u16> {
-        let mut w: Vec<u16> = OsStr::new(s).encode_wide().collect();
-        w.push(0);
-        w
-    }
 
     let subkeys: &[(&str, HKEY)] = if elevated {
         &[(
@@ -1243,14 +1236,14 @@ fn update_uninstall_display_version(elevated: bool, version: &str) {
         ]
     };
 
-    let val_name = to_wide("DisplayName");
-    let ver_name = to_wide("DisplayVersion");
-    let ver_wide = to_wide(version);
+    let val_name = to_wide_str("DisplayName");
+    let ver_name = to_wide_str("DisplayVersion");
+    let ver_wide = to_wide_str(version);
     let ver_bytes =
         unsafe { std::slice::from_raw_parts(ver_wide.as_ptr().cast::<u8>(), ver_wide.len() * 2) };
 
     for &(subkey, root) in subkeys {
-        let sub_w = to_wide(subkey);
+        let sub_w = to_wide_str(subkey);
         let mut hkey = HKEY::default();
         if unsafe { RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ | KEY_WRITE, &mut hkey) }
             .is_ok()

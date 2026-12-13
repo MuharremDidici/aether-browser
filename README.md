@@ -1,14 +1,14 @@
-# Aether Browser v2
+# Aether Browser (v2.6.4)
 
-**A next-generation, ultra-low CPU/GPU, maximum-security native desktop web browser** built with **Rust (`tao` + `wry` + `webview2-com`)**, **System WebView2**, Brave's **`adblock-rust`**, and a zero-GPU **React 19 + TypeScript + Pure Vite + Tailwind** Chrome UI.
+**A next-generation, ultra-low CPU/GPU, maximum-security native desktop web browser** built with **Rust (`tao` + `wry` + `webview2-com`)**, **System WebView2**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / DPI bypass / embedded Arti Tor)**, and an **Aura Glass + Eco** **React 19 + TypeScript + Pure Vite + Tailwind** Chrome UI.
 
-> **~0.1% idle CPU · ~0% idle GPU · 60–75% lower RAM than Electron · ~10–15 MB native binary · Zero Electron dependencies · 4-engine `adblock-rust` + 37+ uBO scriptlets · GX+ CPU/RAM/Network Limiters · Pure-Rust Vault Pro (TOTP + Health) · Multi-Account Containers · Privacy-First AI Assistant.**
+> **~0.1% idle CPU · ~0% idle GPU · 60–75% lower RAM than Electron · ~10–15 MB native binary · Zero Electron dependencies · 4-engine `adblock-rust` + 37+ uBO scriptlets · `aether-tunnel` (DoH / Fast Access DPI / Tor) · GX+ CPU/RAM/Network Limiters · Pure-Rust Vault Pro (TOTP + Health + Breaches) · Multi-Account Containers · Privacy-First AI Assistant.**
 
 ---
 
 ## Why Aether v2 Replaced Electron with Native Rust + WebView2
 
-| Metric | Electron (v1, Purged) | Native Rust + WebView2 (v2.0) |
+| Metric | Electron (v1, Purged) | Native Rust + WebView2 (v2.6.4) |
 | :--- | :--- | :--- |
 | **Host Runtime** | Node.js + V8 + Bundled Chromium | Pure compiled Rust (`aether-browser.exe`) |
 | **Frontend Bundler** | `electron-vite` + `electron` (~300 MB dev bloat) | **Pure Vite** (`vite.config.ts` → `out/renderer/`, zero Electron deps) |
@@ -32,7 +32,7 @@
   - **Network Limiter:** Real Chrome DevTools Protocol (`Network.emulateNetworkConditions`) download/upload KB/s throttling.
   - **One-Click Trim Memory & End Tab Process** directly from the Eco popover or Performance Task Manager.
 - **Adaptive Eco Modes:** Live switching between **Performance**, **Balanced**, **Eco** (default), and **Ultra-Eco** profiles.
-- **Zero-GPU Chrome UI:** Granular split React contexts (`SettingsContext`, `TelemetryContext`, `OverlayContext`, `TabsContext`) + conditional popover mounting, matte surfaces (`.surface-popover`), zero `backdrop-blur` / `backdrop-filter`, and zero idle CSS animations (`animate-pulse` forbidden).
+- **Aura Glass + Eco Chrome UI:** Granular split React contexts (`SettingsContext`, `TelemetryContext`, `OverlayContext`, `TabsContext`) + conditional popover mounting, Aura Glass translucent `backdrop-filter` chrome surfaces on active overlays and rails with automatic `backdrop-filter: none` fallback under Eco/Ultra-Eco and `prefers-reduced-motion`, plus strictly conditional non-idle status indicators (no continuous decorative pulse animations).
 - **Aether-Scoped OS Telemetry (`sysinfo`):** Background polling scoped strictly to Aether host + tracked child WebView2 PIDs (`GetProcessInfos`), reporting real per-process & per-tab CPU/RAM with `< 0.05%` monitor overhead.
 
 ### Real Security & Privacy by Default
@@ -41,8 +41,9 @@
 - **Safe Browsing, RFC 3492 IDN Homograph Guard & Popup Blocker:** Blocks malware/phishing domains, mixed-script/punycode spoofing, dangerous URI schemes (`javascript:`, `file:`, `vbscript:`, `ms-msdt:`, `search-ms:`, `data:text/html`), and non-user-initiated popups.
 - **Default-On Anti-Fingerprinting, `Sec-GPC: 1`, DoH & WebRTC Hardening:** Deterministic all-frame Canvas (`toDataURL`/`toBlob`/`getImageData`), WebGL, and AudioContext noise; `Sec-GPC: 1` HTTP header; DNS-over-HTTPS (Cloudflare / Quad9 / Mullvad / NextDNS / AdGuard / Custom); `--webrtc-ip-handling-policy=disable_non_proxied_udp`; Privacy Sandbox disabled; WebView2 Tracking Prevention aligned with `blockThirdPartyCookies`.
 - **Multi-Account Containers & Real Per-Origin Permissions:** Dedicated WebView2 data directories per workspace (`persist:personal`, `persist:work`, `persist:research`) plus ephemeral `private:ephemeral` storage with startup orphan sweep, persistent per-site permissions (`camera`, `microphone`, `geolocation`, `notifications`, `clipboard-read`, `media`, `openExternal`), selective Clear Browsing Data, and one-click **Panic Burn**.
-- **Hardened Pure-Rust Password Vault Pro (`crates/aether-vault`):** 10-char minimum master password, `scrypt` (`log_n = 17` / `N = 131,072`, 32-byte salt), per-entry AES-256-GCM with AAD, whole-vault HMAC-SHA256 integrity MAC, 5-attempt exponential brute-force lockout, idle auto-lock, full `zeroize` on lock/drop, **RFC 6238 TOTP 2FA Authenticator**, **CSPRNG Password Generator**, and **Password Health Dashboard**.
-- **Hardened Downloads:** SSRF-checked URLs, sanitized filenames, streaming `sha2` SHA-256 verification, NTFS Mark-of-the-Web (`Zone.Identifier`) tagging, safe `ShellExecuteW` launch/Explorer reveal, and dangerous extension flagging.
+- **Aether Tunnel (`crates/aether-tunnel`):** Built-in local HTTP/CONNECT proxy with constant-time Basic `Proxy-Authorization` (`407`), fail-closed DoH (`doh.rs`, `upstream.rs`), Fast Access DPI SNI splitting (`dpi.rs`), embedded Arti/Tor (`tor.rs`), custom upstream proxy support, HTTPS exit-IP probes, and strict SSRF/loopback/short-octal-hex IPv4/cloud-metadata defense (`security.rs`).
+- **Hardened Pure-Rust Password Vault Pro (`crates/aether-vault`) & DPAPI Secrets:** 10-char minimum master password, `scrypt` (`log_n = 17` / `N = 131,072`, 32-byte salt), per-entry AES-256-GCM with AAD, whole-vault HMAC-SHA256 integrity MAC, auto v1→v2 migration, persistent `vault.lockout.json` brute-force lockout, monotonic idle auto-lock, full `zeroize` on lock/drop, **RFC 6238 TOTP 2FA Authenticator**, **CSPRNG Password Generator**, **Password Health & Breach Checks** (`vault:check-breaches`), **DPAPI** encrypted `aiApiKey` in `settings.json` (`crates/aether-core/src/secrets.rs`), and native Win32 clipboard scrubbing (`clipboard:*`).
+- **Hardened Downloads & Native Self-Updater (`updater.rs`, `installer.rs`):** SSRF-checked URLs, sanitized filenames, streaming `sha2` SHA-256 verification, NTFS Mark-of-the-Web (`Zone.Identifier`) tagging, safe `ShellExecuteW` launch/Explorer reveal, plus single-handle `FILE_SHARE_READ` TOCTOU-safe self-updates verified against `SHA256SUMS.txt` (`updater:*`, `app:install-*`).
 - **Transparency Note on Network Requests:** Aether collects **zero telemetry or analytics**. The only automatic background network request is optional community filter list updates (EasyList, EasyPrivacy, uBlock, AdGuard Turkish, Peter Lowe — bounded to 15 MiB with ETag/304 caching and atomic disk writes), plus any user-initiated Translation or AI Assistant API call.
 
 ### Power-User Productivity & Standout Tools
@@ -65,35 +66,62 @@ aether-browser/
 │   ├── aether-core/                     # Pure-Rust browser engine logic
 │   │   └── src/
 │   │       ├── lib.rs
-│   │       ├── models.rs                # CamelCase Serde models matching src/shared/types.ts
+│   │       ├── models/                  # CamelCase Serde models (data, security, settings, tabs, telemetry)
+│   │       ├── storage/                 # 250ms debounced async atomic JSON writer + crash sentinel
+│   │       ├── secrets.rs               # DPAPI encrypted aiApiKey storage in settings.json
 │   │       ├── hibernation.rs           # Smart TrySuspend, Hibernation & RAM-limit selection
 │   │       ├── importer.rs              # 1-click Chrome/Edge/Brave/Opera/GX/Firefox importer
 │   │       ├── layout.rs                # Deterministic Split View & content bounds geometry
 │   │       ├── omnibox.rs               # URL/domain/custom engines/bangs + safe calculator
-│   │       ├── storage.rs               # 250ms debounced async atomic JSON writer + crash sentinel
 │   │       └── telemetry.rs             # Aether-PID-scoped sysinfo telemetry
 │   ├── aether-shield/                   # 4-engine adblock-rust Shield & Privacy engine
 │   │   ├── filters/                     # Bundled EasyList, EasyPrivacy, Malware, Annoyances, Cosmetic, TR
 │   │   └── src/
-│   │       ├── lib.rs                   # 4-engine facade, surrogates, snapshot cache, IDN/Safe Browsing
+│   │       ├── lib.rs                   # 4-engine facade & surrogates
+│   │       ├── cosmetic.rs              # Domain cosmetic CSS rules
 │   │       ├── scriptlets.rs            # 37+ uBO/Brave scriptlets, YouTube cleaner, all-frame Anti-FP
-│   │       └── updater.rs               # 15 MiB bounded ETag/304 community filter list updater
+│   │       ├── snapshot.rs              # < 5 ms binary snapshot cache
+│   │       ├── threat.rs                # Safe Browsing, IDN homograph & view-source/file guards
+│   │       └── updater.rs               # SSRF-safe 5-hop HTTPS redirect, 15 MiB ETag/304 updater
+│   ├── aether-tunnel/                   # Local HTTP/CONNECT proxy, DoH, DPI bypass & embedded Tor
+│   │   ├── tests/                       # Integration tests
+│   │   └── src/
+│   │       ├── lib.rs                   # Tunnel supervisor & HTTPS exit-IP probes
+│   │       ├── proxy.rs                 # Local HTTP/CONNECT server + constant-time Basic auth (407)
+│   │       ├── doh.rs                   # Fail-closed DNS-over-HTTPS resolver
+│   │       ├── dpi.rs                   # Fast Access DPI SNI splitting
+│   │       ├── tor.rs                   # Embedded Arti/Tor client & circuit rotation
+│   │       ├── upstream.rs              # Custom upstream proxy & fail-closed DoH dialer
+│   │       └── security.rs              # Short/octal/hex IPv4, self-loop & cloud metadata defense
 │   ├── aether-vault/                    # Hardened pure-Rust Password Vault Pro
 │   │   └── src/
-│   │       └── lib.rs                   # AES-256-GCM + AAD + scrypt (N=2^17) + HMAC-SHA256 + zeroize + TOTP + Health
+│   │       ├── lib.rs                   # Vault API, vault.lockout.json, monotonic auto-lock, v1->v2 migration
+│   │       ├── crypto.rs                # AES-256-GCM + AAD + scrypt (N=2^17) + HMAC-SHA256 + zeroize
+│   │       └── totp.rs                  # RFC 6238 TOTP 2FA generator
 │   └── aether-app/                      # Native Windows host binary (aether-browser.exe)
 │       ├── build.rs                     # WebView2Loader staging + MSVC rc.exe (windres fallback) icon embed
 │       └── src/
-│           ├── main.rs                  # tao window, wry Chrome UI, background telemetry & event loop
+│           ├── main.rs                  # Entry point & CLI dispatch
+│           ├── app_runtime.rs           # tao event loop orchestration
 │           ├── assets.rs                # rust-embed aether://localhost protocol + strict CSP
-│           ├── browser.rs               # Tab/Container/Split/IPC coordinator & AI/Media/Importer handlers
+│           ├── browser/                 # Modular Container, Tab/Split & IPC routers (incl. ipc_tunnel, ipc_vault, ipc_security, ipc_media_ai)
+│           ├── compositor.rs            # Window composition & overlay layering
 │           ├── events.rs                # Custom UserEvent bus between background threads & UI loop
+│           ├── event_dispatch.rs        # Window & tray event dispatcher
+│           ├── installer.rs             # Windows per-user installer, shortcuts & registry registration
+│           ├── instance_bootstrap.rs    # Single-instance mutex & startup CLI handoff
 │           ├── limiter.rs               # Win32 Job Object CPU cap, EmptyWorkingSet, MOTW, ShellExecuteW
-│           ├── translator.rs            # In-place page & snippet translator
-│           └── webview2_hooks.rs        # WebView2 COM hooks (Shield, Permissions, CDP Throttle/Screenshot, Media, Reader)
+│           ├── locale_strings.rs        # Native OS UI localized strings
+│           ├── translator.rs            # In-place page & snippet translator (with Private-mode guards)
+│           ├── updater.rs               # Native GitHub Releases checker & FILE_SHARE_READ TOCTOU-safe updater
+│           ├── user_event_dispatch.rs   # Typed UserEvent dispatcher
+│           ├── user_event_ops.rs        # Async UserEvent operation handlers
+│           ├── webview2_hooks/          # Modular WebView2 COM hooks (Shield, Certs, Permissions, CDP, Media, Reader)
+│           ├── window_manager.rs        # Multi-window manager
+│           └── window_subclass.rs       # Win32 HWND subclassing
 ├── src/
-│   ├── shared/                          # Canonical TypeScript types, IPC channels & constants
-│   └── renderer/                        # React 19 + Pure Vite + Tailwind Zero-GPU Chrome UI
+│   ├── shared/                          # Canonical TypeScript types, IPC channels (tunnel:*, updater:*, app:install-*, clipboard:*, vault:change-master-password, vault:check-breaches, workspace-scoped history:delete-domain) & constants (v2.6.4)
+│   └── renderer/                        # React 19 + Pure Vite + Tailwind Aura Glass + Eco Chrome UI
 │       └── src/
 │           ├── App.tsx                  # Split-context shell, shortcuts, gestures, conditional overlays
 │           ├── store/useBrowserStore.tsx # Granular Settings/Telemetry/Overlay/Tabs contexts
@@ -201,7 +229,7 @@ All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or
 
 ## Documentation
 
-- [Product Requirements Document (PRD)](docs/PRD.md) — v2.0 Native Rust + WebView2 vision, quantitative targets, complete feature matrix, and release milestones.
-- [System Architecture](docs/ARCHITECTURE.md) — Native Rust + WebView2 multi-process model, exact Cargo workspace layout, JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
-- [Security Architecture & Threat Model](docs/SECURITY.md) — STRIDE threat model, WebView2 AppContainer & container isolation, 4-engine `adblock-rust` + scriptlets + DoH + IDN guard, authenticated WebMessage bridge, and hardened pure-Rust Vault Pro.
-- [Performance Optimization Blueprint](docs/PERFORMANCE.md) — Delayed `TrySuspend()` + Hibernation governance, Win32 Job Object CPU / RAM / CDP Network Limiters, `< 5 ms` binary filter cache, debounced async storage, Aether-scoped telemetry, and Zero-GPU split-context React UI.
+- [Product Requirements Document (PRD)](docs/PRD.md) — v2.6.4 Native Rust + WebView2 vision, quantitative targets, complete feature matrix, and release milestones.
+- [System Architecture](docs/ARCHITECTURE.md) — Native Rust + WebView2 multi-process model, exact Cargo workspace layout (incl. `aether-tunnel`), JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
+- [Security Architecture & Threat Model](docs/SECURITY.md) — v2.6.4 STRIDE threat model, WebView2 AppContainer & container isolation, 4-engine `adblock-rust` + scriptlets + `aether-tunnel` + IDN guard, authenticated WebMessage bridge, TOCTOU-safe updater, DPAPI secrets, and hardened pure-Rust Vault Pro.
+- [Performance Optimization Blueprint](docs/PERFORMANCE.md) — Delayed `TrySuspend()` + Hibernation governance, Win32 Job Object CPU / RAM / CDP Network Limiters, `< 5 ms` binary filter cache, debounced async storage, Aether-scoped telemetry, and Aura Glass + Eco split-context React UI.

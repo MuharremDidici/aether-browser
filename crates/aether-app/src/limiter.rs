@@ -208,11 +208,23 @@ pub fn sweep_orphan_private_profiles() -> usize {
     removed
 }
 
+#[cfg(windows)]
+pub(crate) fn to_wide_os(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut wide: Vec<u16> = s.encode_wide().collect();
+    wide.push(0);
+    wide
+}
+
+#[cfg(windows)]
+pub(crate) fn to_wide_str(s: &str) -> Vec<u16> {
+    to_wide_os(std::ffi::OsStr::new(s))
+}
+
 #[cfg(target_os = "windows")]
 mod win {
     use std::collections::HashSet;
-    use std::ffi::{c_void, OsStr};
-    use std::os::windows::ffi::OsStrExt;
+    use std::ffi::c_void;
     use std::path::Path;
     use std::ptr::{null, null_mut};
 
@@ -315,12 +327,6 @@ mod win {
             dw_flags: u32,
         ) -> i32;
         fn ILFree(pidl: *mut c_void);
-    }
-
-    fn to_wide(s: &OsStr) -> Vec<u16> {
-        let mut wide: Vec<u16> = s.encode_wide().collect();
-        wide.push(0);
-        wide
     }
 
     /// Win32 Job Object hard CPU rate capper for Aether + its WebView2 child processes.
@@ -472,8 +478,8 @@ mod win {
         if !path.exists() {
             return Err("File does not exist".into());
         }
-        let op_w = to_wide(OsStr::new("open"));
-        let file_w = to_wide(path.as_os_str());
+        let op_w = super::to_wide_str("open");
+        let file_w = super::to_wide_os(path.as_os_str());
         let res = unsafe {
             ShellExecuteW(
                 null_mut(),
@@ -499,7 +505,7 @@ mod win {
         }
         let hr_init = unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) };
         let _com_guard = ComInitGuard(hr_init >= 0);
-        let path_w = to_wide(path.as_os_str());
+        let path_w = super::to_wide_os(path.as_os_str());
         unsafe {
             let pidl = ILCreateFromPathW(path_w.as_ptr());
             if !pidl.is_null() {

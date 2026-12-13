@@ -329,8 +329,7 @@ fn paths_equal_ci(a: &Path, b: &Path) -> bool {
 #[cfg(target_os = "windows")]
 mod win {
     use super::*;
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use crate::limiter::to_wide_str;
     use windows::core::{Interface, HSTRING, PCWSTR};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
@@ -347,12 +346,6 @@ mod win {
     use windows::Win32::UI::WindowsAndMessaging::{
         MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL,
     };
-
-    fn to_wide_null(s: &str) -> Vec<u16> {
-        let mut w: Vec<u16> = OsStr::new(s).encode_wide().collect();
-        w.push(0);
-        w
-    }
 
     struct ComGuard(bool);
     impl Drop for ComGuard {
@@ -389,7 +382,7 @@ mod win {
     }
 
     fn reg_create_key(subkey: &str) -> Result<RegKeyGuard, String> {
-        let wide = to_wide_null(subkey);
+        let wide = to_wide_str(subkey);
         let mut hkey = HKEY::default();
         let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), &mut hkey) };
         if status.is_err() {
@@ -400,11 +393,11 @@ mod win {
 
     fn reg_set_sz(subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
         let key = reg_create_key(subkey)?;
-        let val_w = to_wide_null(value);
+        let val_w = to_wide_str(value);
         let bytes = unsafe {
             std::slice::from_raw_parts(val_w.as_ptr().cast::<u8>(), val_w.len() * 2)
         };
-        let name_w = name.map(to_wide_null);
+        let name_w = name.map(to_wide_str);
         let name_pcw = name_w
             .as_ref()
             .map(|w| PCWSTR(w.as_ptr()))
@@ -418,7 +411,7 @@ mod win {
 
     fn reg_set_dword(subkey: &str, name: &str, value: u32) -> Result<(), String> {
         let key = reg_create_key(subkey)?;
-        let name_w = to_wide_null(name);
+        let name_w = to_wide_str(name);
         let bytes = value.to_le_bytes();
         let status = unsafe {
             RegSetValueExW(
@@ -436,7 +429,7 @@ mod win {
     }
 
     fn reg_value_exists(root: HKEY, subkey: &str, name: Option<&str>) -> bool {
-        let sub_w = to_wide_null(subkey);
+        let sub_w = to_wide_str(subkey);
         let mut hkey = HKEY::default();
         let status =
             unsafe { RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut hkey) };
@@ -444,7 +437,7 @@ mod win {
             return false;
         }
         let _guard = RegKeyGuard(hkey);
-        let name_w = name.map(to_wide_null);
+        let name_w = name.map(to_wide_str);
         let name_pcw = name_w
             .as_ref()
             .map(|w| PCWSTR(w.as_ptr()))
@@ -454,14 +447,14 @@ mod win {
     }
 
     fn reg_delete_tree(subkey: &str) {
-        let sub_w = to_wide_null(subkey);
+        let sub_w = to_wide_str(subkey);
         unsafe {
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(sub_w.as_ptr()));
         }
     }
 
     fn reg_delete_value(subkey: &str, name: &str) {
-        let sub_w = to_wide_null(subkey);
+        let sub_w = to_wide_str(subkey);
         let mut hkey = HKEY::default();
         let status = unsafe {
             RegOpenKeyExW(
@@ -474,7 +467,7 @@ mod win {
         };
         if status.is_ok() {
             let _guard = RegKeyGuard(hkey);
-            let name_w = to_wide_null(name);
+            let name_w = to_wide_str(name);
             unsafe {
                 let _ = RegDeleteValueW(hkey, PCWSTR(name_w.as_ptr()));
             }
