@@ -69,6 +69,8 @@ export const Omnibox: React.FC<{
   const { t } = useI18n();
 
   const inputRef = useRef<HTMLInputElement>(null);
+  const omniboxContainerRef = useRef<HTMLDivElement>(null);
+  const bookmarkBtnRef = useRef<HTMLButtonElement>(null);
   const [inputValue, setInputValue] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [remoteSuggestions, setRemoteSuggestions] = useState<OmniboxSuggestion[]>([]);
@@ -76,6 +78,10 @@ export const Omnibox: React.FC<{
   const [bookmarkPopoverOpen, setBookmarkPopoverOpen] = useState(false);
   const [bmTitle, setBmTitle] = useState('');
   const [bmFolder, setBmFolder] = useState('Bookmarks Bar');
+  const [captionDropdownBox, setCaptionDropdownBox] = useState<{
+    offsetLeft: number;
+    width: number;
+  } | null>(null);
 
   const isWebPage = Boolean(activeTab && !activeTab.url.startsWith('aether://'));
   const existingBookmark = useMemo(() => {
@@ -113,6 +119,7 @@ export const Omnibox: React.FC<{
   const mouseDownXRef = useRef<number | null>(null);
   const suppressNextDropdownRef = useRef(false);
   const suppressInlineRef = useRef(false);
+  const isComposingRef = useRef(false);
   const hasManualSelectionRef = useRef(false);
   const latestRemoteQueryRef = useRef<string>('');
   const remoteSuggestSeqRef = useRef<number>(0);
@@ -205,6 +212,7 @@ export const Omnibox: React.FC<{
       cancelPendingBlur();
       isDirtyRef.current = false;
       suppressInlineRef.current = false;
+      isComposingRef.current = false;
       hasManualSelectionRef.current = false;
       lastSyncedUrlRef.current = url;
       setInputValue(isNewTab ? '' : url);
@@ -340,7 +348,7 @@ export const Omnibox: React.FC<{
   }, [inputValue, inlineAutofill]);
 
   useLayoutEffect(() => {
-    if (!inlineAutofill || !isEditing) return;
+    if (!inlineAutofill || !isEditing || isComposingRef.current) return;
     const el = inputRef.current;
     if (!el || document.activeElement !== el) return;
     const typedLen = inputValue.length;
@@ -353,6 +361,29 @@ export const Omnibox: React.FC<{
       }
     }
   }, [inlineAutofill, isEditing, inputValue, inlineDisplayValue]);
+
+  useLayoutEffect(() => {
+    if (!captionInline || !omniboxDropdownOpen || suggestions.length === 0 || typeof window === 'undefined') {
+      setCaptionDropdownBox(null);
+      return;
+    }
+    const updateBox = () => {
+      const el = omniboxContainerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth || 1280;
+      const maxAllowedWidth = Math.max(160, vw - 24);
+      const desiredWidth = Math.min(maxAllowedWidth, Math.max(rect.width, Math.min(360, maxAllowedWidth)));
+      const clampedLeft = Math.max(12, Math.min(rect.left, vw - desiredWidth - 12));
+      setCaptionDropdownBox({
+        offsetLeft: Math.round(clampedLeft - rect.left),
+        width: Math.round(desiredWidth),
+      });
+    };
+    updateBox();
+    window.addEventListener('resize', updateBox);
+    return () => window.removeEventListener('resize', updateBox);
+  }, [captionInline, omniboxDropdownOpen, suggestions.length, isEditing]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -517,6 +548,8 @@ export const Omnibox: React.FC<{
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+
     if (e.key === 'Backspace' || e.key === 'Delete') {
       suppressInlineRef.current = true;
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -579,12 +612,6 @@ export const Omnibox: React.FC<{
           el.setSelectionRange(len, len);
         }
       });
-    } else if (e.key === 'Tab' && omniboxDropdownOpen && suggestions[safeSelectedIndex]) {
-      e.preventDefault();
-      const s = suggestions[safeSelectedIndex];
-      suppressInlineRef.current = true;
-      isDirtyRef.current = true;
-      setInputValue(s.type === 'calculator' ? s.url : s.url || s.title);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -592,6 +619,7 @@ export const Omnibox: React.FC<{
       cancelPendingBlur();
       isDirtyRef.current = false;
       suppressInlineRef.current = false;
+      isComposingRef.current = false;
       hasManualSelectionRef.current = false;
       const url = activeTabUrlRef.current;
       lastSyncedUrlRef.current = url;
@@ -749,6 +777,7 @@ export const Omnibox: React.FC<{
 
   return (
     <div
+      ref={omniboxContainerRef}
       className={
         captionInline
           ? `relative min-w-0 shrink transition-[width] duration-150 ${
@@ -856,6 +885,12 @@ export const Omnibox: React.FC<{
               setInputValue(e.target.value);
               if (!omniboxDropdownOpen) setOmniboxDropdownOpen(true);
             }}
+            onCompositionStart={() => {
+              isComposingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              isComposingRef.current = false;
+            }}
             onPaste={() => {
               isDirtyRef.current = true;
               suppressInlineRef.current = true;
@@ -900,6 +935,7 @@ export const Omnibox: React.FC<{
             }}
             onBlur={() => {
               selectAllOnMouseUpRef.current = false;
+              isComposingRef.current = false;
               cancelPendingBlur();
               blurTimerRef.current = window.setTimeout(() => {
                 blurTimerRef.current = null;
@@ -978,6 +1014,7 @@ export const Omnibox: React.FC<{
             isTranslated={isTranslated}
             hasActiveBoost={hasActiveBoost}
             bookmarkPopoverOpen={bookmarkPopoverOpen}
+            bookmarkBtnRef={bookmarkBtnRef}
             onOpenBookmarkPopover={handleOpenBookmarkPopover}
             onToggleReaderMode={toggleReaderMode}
           />
@@ -987,6 +1024,7 @@ export const Omnibox: React.FC<{
       <BookmarkEditPopover
         open={bookmarkPopoverOpen}
         bookmark={existingBookmark}
+        anchorRef={bookmarkBtnRef}
         title={bmTitle}
         folder={bmFolder}
         folders={bookmarkFolders}
@@ -998,25 +1036,55 @@ export const Omnibox: React.FC<{
       />
 
       {omniboxDropdownOpen && suggestions.length > 0 && (
-        <OmniboxSuggestions
-          suggestions={suggestions}
-          selectedIndex={safeSelectedIndex}
-          inputValue={inputValue}
-          activeWorkspaceId={activeWorkspaceId}
-          workspaceMap={workspaceMap}
-          panelClassName={
-            sidebarEmbedded
-              ? 'left-0 w-[440px] max-w-[82vw]'
-              : captionInline
-                ? 'left-0 right-0 min-w-[320px] max-w-[calc(100vw-24px)]'
+        captionInline ? (
+          <div
+            className="relative"
+            style={
+              captionDropdownBox
+                ? {
+                    left: `${captionDropdownBox.offsetLeft}px`,
+                    width: `${captionDropdownBox.width}px`,
+                  }
+                : undefined
+            }
+          >
+            <OmniboxSuggestions
+              suggestions={suggestions}
+              selectedIndex={safeSelectedIndex}
+              inputValue={inputValue}
+              activeWorkspaceId={activeWorkspaceId}
+              workspaceMap={workspaceMap}
+              panelClassName={
+                captionDropdownBox
+                  ? 'left-0 w-full max-w-[calc(100vw-24px)]'
+                  : 'left-0 right-0 max-w-[calc(100vw-24px)]'
+              }
+              onSelect={executeSuggestion}
+              onHover={(idx) => {
+                hasManualSelectionRef.current = true;
+                setSelectedIndex(idx);
+              }}
+            />
+          </div>
+        ) : (
+          <OmniboxSuggestions
+            suggestions={suggestions}
+            selectedIndex={safeSelectedIndex}
+            inputValue={inputValue}
+            activeWorkspaceId={activeWorkspaceId}
+            workspaceMap={workspaceMap}
+            panelClassName={
+              sidebarEmbedded
+                ? 'left-0 w-[440px] max-w-[82vw]'
                 : 'left-0 right-0'
-          }
-          onSelect={executeSuggestion}
-          onHover={(idx) => {
-            hasManualSelectionRef.current = true;
-            setSelectedIndex(idx);
-          }}
-        />
+            }
+            onSelect={executeSuggestion}
+            onHover={(idx) => {
+              hasManualSelectionRef.current = true;
+              setSelectedIndex(idx);
+            }}
+          />
+        )
       )}
     </div>
   );

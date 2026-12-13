@@ -488,6 +488,8 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   };
 
   const hoveredTab = hoverInfo ? tabs.find((tab) => tab.id === hoverInfo.tabId) ?? null : null;
+  const isClassicVertical =
+    (settings.chromeStyle ?? 'island') === 'classic' && settings.tabLayout === 'vertical';
 
   return (
     <aside
@@ -500,48 +502,52 @@ export const VerticalTabBar: React.FC = React.memo(() => {
     >
       {/* Top Draggable Aura Navigation & Workspace Switcher Row */}
       <div
-        onMouseDown={(e) => {
-          if (e.button !== 0) return;
-          const target = e.target as HTMLElement | null;
-          if (target?.closest('button, input, a, [role="button"]')) return;
-          if (e.detail === 2) {
-            e.preventDefault();
-            headerDragCleanupRef.current?.();
-            headerDragCleanupRef.current = null;
-            void api.window.toggleMaximize();
-            return;
-          }
-          const startX = e.clientX;
-          const startY = e.clientY;
-          headerDragCleanupRef.current?.();
-          const cleanup = () => {
-            window.removeEventListener('mousemove', onMouseMove);
-            window.removeEventListener('mouseup', cleanup);
-            window.removeEventListener('blur', cleanup);
-            if (headerDragCleanupRef.current === cleanup) {
-              headerDragCleanupRef.current = null;
-            }
-          };
-          const onMouseMove = (ev: MouseEvent) => {
-            if ((ev.buttons & 1) !== 1) {
-              cleanup();
-              return;
-            }
-            if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
-              cleanup();
-              startWindowDrag(activeTabId ?? undefined);
-            }
-          };
-          headerDragCleanupRef.current = cleanup;
-          window.addEventListener('mousemove', onMouseMove);
-          window.addEventListener('mouseup', cleanup);
-          window.addEventListener('blur', cleanup);
-        }}
-        className={`flex items-center justify-between gap-1 pt-2 pb-1.5 border-b border-chrome ${
-          isNarrowWidth && !verticalTabsCollapsed ? 'px-2' : 'px-2.5'
-        }`}
+        onMouseDown={
+          isClassicVertical
+            ? undefined
+            : (e) => {
+                if (e.button !== 0) return;
+                const target = e.target as HTMLElement | null;
+                if (target?.closest('button, input, a, [role="button"]')) return;
+                if (e.detail === 2) {
+                  e.preventDefault();
+                  headerDragCleanupRef.current?.();
+                  headerDragCleanupRef.current = null;
+                  void api.window.toggleMaximize();
+                  return;
+                }
+                const startX = e.clientX;
+                const startY = e.clientY;
+                headerDragCleanupRef.current?.();
+                const cleanup = () => {
+                  window.removeEventListener('mousemove', onMouseMove);
+                  window.removeEventListener('mouseup', cleanup);
+                  window.removeEventListener('blur', cleanup);
+                  if (headerDragCleanupRef.current === cleanup) {
+                    headerDragCleanupRef.current = null;
+                  }
+                };
+                const onMouseMove = (ev: MouseEvent) => {
+                  if ((ev.buttons & 1) !== 1) {
+                    cleanup();
+                    return;
+                  }
+                  if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
+                    cleanup();
+                    startWindowDrag(activeTabId ?? undefined);
+                  }
+                };
+                headerDragCleanupRef.current = cleanup;
+                window.addEventListener('mousemove', onMouseMove);
+                window.addEventListener('mouseup', cleanup);
+                window.addEventListener('blur', cleanup);
+              }
+        }
+        className={`flex items-center gap-1 pt-2 pb-1.5 border-b border-chrome ${
+          isClassicVertical && !verticalTabsCollapsed ? 'justify-end' : 'justify-between'
+        } ${isNarrowWidth && !verticalTabsCollapsed ? 'px-2' : 'px-2.5'}`}
       >
-        {!verticalTabsCollapsed && (
+        {!verticalTabsCollapsed && !isClassicVertical && (
           <div className="flex items-center gap-0.5 shrink-0">
             <button
               type="button"

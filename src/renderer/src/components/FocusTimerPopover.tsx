@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -37,37 +37,6 @@ function loadBool(key: string, fallback: boolean): boolean {
   }
 }
 
-function playFocusChime(): void {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const playTone = (freq: number, startOffset: number, duration: number) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + startOffset);
-      gain.gain.setValueAtTime(0.001, now + startOffset);
-      gain.gain.exponentialRampToValueAtTime(0.12, now + startOffset + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + startOffset);
-      osc.stop(now + startOffset + duration + 0.02);
-    };
-    playTone(587.33, 0, 0.28);
-    playTone(880.0, 0.16, 0.42);
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 900);
-  } catch {
-    // Ignore audio context restriction errors
-  }
-}
-
 export const FocusTimerPopover: React.FC = () => {
   const { activePopover, setActivePopover } = useOverlay();
   const { focusTimer, toggleFocusTimer, resetFocusTimer, setFocusTimerPreset } = useFocusTimer();
@@ -76,8 +45,6 @@ export const FocusTimerPopover: React.FC = () => {
   const [customMinutes, setCustomMinutes] = useState(String(focusTimer.presetMinutes || 25));
   const [completedCount, setCompletedCount] = useState(() => loadNumber(POMODORO_COUNT_KEY, 0));
   const [chimeEnabled, setChimeEnabled] = useState(() => loadBool(CHIME_ENABLED_KEY, true));
-  const wasRunningRef = useRef(focusTimer.running);
-  const prevSecondsRef = useRef(focusTimer.secondsLeft);
 
   const isOpen = activePopover === 'focus-timer';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -90,30 +57,22 @@ export const FocusTimerPopover: React.FC = () => {
     setCustomMinutes(String(focusTimer.presetMinutes || 25));
   }, [focusTimer.presetMinutes]);
 
-  // Detect session completion cleanly across renders
+  // Stay synced with store-driven session completion count
   useEffect(() => {
-    const finished =
-      (wasRunningRef.current || prevSecondsRef.current > 0) &&
-      focusTimer.secondsLeft === 0 &&
-      !focusTimer.running;
-    wasRunningRef.current = focusTimer.running;
-    prevSecondsRef.current = focusTimer.secondsLeft;
-
-    if (finished) {
-      setCompletedCount((c) => {
-        const next = c + 1;
-        try {
-          localStorage.setItem(POMODORO_COUNT_KEY, String(next));
-        } catch {
-          // ignore
-        }
-        return next;
-      });
-      if (chimeEnabled) {
-        playFocusChime();
+    setCompletedCount(loadNumber(POMODORO_COUNT_KEY, 0));
+    const onCompleted = (e: Event) => {
+      const detail = (e as CustomEvent<{ count?: number }>).detail;
+      if (typeof detail?.count === 'number' && Number.isFinite(detail.count)) {
+        setCompletedCount(Math.max(0, Math.floor(detail.count)));
+      } else {
+        setCompletedCount(loadNumber(POMODORO_COUNT_KEY, 0));
       }
-    }
-  }, [focusTimer.running, focusTimer.secondsLeft, chimeEnabled]);
+    };
+    window.addEventListener('aether:focus-timer-completed', onCompleted);
+    return () => {
+      window.removeEventListener('aether:focus-timer-completed', onCompleted);
+    };
+  }, [isOpen]);
 
   useEffect(() => {
     try {
@@ -139,9 +98,13 @@ export const FocusTimerPopover: React.FC = () => {
 
   const handleApplyCustom = (e: React.FormEvent) => {
     e.preventDefault();
-    const mins = Math.max(1, Math.min(180, Math.round(Number(customMinutes) || 25)));
-    setCustomMinutes(String(mins));
-    setFocusTimerPreset(mins);
+    const trimmed = customMinutes.trim();
+    const parsed = trimmed === '' ? NaN : Number(trimmed);
+    const clamped = Number.isFinite(parsed)
+      ? Math.max(1, Math.min(180, Math.round(parsed)))
+      : 25;
+    setCustomMinutes(String(clamped));
+    setFocusTimerPreset(clamped);
   };
 
   const chimeLabel = chimeEnabled ? t('timer.chimeOn') : t('timer.chimeOff');

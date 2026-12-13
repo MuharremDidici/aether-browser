@@ -3,6 +3,7 @@ import { Check, Copy, Crop, Download, Loader2, RotateCcw, X } from 'lucide-react
 import type { ScreenshotClip } from '@shared/types';
 import { useOverlay, useSettings, useTabsCore, useToast } from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { isInternalUrl } from '../utils/format';
 
 export interface RectLike {
@@ -79,9 +80,31 @@ export const RegionCaptureOverlay: React.FC<{
   const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
   const [backdropRect, setBackdropRect] = useState<RectLike | null>(null);
   const [busyAction, setBusyAction] = useState<'copy' | 'save' | null>(null);
+  const [hidingForCapture, setHidingForCapture] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
   const capturingRef = useRef(false);
   const dragRef = useRef<DragState | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   dragRef.current = drag;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  useFocusTrap(regionCaptureOpen, dialogRef, {
+    onEscape: () => {
+      if (capturingRef.current) return;
+      dragCleanupRef.current?.();
+      setDrag(null);
+      setCompletedRect(null);
+      setRegionCaptureOpen(false);
+    },
+  });
 
   const measureContentRect = useCallback((): RectLike | null => {
     const el = viewportRef?.current;
@@ -114,11 +137,14 @@ export const RegionCaptureOverlay: React.FC<{
 
   useEffect(() => {
     if (!regionCaptureOpen) {
+      dragCleanupRef.current?.();
+      dragRef.current = null;
       setDrag(null);
       setCompletedRect(null);
       setBackdropUrl(null);
       setBackdropRect(null);
       setBusyAction(null);
+      setHidingForCapture(false);
       return;
     }
 
@@ -136,63 +162,16 @@ export const RegionCaptureOverlay: React.FC<{
         .catch(() => {});
     }
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setDrag(null);
-        setCompletedRect(null);
-        setRegionCaptureOpen(false);
-      }
+    const onResize = () => {
+      setBackdropRect(measureContentRect());
     };
 
-    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onResize);
     return () => {
       active = false;
-      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onResize);
     };
-  }, [regionCaptureOpen, activeTabId, activeTab, api, measureContentRect, setRegionCaptureOpen]);
-
-  // Window-bound pointer tracking so drags never get stuck when pointer leaves viewport/overlay
-  useEffect(() => {
-    if (!drag || !regionCaptureOpen) return;
-
-    const handlePointerMove = (e: PointerEvent) => {
-      setDrag((prev) =>
-        prev
-          ? {
-              ...prev,
-              currentX: e.clientX,
-              currentY: e.clientY,
-            }
-          : null
-      );
-    };
-
-    const handlePointerUp = () => {
-      const current = dragRef.current;
-      setDrag(null);
-      if (!current) return;
-      const rect: SelectionBox = {
-        left: Math.min(current.startX, current.currentX),
-        top: Math.min(current.startY, current.currentY),
-        width: Math.abs(current.currentX - current.startX),
-        height: Math.abs(current.currentY - current.startY),
-      };
-      if (rect.width >= 4 && rect.height >= 4) {
-        setCompletedRect(rect);
-      }
-    };
-
-    window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerup', handlePointerUp);
-    window.addEventListener('pointercancel', handlePointerUp);
-    return () => {
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerup', handlePointerUp);
-      window.removeEventListener('pointercancel', handlePointerUp);
-    };
-  }, [drag !== null, regionCaptureOpen]);
+  }, [regionCaptureOpen, activeTabId, activeTab, api, measureContentRect]);
 
   const activeSelection = useMemo<SelectionBox | null>(() => {
     if (drag) {
@@ -209,24 +188,89 @@ export const RegionCaptureOverlay: React.FC<{
   if (!regionCaptureOpen) return null;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || capturingRef.current || busyAction !== null) return;
+    if (e.button !== 0 || capturingRef.current || busyAction !== null || hidingForCapture) return;
     e.preventDefault();
+    dragCleanupRef.current?.();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initialDrag: DragState = {
+      startX,
+      startY,
+      currentX: startX,
+      currentY: startY,
+    };
+    dragRef.current = initialDrag;
     setCompletedRect(null);
-    setDrag({
-      startX: e.clientX,
-      startY: e.clientY,
-      currentX: e.clientX,
-      currentY: e.clientY,
-    });
+    setDrag(initialDrag);
+
+    const targetEl = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      targetEl.setPointerCapture?.(pointerId);
+    } catch {
+      // ignore synthetic events without active pointer
+    }
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerUp, true);
+      window.removeEventListener('pointercancel', onPointerUp, true);
+      window.removeEventListener('blur', onPointerUp);
+      try {
+        if (targetEl.hasPointerCapture?.(pointerId)) {
+          targetEl.releasePointerCapture?.(pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const next: DragState = {
+        startX,
+        startY,
+        currentX: ev.clientX,
+        currentY: ev.clientY,
+      };
+      dragRef.current = next;
+      setDrag(next);
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      const current = dragRef.current;
+      dragRef.current = null;
+      setDrag(null);
+      if (!current) return;
+      const rect: SelectionBox = {
+        left: Math.min(current.startX, current.currentX),
+        top: Math.min(current.startY, current.currentY),
+        width: Math.abs(current.currentX - current.startX),
+        height: Math.abs(current.currentY - current.startY),
+      };
+      if (rect.width >= 4 && rect.height >= 4) {
+        setCompletedRect(rect);
+      }
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('pointerup', onPointerUp, true);
+    window.addEventListener('pointercancel', onPointerUp, true);
+    window.addEventListener('blur', onPointerUp);
   };
 
   const captureCompletedRegion = async (action: 'copy' | 'save') => {
     if (!completedRect || capturingRef.current) return;
     capturingRef.current = true;
     setBusyAction(action);
+    setHidingForCapture(true);
     const contentRect = measureContentRect();
     const targetRect = completedRect;
-    setRegionCaptureOpen(false);
 
     try {
       await new Promise<void>((resolve) => {
@@ -271,7 +315,11 @@ export const RegionCaptureOverlay: React.FC<{
       showToast(t('common.actionFailed'), 'error');
     } finally {
       capturingRef.current = false;
-      setBusyAction(null);
+      if (mountedRef.current) {
+        setBusyAction(null);
+        setHidingForCapture(false);
+      }
+      setRegionCaptureOpen(false);
     }
   };
 
@@ -309,13 +357,17 @@ export const RegionCaptureOverlay: React.FC<{
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={t('screenshot.region')}
       data-aether-cutout="true"
       data-cutout-interactive="true"
       onPointerDown={handlePointerDown}
-      className="fixed inset-0 z-50 cursor-crosshair select-none overflow-hidden"
+      className={`fixed inset-0 z-50 cursor-crosshair select-none overflow-hidden outline-none ${
+        hidingForCapture ? 'opacity-0 pointer-events-none' : ''
+      }`}
     >
       {/* Frozen page snapshot beneath mask while WebView2 is hidden */}
       {backdropUrl && backdropRect && (

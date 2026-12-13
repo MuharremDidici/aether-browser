@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { Check, Minus } from 'lucide-react';
 
 export interface CheckboxProps {
@@ -25,6 +25,7 @@ export const Checkbox: React.FC<CheckboxProps> = ({
   className = '',
 }) => {
   const isActive = checked || indeterminate;
+  const labelId = useId();
 
   const box = (
     <button
@@ -33,6 +34,7 @@ export const Checkbox: React.FC<CheckboxProps> = ({
       role="checkbox"
       aria-checked={indeterminate ? 'mixed' : checked}
       aria-label={ariaLabel}
+      aria-labelledby={!ariaLabel && label ? labelId : undefined}
       disabled={disabled}
       onClick={(e) => {
         e.stopPropagation();
@@ -67,7 +69,11 @@ export const Checkbox: React.FC<CheckboxProps> = ({
     >
       <span className="mt-[1px]">{box}</span>
       <span className="min-w-0 flex-1 space-y-0.5">
-        {label && <span className="block text-[12px] text-chrome leading-snug">{label}</span>}
+        {label && (
+          <span id={labelId} className="block text-[12px] text-chrome leading-snug">
+            {label}
+          </span>
+        )}
         {description && (
           <span className="block text-[11px] text-chrome-muted leading-snug">{description}</span>
         )}

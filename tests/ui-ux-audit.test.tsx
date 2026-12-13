@@ -23,6 +23,12 @@ import { createPreviewFallbackAPI } from '../src/renderer/src/services/previewFa
 import { I18nProvider } from '../src/renderer/src/i18n';
 import { TRANSLATIONS } from '../src/renderer/src/i18n/translations';
 import { AuraCaptionBar } from '../src/renderer/src/components/AuraCaptionBar';
+import { Checkbox } from '../src/renderer/src/components/Checkbox';
+import { FocusTimerPopover } from '../src/renderer/src/components/FocusTimerPopover';
+import { RegionCaptureOverlay } from '../src/renderer/src/components/RegionCaptureOverlay';
+import { TabSearchPopover } from '../src/renderer/src/components/TabSearchPopover';
+import { VerticalTabBar } from '../src/renderer/src/components/VerticalTabBar';
+import { VisualTabSwitcher } from '../src/renderer/src/components/VisualTabSwitcher';
 import { validateBookmarkUrl } from '../src/renderer/src/components/BookmarksBar';
 import { ModalShell } from '../src/renderer/src/components/ModalShell';
 import { SplitViewBar } from '../src/renderer/src/components/SplitViewBar';
@@ -577,5 +583,297 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     const css = fs.readFileSync(path.join(ROOT, 'src/renderer/src/index.css'), 'utf8');
     expect(css).toMatch(/@layer components\s*\{[\s\S]*\.btn-ghost\s*\{/);
     expect(css).toMatch(/@layer components\s*\{[\s\S]*\.aether-card\s*\{/);
+  });
+
+  it('WCU-01/WCP-02/WCP-04: memoizes AuraCaptionBar & GlassDrawer, deduplicates AuraCaptionBar dblclick, and guards .aether-glass in eco mode', () => {
+    const memoSymbol = Symbol.for('react.memo');
+    expect((AuraCaptionBar as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
+    expect((GlassDrawer as unknown as { $$typeof?: symbol }).$$typeof).toBe(memoSymbol);
+
+    const auraSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/AuraCaptionBar.tsx'),
+      'utf8'
+    );
+    expect(auraSrc).not.toContain('onDoubleClick=');
+    expect(auraSrc).toContain('e.detail === 2');
+
+    const ecoSettings: SettingsContextValue = {
+      api: createPreviewFallbackAPI(),
+      settings: {
+        ...DEFAULT_SETTINGS,
+        eco: { ...DEFAULT_SETTINGS.eco, mode: 'eco' },
+      },
+      accentId: 'indigo',
+      setAccentId: () => {},
+      customAccentHex: '',
+      setCustomAccentHex: () => {},
+      boosts: {},
+      updateSiteBoost: async () => {},
+      resetSiteBoost: async () => {},
+    };
+
+    const ecoCaptionHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider value={ecoSettings}>
+          <I18nProvider>
+            <AuraCaptionBar />
+          </I18nProvider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+    expect(ecoCaptionHtml).not.toContain('aether-glass');
+
+    const ecoDrawerHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider value={ecoSettings}>
+          <I18nProvider>
+            <GlassDrawer />
+          </I18nProvider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+    expect(ecoDrawerHtml).not.toContain('aether-glass');
+    expect(ecoDrawerHtml).toContain('bg-chrome-surface');
+  });
+
+  it('WCU-02/WCU-07: guards IME composition (isComposing / keyCode 229) across inputs and allows natural Tab focus out of Omnibox', () => {
+    for (const rel of [
+      'src/renderer/src/components/Omnibox.tsx',
+      'src/renderer/src/components/CommandPalette.tsx',
+      'src/renderer/src/components/FindBar.tsx',
+      'src/renderer/src/components/TabSearchPopover.tsx',
+    ]) {
+      const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      expect(src, `${rel} must guard IME composing`).toContain(
+        'e.nativeEvent.isComposing || e.keyCode === 229'
+      );
+    }
+
+    const omniboxSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/Omnibox.tsx'),
+      'utf8'
+    );
+    expect(omniboxSrc).toContain('isComposingRef');
+    expect(omniboxSrc).toContain('onCompositionStart');
+    expect(omniboxSrc).toContain('onCompositionEnd');
+    expect(omniboxSrc).toContain('if (!inlineAutofill || !isEditing || isComposingRef.current) return;');
+    // WCU-07: Tab only prevents default when inlineAutofill is active
+    expect(omniboxSrc).not.toContain("e.key === 'Tab' && omniboxDropdownOpen");
+  });
+
+  it('WCU-03: binds RegionCaptureOverlay pointer listeners synchronously, hides via CSS during capture, updates on resize, and traps focus', () => {
+    const regionSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/RegionCaptureOverlay.tsx'),
+      'utf8'
+    );
+    expect(regionSrc).toContain('useFocusTrap');
+    expect(regionSrc).toContain('hidingForCapture');
+    expect(regionSrc).toContain('opacity-0 pointer-events-none');
+    expect(regionSrc).toContain("window.addEventListener('resize', onResize)");
+    // Synchronous pointer capture in handlePointerDown rather than async drag effect
+    expect(regionSrc).toMatch(
+      /const handlePointerDown[\s\S]*window\.addEventListener\('pointerup', onPointerUp, true\)/
+    );
+    expect(regionSrc).not.toMatch(/\[\s*drag\s*!==\s*null\s*,\s*regionCaptureOpen\s*\]/);
+
+    const regionHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <I18nProvider>
+          <OverlayContext.Provider value={makeOverlayValue({ regionCaptureOpen: true })}>
+            <RegionCaptureOverlay />
+          </OverlayContext.Provider>
+        </I18nProvider>
+      </BrowserProvider>
+    );
+    expect(regionHtml).toContain('role="dialog"');
+    expect(regionHtml).toContain('aria-modal="true"');
+    expect(regionHtml).toContain('tabindex="-1"');
+  });
+
+  it('WCU-04: syncs FocusTimerPopover count via localStorage/event without duplicate chime side-effect and clamps "0" custom minutes to 1', () => {
+    const timerSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/FocusTimerPopover.tsx'),
+      'utf8'
+    );
+    expect(timerSrc).not.toContain('playFocusChime');
+    expect(timerSrc).toContain("window.addEventListener('aether:focus-timer-completed'");
+    expect(timerSrc).toContain('Number.isFinite(parsed)');
+
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => (k === 'aether.focusTimer.completedCount' ? '7' : null),
+        setItem: () => {},
+        removeItem: () => {},
+      },
+      configurable: true,
+    });
+    try {
+      const timerHtml = renderToStaticMarkup(
+        <BrowserProvider>
+          <I18nProvider>
+            <OverlayContext.Provider value={makeOverlayValue({ activePopover: 'focus-timer' })}>
+              <FocusTimerPopover />
+            </OverlayContext.Provider>
+          </I18nProvider>
+        </BrowserProvider>
+      );
+      expect(timerHtml).toContain('7');
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis, 'localStorage', origDesc);
+      } else {
+        delete (globalThis as { localStorage?: unknown }).localStorage;
+      }
+    }
+  });
+
+  it('WCU-05: anchors BookmarkEditPopover via AnchoredPopover and clamps captionInline OmniboxSuggestions within viewport bounds', () => {
+    const actionsSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/omnibox/OmniboxActions.tsx'),
+      'utf8'
+    );
+    expect(actionsSrc).toContain('<AnchoredPopover');
+    expect(actionsSrc).toContain('anchorRef={anchorRef}');
+    expect(actionsSrc).not.toContain('right-2 sm:right-28');
+
+    const omniboxSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/Omnibox.tsx'),
+      'utf8'
+    );
+    expect(omniboxSrc).toContain('bookmarkBtnRef');
+    expect(omniboxSrc).toContain('max-w-[calc(100vw-24px)]');
+    expect(omniboxSrc).not.toContain('min-w-[320px]');
+  });
+
+  it('WCU-06: gives Checkbox an accessible aria-labelledby and removes nested buttons/tabIndex=-1 from VisualTabSwitcher and TabSearchPopover', () => {
+    const labeledHtml = renderToStaticMarkup(
+      <Checkbox checked={false} onChange={() => {}} label="Enable Shield" />
+    );
+    const labelledByMatch = labeledHtml.match(/aria-labelledby="([^"]+)"/);
+    expect(labelledByMatch).toBeTruthy();
+    expect(labeledHtml).toContain(`id="${labelledByMatch![1]}"`);
+    expect(labeledHtml).toContain('Enable Shield');
+
+    const ariaLabelHtml = renderToStaticMarkup(
+      <Checkbox checked={true} onChange={() => {}} label="Ignored" ariaLabel="Custom Label" />
+    );
+    expect(ariaLabelHtml).toContain('aria-label="Custom Label"');
+    expect(ariaLabelHtml).not.toContain('aria-labelledby=');
+
+    const tabs = [
+      makeTab({ id: 'tab-1', title: 'First Tab', url: 'https://first.example' }),
+      makeTab({ id: 'tab-2', title: 'Second Tab', url: 'https://second.example' }),
+    ];
+    const tabsValue: TabsCoreContextValue = {
+      ready: true,
+      tabs,
+      workspaceTabs: tabs,
+      activeTab: tabs[0],
+      activeTabId: tabs[0].id,
+      tabGroups: [],
+      workspaces: DEFAULT_WORKSPACES,
+      activeWorkspaceId: DEFAULT_WORKSPACES[0].id,
+      activeWorkspace: DEFAULT_WORKSPACES[0],
+      splitView: { enabled: false, leftTabId: null, rightTabId: null, activePane: 'left', ratio: 0.5 },
+      uncleanShutdown: false,
+      dismissCrashBanner: () => {},
+      openInternalPage: async () => {},
+      toggleReaderMode: async () => {},
+      closeTabsToRight: async () => 0,
+    };
+
+    const switcherHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <I18nProvider>
+          <TabsCoreContext.Provider value={tabsValue}>
+            <OverlayContext.Provider value={makeOverlayValue({ visualSwitcherOpen: true })}>
+              <VisualTabSwitcher />
+            </OverlayContext.Provider>
+          </TabsCoreContext.Provider>
+        </I18nProvider>
+      </BrowserProvider>
+    );
+    // Roving tabIndex on primary card buttons (idx 0 -> 0, idx 1 -> -1), zero nested role="button", and action buttons reachable
+    expect(switcherHtml).not.toContain('role="button"');
+    expect(switcherHtml).toContain('tabindex="0"');
+    expect(switcherHtml).toContain('tabindex="-1"');
+    expect(switcherHtml).toContain(`aria-label="${TRANSLATIONS.tr['tabs.muteTab']}"`);
+    expect(switcherHtml).not.toMatch(/<button[^>]*tabindex="-1"[^>]*aria-label="/);
+
+    const tabSearchHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <I18nProvider>
+          <TabsCoreContext.Provider value={tabsValue}>
+            <OverlayContext.Provider value={makeOverlayValue({ activePopover: 'tab-search' })}>
+              <TabSearchPopover />
+            </OverlayContext.Provider>
+          </TabsCoreContext.Provider>
+        </I18nProvider>
+      </BrowserProvider>
+    );
+    // Open-tab action buttons (Mute, Hibernate, Close) should be keyboard reachable without tabIndex={-1}
+    expect(tabSearchHtml).toContain(`aria-label="${TRANSLATIONS.tr['tabs.muteTab']}"`);
+    expect(tabSearchHtml).not.toMatch(/tabindex="-1"[^>]*aria-label="(?:Mute|Sekmeyi sessize al)/i);
+    expect(tabSearchHtml).toContain('<button id="aether-tabsearch-opt-0"');
+  });
+
+  it('WCU-08: keeps CommandPalette cmd-toggle-vertical synced with chromeStyle and suppresses duplicate nav/drag in Classic+Vertical VerticalTabBar', () => {
+    const paletteSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/CommandPalette.tsx'),
+      'utf8'
+    );
+    expect(paletteSrc).toMatch(/id:\s*'cmd-toggle-vertical'[\s\S]*chromeStyle:\s*nextVertical\s*\?\s*'spatial'\s*:\s*'island'/);
+
+    const verticalSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/VerticalTabBar.tsx'),
+      'utf8'
+    );
+    expect(verticalSrc).toContain('isClassicVertical');
+
+    const classicVerticalSettings: SettingsContextValue = {
+      api: createPreviewFallbackAPI(),
+      settings: {
+        ...DEFAULT_SETTINGS,
+        chromeStyle: 'classic',
+        tabLayout: 'vertical',
+      },
+      accentId: 'indigo',
+      setAccentId: () => {},
+      customAccentHex: '',
+      setCustomAccentHex: () => {},
+      boosts: {},
+      updateSiteBoost: async () => {},
+      resetSiteBoost: async () => {},
+    };
+
+    const classicVerticalHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider value={classicVerticalSettings}>
+          <I18nProvider>
+            <VerticalTabBar />
+          </I18nProvider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+    expect(classicVerticalHtml).not.toContain(`aria-label="${TRANSLATIONS.tr['toolbar.back']}"`);
+    expect(classicVerticalHtml).not.toContain(`aria-label="${TRANSLATIONS.tr['toolbar.forward']}"`);
+
+    const spatialVerticalHtml = renderToStaticMarkup(
+      <BrowserProvider>
+        <SettingsContext.Provider
+          value={{
+            ...classicVerticalSettings,
+            settings: { ...DEFAULT_SETTINGS, chromeStyle: 'spatial', tabLayout: 'vertical' },
+          }}
+        >
+          <I18nProvider>
+            <VerticalTabBar />
+          </I18nProvider>
+        </SettingsContext.Provider>
+      </BrowserProvider>
+    );
+    expect(spatialVerticalHtml).toContain(`aria-label="${TRANSLATIONS.tr['toolbar.back']}"`);
+    expect(spatialVerticalHtml).toContain(`aria-label="${TRANSLATIONS.tr['toolbar.forward']}"`);
   });
 });

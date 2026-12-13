@@ -293,10 +293,13 @@ export const CommandPalette: React.FC = () => {
         category: cmdCat,
         shortcut: 'Alt+Shift+V',
         icon: <PanelLeft className="w-4 h-4" />,
-        run: () =>
-          api.settings.update({
-            tabLayout: settings.tabLayout === 'vertical' ? 'horizontal' : 'vertical',
-          }),
+        run: () => {
+          const nextVertical = settings.tabLayout !== 'vertical';
+          return api.settings.update({
+            tabLayout: nextVertical ? 'vertical' : 'horizontal',
+            chromeStyle: nextVertical ? 'spatial' : 'island',
+          });
+        },
       },
       {
         id: 'cmd-split-view',
@@ -726,6 +729,7 @@ export const CommandPalette: React.FC = () => {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setSelectedIdx((i) => Math.min(i + 1, Math.max(0, actions.length - 1)));

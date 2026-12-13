@@ -22,7 +22,7 @@ import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
 import { getDisplayTabTitle, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
 import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
-export const GlassDrawer: React.FC = () => {
+export const GlassDrawer: React.FC = React.memo(() => {
   const { t } = useI18n();
   const { api, settings } = useSettings();
   const {
@@ -37,6 +37,8 @@ export const GlassDrawer: React.FC = () => {
   const { metrics } = useMetrics();
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
   const framedCanvas = settings.framedCanvas ?? true;
+  const ecoReducedMotion =
+    settings.eco?.mode === 'eco' || settings.eco?.mode === 'ultra-eco';
 
   useEffect(() => {
     let cancelled = false;
@@ -62,7 +64,7 @@ export const GlassDrawer: React.FC = () => {
   return (
     <aside
       aria-label={t('glassDrawer.title')}
-      className={`aether-glass w-[264px] shrink-0 h-full flex flex-col select-none z-20 overflow-hidden ${
+      className={`${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass'} w-[264px] shrink-0 h-full flex flex-col select-none z-20 overflow-hidden ${
         framedCanvas
           ? 'aether-rail-card rounded-[14px] border border-chrome'
           : 'border-r border-chrome'
@@ -263,4 +265,6 @@ export const GlassDrawer: React.FC = () => {
       </div>
     </aside>
   );
-};
+});
+
+GlassDrawer.displayName = 'GlassDrawer';

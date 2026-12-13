@@ -74,7 +74,7 @@ export const VisualTabSwitcher: React.FC = () => {
   const dialogRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
-  const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const cardRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
 
@@ -368,23 +368,9 @@ export const VisualTabSwitcher: React.FC = () => {
               return (
                 <div
                   key={tab.id}
-                  ref={(el) => {
-                    cardRefs.current[idx] = el;
-                  }}
-                  role="button"
-                  tabIndex={0}
                   onFocus={() => setSelectedIdx(idx)}
                   onMouseEnter={() => setSelectedIdx(idx)}
-                  onClick={() => void activateTabById(tab.id, tab.workspaceId)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      if (e.target !== e.currentTarget) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      void activateTabById(tab.id, tab.workspaceId);
-                    }
-                  }}
-                  className={`relative surface-specular group flex flex-col justify-between p-3.5 rounded-2xl border cursor-pointer overflow-hidden transition-[background-color,border-color,box-shadow] ${
+                  className={`relative surface-specular group flex flex-col justify-between p-3.5 rounded-2xl border overflow-hidden transition-[background-color,border-color,box-shadow] ${
                     selected
                       ? 'bg-accent-soft border-accent shadow-sm'
                       : 'bg-chrome-bg border-chrome hover:border-chrome-strong hover:bg-chrome-elevated/60'
@@ -396,127 +382,133 @@ export const VisualTabSwitcher: React.FC = () => {
                     style={{ backgroundColor: wsColor }}
                   />
 
-                  <div className="flex items-start gap-2.5 pt-0.5">
-                    <SwitcherCardIcon
-                      url={tab.url}
-                      title={tab.title}
-                      favicon={tab.favicon}
-                      wsColor={wsColor}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[13px] font-semibold truncate">
-                        {tab.title || tab.url}
-                      </div>
-                      <div className="text-[11px] text-chrome-muted truncate">
-                        {host || tab.url}
-                      </div>
-                    </div>
-                    {tab.isAudible && !tab.isMuted && (
-                      <Volume2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
-                    )}
-                    {tab.isMuted && (
-                      <VolumeX className="w-3.5 h-3.5 text-[var(--aether-danger-fg)] shrink-0" />
-                    )}
-                    {tab.isHibernated && (
-                      <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
-                    )}
-                  </div>
-
-                  {/* Memory footprint micro-bar */}
-                  <div className="mt-3 space-y-1.5">
-                    <div className="h-1 w-full rounded-full bg-chrome-elevated overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${tab.isHibernated ? 4 : memPct}%`,
-                          backgroundColor: wsColor,
-                          opacity: tab.isHibernated ? 0.35 : 0.85,
-                        }}
+                  <button
+                    ref={(el) => {
+                      cardRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    tabIndex={selected ? 0 : -1}
+                    onClick={() => void activateTabById(tab.id, tab.workspaceId)}
+                    className="w-full text-left cursor-pointer focus-visible:outline-none"
+                  >
+                    <div className="flex items-start gap-2.5 pt-0.5">
+                      <SwitcherCardIcon
+                        url={tab.url}
+                        title={tab.title}
+                        favicon={tab.favicon}
+                        wsColor={wsColor}
                       />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-semibold truncate">
+                          {tab.title || tab.url}
+                        </div>
+                        <div className="text-[11px] text-chrome-muted truncate">
+                          {host || tab.url}
+                        </div>
+                      </div>
+                      {tab.isAudible && !tab.isMuted && (
+                        <Volume2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
+                      )}
+                      {tab.isMuted && (
+                        <VolumeX className="w-3.5 h-3.5 text-[var(--aether-danger-fg)] shrink-0" />
+                      )}
+                      {tab.isHibernated && (
+                        <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
+                      )}
                     </div>
 
-                    <div className="flex items-center justify-between pt-1 border-t border-chrome text-[10px] text-chrome-muted">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: wsColor }} />
-                        <span className="truncate">{getLocalizedWorkspaceName(ws, t)}</span>
-                        <span>·</span>
-                        <span className="tabular-nums shrink-0">
-                          {tab.isHibernated ? t('tabs.hibernated') : formatKB(tab.memoryKB)}
-                        </span>
+                    {/* Memory footprint micro-bar */}
+                    <div className="mt-3 space-y-1.5">
+                      <div className="h-1 w-full rounded-full bg-chrome-elevated overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${tab.isHibernated ? 4 : memPct}%`,
+                            backgroundColor: wsColor,
+                            opacity: tab.isHibernated ? 0.35 : 0.85,
+                          }}
+                        />
                       </div>
+                    </div>
+                  </button>
 
-                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 shrink-0">
+                  <div className="flex items-center justify-between pt-1 mt-1.5 border-t border-chrome text-[10px] text-chrome-muted gap-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: wsColor }} />
+                      <span className="truncate">{getLocalizedWorkspaceName(ws, t)}</span>
+                      <span>·</span>
+                      <span className="tabular-nums shrink-0">
+                        {tab.isHibernated ? t('tabs.hibernated') : formatKB(tab.memoryKB)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 shrink-0">
+                      <button
+                        type="button"
+                        aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+                        title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void api.tabs
+                            .toggleMute(tab.id)
+                            .catch(() => showToast(t('common.actionFailed'), 'error'));
+                        }}
+                        className="p-1 rounded hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
+                      >
+                        {tab.isMuted ? (
+                          <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
+                        ) : (
+                          <Volume2 className="w-3 h-3" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
+                        title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const op = tab.isHibernated
+                            ? api.tabs.wake(tab.id)
+                            : api.tabs.hibernate(tab.id);
+                          void op.catch(() => showToast(t('common.actionFailed'), 'error'));
+                        }}
+                        className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
+                      >
+                        <Moon className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t('tabs.openSplit')}
+                        title={t('tabs.openSplit')}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          try {
+                            await api.splitView.enable(undefined, tab.id);
+                            setVisualSwitcherOpen(false);
+                          } catch {
+                            showToast(t('common.actionFailed'), 'error');
+                          }
+                        }}
+                        className="p-1 rounded hover:bg-chrome-surface text-accent"
+                      >
+                        <Columns2 className="w-3 h-3" />
+                      </button>
+                      {!tab.isPinned && (
                         <button
                           type="button"
-                          tabIndex={-1}
-                          aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
-                          title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
+                          aria-label={t('tabs.closeTab')}
+                          title={t('tabs.closeTab')}
                           onClick={(e) => {
                             e.stopPropagation();
                             void api.tabs
-                              .toggleMute(tab.id)
+                              .close(tab.id)
                               .catch(() => showToast(t('common.actionFailed'), 'error'));
                           }}
-                          className="p-1 rounded hover:bg-chrome-surface text-chrome-muted hover:text-chrome"
+                          className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
                         >
-                          {tab.isMuted ? (
-                            <VolumeX className="w-3 h-3 text-[var(--aether-danger-fg)]" />
-                          ) : (
-                            <Volume2 className="w-3 h-3" />
-                          )}
+                          <X className="w-3 h-3" />
                         </button>
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          aria-label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
-                          title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const op = tab.isHibernated
-                              ? api.tabs.wake(tab.id)
-                              : api.tabs.hibernate(tab.id);
-                            void op.catch(() => showToast(t('common.actionFailed'), 'error'));
-                          }}
-                          className="p-1 rounded hover:bg-chrome-surface text-[var(--aether-warning-fg)]"
-                        >
-                          <Moon className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          aria-label={t('tabs.openSplit')}
-                          title={t('tabs.openSplit')}
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            try {
-                              await api.splitView.enable(undefined, tab.id);
-                              setVisualSwitcherOpen(false);
-                            } catch {
-                              showToast(t('common.actionFailed'), 'error');
-                            }
-                          }}
-                          className="p-1 rounded hover:bg-chrome-surface text-accent"
-                        >
-                          <Columns2 className="w-3 h-3" />
-                        </button>
-                        {!tab.isPinned && (
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            aria-label={t('tabs.closeTab')}
-                            title={t('tabs.closeTab')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void api.tabs
-                                .close(tab.id)
-                                .catch(() => showToast(t('common.actionFailed'), 'error'));
-                            }}
-                            className="p-1 rounded hover:bg-rose-500/20 text-[var(--aether-danger-fg)]"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
+                      )}
                     </div>
                   </div>
                 </div>

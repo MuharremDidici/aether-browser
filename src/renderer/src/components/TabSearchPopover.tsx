@@ -164,6 +164,7 @@ export const TabSearchPopover: React.FC = () => {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 if (totalCount > 0) {
@@ -208,30 +209,9 @@ export const TabSearchPopover: React.FC = () => {
                 const isActive = tab.id === activeTabId;
                 return (
                   <div
-                    id={`aether-tabsearch-opt-${idx}`}
                     key={tab.id}
-                    ref={(el) => {
-                      itemRefs.current[idx] = el;
-                    }}
-                    role="option"
-                    aria-selected={isSelected}
-                    tabIndex={isSelected ? 0 : -1}
-                    onFocus={() => setSelectedIdx(idx)}
                     onMouseEnter={() => setSelectedIdx(idx)}
-                    onClick={() => void activateSelected(idx)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        void activateSelected(idx);
-                      } else if (e.key === 'ArrowDown' && totalCount > 0) {
-                        e.preventDefault();
-                        setSelectedIdx((i) => (i + 1) % totalCount);
-                      } else if (e.key === 'ArrowUp' && totalCount > 0) {
-                        e.preventDefault();
-                        setSelectedIdx((i) => (i - 1 + totalCount) % totalCount);
-                      }
-                    }}
-                    className={`group flex items-center gap-2 px-2.5 py-2 rounded-xl cursor-pointer transition-colors ${
+                    className={`group flex items-center gap-1 px-2.5 py-2 rounded-xl transition-colors ${
                       isSelected
                         ? 'bg-accent-soft ring-1 ring-[var(--aether-accent)]'
                         : isActive
@@ -239,27 +219,56 @@ export const TabSearchPopover: React.FC = () => {
                           : 'hover:bg-chrome-hover'
                     }`}
                   >
-                    {tab.isHibernated ? (
-                      <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
-                    ) : (
-                      <TabSearchFavicon
-                        src={tab.favicon}
-                        url={tab.url}
-                        fallback={<Globe className="w-3.5 h-3.5 text-accent shrink-0" />}
-                      />
-                    )}
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[12px] font-medium truncate">{tab.title || tab.url}</div>
-                      <div className="text-[10px] text-chrome-muted truncate flex items-center gap-1.5">
-                        <span>{wsMap.get(tab.workspaceId) || t('containers.personal')}</span>
-                        <span>•</span>
-                        <span className="truncate">{tab.url}</span>
-                      </div>
-                    </div>
+                    <button
+                      id={`aether-tabsearch-opt-${idx}`}
+                      ref={(el) => {
+                        itemRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      tabIndex={isSelected ? 0 : -1}
+                      onFocus={() => setSelectedIdx(idx)}
+                      onClick={() => void activateSelected(idx)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === 'ArrowDown' && totalCount > 0) {
+                          e.preventDefault();
+                          const next = (idx + 1) % totalCount;
+                          setSelectedIdx(next);
+                          itemRefs.current[next]?.focus();
+                        } else if (e.key === 'ArrowUp' && totalCount > 0) {
+                          e.preventDefault();
+                          const next = (idx - 1 + totalCount) % totalCount;
+                          setSelectedIdx(next);
+                          itemRefs.current[next]?.focus();
+                        }
+                      }}
+                      className="flex items-center gap-2 flex-1 min-w-0 text-left cursor-pointer focus-visible:outline-none"
+                    >
+                      {tab.isHibernated ? (
+                        <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
+                      ) : (
+                        <TabSearchFavicon
+                          src={tab.favicon}
+                          url={tab.url}
+                          fallback={<Globe className="w-3.5 h-3.5 text-accent shrink-0" />}
+                        />
+                      )}
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-[12px] font-medium truncate">
+                          {tab.title || tab.url}
+                        </span>
+                        <span className="text-[10px] text-chrome-muted truncate flex items-center gap-1.5">
+                          <span>{wsMap.get(tab.workspaceId) || t('containers.personal')}</span>
+                          <span>•</span>
+                          <span className="truncate">{tab.url}</span>
+                        </span>
+                      </span>
+                    </button>
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
-                        tabIndex={-1}
                         aria-label={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                         title={tab.isMuted ? t('tabs.unmuteTab') : t('tabs.muteTab')}
                         onClick={(e) => {
@@ -288,7 +297,6 @@ export const TabSearchPopover: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        tabIndex={-1}
                         aria-label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                         title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
                         onClick={(e) => {
@@ -313,7 +321,6 @@ export const TabSearchPopover: React.FC = () => {
                       {!tab.isPinned && (
                         <button
                           type="button"
-                          tabIndex={-1}
                           aria-label={t('tabs.closeTab')}
                           title={t('tabs.closeTab')}
                           onClick={(e) => {

@@ -18,7 +18,7 @@ import {
 } from './chrome/ToolbarPrimitives';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
-export const AuraCaptionBar: React.FC = () => {
+export const AuraCaptionBar: React.FC = React.memo(() => {
   const { t } = useI18n();
   const { api, settings } = useSettings();
   const { windowState } = useWindowState();
@@ -87,6 +87,8 @@ export const AuraCaptionBar: React.FC = () => {
     : '#6366f1';
   const isControlOpen = activePopover === 'control-center';
   const isWorkspaceOpen = activePopover === 'workspace';
+  const ecoReducedMotion =
+    settings.eco?.mode === 'eco' || settings.eco?.mode === 'ultra-eco';
   const controlDotClass =
     tunnelStatus.state === 'error'
       ? 'bg-[var(--aether-danger-fg)]'
@@ -94,7 +96,7 @@ export const AuraCaptionBar: React.FC = () => {
         ? 'bg-[var(--aether-warning-fg)]'
         : tunnelStatus.mode !== 'off'
           ? tunnelStatus.state === 'connecting'
-            ? 'bg-[var(--aether-warning-fg)] animate-pulse'
+            ? `bg-[var(--aether-warning-fg)] ${ecoReducedMotion ? '' : 'animate-pulse'}`
             : 'bg-[var(--aether-info-fg)]'
           : settings.eco.mode === 'ultra-eco'
             ? 'bg-[var(--aether-warning-fg)]'
@@ -103,11 +105,6 @@ export const AuraCaptionBar: React.FC = () => {
   return (
     <header
       onMouseDown={handleBarMouseDown}
-      onDoubleClick={(e) => {
-        const target = e.target as HTMLElement | null;
-        if (target?.closest('button, [data-no-drag="true"]')) return;
-        void api.window.toggleMaximize();
-      }}
       className="relative z-30 h-[32px] shrink-0 px-2.5 flex items-center justify-between gap-2 select-none"
     >
       <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -155,7 +152,7 @@ export const AuraCaptionBar: React.FC = () => {
           className={`h-6 px-2.5 rounded-full border text-[11px] font-medium inline-flex items-center gap-1.5 leading-none transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
             isControlOpen
               ? 'bg-accent-soft border-accent/50 text-accent'
-              : 'aether-glass border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong'
+              : `${ecoReducedMotion ? 'bg-chrome-surface' : 'aether-glass'} border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong`
           }`}
         >
           <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full shrink-0 ${controlDotClass}`} />
@@ -200,4 +197,6 @@ export const AuraCaptionBar: React.FC = () => {
       </div>
     </header>
   );
-};
+});
+
+AuraCaptionBar.displayName = 'AuraCaptionBar';

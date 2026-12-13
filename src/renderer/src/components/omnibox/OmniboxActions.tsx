@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   BookMarked,
   BookOpen,
@@ -29,7 +28,6 @@ import {
 } from '../../store/useBrowserStore';
 import { aetherExtras } from '../../services/aetherClient';
 import { useI18n } from '../../i18n';
-import { useFocusTrap } from '../../hooks/useFocusTrap';
 import {
   computeAccessibleAccentText,
   getEffectiveSurfaceHex,
@@ -39,12 +37,6 @@ import {
   resolveThemePolarity,
 } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
-
-function portalToFloatingLayer(node: React.ReactNode): React.ReactNode {
-  if (typeof document === 'undefined') return node;
-  const host = document.getElementById('aether-floating-layer');
-  return host ? createPortal(node, host) : node;
-}
 
 const ShieldOmniboxButton: React.FC<{ blockedOnPage: number }> = ({ blockedOnPage }) => {
   const { settings } = useSettings();
@@ -91,6 +83,7 @@ interface OmniboxActionsProps {
   isTranslated: boolean;
   hasActiveBoost: boolean;
   bookmarkPopoverOpen: boolean;
+  bookmarkBtnRef?: React.RefObject<HTMLButtonElement | null>;
   onOpenBookmarkPopover: () => void;
   onToggleReaderMode: () => void;
 }
@@ -104,6 +97,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
   isTranslated,
   hasActiveBoost,
   bookmarkPopoverOpen,
+  bookmarkBtnRef,
   onOpenBookmarkPopover,
   onToggleReaderMode,
 }) => {
@@ -309,6 +303,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
 
       {isWebPage && (
         <button
+          ref={bookmarkBtnRef}
           type="button"
           aria-label={isBookmarked ? t('bookmarks.editBookmark') : t('toolbar.bookmarkPage')}
           aria-expanded={bookmarkPopoverOpen}
@@ -437,6 +432,7 @@ const PageActionItem: React.FC<{
 interface BookmarkEditPopoverProps {
   open: boolean;
   bookmark: Bookmark | null;
+  anchorRef?: React.RefObject<HTMLElement | null>;
   title: string;
   folder: string;
   folders: string[];
@@ -450,6 +446,7 @@ interface BookmarkEditPopoverProps {
 export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
   open,
   bookmark,
+  anchorRef,
   title,
   folder,
   folders,
@@ -460,17 +457,11 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
   onClose,
 }) => {
   const { t } = useI18n();
-  const dialogRef = useRef<HTMLFormElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const newFolderInputRef = useRef<HTMLInputElement>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [localFolders, setLocalFolders] = useState<string[]>([]);
-
-  useFocusTrap(open, dialogRef, {
-    initialFocusRef: titleInputRef,
-    onEscape: onClose,
-  });
 
   const mergedFolders = useMemo(() => {
     const set = new Set<string>([...folders, ...localFolders]);
@@ -493,43 +484,27 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
     return trimmed;
   };
 
-  return portalToFloatingLayer(
-    <div
-      className="fixed inset-0 z-50"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+  return (
+    <AnchoredPopover
+      isOpen={open}
+      onClose={onClose}
+      anchorRef={anchorRef}
+      align="end"
+      widthClassName="w-80 max-w-[calc(100vw-16px)]"
+      ariaLabel={t('bookmarks.editBookmark')}
+      title={t('bookmarks.editBookmark')}
+      icon={<Star className="w-4 h-4 text-[var(--aether-warning-fg)] fill-current shrink-0" />}
+      closeLabel={t('common.close')}
+      initialFocusRef={titleInputRef}
     >
       <form
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('bookmarks.editBookmark')}
-        data-aether-cutout="true"
-        data-cutout-interactive="true"
         onSubmit={(e) => {
           e.preventDefault();
           const committed = creatingFolder ? commitInlineFolder() : null;
           onSave(committed ?? undefined);
         }}
-        onClick={(e) => e.stopPropagation()}
-        className="surface-popover fixed top-[calc(var(--aether-chrome-top)+2px)] right-2 sm:right-28 w-80 max-w-[calc(100vw-16px)] rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3"
+        className="p-4 space-y-3"
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Star className="w-4 h-4 text-[var(--aether-warning-fg)] fill-current shrink-0" />
-            <span className="text-[13px] font-semibold">{t('bookmarks.editBookmark')}</span>
-          </div>
-          <button
-            type="button"
-            aria-label={t('common.close')}
-            onClick={onClose}
-            className="btn-ghost w-7 h-7"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
         <div className="space-y-2 text-[12px]">
           <label className="block space-y-1">
             <span className="text-[11px] text-chrome-muted">{t('bookmarks.titlePlaceholder')}</span>
@@ -639,6 +614,6 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
           </button>
         </div>
       </form>
-    </div>
+    </AnchoredPopover>
   );
 };
