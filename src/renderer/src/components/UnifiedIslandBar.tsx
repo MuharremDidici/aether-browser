@@ -23,7 +23,6 @@ import {
   Plus,
   RotateCw,
   Search,
-  Shield,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -73,6 +72,7 @@ import {
   renderWorkspaceIcon,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
+import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
 export const UnifiedIslandBar: React.FC = React.memo(() => {
@@ -112,6 +112,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
   const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const [scrollState, setScrollState] = useState({ canLeft: false, canRight: false });
   const [hoverInfo, setHoverInfo] = useState<{ tabId: string; rect: DOMRect } | null>(null);
   const [groupContextMenu, setGroupContextMenu] = useState<GroupContextMenuState | null>(null);
@@ -949,12 +950,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
         <ChevronDown className="w-3 h-3 text-chrome-muted" />
       </button>
 
-      {activeWorkspace?.isPrivate && (
-        <span className="app-no-drag hidden sm:inline-flex items-center gap-1 h-5 px-2 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] border border-violet-500/40 text-[10px] font-semibold shrink-0">
-          <Shield className="w-3 h-3" />
-          {t('tabs.privateBadge')}
-        </span>
-      )}
+      {isPrivateMode && <PrivateModeBadge className="relative z-10" />}
 
       {/* Morphing Smart Address Capsule */}
       <div className="flex-1 min-w-[96px] sm:min-w-[150px] max-w-[340px] lg:max-w-[440px]">

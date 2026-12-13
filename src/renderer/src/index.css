@@ -454,6 +454,97 @@
   --reader-pill: #11131a;
 }
 
+/* Incognito Obsidian-Violet Private Mode Theme (overrides Light/Paper/Dark/Nord/Rose-Pine/Forest) */
+html.aether-private-mode {
+  color-scheme: dark;
+  --aether-bg: #120f1c;
+  --aether-bg-rgb: 18 15 28;
+  --aether-surface: #1b162a;
+  --aether-surface-rgb: 27 22 42;
+  --aether-input: #100d1a;
+  --aether-input-rgb: 16 13 26;
+  --aether-elevated: #251e3a;
+  --aether-elevated-rgb: 37 30 58;
+  --aether-hover: #31274d;
+  --aether-hover-rgb: 49 39 77;
+  --aether-border: rgba(167, 139, 250, 0.18);
+  --aether-border-strong: rgba(167, 139, 250, 0.35);
+  --aether-specular: inset 0 1px 0 rgba(221, 214, 254, 0.12);
+  --aether-glass-bg: rgb(var(--aether-surface-rgb) / 0.74);
+  --aether-glass-elevated: rgb(var(--aether-elevated-rgb) / 0.80);
+  --aether-glass-popover: rgb(var(--aether-surface-rgb) / 0.88);
+  --aether-glass-specular: inset 0 1px 0 rgba(221, 214, 254, 0.18), inset 0 0 0 1px rgba(167, 139, 250, 0.12);
+  --aether-shadow-card: 0 4px 16px rgba(6, 4, 14, 0.48), 0 1px 2px rgba(6, 4, 14, 0.32);
+  --aether-shadow-popover: 0 18px 44px -8px rgba(6, 4, 14, 0.72), 0 4px 14px rgba(6, 4, 14, 0.44), 0 0 0 1px rgba(167, 139, 250, 0.14);
+  --aether-text: #f3f0ff;
+  --aether-text-rgb: 243 240 255;
+  --aether-text-secondary: #d4cbf2;
+  --aether-text-secondary-rgb: 212 203 242;
+  --aether-text-muted: #9e93c4;
+  --aether-text-muted-rgb: 158 147 196;
+  --aether-accent: #a78bfa !important;
+  --aether-accent-rgb: 167 139 250 !important;
+  --aether-accent-hover: #8b5cf6 !important;
+  --aether-accent-soft: rgba(167, 139, 250, 0.18) !important;
+  --aether-accent-soft-30: rgba(167, 139, 250, 0.30) !important;
+  --aether-accent-ring: rgba(167, 139, 250, 0.38) !important;
+  --aether-accent-fg: #0f0a1a !important;
+  --aether-accent-text: #ddd6fe !important;
+  --aether-workspace-tint: rgba(139, 92, 246, 0.12) !important;
+  --aether-ambient: radial-gradient(ellipse 68% 46% at 50% -8%, rgba(139, 92, 246, 0.24), transparent 72%) !important;
+  --aether-danger-fg: #fda4af;
+  --aether-danger-bg: rgba(244, 63, 94, 0.16);
+  --aether-danger-border: rgba(244, 63, 94, 0.36);
+  --aether-warning-fg: #fcd34d;
+  --aether-warning-bg: rgba(245, 158, 11, 0.15);
+  --aether-warning-border: rgba(245, 158, 11, 0.34);
+  --aether-success-fg: #6ee7b7;
+  --aether-success-bg: rgba(16, 185, 129, 0.15);
+  --aether-success-border: rgba(16, 185, 129, 0.34);
+  --aether-info-fg: #c4b5fd;
+  --aether-info-bg: rgba(139, 92, 246, 0.22);
+  --aether-switch-track-off: #352b54;
+  --aether-switch-thumb-off: #f3f0ff;
+  --reader-bg: #151122;
+  --reader-fg: #f3f0ff;
+  --reader-border: rgba(167, 139, 250, 0.18);
+  --reader-hover: #251e3a;
+  --reader-pill: #1f1932;
+}
+
+/* Preserve High-Contrast AAA crisp borders and flat surfaces while staying Obsidian-Violet in Private Mode */
+html.aether-private-mode.high-contrast {
+  color-scheme: dark;
+  --aether-bg: #0c0914;
+  --aether-bg-rgb: 12 9 20;
+  --aether-surface: #120e1f;
+  --aether-surface-rgb: 18 14 31;
+  --aether-input: #090610;
+  --aether-input-rgb: 9 6 16;
+  --aether-elevated: #1c1630;
+  --aether-elevated-rgb: 28 22 48;
+  --aether-hover: #271f42;
+  --aether-hover-rgb: 39 31 66;
+  --aether-border: rgba(221, 214, 254, 0.45);
+  --aether-border-strong: rgba(221, 214, 254, 0.82);
+  --aether-specular: none;
+  --aether-glass-bg: var(--aether-surface);
+  --aether-glass-elevated: var(--aether-elevated);
+  --aether-glass-popover: var(--aether-surface);
+  --aether-glass-specular: none;
+  --aether-shadow-card: none;
+  --aether-shadow-popover: 0 0 0 2px var(--aether-border-strong);
+  --aether-text: #ffffff;
+  --aether-text-rgb: 255 255 255;
+  --aether-text-secondary: #f3f0ff;
+  --aether-text-secondary-rgb: 243 240 255;
+  --aether-text-muted: #ddd6fe;
+  --aether-text-muted-rgb: 221 214 254;
+  --aether-accent-text: #ede9fe !important;
+  --aether-info-fg: #ddd6fe;
+  --aether-info-bg: rgba(139, 92, 246, 0.28);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -728,6 +819,20 @@ body,
   background-image: none;
 }
 
+html.aether-private-mode .unified-frame {
+  background-color: #0d0a16;
+  background-image:
+    radial-gradient(ellipse 56% 44% at 12% 6%, rgba(139, 92, 246, 0.24), transparent 68%),
+    radial-gradient(ellipse 46% 36% at 88% 4%, rgba(99, 102, 241, 0.16), transparent 65%),
+    radial-gradient(ellipse 54% 38% at 50% 98%, rgba(167, 139, 250, 0.12), transparent 72%),
+    linear-gradient(180deg, rgba(221, 214, 254, 0.04) 0%, transparent 150px);
+}
+
+html.aether-private-mode.high-contrast .unified-frame {
+  background-color: var(--aether-bg);
+  background-image: none;
+}
+
 /* Spatial Studio & Liquid Glass Framed Stage + Floating Surface Primitives */
 .aether-glass {
   background-color: var(--aether-glass-bg, var(--aether-surface));
@@ -757,6 +862,10 @@ body,
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), 0 12px 32px rgba(0, 0, 0, 0.42);
 }
 
+html.aether-private-mode .aether-glass-capsule {
+  box-shadow: var(--aether-glass-specular, var(--aether-specular)), 0 12px 32px rgba(6, 4, 14, 0.56);
+}
+
 .aether-ntp-glass-bg {
   background-color: var(--aether-bg);
   background-image:
@@ -770,6 +879,14 @@ body,
     radial-gradient(ellipse 58% 46% at 22% 16%, rgba(99, 102, 241, 0.22), transparent 68%),
     radial-gradient(ellipse 52% 44% at 80% 20%, rgba(56, 189, 248, 0.18), transparent 66%),
     radial-gradient(ellipse 48% 42% at 50% 82%, rgba(168, 85, 247, 0.12), transparent 70%);
+}
+
+html.aether-private-mode .aether-ntp-glass-bg {
+  background-color: var(--aether-bg);
+  background-image:
+    radial-gradient(ellipse 58% 46% at 22% 16%, rgba(139, 92, 246, 0.24), transparent 68%),
+    radial-gradient(ellipse 52% 44% at 80% 20%, rgba(99, 102, 241, 0.18), transparent 66%),
+    radial-gradient(ellipse 48% 42% at 50% 82%, rgba(167, 139, 250, 0.14), transparent 70%);
 }
 
 /* Static New Tab cards & search capsule: crisp specular surface without offscreen backdrop-filter render targets */
@@ -807,6 +924,11 @@ body,
   border: 1px solid var(--aether-border-strong);
   background-clip: padding-box;
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
+}
+
+html.aether-private-mode .aether-stage-frame {
+  border-color: rgba(167, 139, 250, 0.35);
+  box-shadow: var(--aether-glass-specular, var(--aether-specular)), 0 0 0 1px rgba(139, 92, 246, 0.14), var(--aether-shadow-card);
 }
 
 .aether-rail-card {

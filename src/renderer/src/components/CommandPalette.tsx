@@ -10,6 +10,7 @@ import {
   Columns2,
   Contrast,
   Download,
+  EyeOff,
   FileDown,
   Flame,
   Globe,
@@ -38,6 +39,7 @@ import {
   Terminal,
   Timer,
   Trash2,
+  VenetianMask,
 } from 'lucide-react';
 import type { HistoryEntry } from '@shared/types';
 import {
@@ -191,11 +193,18 @@ export const CommandPalette: React.FC = () => {
         run: () => api.window.newWindow(),
       },
       {
-        id: 'cmd-private-tab',
-        label: t('menu.newPrivateTab'),
+        id: 'cmd-private-window',
+        label: t('private.newWindow'),
         category: cmdCat,
         shortcut: 'Ctrl+Shift+N',
-        icon: <Shield className="w-4 h-4 text-[var(--aether-info-fg)]" />,
+        icon: <VenetianMask className="w-4 h-4 text-violet-300" />,
+        run: () => api.window.newWindow({ isPrivate: true }),
+      },
+      {
+        id: 'cmd-private-tab',
+        label: t('private.newPrivateTab'),
+        category: cmdCat,
+        icon: <EyeOff className="w-4 h-4 text-violet-300" />,
         run: async () => {
           await api.tabs.create({ isPrivate: true, activate: true });
           focusOmnibox();

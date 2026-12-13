@@ -403,6 +403,7 @@ export function applyThemeToDocument(
     theme === 'system' ? polarity : theme;
   const darkPolarity = polarity === 'dark';
 
+  // Remove only theme palette classes so independent flags like `aether-private-mode` are preserved.
   root.classList.remove(...THEME_CLASS_LIST);
   if (darkPolarity) {
     root.classList.add('dark');

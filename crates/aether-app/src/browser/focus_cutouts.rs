@@ -5,13 +5,57 @@ use crate::webview2_hooks;
 use aether_core::layout::{compute_single_bounds, compute_split_bounds};
 use aether_core::models::{now_millis, INTERNAL_PROTOCOL};
 use serde_json::json;
+use std::time::{Duration, Instant};
 use tao::window::Window;
+
+const CHROME_FOCUS_SUPPRESS_WINDOW: Duration = Duration::from_millis(200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FocusOwner {
     #[default]
     ChromeUi,
     ContentTab,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FocusRestoreTarget {
+    Skip,
+    ChromeUi,
+    ContentTab,
+}
+
+pub(crate) fn should_ignore_chrome_focus(
+    now: Instant,
+    suppress_until: Option<Instant>,
+    focus_owner: FocusOwner,
+    overlay_visible: bool,
+    overlay_interactive: bool,
+) -> bool {
+    suppress_until.is_some_and(|until| now < until)
+        && focus_owner == FocusOwner::ContentTab
+        && !overlay_visible
+        && !overlay_interactive
+}
+
+pub(crate) fn decide_focus_restore_target(
+    window_visible: bool,
+    window_minimized: bool,
+    window_focused: bool,
+    overlay_visible: bool,
+    overlay_interactive: bool,
+    focus_owner: FocusOwner,
+    active_tab_is_live_web: bool,
+) -> FocusRestoreTarget {
+    if !window_visible || window_minimized || !window_focused {
+        return FocusRestoreTarget::Skip;
+    }
+    if overlay_visible || overlay_interactive || focus_owner == FocusOwner::ChromeUi {
+        FocusRestoreTarget::ChromeUi
+    } else if active_tab_is_live_web {
+        FocusRestoreTarget::ContentTab
+    } else {
+        FocusRestoreTarget::ChromeUi
+    }
 }
 
 /// Returns an empty slice when HTML5 fullscreen is active so no floating toast, status pill,
@@ -29,6 +73,7 @@ pub(super) fn effective_cutouts_for_mode(
 
 impl BrowserEngine {
     pub fn focus_chrome_ui(&self) {
+        self.suppress_chrome_focus_until.set(None);
         self.focus_owner.set(FocusOwner::ChromeUi);
         if let Some(ref wv) = self.chrome_webview {
             webview2_hooks::focus_webview(wv);
@@ -43,13 +88,29 @@ impl BrowserEngine {
             if self.is_live_web_tab(active_id) {
                 if let Some(wv) = self.tab_webviews.get(active_id) {
                     self.focus_owner.set(FocusOwner::ContentTab);
+                    self.suppress_chrome_focus_until
+                        .set(Some(Instant::now() + CHROME_FOCUS_SUPPRESS_WINDOW));
                     webview2_hooks::focus_webview(wv);
                 }
             }
         }
     }
 
+    pub fn mark_window_activated(&self) {
+        self.suppress_chrome_focus_until
+            .set(Some(Instant::now() + CHROME_FOCUS_SUPPRESS_WINDOW));
+    }
+
     pub fn on_chrome_webview_focused(&self) {
+        if should_ignore_chrome_focus(
+            Instant::now(),
+            self.suppress_chrome_focus_until.get(),
+            self.focus_owner.get(),
+            self.overlay_visible,
+            self.overlay_interactive,
+        ) {
+            return;
+        }
         self.focus_owner.set(FocusOwner::ChromeUi);
     }
 
@@ -71,6 +132,26 @@ impl BrowserEngine {
             self.focus_active_tab();
         } else {
             self.focus_chrome_ui();
+        }
+    }
+
+    pub fn restore_window_focus(&self, window: &Window) {
+        let active_is_live_web = self
+            .active_tab_id
+            .as_deref()
+            .is_some_and(|id| self.is_live_web_tab(id));
+        match decide_focus_restore_target(
+            window.is_visible(),
+            window.is_minimized(),
+            window.is_focused(),
+            self.overlay_visible,
+            self.overlay_interactive,
+            self.focus_owner.get(),
+            active_is_live_web,
+        ) {
+            FocusRestoreTarget::Skip => {}
+            FocusRestoreTarget::ChromeUi => self.focus_chrome_ui(),
+            FocusRestoreTarget::ContentTab => self.focus_active_tab(),
         }
     }
 
@@ -214,5 +295,111 @@ impl BrowserEngine {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        decide_focus_restore_target, should_ignore_chrome_focus, FocusOwner, FocusRestoreTarget,
+    };
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn chrome_focus_suppression_grace_blocks_spurious_got_focus_only_for_content_tab() {
+        let now = Instant::now();
+        let active_grace = Some(now + Duration::from_millis(150));
+        let expired_grace = Some(now - Duration::from_millis(1));
+
+        // Within grace window while ContentTab owns focus and no overlay is active: ignore GotFocus
+        assert!(should_ignore_chrome_focus(
+            now,
+            active_grace,
+            FocusOwner::ContentTab,
+            false,
+            false
+        ));
+
+        // Expired or absent grace window: allow ChromeUi focus transition
+        assert!(!should_ignore_chrome_focus(
+            now,
+            expired_grace,
+            FocusOwner::ContentTab,
+            false,
+            false
+        ));
+        assert!(!should_ignore_chrome_focus(
+            now,
+            None,
+            FocusOwner::ContentTab,
+            false,
+            false
+        ));
+
+        // When ChromeUi already owns focus or an overlay is visible/interactive: do not suppress
+        assert!(!should_ignore_chrome_focus(
+            now,
+            active_grace,
+            FocusOwner::ChromeUi,
+            false,
+            false
+        ));
+        assert!(!should_ignore_chrome_focus(
+            now,
+            active_grace,
+            FocusOwner::ContentTab,
+            true,
+            false
+        ));
+        assert!(!should_ignore_chrome_focus(
+            now,
+            active_grace,
+            FocusOwner::ContentTab,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn focus_restore_target_preserves_content_tab_across_alttab_and_respects_overlays() {
+        // Hidden, minimized, or unfocused windows must skip focus restoration
+        assert_eq!(
+            decide_focus_restore_target(false, false, true, false, false, FocusOwner::ContentTab, true),
+            FocusRestoreTarget::Skip
+        );
+        assert_eq!(
+            decide_focus_restore_target(true, true, true, false, false, FocusOwner::ContentTab, true),
+            FocusRestoreTarget::Skip
+        );
+        assert_eq!(
+            decide_focus_restore_target(true, false, false, false, false, FocusOwner::ContentTab, true),
+            FocusRestoreTarget::Skip
+        );
+
+        // Live web tab with ContentTab ownership restores ContentTab
+        assert_eq!(
+            decide_focus_restore_target(true, false, true, false, false, FocusOwner::ContentTab, true),
+            FocusRestoreTarget::ContentTab
+        );
+
+        // Internal/hibernated tab or ChromeUi ownership restores ChromeUi
+        assert_eq!(
+            decide_focus_restore_target(true, false, true, false, false, FocusOwner::ContentTab, false),
+            FocusRestoreTarget::ChromeUi
+        );
+        assert_eq!(
+            decide_focus_restore_target(true, false, true, false, false, FocusOwner::ChromeUi, true),
+            FocusRestoreTarget::ChromeUi
+        );
+
+        // Active overlays always keep focus in ChromeUi
+        assert_eq!(
+            decide_focus_restore_target(true, false, true, true, false, FocusOwner::ContentTab, true),
+            FocusRestoreTarget::ChromeUi
+        );
+        assert_eq!(
+            decide_focus_restore_target(true, false, true, false, true, FocusOwner::ContentTab, true),
+            FocusRestoreTarget::ChromeUi
+        );
     }
 }

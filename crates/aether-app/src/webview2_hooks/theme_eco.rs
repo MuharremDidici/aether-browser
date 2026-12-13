@@ -29,7 +29,7 @@ pub fn build_chromium_hardening_args(
 ) -> String {
     let mut args: Vec<String> = vec![
         "--webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
-        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestFeedContentSuggestions,Topics,Fledge,PrivacySandboxAdsAPIsOverride,AttributionReporting,BrowsingTopics,InterestGroupStorage,AdInterestGroupAPI,FencedFrames".to_string(),
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,InterestFeedContentSuggestions,Topics,Fledge,PrivacySandboxAdsAPIsOverride,AttributionReporting,BrowsingTopics,InterestGroupStorage,AdInterestGroupAPI,FencedFrames,CalculateNativeWinOcclusion".to_string(),
         "--enable-features=PartitionedCookies,StrictOriginIsolation,EncryptedClientHello,RemoveRedirectionBitmap".to_string(),
     ];
 
@@ -841,6 +841,14 @@ mod tests {
         let google_args = build_chromium_hardening_args(&google_cfg, true, 0);
         assert!(google_args.contains("--dns-over-https-templates=https://dns.google/dns-query"));
         assert!(google_args.contains("--dns-over-https-mode=secure"));
+    }
+
+    #[test]
+    fn chromium_hardening_args_disable_native_win_occlusion() {
+        let cfg = ShieldConfig::default();
+        let args = build_chromium_hardening_args(&cfg, true, 0);
+        assert!(args.contains("CalculateNativeWinOcclusion"));
+        assert!(args.contains("RemoveRedirectionBitmap"));
     }
 
     #[test]

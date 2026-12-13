@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import {
   AlertTriangle,
   ClipboardPaste,
+  EyeOff,
   Globe,
   Lock,
   Sparkles,
@@ -90,6 +91,7 @@ export const Omnibox: React.FC<{
   } | null>(null);
 
   const isWebPage = Boolean(activeTab && !activeTab.url.startsWith('aether://'));
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const existingBookmark = useMemo(() => {
     if (!activeTab || !isWebPage) return null;
     return bookmarks.find((b) => b.url === activeTab.url) ?? null;
@@ -819,20 +821,46 @@ export const Omnibox: React.FC<{
     >
       <form
         onSubmit={handleSubmit}
+        data-private-mode={isPrivateMode ? 'true' : undefined}
         className={`aether-omnibox app-no-drag flex items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-150 ${
           captionInline
             ? isCaptionActive
-              ? 'h-[28px] px-2.5 gap-1.5 border-accent bg-chrome-surface shadow-[0_0_0_2px_var(--aether-accent-ring)]'
-              : 'group h-[26px] px-2 gap-1.5 border-transparent bg-transparent hover:bg-chrome-hover/70'
+              ? isPrivateMode
+                ? 'h-[28px] px-2.5 gap-1.5 border-violet-400/60 bg-chrome-surface shadow-[0_0_0_2px_rgba(139,92,246,0.28)]'
+                : 'h-[28px] px-2.5 gap-1.5 border-accent bg-chrome-surface shadow-[0_0_0_2px_var(--aether-accent-ring)]'
+              : isPrivateMode
+                ? 'group h-[26px] px-2 gap-1.5 border-violet-400/30 bg-violet-500/10 hover:bg-violet-500/15'
+                : 'group h-[26px] px-2 gap-1.5 border-transparent bg-transparent hover:bg-chrome-hover/70'
             : `${sidebarEmbedded ? 'h-[36px] aether-glass-capsule' : 'h-[34px]'} px-2.5 gap-1.5 ${
                 omniboxDropdownOpen || isEditing
-                  ? 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring)] bg-chrome-surface'
+                  ? isPrivateMode
+                    ? 'border-violet-400/65 shadow-[0_0_0_3px_rgba(139,92,246,0.25)] bg-chrome-surface'
+                    : 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring)] bg-chrome-surface'
                   : sidebarEmbedded
-                    ? 'border-chrome hover:border-chrome-strong'
-                    : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
+                    ? isPrivateMode
+                      ? 'border-violet-400/35 hover:border-violet-400/55'
+                      : 'border-chrome hover:border-chrome-strong'
+                    : isPrivateMode
+                      ? 'bg-chrome-input border-violet-400/35 hover:border-violet-400/55 shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
+                      : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
               }`
         }`}
       >
+        {isPrivateMode && (
+          <span
+            data-omnibox-private-pill="true"
+            title={t('private.badge')}
+            aria-label={t('private.badge')}
+            className={`inline-flex items-center justify-center rounded-full bg-violet-500/20 text-violet-200 border border-violet-400/35 shrink-0 ${
+              captionInline || compactIsland
+                ? 'w-5 h-5'
+                : 'gap-1 h-5 px-2 text-[10.5px] font-semibold'
+            }`}
+          >
+            <EyeOff className="w-3 h-3 text-violet-300 shrink-0" />
+            {!captionInline && !compactIsland && <span>{t('private.badge')}</span>}
+          </span>
+        )}
         <button
           type="button"
           aria-label={t('omnibox.siteSecurity')}

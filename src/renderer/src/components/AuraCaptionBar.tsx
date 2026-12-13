@@ -17,6 +17,7 @@ import {
   FocusTimerPill,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
+import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
@@ -26,7 +27,8 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
   const { settings } = useSettingsCore();
   const { windowState } = useWindowState();
   const { tunnelStatus } = useTunnel();
-  const { activeTabId, activeWorkspace } = useTabsCore();
+  const { activeTab, activeTabId, activeWorkspace } = useTabsCore();
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const { activePopover, setActivePopover } = useOverlayCore();
   const handleBarMouseDown = useWindowDragHandle({
     onToggleMaximize: () => api.window.toggleMaximize(),
@@ -82,6 +84,7 @@ export const AuraCaptionBar: React.FC = React.memo(() => {
             </span>
           </button>
         )}
+        {isPrivateMode && <PrivateModeBadge className="h-6" />}
         <div data-no-drag="true" className="min-w-0 flex items-center">
           <Omnibox captionInline />
         </div>

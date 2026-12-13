@@ -26,16 +26,7 @@ impl BrowserEngine {
             .active_tab_id
             .as_deref()
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-            .map(|tab| {
-                if tab.url.starts_with(INTERNAL_PROTOCOL)
-                    || tab.title.trim().is_empty()
-                    || tab.title == "New Tab"
-                {
-                    "Aether Browser".to_string()
-                } else {
-                    format!("{} — Aether", tab.title)
-                }
-            })
+            .map(|tab| format_window_title(&tab.url, &tab.title, tab.is_private))
             .unwrap_or_else(|| "Aether Browser".to_string());
         window.set_title(&title);
     }
@@ -356,6 +347,9 @@ impl BrowserEngine {
                     let mut st = self.window_state(window);
                     st.is_maximized = !was_max;
                     self.emit("event:window-state-updated", json!(st));
+                    if !self.overlay_visible && !self.overlay_interactive {
+                        self.focus_active_tab();
+                    }
                     Ok(json!(st))
                 }
             }
@@ -437,6 +431,17 @@ impl BrowserEngine {
     }
 }
 
+pub(crate) fn format_window_title(url: &str, title: &str, is_private: bool) -> String {
+    let is_internal_or_blank =
+        url.starts_with(INTERNAL_PROTOCOL) || title.trim().is_empty() || title == "New Tab";
+    match (is_internal_or_blank, is_private) {
+        (true, true) => "Aether Browser (Private)".to_string(),
+        (true, false) => "Aether Browser".to_string(),
+        (false, true) => format!("{title} — Aether (Private)"),
+        (false, false) => format!("{title} — Aether"),
+    }
+}
+
 pub(crate) fn parse_overlay_cutouts_payload(
     payload: &Value,
 ) -> (Vec<webview2_hooks::OverlayCutoutRect>, bool, bool) {
@@ -466,8 +471,30 @@ pub(crate) fn should_restore_tab_focus_after_cutout(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_overlay_cutouts_payload, should_restore_tab_focus_after_cutout};
+    use super::{
+        format_window_title, parse_overlay_cutouts_payload, should_restore_tab_focus_after_cutout,
+    };
     use serde_json::json;
+
+    #[test]
+    fn window_title_distinguishes_private_windows() {
+        assert_eq!(
+            format_window_title("aether://newtab", "New Tab", false),
+            "Aether Browser"
+        );
+        assert_eq!(
+            format_window_title("aether://newtab", "New Tab", true),
+            "Aether Browser (Private)"
+        );
+        assert_eq!(
+            format_window_title("https://kick.com", "Kick", false),
+            "Kick — Aether"
+        );
+        assert_eq!(
+            format_window_title("https://kick.com", "Kick", true),
+            "Kick — Aether (Private)"
+        );
+    }
 
     #[test]
     fn overlay_cutouts_preserve_chrome_focus_prevents_typing_focus_steal() {

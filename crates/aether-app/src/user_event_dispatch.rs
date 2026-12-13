@@ -118,6 +118,11 @@ pub(crate) fn handle_user_event(
                 bw.engine.on_chrome_webview_focused();
             }
         }
+        UserEvent::RestoreWindowFocus(window_id) => {
+            if let Some(bw) = state.windows.get(&window_id) {
+                bw.engine.restore_window_focus(&bw.window);
+            }
+        }
         UserEvent::ChromeProcessFailed { window_id, code } => {
             eprintln!("[aether] chrome webview process failed ({code}); rebuilding");
             state.rebuild_chrome_webview_on_crash(window_id);

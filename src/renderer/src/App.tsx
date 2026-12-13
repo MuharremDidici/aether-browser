@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, RotateCcw, X } from 'lucide-react';
 import { INTERNAL_NEW_TAB_URL, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import {
@@ -631,7 +631,7 @@ const BrowserShell: React.FC = () => {
   const useIslandHeader = settings.tabLayout === 'horizontal' && effectiveChromeStyle === 'island';
   const useVerticalAura =
     !hideChrome && !zenMode && settings.tabLayout === 'vertical' && effectiveChromeStyle !== 'classic';
-  const useFramedCanvas = (settings.framedCanvas ?? true) && !edgeToEdge;
+  const useFramedCanvas = (settings.framedCanvas ?? true) && !edgeToEdge && !windowState.isMaximized;
   const useFramedCanvasRef = useRef(useFramedCanvas);
   useFramedCanvasRef.current = useFramedCanvas;
 
@@ -732,6 +732,7 @@ const BrowserShell: React.FC = () => {
     zenMode,
     uncleanShutdown,
     windowState.isFullScreen,
+    windowState.isMaximized,
   ]);
 
   const chromeReadySentRef = useRef(false);
@@ -1025,8 +1026,7 @@ const BrowserShell: React.FC = () => {
             setActivePopover('screenshot');
             break;
           case 'privacy.privateTab':
-            await api.tabs.create({ isPrivate: true, activate: true });
-            focusOmnibox();
+            await api.window.newWindow({ isPrivate: true });
             break;
           case 'privacy.shieldPanel':
           case 'security.shieldPopover':
@@ -1348,6 +1348,21 @@ const BrowserShell: React.FC = () => {
 
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
+  useLayoutEffect(() => {
+    if (typeof document === 'undefined' || !document.documentElement) return;
+    const root = document.documentElement;
+    root.classList.toggle('aether-private-mode', isPrivateMode);
+    if (isPrivateMode) {
+      root.setAttribute('data-private-mode', 'true');
+    } else {
+      root.removeAttribute('data-private-mode');
+    }
+    return () => {
+      root.classList.remove('aether-private-mode');
+      root.removeAttribute('data-private-mode');
+    };
+  }, [isPrivateMode]);
+
   const isSplitActive = splitView.enabled && !isFullScreen;
   const leftSplitTab = useMemo(
     () => (isSplitActive && splitView.leftTabId ? tabs.find((tab) => tab.id === splitView.leftTabId) ?? null : null),
@@ -1432,10 +1447,10 @@ const BrowserShell: React.FC = () => {
           ? ''
           : useFramedCanvas
             ? `aether-stage-frame ${
-                isPrivateMode ? 'border-[var(--aether-info-fg)]' : ''
+                isPrivateMode ? 'border-violet-400/35' : ''
               }`
             : isPrivateMode
-              ? 'border-t border-[var(--aether-info-fg)]'
+              ? 'border-t border-violet-400/35'
               : 'border-t border-chrome'
       }`}
     >
@@ -1637,6 +1652,13 @@ const BrowserShell: React.FC = () => {
         settings.compactMode ? 'compact-mode' : ''
       }`}
     >
+      {isPrivateMode && !isFullScreen && (
+        <div
+          aria-hidden="true"
+          data-private-hairline="true"
+          className="h-[2px] w-full shrink-0 bg-gradient-to-r from-violet-600 via-purple-500 to-indigo-500 pointer-events-none"
+        />
+      )}
       <TorConnectReloader />
       <AutofillToastWatcher />
       <OverlayCutoutSync

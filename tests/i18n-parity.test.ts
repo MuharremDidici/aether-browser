@@ -78,6 +78,45 @@ describe('i18n 5-Locale Translation Parity', () => {
     }
   });
 
+  it('includes all 19 private.* keys across all 5 locales with matching placeholders', () => {
+    const privateKeys = [
+      'private.badge',
+      'private.newWindow',
+      'private.newPrivateTab',
+      'private.closePrivateSession',
+      'private.tabsCount',
+      'private.sessionDesc',
+      'private.ntpTitle',
+      'private.ntpSubtitle',
+      'private.wontSaveTitle',
+      'private.wontSaveHistory',
+      'private.wontSaveCookies',
+      'private.wontSaveForms',
+      'private.wontSaveAi',
+      'private.stillVisibleTitle',
+      'private.visibleSites',
+      'private.visibleNetwork',
+      'private.visibleIsp',
+      'private.torHint',
+      'private.openTunnel',
+    ];
+
+    for (const key of privateKeys) {
+      const enVal = TRANSLATIONS.en[key] ?? '';
+      const expectedVars = extractPlaceholders(enVal);
+      for (const loc of LOCALES) {
+        const val = TRANSLATIONS[loc][key] ?? '';
+        expect(val.trim().length, `Expected non-empty ${loc}.${key}`).toBeGreaterThan(0);
+        expect(extractPlaceholders(val), `Placeholder mismatch for ${loc}.${key}`).toEqual(
+          expectedVars
+        );
+      }
+    }
+    for (const loc of LOCALES) {
+      expect(TRANSLATIONS[loc]['private.tabsCount']).toContain('{count}');
+    }
+  });
+
   it('ensures every static t("...") key referenced across src/renderer/src exists in all 5 locales', () => {
     const srcRoot = path.resolve(__dirname, '../src/renderer/src');
     const files: string[] = [];

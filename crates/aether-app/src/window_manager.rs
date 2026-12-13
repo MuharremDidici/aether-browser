@@ -56,6 +56,9 @@ pub(crate) fn resolve_initial_window_theme(
     detached_live: Option<&DetachedLiveTab>,
 ) -> String {
     if let Some(live) = detached_live {
+        if live.tab.is_private {
+            return "dark".into();
+        }
         browser::resolve_effective_theme_for_workspace(
             &live.workspaces,
             settings,
@@ -167,8 +170,15 @@ impl WindowManagerState {
         payload: Option<&DetachedWindowPayload>,
         detached_live: Option<DetachedLiveTab>,
     ) -> Option<WindowId> {
+        let is_private_window = payload.and_then(|p| p.is_private) == Some(true)
+            || detached_live.as_ref().is_some_and(|l| l.tab.is_private);
+        let initial_title = if is_private_window {
+            "Aether Browser (Private)"
+        } else {
+            "Aether Browser"
+        };
         let mut wb = WindowBuilder::new()
-            .with_title("Aether Browser")
+            .with_title(initial_title)
             .with_decorations(false)
             .with_visible(false)
             .with_inner_size(LogicalSize::new(1320.0, 840.0))
@@ -209,12 +219,15 @@ impl WindowManagerState {
             browser::clamp_window_to_monitor(&window);
         }
 
-        let initial_theme = self
-            .runtime
-            .storage
-            .lock()
-            .map(|s| resolve_initial_window_theme(s.settings_ref(), detached_live.as_ref()))
-            .unwrap_or_else(|_| "dark".into());
+        let initial_theme = if is_private_window {
+            "dark".into()
+        } else {
+            self.runtime
+                .storage
+                .lock()
+                .map(|s| resolve_initial_window_theme(s.settings_ref(), detached_live.as_ref()))
+                .unwrap_or_else(|_| "dark".into())
+        };
         compositor::apply_dwm_window_theme_inner(&window, &initial_theme, false);
         window_subclass::install_frameless_subclasses(&window);
         window.set_visible(true);
@@ -455,6 +468,7 @@ impl WindowManagerState {
             }
         }
         window_subclass::clear_window_subclass_state(&bw.window);
+        webview2_hooks::invalidate_webview_region_cache(&bw.chrome_webview);
         drop(bw);
     }
 
@@ -704,5 +718,12 @@ mod tests {
             private_profile_hold: None,
         };
         assert_eq!(resolve_initial_window_theme(&settings, Some(&live)), "paper");
+
+        let mut private_live = live;
+        private_live.tab.is_private = true;
+        assert_eq!(
+            resolve_initial_window_theme(&settings, Some(&private_live)),
+            "dark"
+        );
     }
 }

@@ -12,6 +12,7 @@ import {
   Command,
   Copy,
   Download,
+  EyeOff,
   FileDown,
   Globe,
   Headphones,
@@ -28,12 +29,12 @@ import {
   QrCode,
   Search,
   Settings,
-  Shield,
   Sparkles,
   StickyNote,
   Terminal,
   Timer,
   Trash2,
+  VenetianMask,
 } from 'lucide-react';
 import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import { resolveEffectiveShortcuts } from '@shared/shortcuts';
@@ -171,14 +172,13 @@ export const BrowserMenuPopover: React.FC = () => {
             }}
           />
           <QuickTile
-            icon={<Shield className="w-4 h-4 text-[var(--aether-info-fg)]" />}
-            label={t('tabs.privateBadge')}
-            title={`${t('menu.newPrivateTab')} (${shortcuts['privacy.privateTab']})`}
+            icon={<VenetianMask className="w-4 h-4 text-violet-300" />}
+            label={t('private.badge')}
+            title={`${t('private.newWindow')} (${shortcuts['privacy.privateTab']})`}
             onClick={async () => {
               close();
               try {
-                await api.tabs.create({ isPrivate: true, activate: true });
-                focusOmnibox();
+                await api.window.newWindow({ isPrivate: true });
               } catch {
                 showToast(t('common.actionFailed'), 'error');
               }
@@ -267,6 +267,32 @@ export const BrowserMenuPopover: React.FC = () => {
               close();
               try {
                 await api.window.newWindow();
+              } catch {
+                showToast(t('common.actionFailed'), 'error');
+              }
+            }}
+          />
+          <MenuBtn
+            icon={<VenetianMask className="w-4 h-4 text-violet-300" />}
+            label={t('private.newWindow')}
+            shortcut={shortcuts['privacy.privateTab']}
+            onClick={async () => {
+              close();
+              try {
+                await api.window.newWindow({ isPrivate: true });
+              } catch {
+                showToast(t('common.actionFailed'), 'error');
+              }
+            }}
+          />
+          <MenuBtn
+            icon={<EyeOff className="w-4 h-4 text-violet-300" />}
+            label={t('private.newPrivateTab')}
+            onClick={async () => {
+              close();
+              try {
+                await api.tabs.create({ isPrivate: true, activate: true });
+                focusOmnibox();
               } catch {
                 showToast(t('common.actionFailed'), 'error');
               }

@@ -1,6 +1,7 @@
 //! Borderless / HTML fullscreen transitions and Split View IPC / pane management.
 
-use super::{arg_str, clamp_window_to_monitor, BrowserEngine};
+use super::{arg_str, clamp_window_to_monitor, BrowserEngine, FocusOwner};
+use crate::webview2_hooks;
 use aether_core::models::{now_millis, SplitViewState, Tab, Workspace};
 use serde_json::{json, Value};
 use tao::window::{Fullscreen, Window};
@@ -312,7 +313,15 @@ impl BrowserEngine {
             self.apply_cutouts_to_visible(window);
         }
         if !self.overlay_visible && !self.overlay_interactive {
-            self.focus_active_tab();
+            let already_focused = is_fullscreen
+                && self.focus_owner.get() == FocusOwner::ContentTab
+                && self
+                    .tab_webviews
+                    .get(&tab_id)
+                    .is_some_and(webview2_hooks::is_webview_focused);
+            if !already_focused {
+                self.focus_active_tab();
+            }
         }
         let win_st = self.window_state(window);
         self.emit("event:window-state-updated", json!(win_st));

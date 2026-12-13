@@ -113,7 +113,28 @@ mod nav_controls {
     use windows::core::{w, HSTRING};
     use wry::{WebView, WebViewExtWindows};
 
+    pub fn is_webview_focused(webview: &WebView) -> bool {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
+        use windows::Win32::UI::WindowsAndMessaging::IsChild;
+        unsafe {
+            let focused = GetFocus();
+            if focused.is_invalid() {
+                return false;
+            }
+            let mut hwnd = HWND::default();
+            if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
+                hwnd == focused || IsChild(hwnd, focused).as_bool()
+            } else {
+                false
+            }
+        }
+    }
+
     pub fn focus_webview(webview: &WebView) {
+        if is_webview_focused(webview) {
+            return;
+        }
         unsafe {
             let _ = webview
                 .controller()
@@ -185,6 +206,9 @@ mod nav_controls {
 mod nav_controls {
     use wry::WebView;
 
+    pub fn is_webview_focused(_webview: &WebView) -> bool {
+        false
+    }
     pub fn focus_webview(_webview: &WebView) {}
     pub fn open_devtools(_webview: &WebView) {}
     pub fn go_back(_webview: &WebView) -> bool {
@@ -199,7 +223,8 @@ mod nav_controls {
 }
 
 pub use nav_controls::{
-    close_webview, focus_webview, go_back, go_forward, open_devtools, reload, stop,
+    close_webview, focus_webview, go_back, go_forward, is_webview_focused, open_devtools, reload,
+    stop,
 };
 
 #[cfg(test)]

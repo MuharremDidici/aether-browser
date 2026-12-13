@@ -17,7 +17,6 @@ import {
   PanelLeft,
   PanelRight,
   RotateCw,
-  Shield,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -44,6 +43,7 @@ import {
   OverflowItem,
   TunnelStatusButton,
 } from './chrome/ToolbarPrimitives';
+import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import { isSafeChromeImageSrc } from '../utils/format';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
@@ -291,10 +291,7 @@ export const Toolbar: React.FC = React.memo(() => {
           <PanelLeft className="w-4 h-4" />
         </NavButton>
         {isVerticalLayout && isPrivateMode && (
-          <span className="hidden sm:inline-flex items-center gap-1 h-5 px-2 ml-0.5 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] border border-violet-500/40 text-[10px] font-semibold shrink-0">
-            <Shield className="w-3 h-3" />
-            {t('tabs.privateBadge')}
-          </span>
+          <PrivateModeBadge className="ml-0.5" />
         )}
       </div>
 

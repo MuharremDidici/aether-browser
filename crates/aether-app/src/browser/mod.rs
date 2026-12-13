@@ -338,6 +338,7 @@ pub struct BrowserEngine {
 
     pub(super) chrome_webview: Option<Rc<WebView>>,
     pub(super) focus_owner: Cell<FocusOwner>,
+    pub(super) suppress_chrome_focus_until: Cell<Option<Instant>>,
     pub(super) tab_webviews: HashMap<String, WebView>,
     pub(super) pending_burn_webviews: HashMap<String, WebView>,
     pub(super) pending_burn_navigations: HashMap<String, (String, String)>,
@@ -462,6 +463,7 @@ impl BrowserEngine {
             shutdown_done: false,
             chrome_webview: None,
             focus_owner: Cell::new(FocusOwner::ChromeUi),
+            suppress_chrome_focus_until: Cell::new(None),
             tab_webviews: HashMap::new(),
             pending_burn_webviews: HashMap::new(),
             pending_burn_navigations: HashMap::new(),

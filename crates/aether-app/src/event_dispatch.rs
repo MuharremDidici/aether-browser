@@ -116,7 +116,9 @@ fn handle_window_event(
                 state.window_z_order.retain(|&id| id != window_id);
                 state.window_z_order.push(window_id);
                 if let Some(bw) = state.windows.get(&window_id) {
+                    bw.engine.mark_window_activated();
                     bw.engine.on_window_focused();
+                    let _ = state.proxy.send_event(UserEvent::RestoreWindowFocus(window_id));
                 }
             }
             if let Some(bw) = state.windows.get(&window_id) {

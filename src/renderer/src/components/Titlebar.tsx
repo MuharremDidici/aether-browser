@@ -8,7 +8,6 @@ import {
   Minus,
   Plus,
   Search,
-  Shield,
   Square,
   X,
 } from 'lucide-react';
@@ -32,6 +31,7 @@ import { getTabDragTransformStyle, useTabDrag } from '../hooks/useTabDrag';
 import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
+import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
   clearTabSelection,
@@ -50,6 +50,7 @@ export const Titlebar: React.FC = React.memo(() => {
   const {
     tabs,
     workspaceTabs,
+    activeTab,
     activeTabId,
     tabGroups,
     workspaces,
@@ -74,6 +75,7 @@ export const Titlebar: React.FC = React.memo(() => {
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
   const isHorizontal = settings.tabLayout === 'horizontal';
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
   const [scrollState, setScrollState] = useState({ canLeft: false, canRight: false });
   const [hoverInfo, setHoverInfo] = useState<{ tabId: string; rect: DOMRect } | null>(null);
@@ -784,12 +786,7 @@ export const Titlebar: React.FC = React.memo(() => {
       </button>
 
       {/* Private Mode Badge */}
-      {activeWorkspace?.isPrivate && (
-        <span className="app-no-drag relative z-10 flex items-center gap-1 h-5 px-2 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] border border-violet-500/40 text-[10px] font-semibold shrink-0">
-          <Shield className="w-3 h-3" />
-          {t('tabs.privateBadge')}
-        </span>
-      )}
+      {isPrivateMode && <PrivateModeBadge className="relative z-10" />}
 
       {/* Seamless Horizontal Tab Strip (+ button inside tabStripRef immediately after last tab, sticky-right on overflow) */}
       <div className="relative z-10 flex items-end flex-1 min-w-0 h-full gap-0.5">

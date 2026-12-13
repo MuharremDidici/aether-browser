@@ -119,22 +119,35 @@ impl RegionSignature {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RegionCacheEntry {
+    pub sig: RegionSignature,
+    pub has_region: bool,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct RegionSignatureCache {
-    entries: HashMap<isize, RegionSignature>,
+    entries: HashMap<isize, RegionCacheEntry>,
     order: VecDeque<isize>,
+    bounds: HashMap<isize, (i32, i32, i32, i32)>,
+    bounds_order: VecDeque<isize>,
 }
 
 impl RegionSignatureCache {
     pub(crate) fn matches(&self, hwnd_key: isize, sig: &RegionSignature) -> bool {
-        self.entries.get(&hwnd_key) == Some(sig)
+        self.entries.get(&hwnd_key).is_some_and(|e| &e.sig == sig)
     }
 
-    pub(crate) fn record(&mut self, hwnd_key: isize, sig: RegionSignature) {
+    pub(crate) fn has_region(&self, hwnd_key: isize) -> bool {
+        self.entries.get(&hwnd_key).is_some_and(|e| e.has_region)
+    }
+
+    pub(crate) fn record(&mut self, hwnd_key: isize, sig: RegionSignature, has_region: bool) {
+        let entry = RegionCacheEntry { sig, has_region };
         if self.entries.contains_key(&hwnd_key) {
             self.order.retain(|&k| k != hwnd_key);
             self.order.push_back(hwnd_key);
-            self.entries.insert(hwnd_key, sig);
+            self.entries.insert(hwnd_key, entry);
             return;
         }
         while self.entries.len() >= 512 {
@@ -145,15 +158,41 @@ impl RegionSignatureCache {
             }
         }
         self.order.push_back(hwnd_key);
-        self.entries.insert(hwnd_key, sig);
+        self.entries.insert(hwnd_key, entry);
+    }
+
+    pub(crate) fn bounds_matches(&self, hwnd_key: isize, bounds: (i32, i32, i32, i32)) -> bool {
+        self.bounds.get(&hwnd_key) == Some(&bounds)
+    }
+
+    pub(crate) fn record_bounds(&mut self, hwnd_key: isize, bounds: (i32, i32, i32, i32)) {
+        if self.bounds.contains_key(&hwnd_key) {
+            self.bounds_order.retain(|&k| k != hwnd_key);
+            self.bounds_order.push_back(hwnd_key);
+            self.bounds.insert(hwnd_key, bounds);
+            return;
+        }
+        while self.bounds.len() >= 512 {
+            if let Some(oldest) = self.bounds_order.pop_front() {
+                self.bounds.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.bounds_order.push_back(hwnd_key);
+        self.bounds.insert(hwnd_key, bounds);
     }
 
     pub(crate) fn invalidate(&mut self, hwnd_key: isize) -> bool {
-        let removed = self.entries.remove(&hwnd_key).is_some();
-        if removed {
+        let removed_sig = self.entries.remove(&hwnd_key).is_some();
+        if removed_sig {
             self.order.retain(|&k| k != hwnd_key);
         }
-        removed
+        let removed_bounds = self.bounds.remove(&hwnd_key).is_some();
+        if removed_bounds {
+            self.bounds_order.retain(|&k| k != hwnd_key);
+        }
+        removed_sig || removed_bounds
     }
 }
 
@@ -169,9 +208,32 @@ fn region_cache_matches(hwnd_key: isize, sig: &RegionSignature) -> bool {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn region_cache_record(hwnd_key: isize, sig: RegionSignature) {
+fn region_cache_has_region(hwnd_key: isize) -> bool {
+    REGION_CACHE
+        .lock()
+        .map(|c| c.has_region(hwnd_key))
+        .unwrap_or(false)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn region_cache_record(hwnd_key: isize, sig: RegionSignature, has_region: bool) {
     if let Ok(mut c) = REGION_CACHE.lock() {
-        c.record(hwnd_key, sig);
+        c.record(hwnd_key, sig, has_region);
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn bounds_cache_matches(hwnd_key: isize, bounds: (i32, i32, i32, i32)) -> bool {
+    REGION_CACHE
+        .lock()
+        .map(|c| c.bounds_matches(hwnd_key, bounds))
+        .unwrap_or(false)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn bounds_cache_record(hwnd_key: isize, bounds: (i32, i32, i32, i32)) {
+    if let Ok(mut c) = REGION_CACHE.lock() {
+        c.record_bounds(hwnd_key, bounds);
     }
 }
 
@@ -217,7 +279,18 @@ mod imp {
             let controller = webview.controller();
             let mut hwnd = windows::Win32::Foundation::HWND::default();
             if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
-                let _ = SetWindowPos(hwnd, None, phys_x, phys_y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+                let hwnd_key = hwnd.0 as isize;
+                let target_bounds = (phys_x, phys_y, w, h);
+                if !super::bounds_cache_matches(hwnd_key, target_bounds) {
+                    let _ = SetWindowPos(hwnd, None, phys_x, phys_y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+                    let _ = controller.SetBounds(RECT {
+                        left: 0,
+                        top: 0,
+                        right: w,
+                        bottom: h,
+                    });
+                    super::bounds_cache_record(hwnd_key, target_bounds);
+                }
                 apply_rgn_to_hwnd(
                     hwnd,
                     phys_x,
@@ -229,13 +302,14 @@ mod imp {
                     redraw_rgn,
                     corner_radius,
                 );
+            } else {
+                let _ = controller.SetBounds(RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                });
             }
-            let _ = controller.SetBounds(RECT {
-                left: 0,
-                top: 0,
-                right: w,
-                bottom: h,
-            });
         }
     }
 
@@ -271,9 +345,12 @@ mod imp {
         }
 
         let outer_rad = clamp_cutout_radius(corner_radius.max(0) as f64, scale_factor, phys_w, phys_h);
+        let prev_has_region = super::region_cache_has_region(hwnd_key);
         if cutouts.is_empty() && outer_rad == 0 {
-            let _ = SetWindowRgn(hwnd, None, redraw);
-            super::region_cache_record(hwnd_key, sig);
+            if prev_has_region {
+                let _ = SetWindowRgn(hwnd, None, redraw);
+            }
+            super::region_cache_record(hwnd_key, sig, false);
             return;
         }
 
@@ -324,15 +401,17 @@ mod imp {
 
         if !carved_any && outer_rad == 0 {
             let _ = DeleteObject(full_rgn.into());
-            let _ = SetWindowRgn(hwnd, None, redraw);
-            super::region_cache_record(hwnd_key, sig);
+            if prev_has_region {
+                let _ = SetWindowRgn(hwnd, None, redraw);
+            }
+            super::region_cache_record(hwnd_key, sig, false);
         } else {
             let res = SetWindowRgn(hwnd, Some(full_rgn), redraw);
             if res == 0 {
                 let _ = DeleteObject(full_rgn.into());
                 super::invalidate_hwnd_region_cache(hwnd_key);
             } else {
-                super::region_cache_record(hwnd_key, sig);
+                super::region_cache_record(hwnd_key, sig, true);
             }
         }
     }
@@ -396,14 +475,26 @@ mod imp {
             let controller = webview.controller();
             let mut hwnd = windows::Win32::Foundation::HWND::default();
             if controller.ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
-                let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+                let hwnd_key = hwnd.0 as isize;
+                let target_bounds = (0, 0, w, h);
+                if !super::bounds_cache_matches(hwnd_key, target_bounds) {
+                    let _ = SetWindowPos(hwnd, None, 0, 0, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+                    let _ = controller.SetBounds(RECT {
+                        left: 0,
+                        top: 0,
+                        right: w,
+                        bottom: h,
+                    });
+                    super::bounds_cache_record(hwnd_key, target_bounds);
+                }
+            } else {
+                let _ = controller.SetBounds(RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                });
             }
-            let _ = controller.SetBounds(RECT {
-                left: 0,
-                top: 0,
-                right: w,
-                bottom: h,
-            });
         }
     }
 
@@ -415,37 +506,46 @@ mod imp {
 
     pub fn send_webview_to_bottom(webview: &WebView) {
         use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::HWND_BOTTOM;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDNEXT, HWND_BOTTOM};
         unsafe {
             let mut hwnd = HWND::default();
             if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_BOTTOM),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+                if let Ok(next) = GetWindow(hwnd, GW_HWNDNEXT) {
+                    if !next.is_invalid() {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            Some(HWND_BOTTOM),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
             }
         }
     }
 
     pub fn bring_webview_to_top(webview: &WebView) {
         use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDPREV};
         unsafe {
             let mut hwnd = HWND::default();
             if webview.controller().ParentWindow(&mut hwnd).is_ok() && !hwnd.is_invalid() {
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOP),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+                if let Ok(prev) = GetWindow(hwnd, GW_HWNDPREV) {
+                    if !prev.is_invalid() {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            Some(HWND_TOP),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                }
             }
         }
     }
@@ -650,19 +750,30 @@ mod tests {
         let sig1 = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &cutouts).unwrap();
 
         assert!(!cache.matches(hwnd, &sig1));
-        cache.record(hwnd, sig1);
+        assert!(!cache.has_region(hwnd));
+        cache.record(hwnd, sig1, true);
         assert!(cache.matches(hwnd, &sig1));
+        assert!(cache.has_region(hwnd));
 
         // Updating signature replaces previous entry
         let sig2 = RegionSignature::new(0, 40, 1280, 760, 12, 1.0, &[]).unwrap();
         assert!(!cache.matches(hwnd, &sig2));
-        cache.record(hwnd, sig2);
+        cache.record(hwnd, sig2, false);
         assert!(cache.matches(hwnd, &sig2));
+        assert!(!cache.has_region(hwnd));
         assert!(!cache.matches(hwnd, &sig1));
+
+        // Bounds cache tracks last applied geometry and invalidates alongside region cache
+        assert!(!cache.bounds_matches(hwnd, (0, 40, 1280, 760)));
+        cache.record_bounds(hwnd, (0, 40, 1280, 760));
+        assert!(cache.bounds_matches(hwnd, (0, 40, 1280, 760)));
+        assert!(!cache.bounds_matches(hwnd, (0, 40, 1281, 760)));
 
         // Invalidation clears entry (e.g., on reparent or zero/invalid bounds)
         assert!(cache.invalidate(hwnd));
         assert!(!cache.matches(hwnd, &sig2));
+        assert!(!cache.has_region(hwnd));
+        assert!(!cache.bounds_matches(hwnd, (0, 40, 1280, 760)));
         assert!(!cache.invalidate(hwnd));
     }
 
@@ -672,11 +783,16 @@ mod tests {
         let cutouts = vec![sample_cutout(10.0, 20.0, 100.0, 50.0, 6.0)];
         let sig = RegionSignature::new(0, 40, 800, 600, 12, 1.0, &cutouts).unwrap();
 
-        super::region_cache_record(hwnd, sig);
+        super::region_cache_record(hwnd, sig, true);
+        super::bounds_cache_record(hwnd, (0, 40, 800, 600));
         assert!(super::region_cache_matches(hwnd, &sig));
+        assert!(super::region_cache_has_region(hwnd));
+        assert!(super::bounds_cache_matches(hwnd, (0, 40, 800, 600)));
 
         super::invalidate_hwnd_region_cache(hwnd);
         assert!(!super::region_cache_matches(hwnd, &sig));
+        assert!(!super::region_cache_has_region(hwnd));
+        assert!(!super::bounds_cache_matches(hwnd, (0, 40, 800, 600)));
     }
 
     #[test]
@@ -685,18 +801,18 @@ mod tests {
         let make_sig = |x: i32| RegionSignature::new(x, 40, 800, 600, 12, 1.0, &[]).unwrap();
 
         for i in 1..=512isize {
-            cache.record(i, make_sig(i as i32));
+            cache.record(i, make_sig(i as i32), false);
         }
         assert!(cache.matches(1, &make_sig(1)));
         assert!(cache.matches(512, &make_sig(512)));
 
         // Refreshing an existing key keeps size at 512 and moves it to the back of FIFO order.
-        cache.record(1, make_sig(1001));
+        cache.record(1, make_sig(1001), true);
         assert!(cache.matches(1, &make_sig(1001)));
         assert!(cache.matches(2, &make_sig(2)));
 
         // Adding a 513th distinct key evicts only the oldest entry (key 2), preserving the rest.
-        cache.record(513, make_sig(513));
+        cache.record(513, make_sig(513), false);
         assert!(!cache.matches(2, &make_sig(2)));
         assert!(cache.matches(1, &make_sig(1001)));
         assert!(cache.matches(3, &make_sig(3)));

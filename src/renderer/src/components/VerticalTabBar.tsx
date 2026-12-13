@@ -45,6 +45,7 @@ import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
 import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../utils/format';
 import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
+import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { TabDragGhost, TabHoverCard } from './TabHoverCard';
 import {
@@ -431,6 +432,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
   }, [tabs]);
 
   const framedCanvas = settings.framedCanvas ?? true;
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
   const isNarrowWidth = widthPx < 220;
   const isCompactQuickRow = widthPx < 216;
 
@@ -576,7 +578,11 @@ export const VerticalTabBar: React.FC = React.memo(() => {
           </div>
         )}
 
-        <div className={`flex items-center gap-1 ${verticalTabsCollapsed ? 'w-full justify-center' : 'shrink-0'}`}>
+        <div
+          className={`flex items-center gap-1 ${
+            verticalTabsCollapsed ? 'w-full flex-col justify-center gap-1.5' : 'shrink-0'
+          }`}
+        >
           {!verticalTabsCollapsed && (
             <button
               type="button"
@@ -607,6 +613,9 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               <PanelLeftClose className="w-4 h-4" />
             )}
           </button>
+          {verticalTabsCollapsed && isPrivateMode && (
+            <PrivateModeBadge variant="compact" align="start" />
+          )}
         </div>
       </div>
 
@@ -641,6 +650,7 @@ export const VerticalTabBar: React.FC = React.memo(() => {
               </span>
               <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
             </button>
+            {isPrivateMode && <PrivateModeBadge align="start" />}
           </div>
           <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-xl bg-chrome-input/80 border border-chrome focus-within:border-accent focus-within:bg-chrome-surface focus-within:shadow-[0_0_0_2px_var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow]">
             <Search className="w-3 h-3 text-chrome-muted shrink-0" />

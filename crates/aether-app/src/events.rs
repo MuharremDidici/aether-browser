@@ -26,6 +26,7 @@ pub enum UserEvent {
         payload: Value,
     },
     ChromeWebViewFocused(WindowId),
+    RestoreWindowFocus(WindowId),
     ChromeProcessFailed {
         window_id: WindowId,
         code: String,

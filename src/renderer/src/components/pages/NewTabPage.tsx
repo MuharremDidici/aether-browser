@@ -4,10 +4,15 @@ import {
   ArrowRight,
   Bookmark,
   Bot,
+  Building2,
   Clock,
   Command,
+  Cookie,
   Download,
+  Eye,
+  FileText,
   Globe,
+  GlobeLock,
   History,
   KeyRound,
   Layers,
@@ -17,9 +22,12 @@ import {
   Search,
   Settings,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   StickyNote,
+  VenetianMask,
+  Wifi,
   X,
 } from 'lucide-react';
 import { DEFAULT_NTP_WIDGETS, SEARCH_ENGINES } from '@shared/constants';
@@ -664,8 +672,9 @@ export const NewTabPage: React.FC = () => {
     () => validateCustomWallpaperUrl(widgets.customWallpaperUrl) ?? '',
     [widgets.customWallpaperUrl]
   );
+  const effectiveWallpaperUrl = isPrivateMode ? '' : safeWallpaperUrl;
 
-  if (settings.newTabPage === 'blank') {
+  if (settings.newTabPage === 'blank' && !isPrivateMode) {
     return (
       <div className="relative h-full bg-chrome-bg text-chrome flex items-center justify-center">
         <button
@@ -694,27 +703,37 @@ export const NewTabPage: React.FC = () => {
 
   return (
     <div
-      className={`aether-ntp-stage relative h-full overflow-hidden bg-chrome-bg ${
-        safeWallpaperUrl || activeBackdrop.backgroundImage
-          ? ''
-          : activeBackdrop.id === 'aurora' || activeBackdrop.id === 'accent-sync'
-            ? 'aether-ntp-glass-bg'
-            : activeBackdrop.className
-      } text-chrome`}
+      data-private-ntp={isPrivateMode ? 'true' : undefined}
+      className={`aether-ntp-stage relative h-full overflow-hidden ${
+        isPrivateMode
+          ? 'aether-private-ntp text-slate-100'
+          : `bg-chrome-bg ${
+              effectiveWallpaperUrl || activeBackdrop.backgroundImage
+                ? ''
+                : activeBackdrop.id === 'aurora' || activeBackdrop.id === 'accent-sync'
+                  ? 'aether-ntp-glass-bg'
+                  : activeBackdrop.className
+            } text-chrome`
+      }`}
       style={
-        safeWallpaperUrl
+        isPrivateMode
           ? {
-              backgroundImage: toCssBackgroundImageUrl(safeWallpaperUrl),
-              backgroundSize: 'cover',
-              backgroundPosition: 'center',
-              backgroundRepeat: 'no-repeat',
+              background:
+                'radial-gradient(ellipse 80% 55% at 50% 0%, rgba(124, 58, 237, 0.24), transparent 70%), radial-gradient(ellipse 60% 45% at 85% 95%, rgba(91, 33, 182, 0.16), transparent 65%), #0c0a14',
             }
-          : activeBackdrop.backgroundImage
-            ? { backgroundImage: activeBackdrop.backgroundImage }
-            : undefined
+          : effectiveWallpaperUrl
+            ? {
+                backgroundImage: toCssBackgroundImageUrl(effectiveWallpaperUrl),
+                backgroundSize: 'cover',
+                backgroundPosition: 'center',
+                backgroundRepeat: 'no-repeat',
+              }
+            : activeBackdrop.backgroundImage
+              ? { backgroundImage: activeBackdrop.backgroundImage }
+              : undefined
       }
     >
-      {safeWallpaperUrl && (
+      {effectiveWallpaperUrl && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 bg-chrome-bg"
@@ -775,20 +794,36 @@ export const NewTabPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Centered Liquid Glass Clock & Greeting Hero */}
-          {widgets.showClock && (
-            <div className="text-center space-y-1.5 select-none pt-1">
-              <div className="text-6xl sm:text-7xl font-extralight tracking-[-0.04em] tabular-nums leading-none text-chrome">
-                {timeStr}
+          {/* Centered Incognito Hero or Liquid Glass Clock & Greeting Hero */}
+          {isPrivateMode ? (
+            <div className="text-center space-y-3 select-none pt-1">
+              <div className="w-16 h-16 mx-auto rounded-full bg-violet-500/20 border border-violet-400/40 text-violet-200 flex items-center justify-center shadow-[0_0_40px_rgba(139,92,246,0.28)]">
+                <VenetianMask className="w-8 h-8 text-violet-200" />
               </div>
-              <div className="inline-flex items-center justify-center gap-2 text-[13px] text-chrome-secondary font-medium tracking-tight">
-                <span>{greeting}</span>
-                <span aria-hidden="true" className="opacity-45">
-                  ·
-                </span>
-                <span className="capitalize">{dateStr}</span>
+              <div className="space-y-1.5">
+                <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                  {t('private.ntpTitle')}
+                </h1>
+                <p className="text-[13.5px] text-violet-200/80 max-w-xl mx-auto leading-relaxed">
+                  {t('private.ntpSubtitle')}
+                </p>
               </div>
             </div>
+          ) : (
+            widgets.showClock && (
+              <div className="text-center space-y-1.5 select-none pt-1">
+                <div className="text-6xl sm:text-7xl font-extralight tracking-[-0.04em] tabular-nums leading-none text-chrome">
+                  {timeStr}
+                </div>
+                <div className="inline-flex items-center justify-center gap-2 text-[13px] text-chrome-secondary font-medium tracking-tight">
+                  <span>{greeting}</span>
+                  <span aria-hidden="true" className="opacity-45">
+                    ·
+                  </span>
+                  <span className="capitalize">{dateStr}</span>
+                </div>
+              </div>
+            )
           )}
 
           {/* Centered Multi-Mode Command Nexus */}
@@ -849,7 +884,13 @@ export const NewTabPage: React.FC = () => {
             </div>
 
             <form onSubmit={handleSearch} className="relative">
-              <div className="aether-glass-capsule flex items-center gap-2 h-[56px] px-4 rounded-2xl border border-chrome-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)] transition-[border-color,box-shadow,background-color]">
+              <div
+                className={`aether-glass-capsule flex items-center gap-2 h-[56px] px-4 rounded-2xl border transition-[border-color,box-shadow,background-color] ${
+                  isPrivateMode
+                    ? 'border-violet-400/35 bg-violet-950/35 focus-within:border-violet-400 focus-within:ring-2 focus-within:ring-violet-500/30'
+                    : 'border-chrome-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-[var(--aether-accent-soft)]'
+                }`}
+              >
                 {nexusMode === 'search' ? (
                   <>
                     <select
@@ -945,7 +986,11 @@ export const NewTabPage: React.FC = () => {
                     type="submit"
                     aria-label={t('common.go')}
                     title={t('common.go')}
-                    className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-accent text-[var(--aether-accent-fg)] hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0"
+                    className={`inline-flex items-center justify-center w-8 h-8 rounded-xl hover:opacity-90 active:scale-95 transition-[opacity,transform] shrink-0 ${
+                      isPrivateMode
+                        ? 'bg-violet-500 text-white'
+                        : 'bg-accent text-[var(--aether-accent-fg)]'
+                    }`}
                   >
                     <ArrowRight className="w-4 h-4" />
                   </button>
@@ -1054,35 +1099,96 @@ export const NewTabPage: React.FC = () => {
           </div>
 
           {isPrivateMode ? (
-            <div className="max-w-xl mx-auto aether-ntp-surface rounded-2xl border border-chrome p-6 space-y-4">
-              <div className="flex items-start gap-3.5">
-                <div className="w-11 h-11 rounded-2xl bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] flex items-center justify-center shrink-0">
-                  <Shield className="w-5 h-5" />
-                </div>
-                <div className="min-w-0 flex-1 space-y-1">
+            <div className="max-w-3xl mx-auto space-y-4">
+              {/* 2-Column Private Browsing Transparency Card */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 backdrop-blur-md p-5 space-y-3.5">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-violet-100">
+                    <ShieldCheck className="w-4 h-4 text-violet-300 shrink-0" />
+                    <span>{t('private.wontSaveTitle')}</span>
+                  </div>
+                  <ul className="space-y-2.5 text-[12px] text-violet-100/85">
+                    <li className="flex items-start gap-2.5">
+                      <History className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+                      <span>{t('private.wontSaveHistory')}</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Cookie className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+                      <span>{t('private.wontSaveCookies')}</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <FileText className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+                      <span>{t('private.wontSaveForms')}</span>
+                    </li>
+                    <li className="flex items-start gap-2.5">
+                      <Bot className="w-3.5 h-3.5 text-violet-300 shrink-0 mt-0.5" />
+                      <span>{t('private.wontSaveAi')}</span>
+                    </li>
+                  </ul>
+                </section>
+
+                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 backdrop-blur-md p-5 flex flex-col justify-between gap-3.5">
+                  <div className="space-y-3.5">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-violet-100">
+                      <Eye className="w-4 h-4 text-amber-300 shrink-0" />
+                      <span>{t('private.stillVisibleTitle')}</span>
+                    </div>
+                    <ul className="space-y-2.5 text-[12px] text-violet-100/85">
+                      <li className="flex items-start gap-2.5">
+                        <Globe className="w-3.5 h-3.5 text-amber-300/90 shrink-0 mt-0.5" />
+                        <span>{t('private.visibleSites')}</span>
+                      </li>
+                      <li className="flex items-start gap-2.5">
+                        <Building2 className="w-3.5 h-3.5 text-amber-300/90 shrink-0 mt-0.5" />
+                        <span>{t('private.visibleNetwork')}</span>
+                      </li>
+                      <li className="flex items-start gap-2.5">
+                        <Wifi className="w-3.5 h-3.5 text-amber-300/90 shrink-0 mt-0.5" />
+                        <span>{t('private.visibleIsp')}</span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <div className="pt-3 border-t border-violet-400/20 space-y-2.5">
+                    <p className="text-[11.5px] text-violet-200/75 leading-relaxed">
+                      {t('private.torHint')}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActivePopover('tunnel')}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-violet-100 text-[12px] font-semibold transition-colors"
+                    >
+                      <GlobeLock className="w-3.5 h-3.5 text-violet-300" />
+                      <span>{t('private.openTunnel')}</span>
+                    </button>
+                  </div>
+                </section>
+              </div>
+
+              {/* Integrated Ephemeral Session & Active Shield Bar */}
+              <div className="rounded-2xl border border-violet-400/20 bg-violet-950/25 backdrop-blur-md px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-[15px] font-bold text-chrome">
+                    <span className="text-[13px] font-bold text-white">
                       {t('newtab.privateBannerTitle')}
                     </span>
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[11px] font-semibold">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-violet-500/20 text-violet-200 border border-violet-400/30 text-[11px] font-semibold">
                       <Lock className="w-3 h-3" />
                       {t('containers.ephemeralBadge')}
                     </span>
                   </div>
-                  <p className="text-[12.5px] text-chrome-muted leading-relaxed">
+                  <p className="text-[11.5px] text-violet-200/75 leading-relaxed">
                     {t('newtab.privateBannerDesc')}
                   </p>
                 </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-[11.5px] text-chrome-muted">
-                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-chrome-surface/65 border border-chrome">
-                  <Shield className="w-4 h-4 text-[var(--aether-success-fg)] shrink-0" />
-                  <span className="truncate font-medium text-chrome">{t('shield.active')}</span>
-                </div>
-                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-chrome-surface/65 border border-chrome">
-                  <Lock className="w-4 h-4 text-[var(--aether-info-fg)] shrink-0" />
-                  <span className="truncate font-medium text-chrome">
-                    {t('shield.block3pCookies')}
+                <div className="flex items-center gap-2 flex-wrap shrink-0 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-violet-950/50 border border-violet-400/25 font-medium text-violet-100">
+                    <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
+                    <span>{t('shield.active')}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-violet-950/50 border border-violet-400/25 font-medium text-violet-100">
+                    <Lock className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                    <span>{t('shield.block3pCookies')}</span>
                   </span>
                 </div>
               </div>
@@ -1273,32 +1379,36 @@ export const NewTabPage: React.FC = () => {
             onOpenInternalPage={openInternalPage}
           />
 
-          <button
-            type="button"
-            aria-label={t('newtab.customize')}
-            title={t('newtab.customize')}
-            aria-expanded={customizeOpen}
-            onClick={() => setCustomizeOpen((v) => !v)}
-            className="surface-specular inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-chrome-surface/90 border border-chrome hover:border-chrome-strong hover:bg-chrome-hover text-[11.5px] font-medium text-chrome-secondary hover:text-chrome transition-colors shrink-0"
-          >
-            <Palette className="w-3.5 h-3.5 text-accent" />
-            <span className="hidden sm:inline">{t('newtab.customize')}</span>
-          </button>
+          {!isPrivateMode && (
+            <button
+              type="button"
+              aria-label={t('newtab.customize')}
+              title={t('newtab.customize')}
+              aria-expanded={customizeOpen}
+              onClick={() => setCustomizeOpen((v) => !v)}
+              className="surface-specular inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-chrome-surface/90 border border-chrome hover:border-chrome-strong hover:bg-chrome-hover text-[11.5px] font-medium text-chrome-secondary hover:text-chrome transition-colors shrink-0"
+            >
+              <Palette className="w-3.5 h-3.5 text-accent" />
+              <span className="hidden sm:inline">{t('newtab.customize')}</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Slide-over Customizer Drawer */}
-      <NtpCustomizer
-        open={customizeOpen}
-        onOpenChange={setCustomizeOpen}
-        widgets={widgets}
-        backdrop={backdrop}
-        safeWallpaperUrl={safeWallpaperUrl}
-        onUpdateWidgets={updateWidgets}
-        onSelectBackdrop={handleSelectBackdrop}
-        onApplyWallpaper={handleApplyWallpaper}
-        onClearWallpaper={handleClearWallpaper}
-      />
+      {!isPrivateMode && (
+        <NtpCustomizer
+          open={customizeOpen}
+          onOpenChange={setCustomizeOpen}
+          widgets={widgets}
+          backdrop={backdrop}
+          safeWallpaperUrl={safeWallpaperUrl}
+          onUpdateWidgets={updateWidgets}
+          onSelectBackdrop={handleSelectBackdrop}
+          onApplyWallpaper={handleApplyWallpaper}
+          onClearWallpaper={handleClearWallpaper}
+        />
+      )}
     </div>
   );
 };

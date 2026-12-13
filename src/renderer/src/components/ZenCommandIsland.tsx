@@ -31,6 +31,7 @@ import { useI18n } from '../i18n';
 import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 import { getDisplayTabTitle, getHostname } from '../utils/format';
 import { getGroupColorHex, normalizeHexColor } from '../utils/theme';
+import { PrivateModeBadge } from './chrome/PrivateModeBadge';
 
 export const ZenCommandIsland: React.FC = React.memo(() => {
   const api = useApi();
@@ -113,6 +114,7 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
     [tabs]
   );
   const isVerticalLayout = settings.tabLayout === 'vertical';
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
   if (!zenMode) return null;
 
@@ -205,26 +207,31 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
       }`}
     >
       {!isExpanded ? (
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          title={t('zen.hoverHint')}
-          className="flex items-center gap-2 text-[11.5px] font-medium text-chrome max-w-[260px]"
-        >
-          <span
-            aria-hidden="true"
-            className="w-2 h-2 rounded-full shrink-0"
-            style={{ backgroundColor: wsColorHex }}
-          />
-          <span className="truncate">{displayLabel}</span>
-          {blockedCount > 0 && (
-            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[9.5px] font-semibold tabular-nums shrink-0">
-              <Shield className="w-2.5 h-2.5" />
-              {blockedCount}
-            </span>
+        <div className="flex items-center gap-1.5">
+          {isPrivateMode && (
+            <PrivateModeBadge variant="compact" align="center" className="!w-5 !h-5" />
           )}
-          <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
-        </button>
+          <button
+            type="button"
+            onClick={() => setExpanded(true)}
+            title={t('zen.hoverHint')}
+            className="flex items-center gap-2 text-[11.5px] font-medium text-chrome max-w-[260px]"
+          >
+            <span
+              aria-hidden="true"
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: wsColorHex }}
+            />
+            <span className="truncate">{displayLabel}</span>
+            {blockedCount > 0 && (
+              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[9.5px] font-semibold tabular-nums shrink-0">
+                <Shield className="w-2.5 h-2.5" />
+                {blockedCount}
+              </span>
+            )}
+            <ChevronDown className="w-3 h-3 text-chrome-muted shrink-0" />
+          </button>
+        </div>
       ) : (
         <>
           <span
@@ -285,6 +292,8 @@ export const ZenCommandIsland: React.FC = React.memo(() => {
               )}
             </button>
           </div>
+
+          {isPrivateMode && <PrivateModeBadge align="center" />}
 
           <button
             type="button"

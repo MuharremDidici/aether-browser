@@ -165,6 +165,9 @@ impl BrowserEngine {
         self.emit_tabs_now();
         self.emit_autofill_state_for_active_tab(false);
         self.persist_session();
+        if activate && !is_internal {
+            self.focus_active_tab();
+        }
         tab
     }
 
@@ -244,6 +247,11 @@ impl BrowserEngine {
         self.emit_tabs_now();
         self.emit_autofill_state_for_active_tab(false);
         self.persist_session();
+        if !url.starts_with(INTERNAL_PROTOCOL) {
+            self.focus_active_tab();
+        } else {
+            self.focus_chrome_ui();
+        }
     }
 
     pub fn close_tab(&mut self, tab_id: &str, window: &Window) {
@@ -505,6 +513,9 @@ impl BrowserEngine {
         self.emit_tabs_now();
         self.emit_autofill_state_for_active_tab(false);
         self.persist_session();
+        if self.active_tab_id.as_deref() == Some(tab_id) && !target.starts_with(INTERNAL_PROTOCOL) {
+            self.focus_active_tab();
+        }
     }
 }
 

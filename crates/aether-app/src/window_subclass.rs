@@ -4,6 +4,7 @@
 
 use crate::browser;
 use crate::compositor;
+use crate::events::UserEvent;
 use crate::window_manager::WindowManagerState;
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -207,14 +208,14 @@ mod imp {
         DefSubclassProc, ITaskbarList2, RemoveWindowSubclass, SetWindowSubclass, TaskbarList,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetWindow, GetWindowLongW, IsWindow, IsZoomed, PostMessageW,
-        SetWindowLongW, SetWindowPos, GW_CHILD, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-        HTCAPTION, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT,
-        HWND_TOP, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
+        GetClientRect, GetWindow, GetWindowLongW, IsWindow, IsWindowVisible, IsZoomed,
+        PostMessageW, SetWindowLongW, SetWindowPos, GW_CHILD, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT,
+        HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        HTTRANSPARENT, HWND_TOP, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
         WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_KILLFOCUS, WM_MOVING, WM_NCCALCSIZE,
-        WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_WINDOWPOSCHANGING, WS_MAXIMIZE,
-        WS_MAXIMIZEBOX, WS_THICKFRAME,
+        WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_SETFOCUS, WM_WINDOWPOSCHANGING,
+        WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_THICKFRAME,
     };
 
     const PARENT_SUBCLASS_ID: usize = 0xAE74_0001;
@@ -422,7 +423,7 @@ mod imp {
                 rc.top,
                 rc.width(),
                 rc.height(),
-                SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE,
             );
             mark_taskbar_fullscreen(hwnd, true);
         }
@@ -649,6 +650,26 @@ mod imp {
                 IN_SIZEMOVE_HWNDS.with(|set| {
                     set.borrow_mut().insert(hwnd.0 as isize);
                 });
+            }
+            WM_SETFOCUS => {
+                if IsWindowVisible(hwnd).as_bool() {
+                    let raw_hwnd = hwnd.0 as isize;
+                    ACTIVE_WIN_MGR.with(|slot| {
+                        if let Some(ref arc) = *slot.borrow() {
+                            if let Ok(mgr) = arc.try_borrow() {
+                                if let Some((&window_id, _)) = mgr
+                                    .windows
+                                    .iter()
+                                    .find(|(_, bw)| bw.window.hwnd() == raw_hwnd)
+                                {
+                                    let _ = mgr
+                                        .proxy
+                                        .send_event(UserEvent::RestoreWindowFocus(window_id));
+                                }
+                            }
+                        }
+                    });
+                }
             }
             WM_KILLFOCUS => {
                 clear_single_tab_drag_from_subclass();
