@@ -681,43 +681,35 @@ export const SettingsPage: React.FC<{
                     return (
                       <div
                         key={engine.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() =>
-                          void runSettingUpdate(() =>
-                            api.settings.update({ defaultSearchEngineId: engine.id })
-                          )
-                        }
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            if (e.target !== e.currentTarget) return;
-                            e.preventDefault();
-                            void runSettingUpdate(() =>
-                              api.settings.update({ defaultSearchEngineId: engine.id })
-                            );
-                          }
-                        }}
-                        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border text-left cursor-pointer ${
+                        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border ${
                           settings.defaultSearchEngineId === engine.id
                             ? 'border-accent bg-accent-soft'
                             : 'border-chrome bg-chrome-bg hover:bg-chrome-hover'
                         }`}
                       >
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[13px] font-semibold truncate">{engine.name}</div>
-                          <div className="text-[11px] text-chrome-muted truncate">
-                            {engine.searchUrl}
+                        <button
+                          type="button"
+                          aria-pressed={settings.defaultSearchEngineId === engine.id}
+                          onClick={() =>
+                            void runSettingUpdate(() =>
+                              api.settings.update({ defaultSearchEngineId: engine.id })
+                            )
+                          }
+                          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[13px] font-semibold truncate">{engine.name}</div>
+                            <div className="text-[11px] text-chrome-muted truncate">
+                              {engine.searchUrl}
+                            </div>
                           </div>
-                        </div>
-                        <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-chrome-surface border border-chrome shrink-0">
-                          !{engine.keyword}
-                        </span>
+                          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-chrome-surface border border-chrome shrink-0">
+                            !{engine.keyword}
+                          </span>
+                        </button>
                         {isCustom &&
                           (isConfirming ? (
-                            <div
-                              className="inline-flex items-center gap-1 shrink-0"
-                              onClick={(e) => e.stopPropagation()}
-                            >
+                            <div className="inline-flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteCustomEngine(engine.id)}
@@ -737,10 +729,7 @@ export const SettingsPage: React.FC<{
                             <button
                               type="button"
                               aria-label={`${t('common.delete')} ${engine.name}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmDeleteEngineId(engine.id);
-                              }}
+                              onClick={() => setConfirmDeleteEngineId(engine.id)}
                               className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)] shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -763,6 +752,7 @@ export const SettingsPage: React.FC<{
                       </span>
                       <input
                         required
+                        aria-label={t('settings.engineName')}
                         value={engName}
                         onChange={(e) => setEngName(e.target.value)}
                         placeholder="Perplexity"
@@ -775,6 +765,7 @@ export const SettingsPage: React.FC<{
                       </span>
                       <input
                         required
+                        aria-label={t('settings.engineKeyword')}
                         value={engKeyword}
                         onChange={(e) => setEngKeyword(e.target.value)}
                         placeholder="px"
@@ -787,6 +778,7 @@ export const SettingsPage: React.FC<{
                       </span>
                       <input
                         required
+                        aria-label={t('settings.engineUrl')}
                         value={engUrl}
                         onChange={(e) => setEngUrl(e.target.value)}
                         placeholder="https://...?q={query}"

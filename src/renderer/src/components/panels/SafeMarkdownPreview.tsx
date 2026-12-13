@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckSquare, Copy, Square } from 'lucide-react';
+import { translateCached } from '../../i18n/localeCache';
 
 export function isSafeHttpUrl(rawUrl: string): boolean {
   const trimmed = rawUrl.trim();
@@ -12,100 +13,166 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
   }
 }
 
+function parseMarkdownLinkAt(
+  text: string,
+  startIdx: number
+): { label: string; url: string; end: number } | null {
+  if (text[startIdx] !== '[') return null;
+  const closeBracket = text.indexOf(']', startIdx + 1);
+  if (closeBracket === -1 || closeBracket === startIdx + 1) return null;
+  const label = text.slice(startIdx + 1, closeBracket);
+  if (label.includes('\n')) return null;
+  if (text[closeBracket + 1] !== '(') return null;
+
+  let depth = 1;
+  let j = closeBracket + 2;
+  while (j < text.length) {
+    const ch = text[j];
+    if (ch === '\n') return null;
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        const url = text.slice(closeBracket + 2, j).trim();
+        if (!url) return null;
+        return { label, url, end: j + 1 };
+      }
+    }
+    j += 1;
+  }
+  return null;
+}
+
 export function renderInlineMarkdown(
   text: string,
   onOpenLink?: (url: string) => void
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  const tokenRegex =
-    /(`[^`\n]+`|\[[^\]\n]+\]\([^)\n]+\)|\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|\*[^*\n]+\*|_[^_\n]+_)/g;
-  let lastIndex = 0;
+  let plainStart = 0;
+  let i = 0;
   let keyIdx = 0;
 
-  for (const match of text.matchAll(tokenRegex)) {
-    const idx = match.index ?? 0;
-    if (idx > lastIndex) {
-      nodes.push(text.slice(lastIndex, idx));
+  const flushPlain = (endIdx: number) => {
+    if (endIdx > plainStart) {
+      nodes.push(text.slice(plainStart, endIdx));
     }
-    const token = match[0] ?? '';
+  };
 
-    if (token.startsWith('`') && token.endsWith('`') && token.length >= 2) {
-      nodes.push(
-        <code
-          key={`ic-${keyIdx++}`}
-          className="px-1.5 py-0.5 rounded-md bg-chrome-bg border border-chrome font-mono text-[11px] text-chrome"
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
-    } else if (token.startsWith('[')) {
-      const sep = token.indexOf('](');
-      const label = sep >= 0 ? token.slice(1, sep) : '';
-      const url = sep >= 0 ? token.slice(sep + 2, -1).trim() : '';
-      if (isSafeHttpUrl(url)) {
+  while (i < text.length) {
+    const ch = text[i];
+
+    if (ch === '`') {
+      const endTick = text.indexOf('`', i + 1);
+      if (endTick > i + 1 && !text.slice(i + 1, endTick).includes('\n')) {
+        flushPlain(i);
         nodes.push(
-          <a
-            key={`lnk-${keyIdx++}`}
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => {
-              if (onOpenLink) {
-                e.preventDefault();
-                onOpenLink(url);
-              }
-            }}
-            className="text-accent underline underline-offset-2 hover:opacity-85 break-all"
+          <code
+            key={`ic-${keyIdx++}`}
+            className="px-1.5 py-0.5 rounded-md bg-chrome-bg border border-chrome font-mono text-[11px] text-chrome"
           >
-            {label}
-          </a>
+            {text.slice(i + 1, endTick)}
+          </code>
         );
-      } else {
-        nodes.push(token);
+        i = endTick + 1;
+        plainStart = i;
+        continue;
       }
-    } else if (
-      (token.startsWith('**') && token.endsWith('**')) ||
-      (token.startsWith('__') && token.endsWith('__'))
-    ) {
-      nodes.push(
-        <strong key={`b-${keyIdx++}`} className="font-semibold text-chrome">
-          {token.slice(2, -2)}
-        </strong>
-      );
-    } else if (token.startsWith('~~') && token.endsWith('~~')) {
-      nodes.push(
-        <del key={`del-${keyIdx++}`} className="line-through opacity-75">
-          {token.slice(2, -2)}
-        </del>
-      );
-    } else if (
-      (token.startsWith('*') && token.endsWith('*')) ||
-      (token.startsWith('_') && token.endsWith('_'))
-    ) {
-      nodes.push(
-        <em key={`i-${keyIdx++}`} className="italic">
-          {token.slice(1, -1)}
-        </em>
-      );
-    } else {
-      nodes.push(token);
     }
 
-    lastIndex = idx + token.length;
+    if (ch === '[') {
+      const link = parseMarkdownLinkAt(text, i);
+      if (link) {
+        flushPlain(i);
+        if (isSafeHttpUrl(link.url)) {
+          nodes.push(
+            <a
+              key={`lnk-${keyIdx++}`}
+              href={link.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                if (onOpenLink) {
+                  e.preventDefault();
+                  onOpenLink(link.url);
+                }
+              }}
+              className="text-accent underline underline-offset-2 hover:opacity-85 break-all"
+            >
+              {link.label}
+            </a>
+          );
+        } else {
+          nodes.push(text.slice(i, link.end));
+        }
+        i = link.end;
+        plainStart = i;
+        continue;
+      }
+    }
+
+    if (
+      (ch === '*' && text[i + 1] === '*') ||
+      (ch === '_' && text[i + 1] === '_')
+    ) {
+      const delim = ch + ch;
+      const closeIdx = text.indexOf(delim, i + 2);
+      if (closeIdx > i + 2 && !text.slice(i + 2, closeIdx).includes('\n')) {
+        flushPlain(i);
+        nodes.push(
+          <strong key={`b-${keyIdx++}`} className="font-semibold text-chrome">
+            {text.slice(i + 2, closeIdx)}
+          </strong>
+        );
+        i = closeIdx + 2;
+        plainStart = i;
+        continue;
+      }
+    }
+
+    if (ch === '~' && text[i + 1] === '~') {
+      const closeIdx = text.indexOf('~~', i + 2);
+      if (closeIdx > i + 2 && !text.slice(i + 2, closeIdx).includes('\n')) {
+        flushPlain(i);
+        nodes.push(
+          <del key={`del-${keyIdx++}`} className="line-through opacity-75">
+            {text.slice(i + 2, closeIdx)}
+          </del>
+        );
+        i = closeIdx + 2;
+        plainStart = i;
+        continue;
+      }
+    }
+
+    if (ch === '*' || ch === '_') {
+      const closeIdx = text.indexOf(ch, i + 1);
+      if (closeIdx > i + 1 && !text.slice(i + 1, closeIdx).includes('\n')) {
+        flushPlain(i);
+        nodes.push(
+          <em key={`i-${keyIdx++}`} className="italic">
+            {text.slice(i + 1, closeIdx)}
+          </em>
+        );
+        i = closeIdx + 1;
+        plainStart = i;
+        continue;
+      }
+    }
+
+    i += 1;
   }
 
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-
+  flushPlain(text.length);
   return nodes;
 }
 
-const FencedCodeBlock: React.FC<{ language: string; code: string; copyLabel: string }> = ({
-  language,
-  code,
-  copyLabel,
-}) => {
+const FencedCodeBlock: React.FC<{
+  language: string;
+  code: string;
+  copyLabel: string;
+  copiedLabel: string;
+}> = ({ language, code, copyLabel, copiedLabel }) => {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
 
@@ -140,14 +207,14 @@ const FencedCodeBlock: React.FC<{ language: string; code: string; copyLabel: str
         <button
           type="button"
           onClick={() => void handleCopy()}
-          aria-label={copyLabel}
-          title={copyLabel}
+          aria-label={copied ? copiedLabel : copyLabel}
+          title={copied ? copiedLabel : copyLabel}
           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-chrome-hover text-chrome-muted hover:text-chrome transition-colors shrink-0"
         >
           {copied ? (
             <>
               <Check className="w-3 h-3 text-[var(--aether-success-fg)]" />
-              <span className="text-[10.5px] text-[var(--aether-success-fg)]">{copyLabel}</span>
+              <span className="text-[10.5px] text-[var(--aether-success-fg)]">{copiedLabel}</span>
             </>
           ) : (
             <>
@@ -169,6 +236,7 @@ export interface SafeMarkdownPreviewProps {
   emptyPlaceholder?: string;
   onOpenLink?: (url: string) => void;
   copyLabel?: string;
+  copiedLabel?: string;
   className?: string;
 }
 
@@ -176,7 +244,8 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
   content,
   emptyPlaceholder = '',
   onOpenLink,
-  copyLabel = 'Copy',
+  copyLabel = translateCached('en', 'markdown.copyCode'),
+  copiedLabel = translateCached('en', 'markdown.copied'),
   className = '',
 }) => {
   const blocks = useMemo(() => {
@@ -209,6 +278,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
             language={language}
             code={codeLines.join('\n')}
             copyLabel={copyLabel}
+            copiedLabel={copiedLabel}
           />
         );
         continue;
@@ -247,20 +317,32 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
         continue;
       }
 
-      if (trimmed.startsWith('> ')) {
+      if (trimmed === '>' || trimmed.startsWith('> ')) {
         const quoteLines: string[] = [];
-        while (i < lines.length && (lines[i] ?? '').trim().startsWith('> ')) {
-          quoteLines.push((lines[i] ?? '').trim().slice(2));
-          i++;
+        while (i < lines.length) {
+          const qt = (lines[i] ?? '').trim();
+          if (qt === '>') {
+            quoteLines.push('');
+            i++;
+          } else if (qt.startsWith('> ')) {
+            quoteLines.push(qt.slice(2));
+            i++;
+          } else {
+            break;
+          }
         }
         out.push(
           <blockquote
             key={`bq-${key++}`}
             className="border-l-2 border-[var(--aether-accent)] pl-2.5 text-chrome-secondary italic space-y-1"
           >
-            {quoteLines.map((ql, idx) => (
-              <p key={idx}>{renderInlineMarkdown(ql, onOpenLink)}</p>
-            ))}
+            {quoteLines.map((ql, idx) =>
+              ql ? (
+                <p key={idx}>{renderInlineMarkdown(ql, onOpenLink)}</p>
+              ) : (
+                <div key={idx} className="h-1" aria-hidden="true" />
+              )
+            )}
           </blockquote>
         );
         continue;
@@ -331,7 +413,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
       while (
         i < lines.length &&
         (lines[i] ?? '').trim() !== '' &&
-        !/^(#{1,6}\s+|```|>\s+|[-*+]\s+|\d+\.\s+|-{3,}$|\*{3,}$)/.test(
+        !/^(#{1,6}\s+|```|>(?:\s|$)|[-*+]\s+|\d+\.\s+|-{3,}$|\*{3,}$)/.test(
           (lines[i] ?? '').trim()
         )
       ) {
@@ -346,7 +428,7 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
     }
 
     return out;
-  }, [content, onOpenLink, copyLabel]);
+  }, [content, onOpenLink, copyLabel, copiedLabel]);
 
   if (!content.trim()) {
     return (

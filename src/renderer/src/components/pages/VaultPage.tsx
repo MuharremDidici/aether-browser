@@ -50,11 +50,14 @@ const VaultEntryCard = lazy(() =>
 );
 
 const AUTO_LOCK_STORAGE_KEY = 'aether.vault.autoLockMinutes';
-const AUTO_LOCK_OPTIONS = [1, 5, 15, 30, 60] as const;
+const AUTO_LOCK_OPTIONS = [0, 1, 5, 15, 30, 60] as const;
+const VAULT_PAGE_SIZE = 50;
 
 function loadSavedAutoLockMinutes(fallback = 15): number {
   try {
-    const raw = Number(localStorage.getItem(AUTO_LOCK_STORAGE_KEY));
+    const rawStr = localStorage.getItem(AUTO_LOCK_STORAGE_KEY);
+    if (rawStr === null || rawStr === '') return fallback;
+    const raw = Number(rawStr);
     if (AUTO_LOCK_OPTIONS.includes(raw as (typeof AUTO_LOCK_OPTIONS)[number])) {
       return raw;
     }
@@ -137,6 +140,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const [health, setHealth] = useState<VaultHealthReport | null>(null);
   const [view, setView] = useState<VaultView>('entries');
   const [search, setSearch] = useState('');
+  const [visibleCount, setVisibleCount] = useState(VAULT_PAGE_SIZE);
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [totpMap, setTotpMap] = useState<Record<string, TotpCode>>({});
   const [lockoutSecs, setLockoutSecs] = useState(0);
@@ -651,6 +655,15 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     );
   }, [entries, search]);
 
+  useEffect(() => {
+    setVisibleCount(VAULT_PAGE_SIZE);
+  }, [search]);
+
+  const visibleEntries = useMemo(
+    () => filtered.slice(0, visibleCount),
+    [filtered, visibleCount]
+  );
+
   const selectedEntry = useMemo(() => {
     if (filtered.length === 0) return null;
     return filtered.find((e) => e.id === selectedEntryId) ?? filtered[0] ?? null;
@@ -728,7 +741,12 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                       } catch {
                         // ignore
                       }
-                      showToast(`${t('vault.autoLock')}: ${next} ${t('common.min')}`, 'info');
+                      showToast(
+                        `${t('vault.autoLock')}: ${
+                          next === 0 ? t('common.never') : `${next} ${t('common.min')}`
+                        }`,
+                        'info'
+                      );
                     } catch {
                       setAutoLockMinutes(prev);
                       showToast(t('common.actionFailed'), 'error');
@@ -738,7 +756,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                 >
                   {AUTO_LOCK_OPTIONS.map((m) => (
                     <option key={m} value={m}>
-                      {m} {t('common.min')}
+                      {m === 0 ? t('common.never') : `${m} ${t('common.min')}`}
                     </option>
                   ))}
                 </select>
@@ -973,7 +991,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                 ) : (
                   <Suspense fallback={null}>
                     <div className="space-y-2">
-                      {filtered.map((entry) => (
+                      {visibleEntries.map((entry) => (
                         <VaultEntryCard
                           key={entry.id}
                           compact={compact}
@@ -994,6 +1012,17 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                           onCancelDelete={() => setConfirmDeleteId(null)}
                         />
                       ))}
+                      {filtered.length > visibleEntries.length && (
+                        <div className="flex justify-center pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setVisibleCount((c) => c + VAULT_PAGE_SIZE)}
+                            className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
+                          >
+                            {t('common.loadMore')} ({filtered.length - visibleEntries.length})
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </Suspense>
                 )}
@@ -1017,7 +1046,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                     </div>
                   ) : (
                     <Suspense fallback={null}>
-                      {filtered.map((entry) => (
+                      {visibleEntries.map((entry) => (
                         <VaultEntryCard
                           key={entry.id}
                           compact={false}
@@ -1043,6 +1072,17 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                           onCancelDelete={() => setConfirmDeleteId(null)}
                         />
                       ))}
+                      {filtered.length > visibleEntries.length && (
+                        <div className="flex justify-center pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setVisibleCount((c) => c + VAULT_PAGE_SIZE)}
+                            className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
+                          >
+                            {t('common.loadMore')} ({filtered.length - visibleEntries.length})
+                          </button>
+                        </div>
+                      )}
                     </Suspense>
                   )}
                 </div>

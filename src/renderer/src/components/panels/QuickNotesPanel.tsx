@@ -429,7 +429,8 @@ export const QuickNotesPanel: React.FC = () => {
             <SafeMarkdownPreview
               content={activeNote?.content ?? ''}
               emptyPlaceholder={t('notes.placeholder')}
-              copyLabel={t('common.copy')}
+              copyLabel={t('markdown.copyCode')}
+              copiedLabel={t('markdown.copied')}
               onOpenLink={(url) =>
                 void api.tabs
                   .create({ url, activate: true })
@@ -439,6 +440,7 @@ export const QuickNotesPanel: React.FC = () => {
           </div>
         ) : (
           <textarea
+            aria-label={t('notes.title')}
             value={activeNote?.content ?? ''}
             onChange={(e) => handleUpdateActive({ content: e.target.value })}
             onBlur={() => void saveControllerRef.current.flush()}

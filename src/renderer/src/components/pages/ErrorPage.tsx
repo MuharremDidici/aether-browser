@@ -22,6 +22,8 @@ import {
 import { INTERNAL_NEW_TAB_URL } from '@shared/constants';
 import { useSettings, useTabsCore, useToast, useTunnel } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { isSafeNavigationUrl } from '../../utils/format';
+import { ModalShell } from '../ModalShell';
 
 export type ErrorKind = 'offline' | 'dns' | 'cert' | 'blocked' | 'generic';
 
@@ -53,8 +55,13 @@ export function parseErrorPageUrl(rawUrl: string): ParsedErrorParams {
 
 function isRetryableTargetUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (!trimmed) return false;
-  return !trimmed.toLowerCase().startsWith('aether://error');
+  if (!isSafeNavigationUrl(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
@@ -73,6 +80,7 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [copiedDiag, setCopiedDiag] = useState(false);
   const [torBusy, setTorBusy] = useState(false);
+  const [confirmCertBypass, setConfirmCertBypass] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -88,6 +96,19 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
     () => parseErrorPageUrl(effectiveUrl),
     [effectiveUrl]
   );
+
+  const certHost = useMemo(() => {
+    if (!isRetryableTargetUrl(targetUrl)) return '';
+    try {
+      return new URL(targetUrl).hostname;
+    } catch {
+      return '';
+    }
+  }, [targetUrl]);
+
+  useEffect(() => {
+    setConfirmCertBypass(false);
+  }, [targetUrl, kind]);
 
   const meta = useMemo(() => {
     switch (kind) {
@@ -450,7 +471,7 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
               {isRetryableTargetUrl(targetUrl) && /^https:\/\//i.test(targetUrl) && (
                 <button
                   type="button"
-                  onClick={() => void handleProceedUnsafe()}
+                  onClick={() => setConfirmCertBypass(true)}
                   disabled={!activeTabId}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] hover:opacity-90 text-[var(--aether-danger-fg)] text-[13px] font-medium disabled:opacity-50"
                 >
@@ -520,6 +541,46 @@ export const ErrorPage: React.FC<{ url?: string }> = ({ url }) => {
           )}
         </div>
       </div>
+
+      <ModalShell
+        isOpen={confirmCertBypass && kind === 'cert' && Boolean(certHost)}
+        onClose={() => setConfirmCertBypass(false)}
+        ariaLabel={t('error.certConfirmTitle')}
+        title={t('error.certConfirmTitle')}
+        subtitle={certHost || undefined}
+        icon={<ShieldAlert className="w-4 h-4 text-[var(--aether-danger-fg)]" />}
+        closeLabel={t('common.close')}
+        maxWidthClassName="max-w-md"
+        scrim
+      >
+        <div className="p-5 space-y-4">
+          <div className="px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] font-mono text-[12px] text-[var(--aether-danger-fg)] break-all">
+            {certHost}
+          </div>
+          <p className="text-[12.5px] leading-relaxed text-chrome">
+            {t('error.certConfirmDesc', { host: certHost })}
+          </p>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmCertBypass(false)}
+              className="px-3.5 py-1.5 rounded-xl bg-chrome-elevated hover:bg-chrome-hover text-[12px] font-medium"
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmCertBypass(false);
+                void handleProceedUnsafe();
+              }}
+              className="px-3.5 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[12px] font-semibold hover:opacity-90"
+            >
+              {t('error.certConfirmAction', { host: certHost })}
+            </button>
+          </div>
+        </div>
+      </ModalShell>
     </div>
   );
 };

@@ -1,9 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { Cpu, Leaf, Moon, Shield, ShieldCheck } from 'lucide-react';
 import type { SystemMetrics } from '@shared/types';
 import type { ShieldStats } from '@shared/security-types';
 import { useI18n } from '../../../i18n';
-import { useOverlay, useSettings, useTunnel } from '../../../store/useBrowserStore';
+import { useOverlay, useTunnel } from '../../../store/useBrowserStore';
 import { formatMB, formatNumber } from '../../../utils/format';
 
 interface NtpTelemetryBarProps {
@@ -23,45 +23,16 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
   showEcoStats = true,
   onOpenInternalPage,
 }) => {
-  const { api } = useSettings();
   const { tunnelStatus } = useTunnel();
   const { setActivePopover } = useOverlay();
   const { t, lang } = useI18n();
-  const [polledMetrics, setPolledMetrics] = useState<SystemMetrics | null>(null);
-
-  useEffect(() => {
-    if (!showEcoStats) return;
-    let mounted = true;
-    const fetchMetrics = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      api.performance
-        .getMetrics()
-        .then((next) => {
-          if (mounted && next) setPolledMetrics(next);
-        })
-        .catch(() => {});
-    };
-    fetchMetrics();
-    const timer = window.setInterval(fetchMetrics, 5000);
-    return () => {
-      mounted = false;
-      window.clearInterval(timer);
-    };
-  }, [api, showEcoStats]);
 
   if (!showShieldStats && !showEcoStats) return null;
 
-  const effectiveMetrics =
-    polledMetrics && (!metrics || polledMetrics.timestamp >= metrics.timestamp)
-      ? polledMetrics
-      : metrics;
-
   const blockedDisplay = formatNumber(shieldStats.totalBlocked, lang);
-  const ramSavedDisplay = effectiveMetrics
-    ? formatMB(effectiveMetrics.estimatedMemorySavedMB)
-    : '0 MB';
-  const cpuDisplay = effectiveMetrics ? `${effectiveMetrics.totalCpuPercent.toFixed(0)}%` : null;
-  const ramDisplay = effectiveMetrics ? formatMB(effectiveMetrics.totalMemoryMB) : null;
+  const ramSavedDisplay = metrics ? formatMB(metrics.estimatedMemorySavedMB) : formatMB(0);
+  const cpuDisplay = metrics ? `${metrics.totalCpuPercent.toFixed(0)}%` : null;
+  const ramDisplay = metrics ? formatMB(metrics.totalMemoryMB) : null;
 
   const tunnelDotClass =
     tunnelStatus.state === 'connected'

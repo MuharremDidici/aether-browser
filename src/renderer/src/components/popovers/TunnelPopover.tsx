@@ -109,6 +109,7 @@ export const TunnelPopover: React.FC = () => {
   const isProxy = tunnelStatus.mode === 'proxy';
   const isDohMode = tunnelStatus.mode === 'doh';
   const isFastDpi = tunnelStatus.mode === 'fast-dpi';
+  const isDohTunnelActive = isDohMode || isFastDpi;
   const torPercent = Math.max(0, Math.min(100, Math.round(tunnelStatus.torBootstrapPercent ?? 0)));
   const currentDohProvider = settings.shield.dohProvider || tunnelStatus.dohProvider || 'cloudflare';
   const isCustomDoh = currentDohProvider === 'custom';
@@ -597,12 +598,33 @@ export const TunnelPopover: React.FC = () => {
               <Globe className="w-3.5 h-3.5 text-[var(--aether-info-fg)] shrink-0" />
               <span className="truncate">{t('tunnel.dohQuickLabel')}</span>
             </label>
-            {typeof tunnelStatus.dohLastLatencyMs === 'number' &&
-              tunnelStatus.dohLastLatencyMs > 0 && (
-                <span className="aether-badge bg-chrome-surface border border-chrome text-chrome-secondary font-mono shrink-0">
-                  {tunnelStatus.dohLastLatencyMs} ms
-                </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {typeof tunnelStatus.dohLastLatencyMs === 'number' &&
+                tunnelStatus.dohLastLatencyMs > 0 && (
+                  <span className="aether-badge bg-chrome-surface border border-chrome text-chrome-secondary font-mono shrink-0">
+                    {tunnelStatus.dohLastLatencyMs} ms
+                  </span>
+                )}
+              <span
+                className={`aether-badge border shrink-0 ${
+                  isDohTunnelActive
+                    ? 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] border-[var(--aether-success-border)]'
+                    : 'bg-chrome-surface text-chrome-muted border-chrome'
+                }`}
+              >
+                {isDohTunnelActive ? t('tunnel.dohActiveBadge') : t('tunnel.dohInactiveBadge')}
+              </span>
+              {isDohTunnelActive && (
+                <button
+                  type="button"
+                  disabled={switchingMode !== null}
+                  onClick={() => void handleSelectMode('off')}
+                  className="px-2 py-0.5 rounded-md border border-chrome bg-chrome-surface hover:bg-chrome-hover text-[10.5px] font-semibold text-chrome-secondary hover:text-chrome disabled:opacity-50"
+                >
+                  {t('tunnel.disableDoh')}
+                </button>
               )}
+            </div>
           </div>
 
           <select

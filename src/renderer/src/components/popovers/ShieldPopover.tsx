@@ -327,15 +327,26 @@ export const ShieldPopover: React.FC = () => {
                   {t('shield.blockedThisSite')}
                 </span>
               </div>
-              {shield.dohEnabled && (
-                <span
-                  title={`${t('doh.title')}: ${shield.dohProvider}`}
-                  className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0"
-                >
-                  <GlobeLock className="w-3 h-3" />
-                  DoH
-                </span>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {effectiveSite.blockScripts && (
+                  <span
+                    title={t('shield.blockScripts')}
+                    className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] shrink-0"
+                  >
+                    <Code2 className="w-3 h-3" />
+                    {t('shield.scriptsBlocked')}
+                  </span>
+                )}
+                {shield.dohEnabled && (
+                  <span
+                    title={`${t('doh.title')}: ${shield.dohProvider}`}
+                    className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] shrink-0"
+                  >
+                    <GlobeLock className="w-3 h-3" />
+                    DoH
+                  </span>
+                )}
+              </div>
             </div>
 
             {/* Expandable Per-Site Granular Controls */}

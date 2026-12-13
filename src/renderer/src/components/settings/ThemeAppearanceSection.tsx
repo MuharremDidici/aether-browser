@@ -42,6 +42,7 @@ import {
   saveCustomAccentHex,
 } from '../../utils/theme';
 import { useSettings, useTabsCore, useToast } from '../../store/useBrowserStore';
+import { getLocalizedWorkspaceName } from '../TabItem';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle } from './SettingsPrimitives';
 
@@ -187,7 +188,9 @@ export const ThemeAppearanceSection: React.FC<{
     }
     saveAccentId(id);
     saveCustomAccentHex('');
-    applyThemeToDocument(displayedTheme, id, ecoReduced, '', highContrast);
+    if (!wsAccentOverride) {
+      applyThemeToDocument(displayedTheme, id, ecoReduced, '', highContrast);
+    }
     updateSetting({ accentId: id, customAccentHex: '' });
   };
 
@@ -196,8 +199,10 @@ export const ThemeAppearanceSection: React.FC<{
     if (!normalized) return;
     saveAccentId('custom');
     saveCustomAccentHex(normalized);
-    setHexInput(normalized);
-    applyThemeToDocument(displayedTheme, 'custom', ecoReduced, normalized, highContrast);
+    if (!wsAccentOverride) {
+      setHexInput(normalized);
+      applyThemeToDocument(displayedTheme, 'custom', ecoReduced, normalized, highContrast);
+    }
     if (colorPickerTimerRef.current !== null) {
       window.clearTimeout(colorPickerTimerRef.current);
       colorPickerTimerRef.current = null;
@@ -238,9 +243,20 @@ export const ThemeAppearanceSection: React.FC<{
     return t('settings.themePolarityAuto');
   };
 
+  const hasWsAppearanceOverride = Boolean(wsThemeOverride || wsAccentOverride);
+  const activeWsDisplayName = activeWorkspace
+    ? getLocalizedWorkspaceName(activeWorkspace, t)
+    : '';
+
   return (
     <>
       <SectionTitle title={t('settings.appearance')} desc={t('settings.appearanceDesc')} />
+
+      {hasWsAppearanceOverride && activeWorkspace && (
+        <div className="rounded-xl bg-[var(--aether-info-bg)] border border-accent/40 px-3.5 py-2.5 text-[12px] text-[var(--aether-info-fg)] leading-snug">
+          {t('settings.workspaceThemeOverrideNotice', { workspace: activeWsDisplayName })}
+        </div>
+      )}
 
       {/* Live Interactive Browser Chrome Preview */}
       <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
@@ -544,7 +560,13 @@ export const ThemeAppearanceSection: React.FC<{
             ariaLabel={t('settings.highContrast')}
             checked={highContrast}
             onChange={(v) => {
-              applyThemeToDocument(displayedTheme, accentId, ecoReduced, effectiveCustomHex, v);
+              applyThemeToDocument(
+                displayedTheme,
+                effectivePreviewAccentId,
+                ecoReduced,
+                effectivePreviewCustomHex,
+                v
+              );
               updateSetting({ highContrast: v });
             }}
           />
@@ -751,6 +773,7 @@ export const ThemeAppearanceSection: React.FC<{
             {t('shell.title')}
           </div>
           <p className="text-[11.5px] text-chrome-muted mt-0.5">{t('shell.desc')}</p>
+          <p className="text-[11px] text-chrome-muted mt-1">{t('settings.shellArchitectureHint')}</p>
         </div>
 
         <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
@@ -825,28 +848,31 @@ export const ThemeAppearanceSection: React.FC<{
         <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
           {t('settings.layout')}
         </div>
-        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-          <span>{t('settings.tabBarLayout')}</span>
-          <select
-            aria-label={t('settings.tabBarLayout')}
-            value={settings.tabLayout}
-            onChange={(e) => {
-              const nextLayout = e.target.value as 'horizontal' | 'vertical';
-              updateSetting({
-                tabLayout: nextLayout,
-                chromeStyle:
-                  nextLayout === 'vertical'
-                    ? 'spatial'
-                    : settings.chromeStyle === 'classic'
-                      ? 'classic'
-                      : 'island',
-              });
-            }}
-            className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
-          >
-            <option value="horizontal">{t('settings.tabHorizontal')}</option>
-            <option value="vertical">{t('settings.tabVertical')}</option>
-          </select>
+        <div className="space-y-1 py-1">
+          <div className="flex items-center justify-between gap-4 text-[13px]">
+            <span>{t('settings.tabBarLayout')}</span>
+            <select
+              aria-label={t('settings.tabBarLayout')}
+              value={settings.tabLayout}
+              onChange={(e) => {
+                const nextLayout = e.target.value as 'horizontal' | 'vertical';
+                updateSetting({
+                  tabLayout: nextLayout,
+                  chromeStyle:
+                    nextLayout === 'vertical'
+                      ? 'spatial'
+                      : settings.chromeStyle === 'classic'
+                        ? 'classic'
+                        : 'island',
+                });
+              }}
+              className="px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px]"
+            >
+              <option value="horizontal">{t('settings.tabHorizontal')}</option>
+              <option value="vertical">{t('settings.tabVertical')}</option>
+            </select>
+          </div>
+          <p className="text-[11px] text-chrome-muted">{t('settings.shellArchitectureHint')}</p>
         </div>
         <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
           <span>{t('settings.showBookmarksBar')}</span>

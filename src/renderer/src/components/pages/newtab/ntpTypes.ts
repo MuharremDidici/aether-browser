@@ -1,3 +1,5 @@
+import { isSafeChromeImageSrc } from '../../../utils/format';
+
 export interface QuickDial {
   id: string;
   title: string;
@@ -129,8 +131,40 @@ export function loadQuickDials(): QuickDial[] {
     const raw = localStorage.getItem(QUICK_DIALS_KEY);
     if (!raw) return DEFAULT_QUICK_DIALS;
     const parsed: unknown = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as QuickDial[];
+    if (!Array.isArray(parsed)) return DEFAULT_QUICK_DIALS;
+    const valid: QuickDial[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const candidate = item as Record<string, unknown>;
+      if (typeof candidate.id !== 'string' || !candidate.id.trim()) continue;
+      if (typeof candidate.title !== 'string' || !candidate.title.trim()) continue;
+      if (typeof candidate.url !== 'string') continue;
+      const safeUrl = normalizeQuickDialUrl(candidate.url);
+      if (!safeUrl) continue;
+      const rawColor = typeof candidate.color === 'string' ? candidate.color.trim() : '';
+      const color = /^#[0-9a-f]{3,8}$/i.test(rawColor)
+        ? rawColor
+        : (DIAL_COLORS[valid.length % DIAL_COLORS.length] ?? '#4f46e5');
+      const title = candidate.title.trim();
+      const badge =
+        typeof candidate.badge === 'string' && candidate.badge.trim()
+          ? candidate.badge.trim().slice(0, 4)
+          : title.slice(0, 2).toUpperCase();
+      const favicon =
+        typeof candidate.favicon === 'string' && isSafeChromeImageSrc(candidate.favicon)
+          ? candidate.favicon
+          : undefined;
+      valid.push({
+        id: candidate.id.trim(),
+        title,
+        url: safeUrl,
+        color,
+        badge,
+        ...(favicon ? { favicon } : {}),
+      });
+    }
+    if (valid.length > 0) {
+      return valid;
     }
   } catch {
     // fallback

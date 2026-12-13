@@ -89,11 +89,15 @@ export const ReadingListPanel: React.FC = () => {
   const load = useCallback(async () => {
     try {
       const list = await api.readingList.list();
+      if (!mountedRef.current) return;
       setItems(list);
     } catch {
+      if (!mountedRef.current) return;
       showToast(t('common.actionFailed'), 'error');
     } finally {
-      setLoading(false);
+      if (mountedRef.current) {
+        setLoading(false);
+      }
     }
   }, [api, showToast, t]);
 
@@ -106,10 +110,8 @@ export const ReadingListPanel: React.FC = () => {
       void load();
     };
     window.addEventListener('aether:reading-list-updated', onUpdated);
-    window.addEventListener('focus', onUpdated);
     return () => {
       window.removeEventListener('aether:reading-list-updated', onUpdated);
-      window.removeEventListener('focus', onUpdated);
     };
   }, [load]);
 
@@ -303,17 +305,7 @@ export const ReadingListPanel: React.FC = () => {
             filteredItems.map((item) => (
               <div
                 key={item.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => void openUrl(item.url)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    if (e.target !== e.currentTarget) return;
-                    e.preventDefault();
-                    void openUrl(item.url);
-                  }
-                }}
-                className={`group flex items-start gap-2.5 p-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-chrome-strong cursor-pointer transition-colors ${
+                className={`group flex items-start gap-2.5 p-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-chrome-strong transition-colors ${
                   item.isRead ? 'opacity-65' : ''
                 }`}
               >
@@ -321,10 +313,7 @@ export const ReadingListPanel: React.FC = () => {
                   type="button"
                   aria-label={item.isRead ? t('readingList.read') : t('readingList.unread')}
                   title={item.isRead ? t('readingList.read') : t('readingList.unread')}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void handleToggleRead(item.id);
-                  }}
+                  onClick={() => void handleToggleRead(item.id)}
                   className="mt-0.5 text-chrome-muted hover:text-[var(--aether-success-fg)] shrink-0 transition-colors"
                 >
                   {item.isRead ? (
@@ -333,31 +322,34 @@ export const ReadingListPanel: React.FC = () => {
                     <Circle className="w-4 h-4" />
                   )}
                 </button>
-                <FaviconBadge favicon={item.favicon} url={item.url} />
-                <div className="flex-1 min-w-0">
-                  <div
-                    className={`text-[12px] font-semibold truncate text-chrome ${
-                      item.isRead ? 'line-through font-normal' : ''
-                    }`}
-                  >
-                    {item.title}
+                <button
+                  type="button"
+                  onClick={() => void openUrl(item.url)}
+                  className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                >
+                  <FaviconBadge favicon={item.favicon} url={item.url} />
+                  <div className="flex-1 min-w-0">
+                    <div
+                      className={`text-[12px] font-semibold truncate text-chrome ${
+                        item.isRead ? 'line-through font-normal' : ''
+                      }`}
+                    >
+                      {item.title}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] text-chrome-muted">
+                      <span className="truncate min-w-0 font-mono">
+                        {getHostname(item.url) || item.url}
+                      </span>
+                      <span className="shrink-0 tabular-nums">{formatDate(item.addedAt, lang)}</span>
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] text-chrome-muted">
-                    <span className="truncate min-w-0 font-mono">
-                      {getHostname(item.url) || item.url}
-                    </span>
-                    <span className="shrink-0 tabular-nums">{formatDate(item.addedAt, lang)}</span>
-                  </div>
-                </div>
+                </button>
                 <div className="flex items-center gap-0.5 shrink-0">
                   <button
                     type="button"
                     aria-label={t('reader.title')}
                     title={t('reader.title')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void openInReaderView(item.url);
-                    }}
+                    onClick={() => void openInReaderView(item.url)}
                     className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-accent"
                   >
                     <BookOpen className="w-3.5 h-3.5" />
@@ -366,10 +358,7 @@ export const ReadingListPanel: React.FC = () => {
                     type="button"
                     aria-label={t('common.delete')}
                     title={t('common.delete')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleDelete(item.id);
-                    }}
+                    onClick={() => void handleDelete(item.id)}
                     className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />

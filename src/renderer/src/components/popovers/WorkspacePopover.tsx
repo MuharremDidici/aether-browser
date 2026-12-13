@@ -545,6 +545,7 @@ export const WorkspacePopover: React.FC = () => {
                       </div>
                       <input
                         autoFocus
+                        aria-label={t('workspace.namePlaceholder')}
                         value={editName}
                         onChange={(e) => setEditName(e.target.value)}
                         placeholder={t('workspace.namePlaceholder')}
@@ -624,83 +625,74 @@ export const WorkspacePopover: React.FC = () => {
                 return (
                   <div
                     key={ws.id}
-                    role="button"
-                    tabIndex={0}
-                    className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-xl border cursor-pointer transition-colors ${
+                    className={`group relative flex items-center gap-2.5 px-3 py-2.5 rounded-xl border transition-colors ${
                       active
                         ? 'bg-accent-soft border-accent text-chrome'
                         : 'bg-chrome-bg border-chrome hover:border-chrome-strong hover:bg-chrome-hover text-chrome'
                     }`}
-                    onClick={() => void handleSwitchWorkspace(ws.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        void handleSwitchWorkspace(ws.id);
-                      }
-                    }}
                   >
-                    <span
-                      className="flex items-center justify-center w-8 h-8 rounded-xl shrink-0 shadow-sm"
-                      style={{
-                        backgroundColor: wsHex,
-                        color: getContrastTextColor(wsHex),
-                      }}
+                    <button
+                      type="button"
+                      onClick={() => void handleSwitchWorkspace(ws.id)}
+                      className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
                     >
-                      {renderIcon(ws.icon)}
-                    </span>
+                      <span
+                        className="flex items-center justify-center w-8 h-8 rounded-xl shrink-0 shadow-sm"
+                        style={{
+                          backgroundColor: wsHex,
+                          color: getContrastTextColor(wsHex),
+                        }}
+                      >
+                        {renderIcon(ws.icon)}
+                      </span>
 
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[12.5px] font-semibold truncate">{displayName}</span>
-                        {(Boolean(ws.themeOverride) || Boolean(ws.accentOverride)) && (
-                          <span
-                            className="inline-flex items-center text-accent shrink-0"
-                            title={t('workspace.customThemeBadge')}
-                          >
-                            <Palette className="w-3 h-3" />
-                          </span>
-                        )}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[12.5px] font-semibold truncate">{displayName}</span>
+                          {(Boolean(ws.themeOverride) || Boolean(ws.accentOverride)) && (
+                            <span
+                              className="inline-flex items-center text-accent shrink-0"
+                              title={t('workspace.customThemeBadge')}
+                            >
+                              <Palette className="w-3 h-3" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          {ws.isPrivate ? (
+                            <span className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]">
+                              {t('containers.ephemeralBadge')}
+                            </span>
+                          ) : ws.strictIsolation ? (
+                            <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]">
+                              {t('containers.strictBadge')}
+                            </span>
+                          ) : (
+                            <span className="text-[10.5px] text-chrome-muted">
+                              {t('containers.isolatedBadge')}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                        {ws.isPrivate ? (
-                          <span className="aether-badge bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)]">
-                            {t('containers.ephemeralBadge')}
-                          </span>
-                        ) : ws.strictIsolation ? (
-                          <span className="aether-badge bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)]">
-                            {t('containers.strictBadge')}
-                          </span>
-                        ) : (
-                          <span className="text-[10.5px] text-chrome-muted">
-                            {t('containers.isolatedBadge')}
-                          </span>
-                        )}
-                      </div>
-                    </div>
 
-                    <span className="aether-badge bg-chrome-surface border border-chrome text-chrome-secondary shrink-0">
-                      {t('workspace.tabsCount', { count })}
-                    </span>
+                      <span className="aether-badge bg-chrome-surface border border-chrome text-chrome-secondary shrink-0">
+                        {t('workspace.tabsCount', { count })}
+                      </span>
+                    </button>
 
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
                         title={t('containers.rename')}
                         aria-label={`${t('containers.rename')} ${displayName}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          startEdit(ws);
-                        }}
+                        onClick={() => startEdit(ws)}
                         className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
                       {workspaces.length > 1 && !active && (
                         confirmDeleteWsId === ws.id ? (
-                          <div
-                            className="flex items-center gap-1 shrink-0"
-                            onClick={(e) => e.stopPropagation()}
-                          >
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
                               onClick={() => void handleDeleteWorkspace(ws.id)}
@@ -720,10 +712,7 @@ export const WorkspacePopover: React.FC = () => {
                           <button
                             type="button"
                             aria-label={`${t('common.delete')} ${displayName}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConfirmDeleteWsId(ws.id);
-                            }}
+                            onClick={() => setConfirmDeleteWsId(ws.id)}
                             className="btn-ghost w-7 h-7 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -744,6 +733,7 @@ export const WorkspacePopover: React.FC = () => {
                 <div className="aether-section-label text-accent">{t('workspace.new')}</div>
                 <input
                   autoFocus
+                  aria-label={t('workspace.namePlaceholder')}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder={t('workspace.namePlaceholder')}
@@ -827,6 +817,7 @@ export const WorkspacePopover: React.FC = () => {
           <div className="space-y-2.5">
             <form onSubmit={(e) => void handleSaveSession(e)} className="flex gap-1.5">
               <input
+                aria-label={t('sessions.namePlaceholder')}
                 value={sessionName}
                 onChange={(e) => setSessionName(e.target.value)}
                 disabled={Boolean(activeWorkspace?.isPrivate)}

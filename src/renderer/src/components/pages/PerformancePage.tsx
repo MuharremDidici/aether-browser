@@ -59,21 +59,519 @@ function buildSparklineArea(points: string, width: number, height: number): stri
   return `0,${height} ${points} ${width},${height}`;
 }
 
+const LiveMetricsSummary: React.FC<{
+  compact: boolean;
+  limiter: ResourceLimiterConfig;
+  ecoModeLabel: string;
+  backgroundFrameRate: number;
+}> = React.memo(({ compact, limiter, ecoModeLabel, backgroundFrameRate }) => {
+  const { metrics } = useMetrics();
+  const { t } = useI18n();
+  const [samples, setSamples] = useState<TelemetrySample[]>([]);
+
+  useEffect(() => {
+    if (!metrics) return;
+    setSamples((prev) => [
+      ...prev.slice(-(MAX_SPARKLINE_SAMPLES - 1)),
+      { cpu: metrics.totalCpuPercent, ramMb: metrics.totalMemoryMB },
+    ]);
+  }, [metrics]);
+
+  const cpuSparkPoints = useMemo(
+    () => buildSparklinePoints(samples.map((s) => s.cpu), 100, 180, 36),
+    [samples]
+  );
+  const maxRamSample = useMemo(
+    () => Math.max(512, ...samples.map((s) => s.ramMb)),
+    [samples]
+  );
+  const ramSparkPoints = useMemo(
+    () => buildSparklinePoints(samples.map((s) => s.ramMb), maxRamSample, 180, 36),
+    [samples, maxRamSample]
+  );
+
+  return (
+    <>
+      {/* Metric Cards */}
+      <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4'}`}>
+        <MetricCard
+          icon={<Cpu className="w-4 h-4 text-accent" />}
+          label={t('perf.totalCpu')}
+          value={metrics ? `${metrics.totalCpuPercent.toFixed(1)}%` : '—'}
+          sub={
+            limiter.cpuLimitEnabled
+              ? t('limiter.cpuCap', { percent: limiter.cpuLimitPercent })
+              : metrics
+                ? `GPU: ${metrics.gpuCpuPercent.toFixed(1)}%`
+                : '—'
+          }
+          badge={limiter.cpuLimitEnabled ? t('limiter.activeBadge') : undefined}
+        />
+        <MetricCard
+          icon={<MemoryStick className="w-4 h-4 text-[var(--aether-info-fg)]" />}
+          label={t('perf.totalRam')}
+          value={metrics ? formatMB(metrics.totalMemoryMB) : '—'}
+          sub={
+            limiter.ramLimitEnabled
+              ? t('limiter.ramCap', { mb: limiter.ramLimitMb })
+              : metrics
+                ? `GPU: ${formatMB(metrics.gpuMemoryMB)}`
+                : '—'
+          }
+          badge={limiter.ramLimitEnabled ? t('limiter.activeBadge') : undefined}
+        />
+        <MetricCard
+          icon={<Moon className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
+          label={t('perf.ramSaved')}
+          value={metrics ? formatMB(metrics.estimatedMemorySavedMB) : formatMB(0)}
+          sub={`${metrics?.hibernatedTabCount ?? 0} ${t('eco.sleeping')}`}
+        />
+        <MetricCard
+          icon={<Leaf className="w-4 h-4 text-[var(--aether-success-fg)]" />}
+          label={t('perf.ecoProfile')}
+          value={ecoModeLabel}
+          sub={`${backgroundFrameRate} FPS`}
+        />
+      </div>
+
+      {/* Zero-Overhead Live SVG CPU / RAM Sparkline History */}
+      {samples.length > 0 && (
+        <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="font-semibold flex items-center gap-1.5">
+              <Activity className="w-3.5 h-3.5 text-accent" />
+              {t('perf.liveTelemetry')}
+            </span>
+            <div className="flex items-center gap-3 text-[11px] tabular-nums">
+              <span className="inline-flex items-center gap-1 text-accent">
+                <span className="w-2 h-2 rounded-full bg-accent" />
+                {t('perf.colCpu')}
+              </span>
+              <span className="inline-flex items-center gap-1 text-[var(--aether-info-fg)]">
+                <span className="w-2 h-2 rounded-full bg-[var(--aether-info-fg)]" />
+                {t('perf.colMemory')}
+              </span>
+            </div>
+          </div>
+          <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-2'}`}>
+            <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] tabular-nums">
+                <span className="text-chrome-muted font-medium">{t('perf.totalCpu')}</span>
+                <span className="font-mono font-semibold text-accent">
+                  {metrics ? `${metrics.totalCpuPercent.toFixed(1)}%` : '—'}
+                </span>
+              </div>
+              <svg
+                viewBox="0 0 180 36"
+                className="w-full h-9 overflow-visible"
+                aria-label={t('perf.totalCpu')}
+              >
+                <polygon
+                  fill="var(--aether-accent)"
+                  fillOpacity="0.14"
+                  points={buildSparklineArea(cpuSparkPoints, 180, 36)}
+                />
+                <polyline
+                  fill="none"
+                  stroke="var(--aether-accent)"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={cpuSparkPoints}
+                />
+              </svg>
+            </div>
+            <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] tabular-nums">
+                <span className="text-chrome-muted font-medium">{t('perf.totalRam')}</span>
+                <span className="font-mono font-semibold text-[var(--aether-info-fg)]">
+                  {metrics ? formatMB(metrics.totalMemoryMB) : '—'}
+                </span>
+              </div>
+              <svg
+                viewBox="0 0 180 36"
+                className="w-full h-9 overflow-visible"
+                aria-label={t('perf.totalRam')}
+              >
+                <polygon
+                  fill="var(--aether-info-fg)"
+                  fillOpacity="0.14"
+                  points={buildSparklineArea(ramSparkPoints, 180, 36)}
+                />
+                <polyline
+                  fill="none"
+                  stroke="var(--aether-info-fg)"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={ramSparkPoints}
+                />
+              </svg>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+});
+LiveMetricsSummary.displayName = 'LiveMetricsSummary';
+
+const LiveTaskManager: React.FC<{
+  compact: boolean;
+  runPerfIpc: (action: () => Promise<unknown>) => Promise<void>;
+  onKillTabProcess: (tabId: string, title: string) => Promise<void>;
+}> = React.memo(({ compact, runPerfIpc, onKillTabProcess }) => {
+  const { api } = useSettings();
+  const { metrics } = useMetrics();
+  const { tabs } = useTabsCore();
+  const { t } = useI18n();
+
+  const [taskSearch, setTaskSearch] = useState('');
+  const [taskFilter, setTaskFilter] = useState<TaskFilter>('all');
+  const [sortCol, setSortCol] = useState<SortColumn>('memory');
+  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+
+  const processByTabId = useMemo(
+    () => new Map((metrics?.processes ?? []).filter((p) => p.tabId).map((p) => [p.tabId!, p])),
+    [metrics?.processes]
+  );
+
+  const toggleSort = (col: SortColumn) => {
+    if (sortCol === col) {
+      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortCol(col);
+      setSortDir(col === 'name' ? 'asc' : 'desc');
+    }
+  };
+
+  const sortedCoreProcesses = useMemo(() => {
+    if (taskFilter === 'active' || taskFilter === 'hibernated') return [];
+    const q = taskSearch.trim().toLowerCase();
+    const list = (metrics?.processes ?? []).filter((p) => {
+      if (p.tabId) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.type.toLowerCase().includes(q) ||
+        String(p.pid).includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const mult = sortDir === 'asc' ? 1 : -1;
+      if (sortCol === 'name') return a.name.localeCompare(b.name) * mult;
+      if (sortCol === 'cpu') return (a.cpuPercent - b.cpuPercent) * mult;
+      return (a.memoryKB - b.memoryKB) * mult;
+    });
+  }, [metrics?.processes, taskSearch, taskFilter, sortCol, sortDir]);
+
+  const sortedTabs = useMemo(() => {
+    if (taskFilter === 'core') return [];
+    const q = taskSearch.trim().toLowerCase();
+    const mapped = tabs
+      .map((tab) => {
+        const proc = processByTabId.get(tab.id);
+        const cpuVal = tab.isHibernated ? 0 : proc?.cpuPercent ?? tab.cpuPercent ?? 0;
+        const memKB = tab.isHibernated ? 0 : proc?.memoryKB ?? tab.memoryKB ?? 0;
+        const tabLabel = tab.title || tab.url;
+        return { tab, proc, cpuVal, memKB, tabLabel };
+      })
+      .filter((item) => {
+        if (taskFilter === 'active' && item.tab.isHibernated) return false;
+        if (taskFilter === 'hibernated' && !item.tab.isHibernated) return false;
+        if (!q) return true;
+        return (
+          item.tabLabel.toLowerCase().includes(q) ||
+          item.tab.url.toLowerCase().includes(q) ||
+          (item.proc ? String(item.proc.pid).includes(q) : false)
+        );
+      });
+
+    return mapped.sort((a, b) => {
+      const mult = sortDir === 'asc' ? 1 : -1;
+      if (sortCol === 'name') return a.tabLabel.localeCompare(b.tabLabel) * mult;
+      if (sortCol === 'cpu') return (a.cpuVal - b.cpuVal) * mult;
+      return (a.memKB - b.memKB) * mult;
+    });
+  }, [tabs, processByTabId, taskSearch, taskFilter, sortCol, sortDir]);
+
+  const maxTaskMemKB = useMemo(() => {
+    let maxVal = 64 * 1024;
+    for (const p of sortedCoreProcesses) {
+      if (p.memoryKB > maxVal) maxVal = p.memoryKB;
+    }
+    for (const item of sortedTabs) {
+      if (item.memKB > maxVal) maxVal = item.memKB;
+    }
+    return maxVal;
+  }, [sortedCoreProcesses, sortedTabs]);
+
+  const renderSortIcon = (col: SortColumn) => {
+    if (sortCol !== col) return null;
+    return sortDir === 'asc' ? (
+      <ArrowUp className="w-3 h-3 inline ml-1" />
+    ) : (
+      <ArrowDown className="w-3 h-3 inline ml-1" />
+    );
+  };
+
+  return (
+    <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome overflow-hidden">
+      <div className="px-4 py-3 border-b border-chrome space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-[13px] font-semibold">{t('perf.tasksTitle')}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-bg border border-chrome focus-within:border-accent">
+              <Search className="w-3 h-3 text-chrome-muted shrink-0" />
+              <input
+                value={taskSearch}
+                onChange={(e) => setTaskSearch(e.target.value)}
+                placeholder={t('perf.filterTasks')}
+                aria-label={t('perf.filterTasks')}
+                className="w-36 sm:w-44 bg-transparent text-[11px] outline-none placeholder:text-chrome-muted"
+              />
+              {taskSearch && (
+                <button
+                  type="button"
+                  aria-label={t('common.clear')}
+                  onClick={() => setTaskSearch('')}
+                  className="text-chrome-muted hover:text-chrome"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <span className="text-[11px] text-chrome-muted tabular-nums">
+              {metrics?.processes.length ?? 0} {t('perf.processesUnit')} •{' '}
+              {t('workspace.tabsCount', { count: tabs.length })}
+            </span>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: t('common.all') },
+              { id: 'active', label: t('perf.activeTab') },
+              { id: 'hibernated', label: t('tabs.hibernated') },
+              { id: 'core', label: t('perf.core') },
+            ] as Array<{ id: TaskFilter; label: string }>
+          ).map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              aria-pressed={taskFilter === pill.id}
+              onClick={() => setTaskFilter(pill.id)}
+              className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors ${
+                taskFilter === pill.id
+                  ? 'bg-accent-soft border-accent text-accent font-semibold'
+                  : 'bg-chrome-bg border-chrome text-chrome-muted hover:text-chrome'
+              }`}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-[12px]">
+          <thead className="bg-chrome-elevated text-chrome-muted text-[11px] uppercase">
+            <tr>
+              <th className="px-4 py-2">
+                <button
+                  type="button"
+                  onClick={() => toggleSort('name')}
+                  className="inline-flex items-center font-semibold hover:text-chrome uppercase"
+                >
+                  {t('perf.colTask')}
+                  {renderSortIcon('name')}
+                </button>
+              </th>
+              {!compact && <th className="px-3 py-2">{t('perf.colType')}</th>}
+              <th className="px-3 py-2 text-right">
+                <button
+                  type="button"
+                  onClick={() => toggleSort('cpu')}
+                  className="inline-flex items-center justify-end font-semibold hover:text-chrome uppercase"
+                >
+                  {t('perf.colCpu')}
+                  {renderSortIcon('cpu')}
+                </button>
+              </th>
+              <th className="px-3 py-2 text-right">
+                <button
+                  type="button"
+                  onClick={() => toggleSort('memory')}
+                  className="inline-flex items-center justify-end font-semibold hover:text-chrome uppercase"
+                >
+                  {t('perf.colMemory')}
+                  {renderSortIcon('memory')}
+                </button>
+              </th>
+              <th className="px-4 py-2 text-right">{t('perf.colActions')}</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[var(--aether-border)]">
+            {sortedCoreProcesses.length === 0 && sortedTabs.length === 0 ? (
+              <tr>
+                <td
+                  colSpan={compact ? 4 : 5}
+                  className="px-4 py-8 text-center text-[12px] text-chrome-muted"
+                >
+                  {t('perf.noMatchingTasks')}
+                </td>
+              </tr>
+            ) : (
+              <>
+                {sortedCoreProcesses.map((proc) => (
+                  <tr key={`proc-${proc.pid}`} className="hover:bg-chrome-hover/50">
+                    <td className="px-4 py-2.5 font-medium truncate max-w-[200px] sm:max-w-[260px]">
+                      {proc.name}{' '}
+                      <span className="text-[11px] text-chrome-muted font-mono">
+                        {t('perf.pidLabel', { pid: proc.pid })}
+                      </span>
+                    </td>
+                    {!compact && (
+                      <td className="px-3 py-2.5">
+                        <span className="px-2 py-0.5 rounded bg-chrome-elevated text-[11px]">
+                          {proc.type}
+                        </span>
+                      </td>
+                    )}
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      {proc.cpuPercent.toFixed(1)}%
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      {formatKB(proc.memoryKB)}
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-chrome-muted text-[11px]">
+                      {t('perf.core')}
+                    </td>
+                  </tr>
+                ))}
+
+                {sortedTabs.map(({ tab, proc, cpuVal, memKB, tabLabel }) => (
+                  <tr key={tab.id} className="hover:bg-chrome-hover/50">
+                    <td className="px-4 py-2.5 max-w-[200px] sm:max-w-[260px]">
+                      <button
+                        type="button"
+                        onClick={() => void runPerfIpc(() => api.tabs.activate(tab.id))}
+                        className="w-full text-left cursor-pointer hover:text-accent focus-visible:outline-none focus-visible:underline"
+                      >
+                        <div className="font-medium truncate flex items-center gap-1.5">
+                          {tab.isHibernated && (
+                            <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
+                          )}
+                          <span className="truncate">{tabLabel}</span>
+                        </div>
+                        {proc && (
+                          <div className="text-[11px] text-chrome-muted font-mono">
+                            {t('perf.pidLabel', { pid: proc.pid })}
+                          </div>
+                        )}
+                      </button>
+                    </td>
+                    {!compact && (
+                      <td className="px-3 py-2.5">
+                        {tab.isHibernated ? (
+                          <span className="px-2 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
+                            {t('tabs.hibernated')}
+                          </span>
+                        ) : tab.isSuspended ? (
+                          <span className="px-2 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[11px] font-medium">
+                            {t('eco.sleeping')}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[11px] font-medium">
+                            {t('perf.activeTab')}
+                          </span>
+                        )}
+                      </td>
+                    )}
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      {cpuVal.toFixed(1)}%
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      <div className="inline-flex flex-col items-end gap-1">
+                        <span>
+                          {tab.isHibernated ? t('common.lessThanOneMb') : formatKB(memKB)}
+                        </span>
+                        {!tab.isHibernated && memKB > 0 && (
+                          <div className="w-16 h-1 rounded-full bg-chrome-bg overflow-hidden">
+                            <div
+                              className="h-full bg-accent rounded-full"
+                              style={{
+                                width: `${Math.min(100, Math.max(6, Math.round((memKB / maxTaskMemKB) * 100)))}%`,
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`${tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}: ${tabLabel}`}
+                          title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
+                          onClick={() =>
+                            void runPerfIpc(() =>
+                              tab.isHibernated
+                                ? api.tabs.wake(tab.id)
+                                : api.tabs.hibernate(tab.id)
+                            )
+                          }
+                          className="p-1 rounded hover:bg-chrome-elevated text-[var(--aether-warning-fg)]"
+                        >
+                          {tab.isHibernated ? (
+                            <Sun className="w-3.5 h-3.5" />
+                          ) : (
+                            <Moon className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        {!tab.isHibernated && (
+                          <button
+                            type="button"
+                            aria-label={`${t('limiter.killTab')}: ${tabLabel}`}
+                            title={t('limiter.killTab')}
+                            onClick={() => void onKillTabProcess(tab.id, tabLabel)}
+                            className="p-1 rounded hover:bg-[var(--aether-warning-bg)] text-chrome-muted hover:text-[var(--aether-warning-fg)]"
+                          >
+                            <Square className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {!tab.isPinned && (
+                          <button
+                            type="button"
+                            aria-label={`${t('tabs.closeTab')}: ${tabLabel}`}
+                            title={t('tabs.closeTab')}
+                            onClick={() => void runPerfIpc(() => api.tabs.close(tab.id))}
+                            className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+});
+LiveTaskManager.displayName = 'LiveTaskManager';
+
 export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api, settings } = useSettings();
-  const { metrics } = useMetrics();
   const { showToast } = useToast();
-  const { tabs } = useTabsCore();
   const { t } = useI18n();
 
   const remoteLimiter: ResourceLimiterConfig = settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER;
   const [limiter, setLimiter] = useState<ResourceLimiterConfig>(remoteLimiter);
   const [trimming, setTrimming] = useState(false);
-  const [taskSearch, setTaskSearch] = useState('');
-  const [taskFilter, setTaskFilter] = useState<TaskFilter>('all');
-  const [sortCol, setSortCol] = useState<SortColumn>('memory');
-  const [sortDir, setSortDir] = useState<SortDirection>('desc');
-  const [samples, setSamples] = useState<TelemetrySample[]>([]);
 
   const limiterTimerRef = useRef<number | null>(null);
   const pendingPatchRef = useRef<Partial<ResourceLimiterConfig>>({});
@@ -83,14 +581,6 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
       setLimiter(settings.resourceLimiter ?? DEFAULT_RESOURCE_LIMITER);
     }
   }, [settings.resourceLimiter]);
-
-  useEffect(() => {
-    if (!metrics) return;
-    setSamples((prev) => [
-      ...prev.slice(-(MAX_SPARKLINE_SAMPLES - 1)),
-      { cpu: metrics.totalCpuPercent, ramMb: metrics.totalMemoryMB },
-    ]);
-  }, [metrics]);
 
   useEffect(() => {
     return () => {
@@ -206,116 +696,22 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
     }
   };
 
-  const handleKillTabProcess = async (tabId: string, title: string) => {
-    try {
-      const ok = await api.performance.killTab(tabId);
-      if (ok) {
-        showToast(`${t('limiter.killTab')}: ${title}`, 'info');
+  const handleKillTabProcess = useCallback(
+    async (tabId: string, title: string) => {
+      try {
+        const ok = await api.performance.killTab(tabId);
+        if (ok) {
+          showToast(`${t('limiter.killTab')}: ${title}`, 'info');
+        }
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
-
-  const processByTabId = useMemo(
-    () => new Map((metrics?.processes ?? []).filter((p) => p.tabId).map((p) => [p.tabId!, p])),
-    [metrics?.processes]
+    },
+    [api, showToast, t]
   );
-
-  const toggleSort = (col: SortColumn) => {
-    if (sortCol === col) {
-      setSortDir((prev) => (prev === 'desc' ? 'asc' : 'desc'));
-    } else {
-      setSortCol(col);
-      setSortDir(col === 'name' ? 'asc' : 'desc');
-    }
-  };
-
-  const sortedCoreProcesses = useMemo(() => {
-    if (taskFilter === 'active' || taskFilter === 'hibernated') return [];
-    const q = taskSearch.trim().toLowerCase();
-    const list = (metrics?.processes ?? []).filter((p) => {
-      if (p.tabId) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.type.toLowerCase().includes(q) ||
-        String(p.pid).includes(q)
-      );
-    });
-    return [...list].sort((a, b) => {
-      const mult = sortDir === 'asc' ? 1 : -1;
-      if (sortCol === 'name') return a.name.localeCompare(b.name) * mult;
-      if (sortCol === 'cpu') return (a.cpuPercent - b.cpuPercent) * mult;
-      return (a.memoryKB - b.memoryKB) * mult;
-    });
-  }, [metrics?.processes, taskSearch, taskFilter, sortCol, sortDir]);
-
-  const sortedTabs = useMemo(() => {
-    if (taskFilter === 'core') return [];
-    const q = taskSearch.trim().toLowerCase();
-    const mapped = tabs
-      .map((tab) => {
-        const proc = processByTabId.get(tab.id);
-        const cpuVal = tab.isHibernated ? 0 : proc?.cpuPercent ?? tab.cpuPercent ?? 0;
-        const memKB = tab.isHibernated ? 0 : proc?.memoryKB ?? tab.memoryKB ?? 0;
-        const tabLabel = tab.title || tab.url;
-        return { tab, proc, cpuVal, memKB, tabLabel };
-      })
-      .filter((item) => {
-        if (taskFilter === 'active' && item.tab.isHibernated) return false;
-        if (taskFilter === 'hibernated' && !item.tab.isHibernated) return false;
-        if (!q) return true;
-        return (
-          item.tabLabel.toLowerCase().includes(q) ||
-          item.tab.url.toLowerCase().includes(q) ||
-          (item.proc ? String(item.proc.pid).includes(q) : false)
-        );
-      });
-
-    return mapped.sort((a, b) => {
-      const mult = sortDir === 'asc' ? 1 : -1;
-      if (sortCol === 'name') return a.tabLabel.localeCompare(b.tabLabel) * mult;
-      if (sortCol === 'cpu') return (a.cpuVal - b.cpuVal) * mult;
-      return (a.memKB - b.memKB) * mult;
-    });
-  }, [tabs, processByTabId, taskSearch, taskFilter, sortCol, sortDir]);
-
-  const maxTaskMemKB = useMemo(() => {
-    let maxVal = 64 * 1024;
-    for (const p of sortedCoreProcesses) {
-      if (p.memoryKB > maxVal) maxVal = p.memoryKB;
-    }
-    for (const item of sortedTabs) {
-      if (item.memKB > maxVal) maxVal = item.memKB;
-    }
-    return maxVal;
-  }, [sortedCoreProcesses, sortedTabs]);
 
   const anyLimiterActive =
     limiter.cpuLimitEnabled || limiter.ramLimitEnabled || limiter.networkLimitEnabled;
-
-  const cpuSparkPoints = useMemo(
-    () => buildSparklinePoints(samples.map((s) => s.cpu), 100, 180, 36),
-    [samples]
-  );
-  const maxRamSample = useMemo(
-    () => Math.max(512, ...samples.map((s) => s.ramMb)),
-    [samples]
-  );
-  const ramSparkPoints = useMemo(
-    () => buildSparklinePoints(samples.map((s) => s.ramMb), maxRamSample, 180, 36),
-    [samples, maxRamSample]
-  );
-
-  const renderSortIcon = (col: SortColumn) => {
-    if (sortCol !== col) return null;
-    return sortDir === 'asc' ? (
-      <ArrowUp className="w-3 h-3 inline ml-1" />
-    ) : (
-      <ArrowDown className="w-3 h-3 inline ml-1" />
-    );
-  };
 
   return (
     <div className={`h-full overflow-y-auto bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-8'}`}>
@@ -350,125 +746,12 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
           </div>
         </div>
 
-        {/* Metric Cards */}
-        <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4'}`}>
-          <MetricCard
-            icon={<Cpu className="w-4 h-4 text-accent" />}
-            label={t('perf.totalCpu')}
-            value={metrics ? `${metrics.totalCpuPercent.toFixed(1)}%` : '—'}
-            sub={
-              limiter.cpuLimitEnabled
-                ? t('limiter.cpuCap', { percent: limiter.cpuLimitPercent })
-                : metrics
-                  ? `GPU: ${metrics.gpuCpuPercent.toFixed(1)}%`
-                  : '—'
-            }
-            badge={limiter.cpuLimitEnabled ? t('limiter.activeBadge') : undefined}
-          />
-          <MetricCard
-            icon={<MemoryStick className="w-4 h-4 text-[var(--aether-info-fg)]" />}
-            label={t('perf.totalRam')}
-            value={metrics ? formatMB(metrics.totalMemoryMB) : '—'}
-            sub={
-              limiter.ramLimitEnabled
-                ? t('limiter.ramCap', { mb: limiter.ramLimitMb })
-                : metrics
-                  ? `GPU: ${formatMB(metrics.gpuMemoryMB)}`
-                  : '—'
-            }
-            badge={limiter.ramLimitEnabled ? t('limiter.activeBadge') : undefined}
-          />
-          <MetricCard
-            icon={<Moon className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
-            label={t('perf.ramSaved')}
-            value={metrics ? formatMB(metrics.estimatedMemorySavedMB) : '0 MB'}
-            sub={`${metrics?.hibernatedTabCount ?? 0} ${t('eco.sleeping')}`}
-          />
-          <MetricCard
-            icon={<Leaf className="w-4 h-4 text-[var(--aether-success-fg)]" />}
-            label={t('perf.ecoProfile')}
-            value={ecoModeLabelMap[settings.eco.mode]}
-            sub={`${settings.eco.backgroundFrameRate} FPS`}
-          />
-        </div>
-
-        {/* Zero-Overhead Live SVG CPU / RAM Sparkline History */}
-        {samples.length > 0 && (
-          <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-2.5">
-            <div className="flex items-center justify-between gap-2 text-[12px]">
-              <span className="font-semibold flex items-center gap-1.5">
-                <Activity className="w-3.5 h-3.5 text-accent" />
-                {t('perf.liveTelemetry')}
-              </span>
-              <div className="flex items-center gap-3 text-[11px] tabular-nums">
-                <span className="inline-flex items-center gap-1 text-accent">
-                  <span className="w-2 h-2 rounded-full bg-accent" />
-                  {t('perf.colCpu')}
-                </span>
-                <span className="inline-flex items-center gap-1 text-[var(--aether-info-fg)]">
-                  <span className="w-2 h-2 rounded-full bg-[var(--aether-info-fg)]" />
-                  {t('perf.colMemory')}
-                </span>
-              </div>
-            </div>
-            <div className={`grid gap-3 ${compact ? 'grid-cols-1' : 'grid-cols-2'}`}>
-              <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] tabular-nums">
-                  <span className="text-chrome-muted font-medium">{t('perf.totalCpu')}</span>
-                  <span className="font-mono font-semibold text-accent">
-                    {metrics ? `${metrics.totalCpuPercent.toFixed(1)}%` : '—'}
-                  </span>
-                </div>
-                <svg
-                  viewBox="0 0 180 36"
-                  className="w-full h-9 overflow-visible"
-                  aria-label={t('perf.totalCpu')}
-                >
-                  <polygon
-                    fill="var(--aether-accent)"
-                    fillOpacity="0.14"
-                    points={buildSparklineArea(cpuSparkPoints, 180, 36)}
-                  />
-                  <polyline
-                    fill="none"
-                    stroke="var(--aether-accent)"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={cpuSparkPoints}
-                  />
-                </svg>
-              </div>
-              <div className="rounded-xl bg-chrome-bg border border-chrome p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] tabular-nums">
-                  <span className="text-chrome-muted font-medium">{t('perf.totalRam')}</span>
-                  <span className="font-mono font-semibold text-[var(--aether-info-fg)]">
-                    {metrics ? formatMB(metrics.totalMemoryMB) : '—'}
-                  </span>
-                </div>
-                <svg
-                  viewBox="0 0 180 36"
-                  className="w-full h-9 overflow-visible"
-                  aria-label={t('perf.totalRam')}
-                >
-                  <polygon
-                    fill="var(--aether-info-fg)"
-                    fillOpacity="0.14"
-                    points={buildSparklineArea(ramSparkPoints, 180, 36)}
-                  />
-                  <polyline
-                    fill="none"
-                    stroke="var(--aether-info-fg)"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={ramSparkPoints}
-                  />
-                </svg>
-              </div>
-            </div>
-          </div>
-        )}
+        <LiveMetricsSummary
+          compact={compact}
+          limiter={limiter}
+          ecoModeLabel={ecoModeLabelMap[settings.eco.mode]}
+          backgroundFrameRate={settings.eco.backgroundFrameRate}
+        />
 
         {/* GX+ Resource Limiter */}
         <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
@@ -777,247 +1060,11 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
         </div>
 
         {/* Live Task Manager Table */}
-        <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome overflow-hidden">
-          <div className="px-4 py-3 border-b border-chrome space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[13px] font-semibold">{t('perf.tasksTitle')}</h2>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-chrome-bg border border-chrome focus-within:border-accent">
-                  <Search className="w-3 h-3 text-chrome-muted shrink-0" />
-                  <input
-                    value={taskSearch}
-                    onChange={(e) => setTaskSearch(e.target.value)}
-                    placeholder={t('perf.filterTasks')}
-                    aria-label={t('perf.filterTasks')}
-                    className="w-36 sm:w-44 bg-transparent text-[11px] outline-none placeholder:text-chrome-muted"
-                  />
-                  {taskSearch && (
-                    <button
-                      type="button"
-                      aria-label={t('common.clear')}
-                      onClick={() => setTaskSearch('')}
-                      className="text-chrome-muted hover:text-chrome"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-                <span className="text-[11px] text-chrome-muted tabular-nums">
-                  {metrics?.processes.length ?? 0} {t('perf.processesUnit')} •{' '}
-                  {t('workspace.tabsCount', { count: tabs.length })}
-                </span>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'all', label: t('common.all') },
-                  { id: 'active', label: t('perf.activeTab') },
-                  { id: 'hibernated', label: t('tabs.hibernated') },
-                  { id: 'core', label: t('perf.core') },
-                ] as Array<{ id: TaskFilter; label: string }>
-              ).map((pill) => (
-                <button
-                  key={pill.id}
-                  type="button"
-                  aria-pressed={taskFilter === pill.id}
-                  onClick={() => setTaskFilter(pill.id)}
-                  className={`h-6 px-2.5 rounded-full text-[11px] font-medium border transition-colors ${
-                    taskFilter === pill.id
-                      ? 'bg-accent-soft border-accent text-accent font-semibold'
-                      : 'bg-chrome-bg border-chrome text-chrome-muted hover:text-chrome'
-                  }`}
-                >
-                  {pill.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-[12px]">
-              <thead className="bg-chrome-elevated text-chrome-muted text-[11px] uppercase">
-                <tr>
-                  <th className="px-4 py-2">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort('name')}
-                      className="inline-flex items-center font-semibold hover:text-chrome uppercase"
-                    >
-                      {t('perf.colTask')}
-                      {renderSortIcon('name')}
-                    </button>
-                  </th>
-                  {!compact && <th className="px-3 py-2">{t('perf.colType')}</th>}
-                  <th className="px-3 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort('cpu')}
-                      className="inline-flex items-center justify-end font-semibold hover:text-chrome uppercase"
-                    >
-                      {t('perf.colCpu')}
-                      {renderSortIcon('cpu')}
-                    </button>
-                  </th>
-                  <th className="px-3 py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort('memory')}
-                      className="inline-flex items-center justify-end font-semibold hover:text-chrome uppercase"
-                    >
-                      {t('perf.colMemory')}
-                      {renderSortIcon('memory')}
-                    </button>
-                  </th>
-                  <th className="px-4 py-2 text-right">{t('perf.colActions')}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--aether-border)]">
-                {sortedCoreProcesses.length === 0 && sortedTabs.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={compact ? 4 : 5}
-                      className="px-4 py-8 text-center text-[12px] text-chrome-muted"
-                    >
-                      {t('perf.noMatchingTasks')}
-                    </td>
-                  </tr>
-                ) : (
-                  <>
-                    {/* Core / GPU / Main processes */}
-                    {sortedCoreProcesses.map((proc) => (
-                      <tr key={`proc-${proc.pid}`} className="hover:bg-chrome-hover/50">
-                        <td className="px-4 py-2.5 font-medium truncate max-w-[200px] sm:max-w-[260px]">
-                          {proc.name}{' '}
-                          <span className="text-[11px] text-chrome-muted font-mono">
-                            PID {proc.pid}
-                          </span>
-                        </td>
-                        {!compact && (
-                          <td className="px-3 py-2.5">
-                            <span className="px-2 py-0.5 rounded bg-chrome-elevated text-[11px]">
-                              {proc.type}
-                            </span>
-                          </td>
-                        )}
-                        <td className="px-3 py-2.5 text-right tabular-nums">
-                          {proc.cpuPercent.toFixed(1)}%
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums">
-                          {formatKB(proc.memoryKB)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right text-chrome-muted text-[11px]">
-                          {t('perf.core')}
-                        </td>
-                      </tr>
-                    ))}
-
-                    {/* All Tabs */}
-                    {sortedTabs.map(({ tab, proc, cpuVal, memKB, tabLabel }) => (
-                      <tr key={tab.id} className="hover:bg-chrome-hover/50">
-                        <td
-                          className="px-4 py-2.5 max-w-[200px] sm:max-w-[260px] cursor-pointer"
-                          onClick={() => void runPerfIpc(() => api.tabs.activate(tab.id))}
-                        >
-                          <div className="font-medium truncate flex items-center gap-1.5">
-                            {tab.isHibernated && (
-                              <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
-                            )}
-                            <span className="truncate">{tabLabel}</span>
-                          </div>
-                          {proc && (
-                            <div className="text-[11px] text-chrome-muted font-mono">
-                              PID {proc.pid}
-                            </div>
-                          )}
-                        </td>
-                        {!compact && (
-                          <td className="px-3 py-2.5">
-                            {tab.isHibernated ? (
-                              <span className="px-2 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
-                                {t('tabs.hibernated')}
-                              </span>
-                            ) : tab.isSuspended ? (
-                              <span className="px-2 py-0.5 rounded bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] text-[11px] font-medium">
-                                {t('eco.sleeping')}
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[11px] font-medium">
-                                {t('perf.activeTab')}
-                              </span>
-                            )}
-                          </td>
-                        )}
-                        <td className="px-3 py-2.5 text-right tabular-nums">
-                          {cpuVal.toFixed(1)}%
-                        </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums">
-                          <div className="inline-flex flex-col items-end gap-1">
-                            <span>{tab.isHibernated ? '< 1 MB' : formatKB(memKB)}</span>
-                            {!tab.isHibernated && memKB > 0 && (
-                              <div className="w-16 h-1 rounded-full bg-chrome-bg overflow-hidden">
-                                <div
-                                  className="h-full bg-accent rounded-full"
-                                  style={{
-                                    width: `${Math.min(100, Math.max(6, Math.round((memKB / maxTaskMemKB) * 100)))}%`,
-                                  }}
-                                />
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              aria-label={`${tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}: ${tabLabel}`}
-                              title={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
-                              onClick={() =>
-                                void runPerfIpc(() =>
-                                  tab.isHibernated
-                                    ? api.tabs.wake(tab.id)
-                                    : api.tabs.hibernate(tab.id)
-                                )
-                              }
-                              className="p-1 rounded hover:bg-chrome-elevated text-[var(--aether-warning-fg)]"
-                            >
-                              {tab.isHibernated ? (
-                                <Sun className="w-3.5 h-3.5" />
-                              ) : (
-                                <Moon className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            {!tab.isHibernated && (
-                              <button
-                                type="button"
-                                aria-label={`${t('limiter.killTab')}: ${tabLabel}`}
-                                title={t('limiter.killTab')}
-                                onClick={() => void handleKillTabProcess(tab.id, tabLabel)}
-                                className="p-1 rounded hover:bg-[var(--aether-warning-bg)] text-chrome-muted hover:text-[var(--aether-warning-fg)]"
-                              >
-                                <Square className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {!tab.isPinned && (
-                              <button
-                                type="button"
-                                aria-label={`${t('tabs.closeTab')}: ${tabLabel}`}
-                                title={t('tabs.closeTab')}
-                                onClick={() => void runPerfIpc(() => api.tabs.close(tab.id))}
-                                className="p-1 rounded hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
-                              >
-                                <XCircle className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <LiveTaskManager
+          compact={compact}
+          runPerfIpc={runPerfIpc}
+          onKillTabProcess={handleKillTabProcess}
+        />
       </div>
     </div>
   );

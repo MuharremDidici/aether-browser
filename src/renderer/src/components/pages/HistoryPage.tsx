@@ -12,6 +12,8 @@ import { formatTime, getHostname, isInternalUrl, isSafeChromeImageSrc } from '..
 import { getGroupColorHex } from '../../utils/theme';
 import { Checkbox } from '../Checkbox';
 
+const HISTORY_PAGE_SIZE = 50;
+
 export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const { api } = useSettings();
   const { activeTab, activeTabId, workspaces, activeWorkspaceId, activeWorkspace } = useTabsCore();
@@ -23,7 +25,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedScope, setSelectedScope] = useState<string>(activeWorkspaceId);
-  const [queryLimit, setQueryLimit] = useState(100);
+  const [queryLimit, setQueryLimit] = useState(HISTORY_PAGE_SIZE);
   const [confirmClearWs, setConfirmClearWs] = useState(false);
   const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -85,7 +87,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   }, [api, search, effectiveScope, queryLimit]);
 
   useEffect(() => {
-    setQueryLimit(100);
+    setQueryLimit(HISTORY_PAGE_SIZE);
     setConfirmDeleteSelected(false);
   }, [search, effectiveScope]);
 
@@ -437,23 +439,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                     return (
                       <div
                         key={item.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={(e) => openUrl(item.url, e.ctrlKey || e.metaKey)}
-                        onAuxClick={(e) => {
-                          if (e.button === 1) {
-                            e.preventDefault();
-                            openUrl(item.url, true);
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            if (e.target !== e.currentTarget) return;
-                            e.preventDefault();
-                            openUrl(item.url, e.ctrlKey || e.metaKey);
-                          }
-                        }}
-                        className={`group flex items-center gap-2.5 px-3 py-2 rounded-xl bg-chrome-surface border hover:border-accent cursor-pointer ${
+                        className={`group flex items-center gap-2.5 px-3 py-2 rounded-xl bg-chrome-surface border hover:border-accent ${
                           isChecked ? 'border-accent bg-accent-soft/40' : 'border-chrome'
                         }`}
                       >
@@ -462,24 +448,36 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                           ariaLabel={`${t('history.selectEntry')}: ${item.title || item.url}`}
                           onChange={() => toggleSelectEntry(item.id)}
                         />
-                        {showFavicon && item.favicon ? (
-                          <img
-                            src={item.favicon}
-                            alt=""
-                            className="w-4 h-4 rounded-sm shrink-0 object-contain"
-                            onError={() =>
-                              setFailedFavicons((prev) => ({ ...prev, [item.id]: true }))
+                        <button
+                          type="button"
+                          onClick={(e) => openUrl(item.url, e.ctrlKey || e.metaKey)}
+                          onAuxClick={(e) => {
+                            if (e.button === 1) {
+                              e.preventDefault();
+                              openUrl(item.url, true);
                             }
-                          />
-                        ) : (
-                          <Globe className="w-4 h-4 text-chrome-muted shrink-0" />
-                        )}
-                        <div className="flex-1 min-w-0">
-                          <div className="text-[13px] font-medium truncate">
-                            {item.title || item.url}
+                          }}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                        >
+                          {showFavicon && item.favicon ? (
+                            <img
+                              src={item.favicon}
+                              alt=""
+                              className="w-4 h-4 rounded-sm shrink-0 object-contain"
+                              onError={() =>
+                                setFailedFavicons((prev) => ({ ...prev, [item.id]: true }))
+                              }
+                            />
+                          ) : (
+                            <Globe className="w-4 h-4 text-chrome-muted shrink-0" />
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <div className="text-[13px] font-medium truncate">
+                              {item.title || item.url}
+                            </div>
+                            <div className="text-[11px] text-chrome-muted truncate">{item.url}</div>
                           </div>
-                          <div className="text-[11px] text-chrome-muted truncate">{item.url}</div>
-                        </div>
+                        </button>
                         {!compact &&
                           effectiveScope === 'all' &&
                           (() => {
@@ -604,7 +602,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                 <div className="flex justify-center pt-2">
                   <button
                     type="button"
-                    onClick={() => setQueryLimit((c) => c + 100)}
+                    onClick={() => setQueryLimit((c) => c + HISTORY_PAGE_SIZE)}
                     className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
                   >
                     {t('common.loadMore')}

@@ -333,6 +333,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             <input
               autoFocus
               required
+              aria-label={t('newtab.siteNamePlaceholder')}
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               placeholder={t('newtab.siteNamePlaceholder')}
@@ -340,6 +341,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             />
             <input
               required
+              aria-label="URL"
               value={newUrl}
               onChange={(e) => {
                 setNewUrl(e.target.value);
@@ -405,6 +407,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             <input
               autoFocus
               required
+              aria-label={t('newtab.siteNamePlaceholder')}
               value={editTitle}
               onChange={(e) => setEditTitle(e.target.value)}
               placeholder={t('newtab.siteNamePlaceholder')}
@@ -412,6 +415,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             />
             <input
               required
+              aria-label="URL"
               value={editUrl}
               onChange={(e) => {
                 setEditUrl(e.target.value);
@@ -492,68 +496,66 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
             <div
               key={dial.id}
               data-dial-id={dial.id}
-              role="button"
-              tabIndex={0}
               onPointerDown={(e) => startPointerDrag(e, dial)}
-              onClick={() => {
-                if (didDragRef.current) return;
-                setOpenMenuId(null);
-                onOpenUrl(dial.url);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  if (e.target !== e.currentTarget) return;
-                  e.preventDefault();
-                  onOpenUrl(dial.url);
-                }
-              }}
-              className={`aether-card group relative flex flex-col items-center justify-center gap-2 px-2.5 py-3.5 cursor-pointer rounded-2xl transition-[transform,opacity,background-color,border-color,box-shadow] duration-150 select-none hover:-translate-y-0.5 ${
+              className={`aether-card group relative flex flex-col items-center justify-center rounded-2xl transition-[transform,opacity,background-color,border-color,box-shadow] duration-150 select-none hover:-translate-y-0.5 ${
+                menuOpen ? 'z-40 relative' : ''
+              } ${
                 dragOverDialId === dial.id && draggedDialId !== dial.id
                   ? 'border-accent ring-2 ring-[var(--aether-accent-soft)] bg-accent-soft scale-[1.03]'
                   : ''
               } ${draggedDialId === dial.id ? 'opacity-45 scale-95' : ''}`}
             >
-              <div
-                className="flex items-center justify-center w-11 h-11 rounded-xl border transition-transform duration-150 group-hover:scale-105"
-                style={{
-                  backgroundImage: `linear-gradient(150deg, ${dial.color}28, ${dial.color}0d)`,
-                  borderColor: `${dial.color}42`,
+              <button
+                type="button"
+                onClick={() => {
+                  if (didDragRef.current) return;
+                  setOpenMenuId(null);
+                  onOpenUrl(dial.url);
                 }}
+                className="w-full flex flex-col items-center justify-center gap-2 px-2.5 py-3.5 cursor-pointer rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
               >
-                {showFavicon && faviconSrc ? (
-                  <img
-                    src={faviconSrc}
-                    alt=""
-                    onError={() =>
-                      setFailedFavicons((prev) => ({ ...prev, [dial.id]: true }))
-                    }
-                    className="w-6 h-6 rounded-md object-contain"
-                  />
-                ) : (
-                  <span
-                    className="flex items-center justify-center w-8 h-8 rounded-lg font-semibold text-[12.5px] tracking-tight shadow-sm border border-white/15"
-                    style={{
-                      backgroundColor: dial.color,
-                      color: getContrastTextColor(dial.color),
-                    }}
-                  >
-                    {dial.badge || dial.title.charAt(0).toUpperCase() || (
-                      <Globe className="w-4 h-4" />
-                    )}
-                  </span>
-                )}
-              </div>
-
-              <div className="w-full text-center space-y-0.5 min-w-0">
-                <div className="text-[12px] font-semibold text-chrome truncate leading-tight">
-                  {dial.title}
+                <div
+                  className="flex items-center justify-center w-11 h-11 rounded-xl border transition-transform duration-150 group-hover:scale-105"
+                  style={{
+                    backgroundImage: `linear-gradient(150deg, ${dial.color}28, ${dial.color}0d)`,
+                    borderColor: `${dial.color}42`,
+                  }}
+                >
+                  {showFavicon && faviconSrc ? (
+                    <img
+                      src={faviconSrc}
+                      alt=""
+                      onError={() =>
+                        setFailedFavicons((prev) => ({ ...prev, [dial.id]: true }))
+                      }
+                      className="w-6 h-6 rounded-md object-contain"
+                    />
+                  ) : (
+                    <span
+                      className="flex items-center justify-center w-8 h-8 rounded-lg font-semibold text-[12.5px] tracking-tight shadow-sm border border-white/15"
+                      style={{
+                        backgroundColor: dial.color,
+                        color: getContrastTextColor(dial.color),
+                      }}
+                    >
+                      {dial.badge || dial.title.charAt(0).toUpperCase() || (
+                        <Globe className="w-4 h-4" />
+                      )}
+                    </span>
+                  )}
                 </div>
-                {hostLabel && (
-                  <div className="text-[10px] text-chrome-muted truncate leading-tight opacity-75">
-                    {hostLabel}
+
+                <div className="w-full text-center space-y-0.5 min-w-0">
+                  <div className="text-[12px] font-semibold text-chrome truncate leading-tight">
+                    {dial.title}
                   </div>
-                )}
-              </div>
+                  {hostLabel && (
+                    <div className="text-[10px] text-chrome-muted truncate leading-tight opacity-75">
+                      {hostLabel}
+                    </div>
+                  )}
+                </div>
+              </button>
 
               <button
                 type="button"

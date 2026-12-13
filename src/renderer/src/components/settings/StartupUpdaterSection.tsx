@@ -199,11 +199,12 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
           }}
           className="pt-1 space-y-1.5"
         >
-          <label className="block text-[12px] text-chrome-muted">
+          <label htmlFor="settings-homepage-url" className="block text-[12px] text-chrome-muted">
             {t('settings.homepageUrl')}
           </label>
           <div className="flex gap-2">
             <input
+              id="settings-homepage-url"
               aria-label={t('settings.homepageUrl')}
               value={homepageInput}
               onChange={(e) => {
@@ -241,11 +242,13 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
           }}
           className="pt-1 space-y-1.5"
         >
-          <label className="block text-[12px] text-chrome-muted">
+          <label htmlFor="settings-download-dir" className="block text-[12px] text-chrome-muted">
             {t('settings.downloadDirectory')}
           </label>
           <div className="flex flex-wrap gap-2">
             <input
+              id="settings-download-dir"
+              aria-label={t('settings.downloadDirectory')}
               value={downloadDirInput}
               onChange={(e) => setDownloadDirInput(e.target.value)}
               onBlur={() => void handleSaveDownloadDir()}
@@ -328,6 +331,7 @@ export const StartupSection: React.FC<{ compact?: boolean }> = ({ compact = fals
         <form onSubmit={handleSaveSession} className="flex gap-2">
           <input
             required
+            aria-label={t('sessions.namePlaceholder')}
             value={sessionName}
             onChange={(e) => setSessionName(e.target.value)}
             placeholder={t('sessions.namePlaceholder')}
@@ -694,6 +698,8 @@ export const UpdaterAboutSection: React.FC = () => {
           <div className="max-h-60 overflow-y-auto pr-1">
             <SafeMarkdownPreview
               content={updateState.releaseNotes}
+              copyLabel={t('markdown.copyCode')}
+              copiedLabel={t('markdown.copied')}
               onOpenLink={(url) =>
                 void api.tabs
                   .create({ url, activate: true })

@@ -269,6 +269,7 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
             <label className="block space-y-1">
               <span className="text-[11px] text-chrome-muted">{t('ai.endpoint')}</span>
               <input
+                aria-label={t('ai.endpoint')}
                 value={aiEndpoint}
                 onChange={(e) => setAiEndpoint(e.target.value)}
                 onBlur={() => {
@@ -349,6 +350,7 @@ export const AiAssistantSection: React.FC<{ compact?: boolean }> = ({ compact = 
               <div className="flex gap-1.5">
                 <input
                   type={showApiKey ? 'text' : 'password'}
+                  aria-label={t('ai.apiKey')}
                   value={aiApiKey}
                   onChange={(e) => {
                     setAiApiKey(e.target.value);
@@ -660,6 +662,7 @@ export const BrowserImporterSection: React.FC = () => {
                     ref={csvInputRef}
                     type="file"
                     accept=".csv,text/csv"
+                    aria-label={t('importer.importCsvFile')}
                     onChange={(e) => void handleCsvFileChange(e)}
                     className="hidden"
                   />
@@ -690,7 +693,7 @@ export const BrowserImporterSection: React.FC = () => {
                       )}
                       {importingBrowserId === 'csv'
                         ? t('importer.importing')
-                        : `${t('importer.importBtn')} (CSV)`}
+                        : `${t('importer.importBtn')} ${t('importer.csvTag')}`}
                     </button>
                   )}
                 </div>

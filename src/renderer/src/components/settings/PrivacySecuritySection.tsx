@@ -94,6 +94,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
   const [dohError, setDohError] = useState('');
   const [customProxyDraft, setCustomProxyDraft] = useState(tunnelConfig.customProxyUrl ?? '');
   const [customProxyError, setCustomProxyError] = useState('');
+  const [confirmProxySwitch, setConfirmProxySwitch] = useState(false);
   const [panicConfirm, setPanicConfirm] = useState(false);
   const [burning, setBurning] = useState(false);
   const [customFilterUrlInput, setCustomFilterUrlInput] = useState('');
@@ -113,7 +114,14 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
   useEffect(() => {
     setCustomProxyDraft(tunnelConfig.customProxyUrl ?? '');
     setCustomProxyError('');
+    setConfirmProxySwitch(false);
   }, [tunnelConfig.customProxyUrl]);
+
+  useEffect(() => {
+    if (tunnelStatus.mode === 'proxy') {
+      setConfirmProxySwitch(false);
+    }
+  }, [tunnelStatus.mode]);
 
   useEffect(() => {
     api.security
@@ -683,6 +691,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                   onChange={(e) => {
                     setCustomProxyDraft(e.target.value);
                     if (customProxyError) setCustomProxyError('');
+                    if (confirmProxySwitch) setConfirmProxySwitch(false);
                   }}
                   placeholder={t('tunnel.customProxyPlaceholder')}
                   aria-label={t('tunnel.customProxyLabel')}
@@ -695,9 +704,14 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                     const trimmed = customProxyDraft.trim();
                     if (!isValidCustomProxyUrl(trimmed)) {
                       setCustomProxyError(t('tunnel.invalidProxyUrl'));
+                      setConfirmProxySwitch(false);
                       return;
                     }
                     setCustomProxyError('');
+                    if (tunnelStatus.mode !== 'proxy') {
+                      setConfirmProxySwitch(true);
+                      return;
+                    }
                     void updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
@@ -706,6 +720,38 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
                   {t('tunnel.saveCustomProxy')}
                 </button>
               </div>
+              {confirmProxySwitch && (
+                <div className="w-full rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] p-2.5 space-y-2 text-[11px]">
+                  <p className="text-[var(--aether-warning-fg)] leading-snug font-medium">
+                    {t('tunnel.confirmSwitchToProxy')}
+                  </p>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmProxySwitch(false)}
+                      className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-chrome"
+                    >
+                      {t('common.cancel')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const trimmed = customProxyDraft.trim();
+                        if (!isValidCustomProxyUrl(trimmed)) {
+                          setCustomProxyError(t('tunnel.invalidProxyUrl'));
+                          setConfirmProxySwitch(false);
+                          return;
+                        }
+                        setConfirmProxySwitch(false);
+                        void updateTunnelConfig({ mode: 'proxy', customProxyUrl: trimmed });
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] font-semibold hover:opacity-90"
+                    >
+                      {t('common.confirm')}
+                    </button>
+                  </div>
+                </div>
+              )}
               {customProxyError && (
                 <span className="text-[11px] text-[var(--aether-danger-fg)]">{customProxyError}</span>
               )}
@@ -725,6 +771,9 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
 
       {/* DNS-over-HTTPS (DoH) */}
       <SettingCard title={t('doh.title')} description={t('doh.desc')}>
+        <p className="text-[11px] text-chrome-muted bg-chrome-bg border border-chrome rounded-xl px-3 py-2 leading-snug">
+          {t('tunnel.dohScopeNote')}
+        </p>
         <SettingRow label={t('doh.title')}>
           <ToggleSwitch
             ariaLabel={t('doh.title')}
@@ -1036,11 +1085,16 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
           onSubmit={(e) => void handleAddCustomFilterUrl(e)}
           className="pt-2 space-y-2 border-t border-chrome"
         >
-          <label className="block text-[11px] font-medium text-chrome-muted">
+          <label
+            htmlFor="settings-custom-filter-url"
+            className="block text-[11px] font-medium text-chrome-muted"
+          >
             {t('filters.customListUrlLabel')}
           </label>
           <div className="flex gap-2">
             <input
+              id="settings-custom-filter-url"
+              aria-label={t('filters.customListUrlLabel')}
               value={customFilterUrlInput}
               onChange={(e) => setCustomFilterUrlInput(e.target.value)}
               disabled={customFilterBusy}
@@ -1084,6 +1138,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
       <SettingCard title={t('privacy.forgetfulTitle')} description={t('privacy.forgetfulDesc')}>
         <form onSubmit={handleAddForgetfulDomain} className="flex gap-2">
           <input
+            aria-label={t('privacy.forgetfulTitle')}
             value={forgetfulInput}
             onChange={(e) => setForgetfulInput(e.target.value)}
             placeholder={t('privacy.forgetfulPlaceholder')}
@@ -1130,6 +1185,7 @@ export const PrivacySecuritySection: React.FC<{ compact?: boolean }> = ({ compac
       <SettingCard title={t('settings.customBlocklist')}>
         <form onSubmit={handleAddBlockRule} className="flex gap-2">
           <input
+            aria-label={t('settings.customBlocklist')}
             value={customRule}
             onChange={(e) => setCustomRule(e.target.value)}
             placeholder="ads.example.com"

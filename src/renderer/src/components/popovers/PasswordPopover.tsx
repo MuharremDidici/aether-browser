@@ -373,12 +373,14 @@ export const PasswordPopover: React.FC = () => {
           <form onSubmit={(e) => void handleCommitPrompt(e)} className="space-y-3">
             <div className="space-y-2.5">
               <div>
-                <label className="aether-section-label block mb-1">
+                <label htmlFor="pwd-prompt-username" className="aether-section-label block mb-1">
                   {t('vault.username')}
                 </label>
                 <div className="flex items-center gap-2 h-9 px-2.5 rounded-xl bg-chrome-input border border-chrome focus-within:border-accent">
                   <User className="w-3.5 h-3.5 text-chrome-muted shrink-0" />
                   <input
+                    id="pwd-prompt-username"
+                    aria-label={t('vault.username')}
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder={t('vault.username')}
@@ -412,6 +414,7 @@ export const PasswordPopover: React.FC = () => {
                       ref={masterInputRef}
                       type={showMaster ? 'text' : 'password'}
                       autoFocus
+                      aria-label={t('vault.masterPassPlaceholder')}
                       value={masterPass}
                       onChange={(e) => setMasterPass(e.target.value)}
                       placeholder={t('vault.masterPassPlaceholder')}
@@ -429,6 +432,7 @@ export const PasswordPopover: React.FC = () => {
                   {!passwordPrompt.vaultInitialized && (
                     <input
                       type={showMaster ? 'text' : 'password'}
+                      aria-label={t('vault.confirmPlaceholder')}
                       value={confirmPass}
                       onChange={(e) => setConfirmPass(e.target.value)}
                       placeholder={t('vault.confirmPlaceholder')}
@@ -485,6 +489,7 @@ export const PasswordPopover: React.FC = () => {
                     ref={masterInputRef}
                     type={showMaster ? 'text' : 'password'}
                     autoFocus
+                    aria-label={t('vault.masterPassPlaceholder')}
                     value={masterPass}
                     onChange={(e) => setMasterPass(e.target.value)}
                     placeholder={t('vault.masterPassPlaceholder')}
@@ -502,6 +507,7 @@ export const PasswordPopover: React.FC = () => {
                 {!autofillState.initialized && (
                   <input
                     type={showMaster ? 'text' : 'password'}
+                    aria-label={t('vault.confirmPlaceholder')}
                     value={confirmPass}
                     onChange={(e) => setConfirmPass(e.target.value)}
                     placeholder={t('vault.confirmPlaceholder')}
@@ -567,7 +573,7 @@ export const PasswordPopover: React.FC = () => {
                             ) : (
                               <Copy className="w-3 h-3" />
                             )}
-                            2FA
+                            {t('vault.totpBadge')}
                           </button>
                         )}
                         <button

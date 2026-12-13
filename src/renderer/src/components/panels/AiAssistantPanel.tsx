@@ -65,6 +65,7 @@ export const AiAssistantPanel: React.FC = () => {
   const [includeContext, setIncludeContext] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [stoppedNotice, setStoppedNotice] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
 
@@ -133,7 +134,7 @@ export const AiAssistantPanel: React.FC = () => {
   const activeHost = isWebPage && activeTab ? getHostname(activeTab.url) : '';
   const provider = settings.aiProvider || 'ollama';
   const model = settings.aiModel || 'llama3.2';
-  const hasApiKey = Boolean(settings.aiApiKeyConfigured || settings.aiApiKey);
+  const hasApiKey = Boolean(settings.aiApiKeyConfigured);
   const needsKey = provider !== 'ollama' && provider !== 'custom' && !hasApiKey;
 
   const providerLabel =
@@ -150,6 +151,7 @@ export const AiAssistantPanel: React.FC = () => {
       const seq = ++requestSeqRef.current;
       setLoading(true);
       setErrorBanner(null);
+      setStoppedNotice(false);
       try {
         const res = await api.ai.chat(historyToSend, {
           tabId: includeContext && isWebPage ? (activeTabId ?? undefined) : undefined,
@@ -208,6 +210,7 @@ export const AiAssistantPanel: React.FC = () => {
     setMessages((prev) => [...prev, promptMsg]);
     setLoading(true);
     setErrorBanner(null);
+    setStoppedNotice(false);
     setConfirmClear(false);
     try {
       const res = await api.ai.summarizeTab(activeTabId, lang);
@@ -234,9 +237,12 @@ export const AiAssistantPanel: React.FC = () => {
     }
   };
 
-  const handleStop = () => {
+  const handleStop = (showNotice = true) => {
     requestSeqRef.current += 1;
     setLoading(false);
+    if (showNotice) {
+      setStoppedNotice(true);
+    }
   };
 
   const handleRegenerate = async (assistantIdx: number) => {
@@ -344,9 +350,10 @@ export const AiAssistantPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  handleStop();
+                  handleStop(false);
                   setMessages([]);
                   setErrorBanner(null);
+                  setStoppedNotice(false);
                   setConfirmClear(false);
                 }}
                 className="aether-btn-danger py-0.5 px-2 text-[11px]"
@@ -409,6 +416,20 @@ export const AiAssistantPanel: React.FC = () => {
             </button>
           </div>
         )}
+
+        {stoppedNotice && (
+          <div className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] text-[var(--aether-warning-fg)]">
+            <span className="break-words">{t('ai.stoppedClientNotice')}</span>
+            <button
+              type="button"
+              aria-label={t('common.dismiss')}
+              onClick={() => setStoppedNotice(false)}
+              className="shrink-0 p-0.5 rounded hover:bg-chrome-hover"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Messages */}
@@ -457,7 +478,8 @@ export const AiAssistantPanel: React.FC = () => {
                   <>
                     <SafeMarkdownPreview
                       content={m.content}
-                      copyLabel={t('common.copy')}
+                      copyLabel={t('markdown.copyCode')}
+                      copiedLabel={t('markdown.copied')}
                       onOpenLink={(url) =>
                         void api.tabs
                           .create({ url, activate: true })
@@ -508,7 +530,7 @@ export const AiAssistantPanel: React.FC = () => {
             </span>
             <button
               type="button"
-              onClick={handleStop}
+              onClick={() => handleStop()}
               aria-label={t('ai.stop')}
               className="aether-btn-secondary py-0.5 px-2 text-[11px] shrink-0"
             >
@@ -550,6 +572,7 @@ export const AiAssistantPanel: React.FC = () => {
             rows={2}
             value={input}
             disabled={needsKey}
+            aria-label={t('ai.placeholder')}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
@@ -563,7 +586,7 @@ export const AiAssistantPanel: React.FC = () => {
           {loading ? (
             <button
               type="button"
-              onClick={handleStop}
+              onClick={() => handleStop()}
               aria-label={t('ai.stop')}
               title={t('ai.stop')}
               className="aether-btn-danger p-2.5 shrink-0"

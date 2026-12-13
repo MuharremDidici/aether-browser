@@ -21,6 +21,35 @@ import { isSafeChromeImageSrc } from '../../utils/format';
 import { Checkbox } from '../Checkbox';
 
 const DEFAULT_BOOKMARK_FOLDER = 'Bookmarks Bar';
+const CUSTOM_FOLDERS_STORAGE_KEY = 'aether.bookmarks.customFolders';
+const BOOKMARKS_PAGE_SIZE = 50;
+
+function loadCustomFolders(): string[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_FOLDERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .filter((f): f is string => typeof f === 'string')
+          .map((f) => f.trim())
+          .filter((f) => Boolean(f) && f !== DEFAULT_BOOKMARK_FOLDER)
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomFolders(list: string[]): void {
+  try {
+    localStorage.setItem(CUSTOM_FOLDERS_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function validateBookmarkUrl(raw: string): string | null {
   const trimmed = raw.trim();
@@ -60,7 +89,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
 
   const [search, setSearch] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
-  const [visibleCount, setVisibleCount] = useState(100);
+  const [visibleCount, setVisibleCount] = useState(BOOKMARKS_PAGE_SIZE);
   const [editing, setEditing] = useState<Bookmark | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -69,7 +98,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const [formFolder, setFormFolder] = useState(DEFAULT_BOOKMARK_FOLDER);
   const [urlError, setUrlError] = useState('');
 
-  const [customFolders, setCustomFolders] = useState<string[]>([]);
+  const [customFolders, setCustomFolders] = useState<string[]>(() => loadCustomFolders());
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [renamingFolder, setRenamingFolder] = useState<string | null>(null);
@@ -114,7 +143,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   }, [bookmarks, search, selectedFolder]);
 
   useEffect(() => {
-    setVisibleCount(100);
+    setVisibleCount(BOOKMARKS_PAGE_SIZE);
   }, [search, selectedFolder]);
 
   useEffect(() => {
@@ -193,7 +222,11 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     const name = newFolderName.trim();
     if (!name) return;
     if (!folders.includes(name)) {
-      setCustomFolders((prev) => [...prev, name]);
+      setCustomFolders((prev) => {
+        const next = prev.includes(name) ? prev : [...prev, name];
+        saveCustomFolders(next);
+        return next;
+      });
     }
     setSelectedFolder(name);
     setFormFolder(name);
@@ -209,7 +242,12 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     }
     try {
       await api.bookmarks.renameFolder(oldName, nextName);
-      setCustomFolders((prev) => prev.map((f) => (f === oldName ? nextName : f)));
+      setCustomFolders((prev) => {
+        const mapped = prev.map((f) => (f === oldName ? nextName : f));
+        const next = Array.from(new Set(mapped));
+        saveCustomFolders(next);
+        return next;
+      });
       if (selectedFolder === oldName) setSelectedFolder(nextName);
       setRenamingFolder(null);
       await refreshBookmarks();
@@ -223,7 +261,11 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     if (name === DEFAULT_BOOKMARK_FOLDER) return;
     try {
       await api.bookmarks.deleteFolder(name);
-      setCustomFolders((prev) => prev.filter((f) => f !== name));
+      setCustomFolders((prev) => {
+        const next = prev.filter((f) => f !== name);
+        saveCustomFolders(next);
+        return next;
+      });
       if (selectedFolder === name) setSelectedFolder('ALL');
       setConfirmDeleteFolder(null);
       await refreshBookmarks();
@@ -400,6 +442,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               ref={fileInputRef}
               type="file"
               accept=".html,.htm"
+              aria-label={t('bookmarks.importHtml')}
               onChange={(e) => void handleImportFile(e)}
               className="hidden"
             />
@@ -417,6 +460,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               autoFocus
               required
               value={newFolderName}
+              aria-label={t('bookmarks.folderNamePlaceholder')}
               onChange={(e) => setNewFolderName(e.target.value)}
               placeholder={t('bookmarks.folderNamePlaceholder')}
               className="flex-1 min-w-0 px-2.5 py-1 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
@@ -476,6 +520,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                     >
                       <input
                         autoFocus
+                        aria-label={t('bookmarks.folderRename')}
                         value={renameFolderInput}
                         onChange={(e) => setRenameFolderInput(e.target.value)}
                         onKeyDown={(e) => {
@@ -595,6 +640,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 <Search className="w-4 h-4 text-chrome-muted shrink-0" />
                 <input
                   value={search}
+                  aria-label={t('bookmarks.searchPlaceholder')}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder={t('bookmarks.searchPlaceholder')}
                   className="flex-1 min-w-0 bg-transparent text-[13px] outline-none placeholder:text-chrome-muted"
@@ -667,6 +713,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 >
                   <input
                     required
+                    aria-label={t('bookmarks.titlePlaceholder')}
                     value={formTitle}
                     onChange={(e) => setFormTitle(e.target.value)}
                     placeholder={t('bookmarks.titlePlaceholder')}
@@ -674,6 +721,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                   />
                   <input
                     required
+                    aria-label="URL"
                     value={formUrl}
                     onChange={(e) => {
                       setFormUrl(e.target.value);
@@ -683,6 +731,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                     className="px-2.5 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
                   />
                   <input
+                    aria-label={t('bookmarks.folderPlaceholder')}
                     value={formFolder}
                     onChange={(e) => setFormFolder(e.target.value)}
                     list="aether-bookmark-folders"
@@ -930,7 +979,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                     <div className="flex justify-center pt-2">
                       <button
                         type="button"
-                        onClick={() => setVisibleCount((c) => c + 100)}
+                        onClick={() => setVisibleCount((c) => c + BOOKMARKS_PAGE_SIZE)}
                         className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
                       >
                         {t('common.loadMore')} ({filtered.length - visibleCount})

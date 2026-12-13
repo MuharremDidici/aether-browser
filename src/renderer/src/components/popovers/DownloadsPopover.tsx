@@ -4,13 +4,6 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
-  File,
-  FileArchive,
-  FileAudio,
-  FileCode,
-  FileImage,
-  FileText,
-  FileVideo,
   FolderOpen,
   Pause,
   Play,
@@ -27,34 +20,11 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { renderDownloadFileIcon } from '../../utils/downloadIcons';
 import { computeItemDownloadProgress } from '../../utils/downloads';
 import { formatBytes, formatNumber, formatSpeed } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
-
-function getFileTypeIcon(filename: string, mimeType: string) {
-  const ext = filename.split('.').pop()?.toLowerCase() ?? '';
-  const mime = (mimeType || '').toLowerCase();
-  if (mime.startsWith('image/') || /^(png|jpe?g|gif|webp|svg|ico|bmp|avif)$/.test(ext)) {
-    return <FileImage className="w-4 h-4 text-[var(--aether-info-fg)]" />;
-  }
-  if (mime.startsWith('video/') || /^(mp4|mkv|webm|mov|avi)$/.test(ext)) {
-    return <FileVideo className="w-4 h-4 text-accent" />;
-  }
-  if (mime.startsWith('audio/') || /^(mp3|wav|flac|ogg|aac|m4a)$/.test(ext)) {
-    return <FileAudio className="w-4 h-4 text-[var(--aether-success-fg)]" />;
-  }
-  if (/^(zip|rar|7z|tar|gz|bz2|xz)$/.test(ext) || mime.includes('zip') || mime.includes('compressed')) {
-    return <FileArchive className="w-4 h-4 text-[var(--aether-warning-fg)]" />;
-  }
-  if (/^(js|ts|tsx|jsx|json|rs|py|html|css|md|xml|yml|yaml|sh|ps1)$/.test(ext)) {
-    return <FileCode className="w-4 h-4 text-accent" />;
-  }
-  if (/^(pdf|doc|docx|txt|csv|rtf|xlsx)$/.test(ext) || mime.includes('pdf') || mime.startsWith('text/')) {
-    return <FileText className="w-4 h-4 text-chrome-secondary" />;
-  }
-  return <File className="w-4 h-4 text-chrome-muted" />;
-}
 
 export const DownloadsPopover: React.FC = () => {
   const { api } = useSettings();
@@ -65,6 +35,8 @@ export const DownloadsPopover: React.FC = () => {
   const { t, lang } = useI18n();
 
   const [confirmOpenId, setConfirmOpenId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmClearCompleted, setConfirmClearCompleted] = useState(false);
 
   const isOpen = activePopover === 'downloads';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -78,6 +50,8 @@ export const DownloadsPopover: React.FC = () => {
     if (isOpen) {
       clearUnreadDownload();
       setConfirmOpenId(null);
+      setConfirmDeleteId(null);
+      setConfirmClearCompleted(false);
     }
   }, [isOpen, clearUnreadDownload]);
 
@@ -161,7 +135,7 @@ export const DownloadsPopover: React.FC = () => {
             type="button"
             title={t('downloads.clearCompleted')}
             aria-label={t('downloads.clearCompleted')}
-            onClick={() => runAction(() => api.downloads.clearCompleted())}
+            onClick={() => setConfirmClearCompleted((v) => !v)}
             className="btn-ghost w-7 h-7 hover:text-[var(--aether-danger-fg)]"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -184,6 +158,32 @@ export const DownloadsPopover: React.FC = () => {
       }
     >
       <div className="p-3.5 space-y-2">
+        {hasClearable && confirmClearCompleted && (
+          <div className="p-2.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2 text-[11px]">
+            <div className="text-[var(--aether-danger-fg)] leading-snug font-medium">
+              {t('downloads.confirmClearCompleted')}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmClearCompleted(false);
+                  runAction(() => api.downloads.clearCompleted());
+                }}
+                className="aether-btn-danger py-1 px-2.5 text-[11px]"
+              >
+                {t('common.confirm')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClearCompleted(false)}
+                className="aether-btn-secondary py-1 px-2.5 text-[11px]"
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
+        )}
         {recentDownloads.length === 0 ? (
           <div className="text-center py-9 px-3 text-chrome-muted text-[12px] space-y-2">
             <div className="w-10 h-10 rounded-2xl bg-chrome-bg border border-chrome flex items-center justify-center mx-auto text-chrome-muted">
@@ -213,7 +213,7 @@ export const DownloadsPopover: React.FC = () => {
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="flex items-start gap-2.5 min-w-0 flex-1">
                     <span className="w-8 h-8 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
-                      {getFileTypeIcon(dl.filename, dl.mimeType)}
+                      {renderDownloadFileIcon(dl.filename, dl.mimeType, 'icon')}
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -346,13 +346,40 @@ export const DownloadsPopover: React.FC = () => {
                       type="button"
                       aria-label={`${t('common.delete')} ${dl.filename}`}
                       title={t('common.delete')}
-                      onClick={() => void handleDelete(dl.id)}
+                      onClick={() => setConfirmDeleteId(dl.id)}
                       className="btn-ghost w-7 h-7 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
+
+                {confirmDeleteId === dl.id && (
+                  <div className="p-2.5 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] space-y-2 text-[11px]">
+                    <div className="text-[var(--aether-danger-fg)] leading-snug font-medium">
+                      {t('downloads.confirmRemove')}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDeleteId(null);
+                          void handleDelete(dl.id);
+                        }}
+                        className="aether-btn-danger py-1 px-2.5 text-[11px]"
+                      >
+                        {t('common.confirm')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="aether-btn-secondary py-1 px-2.5 text-[11px]"
+                      >
+                        {t('common.cancel')}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {isConfirmingDangerous && (
                   <div className="p-2.5 rounded-lg bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] space-y-2 text-[11px]">

@@ -1,18 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Archive,
   Check,
   CheckCircle2,
   Copy,
   Download,
   ExternalLink,
-  File,
-  FileCode,
-  FileImage,
-  FileMusic,
-  FileText,
-  FileVideo,
   FolderOpen,
   Pause,
   Play,
@@ -26,75 +19,31 @@ import {
 import type { DownloadItem } from '@shared/types';
 import { useDownloads, useSettings, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { renderDownloadFileIcon } from '../../utils/downloadIcons';
 import { computeItemDownloadProgress } from '../../utils/downloads';
 import { formatBytes, formatSpeed } from '../../utils/format';
 import { ModalShell } from '../ModalShell';
 
 type DownloadFilter = 'all' | 'in-progress' | 'completed' | 'failed';
+const DOWNLOADS_PAGE_SIZE = 50;
 
-function formatEtaSeconds(remainingBytes: number, speedBytesPerSec: number): string | null {
+function formatEtaSeconds(
+  remainingBytes: number,
+  speedBytesPerSec: number,
+  units: { sec: string; min: string; hour: string }
+): string | null {
   if (remainingBytes <= 0 || speedBytesPerSec <= 0) return null;
   const secs = Math.ceil(remainingBytes / speedBytesPerSec);
   if (!Number.isFinite(secs) || secs <= 0) return null;
-  if (secs < 60) return `${secs}s`;
+  if (secs < 60) return `${secs}${units.sec}`;
   const mins = Math.floor(secs / 60);
   const remSecs = secs % 60;
-  if (mins < 60) return remSecs > 0 ? `${mins}m ${remSecs}s` : `${mins}m`;
+  if (mins < 60) {
+    return remSecs > 0 ? `${mins}${units.min} ${remSecs}${units.sec}` : `${mins}${units.min}`;
+  }
   const hrs = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
-}
-
-function renderFileTypeIcon(filename: string, mimeType: string) {
-  const lower = filename.toLowerCase();
-  const mime = mimeType.toLowerCase();
-  if (mime.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/.test(lower)) {
-    return (
-      <div className="w-9 h-9 rounded-xl bg-[var(--aether-info-bg)] text-[var(--aether-info-fg)] flex items-center justify-center shrink-0">
-        <FileImage className="w-4 h-4" />
-      </div>
-    );
-  }
-  if (mime.startsWith('video/') || /\.(mp4|mkv|webm|mov|avi)$/.test(lower)) {
-    return (
-      <div className="w-9 h-9 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
-        <FileVideo className="w-4 h-4" />
-      </div>
-    );
-  }
-  if (mime.startsWith('audio/') || /\.(mp3|wav|flac|ogg|aac|m4a)$/.test(lower)) {
-    return (
-      <div className="w-9 h-9 rounded-xl bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] flex items-center justify-center shrink-0">
-        <FileMusic className="w-4 h-4" />
-      </div>
-    );
-  }
-  if (/\.(zip|rar|7z|tar|gz|bz2|xz)$/.test(lower)) {
-    return (
-      <div className="w-9 h-9 rounded-xl bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] flex items-center justify-center shrink-0">
-        <Archive className="w-4 h-4" />
-      </div>
-    );
-  }
-  if (/\.(json|js|ts|tsx|jsx|rs|py|html|css|xml|yaml|yml)$/.test(lower)) {
-    return (
-      <div className="w-9 h-9 rounded-xl bg-accent-soft text-accent flex items-center justify-center shrink-0">
-        <FileCode className="w-4 h-4" />
-      </div>
-    );
-  }
-  if (mime === 'application/pdf' || /\.(pdf|docx?|xlsx?|pptx?|txt|md|csv)$/.test(lower)) {
-    return (
-      <div className="w-9 h-9 rounded-xl bg-chrome-elevated text-chrome-secondary flex items-center justify-center shrink-0">
-        <FileText className="w-4 h-4" />
-      </div>
-    );
-  }
-  return (
-    <div className="w-9 h-9 rounded-xl bg-chrome-elevated text-chrome-muted flex items-center justify-center shrink-0">
-      <File className="w-4 h-4" />
-    </div>
-  );
+  return remMins > 0 ? `${hrs}${units.hour} ${remMins}${units.min}` : `${hrs}${units.hour}`;
 }
 
 export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
@@ -104,6 +53,9 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const { t } = useI18n();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<DownloadFilter>('all');
+  const [visibleCount, setVisibleCount] = useState(DOWNLOADS_PAGE_SIZE);
+  const [confirmClearCompleted, setConfirmClearCompleted] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmDangerousItem, setConfirmDangerousItem] = useState<DownloadItem | null>(null);
   const [copiedShaId, setCopiedShaId] = useState<string | null>(null);
   const shaTimerRef = useRef<number | null>(null);
@@ -139,6 +91,10 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
 
   const hasClearable = counts.completed > 0 || counts.failed > 0;
 
+  useEffect(() => {
+    if (!hasClearable) setConfirmClearCompleted(false);
+  }, [hasClearable]);
+
   const filteredDownloads = useMemo(() => {
     const q = search.trim().toLowerCase();
     return downloads.filter((dl) => {
@@ -156,6 +112,15 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     });
   }, [downloads, filter, search]);
 
+  useEffect(() => {
+    setVisibleCount(DOWNLOADS_PAGE_SIZE);
+  }, [search, filter]);
+
+  const visibleDownloads = useMemo(
+    () => filteredDownloads.slice(0, visibleCount),
+    [filteredDownloads, visibleCount]
+  );
+
   const groupedDownloads = useMemo(() => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -165,7 +130,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     const yesterday = { label: t('history.yesterday'), items: [] as DownloadItem[] };
     const older = { label: t('history.older'), items: [] as DownloadItem[] };
 
-    for (const dl of filteredDownloads) {
+    for (const dl of visibleDownloads) {
       const ts = dl.completedAt || dl.startedAt;
       if (ts >= startOfToday) today.items.push(dl);
       else if (ts >= startOfYesterday) yesterday.items.push(dl);
@@ -173,7 +138,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     }
 
     return [today, yesterday, older].filter((g) => g.items.length > 0);
-  }, [filteredDownloads, t]);
+  }, [visibleDownloads, t]);
 
   const filterPills: { id: DownloadFilter; label: string; count: number }[] = [
     { id: 'all', label: t('common.all'), count: counts.all },
@@ -248,16 +213,42 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
               </span>
             )}
           </div>
-          {hasClearable && (
-            <button
-              type="button"
-              onClick={() => runAction(() => api.downloads.clearCompleted())}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              {t('downloads.clearCompleted')}
-            </button>
-          )}
+          {hasClearable &&
+            (confirmClearCompleted ? (
+              <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[12px]">
+                <span className="text-[var(--aether-danger-fg)] font-medium">
+                  {t('downloads.confirmClearCompleted')}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmClearCompleted(false);
+                      runAction(() => api.downloads.clearCompleted());
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-semibold"
+                  >
+                    {t('common.confirm')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearCompleted(false)}
+                    className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px]"
+                  >
+                    {t('common.cancel')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearCompleted(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[12px] font-medium"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {t('downloads.clearCompleted')}
+              </button>
+            ))}
         </div>
 
         <div className="space-y-2.5 shrink-0">
@@ -341,7 +332,9 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1 flex items-start gap-2.5">
-                          <div className="mt-0.5">{renderFileTypeIcon(dl.filename, dl.mimeType)}</div>
+                          <div className="mt-0.5">
+                            {renderDownloadFileIcon(dl.filename, dl.mimeType, 'badge')}
+                          </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2 flex-wrap">
                               <span className="text-[13px] font-semibold truncate">
@@ -458,13 +451,40 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                             type="button"
                             aria-label={`${t('common.delete')} ${dl.filename}`}
                             title={t('common.delete')}
-                            onClick={() => void handleDelete(dl.id)}
+                            onClick={() => setConfirmDeleteId(dl.id)}
                             className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         </div>
                       </div>
+
+                      {confirmDeleteId === dl.id && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[11.5px]">
+                          <span className="text-[var(--aether-danger-fg)] font-medium">
+                            {t('downloads.confirmRemove')}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                void handleDelete(dl.id);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90"
+                            >
+                              {t('common.confirm')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px]"
+                            >
+                              {t('common.cancel')}
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {/* Progress bar */}
                       {(dl.state === 'progressing' || dl.state === 'paused') && (
@@ -508,7 +528,12 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                                     const eta = hasKnownTotal
                                       ? formatEtaSeconds(
                                           Math.max(0, dl.totalBytes - dl.receivedBytes),
-                                          dl.speedBytesPerSec
+                                          dl.speedBytesPerSec,
+                                          {
+                                            sec: t('common.unitSecShort'),
+                                            min: t('common.unitMinShort'),
+                                            hour: t('common.unitHourShort'),
+                                          }
                                         )
                                       : null;
                                     return eta ? `${speed} · ~${eta}` : speed;
@@ -552,6 +577,17 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 })}
               </div>
             ))
+          )}
+          {filteredDownloads.length > visibleCount && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + DOWNLOADS_PAGE_SIZE)}
+                className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
+              >
+                {t('common.loadMore')} ({filteredDownloads.length - visibleCount})
+              </button>
+            </div>
           )}
         </div>
       </div>

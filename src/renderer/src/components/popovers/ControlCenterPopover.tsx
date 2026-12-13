@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo } from 'react';
 import {
   BookOpen,
   ChevronRight,
@@ -19,7 +19,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { EcoMode, MediaSessionInfo } from '@shared/types';
+import type { EcoMode } from '@shared/types';
 import {
   useMetrics,
   useOverlay,
@@ -30,10 +30,10 @@ import {
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { useMediaSessions } from '../../hooks/useMediaSessions';
 import { getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
 import { resolveScheduledTheme, resolveThemePolarity } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
-import { buildLocalMediaSessions } from './mediaUtils';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 const ECO_ORDER: EcoMode[] = ['balanced', 'eco', 'ultra-eco', 'performance'];
@@ -44,7 +44,6 @@ export const ControlCenterPopover: React.FC = () => {
   const { metrics } = useMetrics();
   const { tunnelStatus, quickToggleTunnel } = useTunnel();
   const {
-    tabs,
     activeTab,
     splitView,
     toggleReaderMode,
@@ -68,31 +67,7 @@ export const ControlCenterPopover: React.FC = () => {
     '.aether-omnibox',
   ]);
 
-  const [sessions, setSessions] = useState<MediaSessionInfo[]>(() => buildLocalMediaSessions(tabs));
-  const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
-
-  const loadSessions = useCallback(async () => {
-    try {
-      const remote = await api.media.list();
-      if (Array.isArray(remote)) {
-        setSessions(remote);
-        return;
-      }
-    } catch {
-      // fall back to live tab snapshot
-    }
-    setSessions(buildLocalMediaSessions(tabsRef.current));
-  }, [api]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    void loadSessions();
-    const timer = window.setInterval(() => {
-      void loadSessions();
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [isOpen, loadSessions]);
+  const { sessions, loadSessions } = useMediaSessions(isOpen);
 
   const primaryMedia = useMemo(() => {
     if (sessions.length === 0) return null;

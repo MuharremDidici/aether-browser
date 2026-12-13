@@ -95,65 +95,68 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
   const monogram = getEntryMonogram(entry.title, entry.origin);
   const totpPeriod = totp?.period || 30;
 
+  const entrySummary = (
+    <>
+      <div
+        aria-hidden="true"
+        className="w-9 h-9 rounded-xl flex items-center justify-center text-[12px] font-bold text-white shrink-0 shadow-sm mt-0.5"
+        style={{ backgroundColor: avatarColor }}
+      >
+        {monogram}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2">
+          <span className="text-[13.5px] font-semibold text-chrome truncate">
+            {entry.title}
+          </span>
+          {entry.hasTotp && (
+            <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10.5px] font-semibold shrink-0">
+              {t('vault.totpBadge')}
+            </span>
+          )}
+        </div>
+        <div className="text-[11.5px] text-chrome-muted truncate">
+          {entry.username}
+          {entry.origin ? ` • ${entry.origin}` : ''}
+        </div>
+        {entry.notes && (
+          <div className="mt-1 flex items-center gap-1 text-[11px] text-chrome-muted truncate">
+            <FileText className="w-3 h-3 shrink-0 opacity-70" />
+            <span className="truncate">{entry.notes}</span>
+          </div>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <div
-      tabIndex={onSelect ? 0 : undefined}
-      onClick={onSelect}
-      onKeyDown={(e) => {
-        if (onSelect && (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
-          e.preventDefault();
-          onSelect();
-        }
-      }}
-      className={`aether-card p-3.5 rounded-2xl space-y-2.5 transition-[background-color,border-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)] ${
-        onSelect ? 'cursor-pointer' : ''
-      } ${selected ? 'border-accent bg-accent-soft/40' : ''}`}
+      className={`aether-card p-3.5 rounded-2xl space-y-2.5 transition-[background-color,border-color,box-shadow] ${
+        selected ? 'border-accent bg-accent-soft/40' : ''
+      }`}
     >
       <div className={`flex ${compact ? 'flex-col gap-2.5' : 'items-start justify-between gap-3'}`}>
-        <div className="min-w-0 flex-1 flex items-start gap-3">
-          <div
-            aria-hidden="true"
-            className="w-9 h-9 rounded-xl flex items-center justify-center text-[12px] font-bold text-white shrink-0 shadow-sm mt-0.5"
-            style={{ backgroundColor: avatarColor }}
-          >
-            {monogram}
-          </div>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="text-[13.5px] font-semibold text-chrome truncate">
-                {entry.title}
-              </span>
-              {entry.hasTotp && (
-                <span className="px-1.5 py-0.5 rounded-md bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10.5px] font-semibold shrink-0">
-                  {t('vault.totpBadge')}
-                </span>
-              )}
+        <div className="min-w-0 flex-1">
+          {onSelect ? (
+            <button
+              type="button"
+              tabIndex={0}
+              onClick={onSelect}
+              className="w-full min-w-0 flex items-start gap-3 text-left cursor-pointer rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+            >
+              {entrySummary}
+            </button>
+          ) : (
+            <div className="min-w-0 flex-1 flex items-start gap-3">{entrySummary}</div>
+          )}
+          {revealedPassword && (
+            <div className="mt-2 ml-12 px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome font-mono text-[12px] text-[var(--aether-success-fg)] select-text break-all max-w-full">
+              {revealedPassword}
             </div>
-            <div className="text-[11.5px] text-chrome-muted truncate">
-              {entry.username}
-              {entry.origin ? ` • ${entry.origin}` : ''}
-            </div>
-            {entry.notes && (
-              <div className="mt-1 flex items-center gap-1 text-[11px] text-chrome-muted truncate">
-                <FileText className="w-3 h-3 shrink-0 opacity-70" />
-                <span className="truncate">{entry.notes}</span>
-              </div>
-            )}
-            {revealedPassword && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className="mt-2 px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome font-mono text-[12px] text-[var(--aether-success-fg)] select-text break-all max-w-full"
-              >
-                {revealedPassword}
-              </div>
-            )}
-          </div>
+          )}
         </div>
 
-        <div
-          className="flex flex-wrap items-center gap-1 shrink-0"
-          onClick={(e) => e.stopPropagation()}
-        >
+        <div className="flex flex-wrap items-center gap-1 shrink-0">
           <button
             type="button"
             title={`${t('common.copy')} ${t('vault.userBtn')}`}
@@ -241,10 +244,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
 
       {/* Live 6-digit TOTP 2FA bar with circular countdown ring */}
       {entry.hasTotp && totp && (
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-chrome"
-        >
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-chrome">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <TotpCountdownRing remainingSecs={totp.remainingSecs} period={totpPeriod} size={26} />
             <div className="min-w-0">

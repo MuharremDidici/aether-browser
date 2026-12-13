@@ -47,8 +47,6 @@ import {
 import { useI18n } from '../../i18n';
 import {
   formatDate,
-  formatMB,
-  formatNumber,
   formatTime,
   fuzzyMatch,
   getHostname,
@@ -160,6 +158,7 @@ export const NewTabPage: React.FC = () => {
   const remoteSuggestSeqRef = useRef<number>(0);
   const hasManualSelectionRef = useRef(false);
   const searchBlurTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [now, setNow] = useState(() => new Date());
   const [dials, setDials] = useState<QuickDial[]>(() => loadQuickDials());
   const [backdrop, setBackdrop] = useState<BackdropId>(() => loadBackdrop());
@@ -183,6 +182,10 @@ export const NewTabPage: React.FC = () => {
   );
 
   useEffect(() => {
+    const prev = notesSaverRef.current;
+    if (prev) {
+      void prev.flush();
+    }
     notesSaverRef.current = createNotesSaveController(
       (serialized) => api.notes.save(serialized),
       () => setNoteSaved(true),
@@ -211,7 +214,7 @@ export const NewTabPage: React.FC = () => {
     let active = true;
     const wsFilter = activeWorkspace?.strictIsolation ? activeWorkspaceId : null;
     Promise.all([
-      api.history.query('', 8, wsFilter).catch(() => [] as HistoryEntry[]),
+      api.history.query('', 40, wsFilter).catch(() => [] as HistoryEntry[]),
       api.tabs.getClosed().catch(() => [] as ClosedTabEntry[]),
     ]).then(([hist, closed]) => {
       if (!active) return;
@@ -223,7 +226,7 @@ export const NewTabPage: React.FC = () => {
         if (seenHosts.has(host)) continue;
         seenHosts.add(host);
         unique.push(h);
-        if (unique.length >= 4) break;
+        if (unique.length >= 6) break;
       }
       setRecentHistory(unique);
       setClosedTabs(closed.slice(0, 2));
@@ -788,6 +791,10 @@ export const NewTabPage: React.FC = () => {
                         setCommandPaletteOpen(true);
                       } else {
                         setNexusMode(m.id);
+                        if (m.id === 'tabs') {
+                          setSearchFocused(true);
+                          window.requestAnimationFrame(() => searchInputRef.current?.focus());
+                        }
                       }
                     }}
                     className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-[11.5px] font-medium transition-[background-color,border-color,color,transform] active:scale-[0.97] ${
@@ -840,8 +847,10 @@ export const NewTabPage: React.FC = () => {
                 )}
 
                 <input
+                  ref={searchInputRef}
                   type="text"
                   value={query}
+                  aria-label={nexusPlaceholder}
                   onChange={(e) => {
                     setQuery(e.target.value);
                     setSearchFocused(true);
@@ -933,8 +942,15 @@ export const NewTabPage: React.FC = () => {
                   />
                 )}
 
-              {nexusMode === 'tabs' && (
-                <div className="aether-glass-popover mt-2 rounded-2xl border border-chrome p-1.5 space-y-0.5">
+              {nexusMode === 'tabs' && searchFocused && (
+                <div
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setSearchFocused(false);
+                    }
+                  }}
+                  className="aether-glass-popover mt-2 rounded-2xl border border-chrome p-1.5 space-y-0.5"
+                >
                   {matchingTabs.length === 0 ? (
                     <div className="py-4 text-center text-[12px] text-chrome-muted">
                       {t('switcher.noMatches')}
@@ -948,7 +964,9 @@ export const NewTabPage: React.FC = () => {
                         <button
                           key={tab.id}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={async () => {
+                            setSearchFocused(false);
                             try {
                               if (tab.workspaceId !== activeWorkspaceId) {
                                 await api.workspaces.switch(tab.workspaceId);
@@ -1115,27 +1133,10 @@ export const NewTabPage: React.FC = () => {
               {/* Single-Row Studio Pulse Bar */}
               {showTelemetryCard && (
                 <section className="aether-ntp-surface rounded-2xl border border-chrome px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-4 text-[11.5px]">
+                  <div className="flex flex-wrap items-center gap-3 text-[11.5px]">
                     <span className="inline-flex items-center gap-1.5 font-semibold text-chrome">
                       <Cpu className="w-3.5 h-3.5 text-accent" />
                       {t('newtab.quickControls')}
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 text-chrome-muted">
-                      <Shield className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
-                      <span className="font-semibold tabular-nums text-chrome">
-                        {formatNumber(shieldStats.totalBlocked, lang)}
-                      </span>
-                      <span>{t('shield.adsBlocked')}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 text-chrome-muted">
-                      <Moon className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />
-                      <span className="font-semibold tabular-nums text-chrome">
-                        {metrics ? formatMB(metrics.estimatedMemorySavedMB) : '0 MB'}
-                      </span>
-                      <span>{t('eco.ramSaved')}</span>
-                    </span>
-                    <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-accent-soft text-accent">
-                      {ecoLabel}
                     </span>
                   </div>
 
@@ -1222,6 +1223,7 @@ export const NewTabPage: React.FC = () => {
                   </div>
                   <textarea
                     rows={3}
+                    aria-label={t('notes.title')}
                     value={activeNote.content}
                     onChange={(e) => handleNoteChange(e.target.value)}
                     onBlur={() => void notesSaverRef.current.flush()}

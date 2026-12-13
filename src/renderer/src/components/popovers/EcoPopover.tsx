@@ -182,7 +182,7 @@ export const EcoPopover: React.FC = () => {
       title={t('eco.title')}
       headerExtra={
         <span className="aether-badge bg-chrome-bg border border-chrome text-chrome-secondary font-mono mr-1">
-          {metrics ? `${metrics.totalCpuPercent.toFixed(1)}% CPU` : '—'}
+          {metrics ? `${metrics.totalCpuPercent.toFixed(1)}% ${t('perf.colCpu')}` : '—'}
         </span>
       }
       footer={
@@ -228,7 +228,7 @@ export const EcoPopover: React.FC = () => {
           </div>
           <div className="py-2.5 px-2">
             <div className="text-[13.5px] font-bold text-[var(--aether-success-fg)] tabular-nums">
-              {metrics ? formatMB(metrics.estimatedMemorySavedMB) : '0 MB'}
+              {metrics ? formatMB(metrics.estimatedMemorySavedMB) : formatMB(0)}
             </div>
             <div className="text-[10.5px] text-chrome-muted truncate mt-0.5">{t('eco.ramSaved')}</div>
           </div>
@@ -361,7 +361,8 @@ export const EcoPopover: React.FC = () => {
               {NET_PRESETS.map((preset) => {
                 const isSelected =
                   preset.downKbps === 0
-                    ? !limiter.networkLimitEnabled || limiter.networkDownloadKbps === 0
+                    ? !limiter.networkLimitEnabled ||
+                      (limiter.networkDownloadKbps === 0 && limiter.networkUploadKbps === 0)
                     : limiter.networkLimitEnabled &&
                       limiter.networkDownloadKbps === preset.downKbps;
                 return (

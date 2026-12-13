@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ExternalLink,
   Globe,
@@ -17,9 +17,9 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
+import { useMediaSessions } from '../../hooks/useMediaSessions';
 import { getHostname, isSafeChromeImageSrc } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
-import { buildLocalMediaSessions } from './mediaUtils';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
 
 const MediaFavicon: React.FC<{ favicon?: string }> = ({ favicon }) => {
@@ -46,7 +46,7 @@ export const MediaHubPopover: React.FC = () => {
   const { api } = useSettings();
   const { showToast } = useToast();
   const { activePopover, setActivePopover } = useOverlay();
-  const { tabs, activeWorkspaceId } = useTabsCore();
+  const { activeWorkspaceId } = useTabsCore();
   const { t } = useI18n();
 
   const isOpen = activePopover === 'media';
@@ -55,31 +55,7 @@ export const MediaHubPopover: React.FC = () => {
     ariaLabelButtonSelector(t('controlCenter.title')),
   ]);
 
-  const [sessions, setSessions] = useState<MediaSessionInfo[]>(() => buildLocalMediaSessions(tabs));
-  const tabsRef = useRef(tabs);
-  tabsRef.current = tabs;
-
-  const loadSessions = useCallback(async () => {
-    try {
-      const remote = await api.media.list();
-      if (Array.isArray(remote)) {
-        setSessions(remote);
-        return;
-      }
-    } catch {
-      // fallback to tabs snapshot
-    }
-    setSessions(buildLocalMediaSessions(tabsRef.current));
-  }, [api]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    void loadSessions();
-    const timer = window.setInterval(() => {
-      void loadSessions();
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [isOpen, loadSessions]);
+  const { sessions, loadSessions } = useMediaSessions(isOpen);
 
   if (!isOpen) return null;
 
@@ -275,7 +251,7 @@ export const MediaHubPopover: React.FC = () => {
                     }`}
                   >
                     <PictureInPicture2 className="w-3.5 h-3.5" />
-                    PiP
+                    {t('media.pipShort')}
                   </button>
                 </div>
               </div>
