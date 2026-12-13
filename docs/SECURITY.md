@@ -1,6 +1,6 @@
 # Aether Browser v2 — Security Architecture & Threat Model
 
-**Version:** 2.6.6 (Native Rust + System WebView2 + 4-Engine `adblock-rust` + Aether Tunnel + Hardened Vault Pro)  
+**Version:** 2.6.7 (Native Rust + System WebView2 + 4-Engine `adblock-rust` + Aether Tunnel + Hardened Vault Pro)  
 **Scope:** Rust Memory Safety, WebView2 AppContainer & Container Isolation, STRIDE Threat Model, Authenticated WebMessage Bridge, 4-Engine Network/Scriptlet Shield, `aether-tunnel` Proxy/DoH/Tor Isolation, Safe Browsing & IDN Guard, Download & Self-Updater Security, and Hardened Pure-Rust Vault Pro + DPAPI Secrets
 
 ---
@@ -19,7 +19,7 @@ Four concentric trust boundaries protect the user:
 
 ## 2. STRIDE Threat Model
 
-| Category | Threat Scenario | Attack Surface | Concrete Mitigation in Aether v2.6.6 |
+| Category | Threat Scenario | Attack Surface | Concrete Mitigation in Aether v2.6.7 |
 | :--- | :--- | :--- | :--- |
 | **Spoofing** | Malicious webpage attempts to invoke Rust host IPC, forge selection messages, spoof a trusted brand via IDN homographs, or hijack local proxy. | Child `WebView2`, `WebMessage`, Omnibox, Local Proxy | Child tabs have **no `wry` JSON-RPC `ipc_handler`**. The selection-toolbar `WebMessage` requires a per-tab 256-bit CSPRNG closure-scoped token (immune to `Object.prototype.toJSON` leaks) and strict action/length validation. **RFC 3492 punycode + mixed-script/brand homograph + userinfo guard** blocks spoofed domains in `NavigationStarting` & `NewWindowRequested`. Chrome UI renders exclusively from `aether://localhost` (`rust-embed`). `aether-tunnel` enforces constant-time Basic `Proxy-Authorization` (`407 Proxy Authentication Required`). |
 | **Tampering** | On-path MITM downgrades HTTP traffic, swaps staged updater binary (TOCTOU), tampers with `vault.enc.json`, or alters downloads. | Network, Self-Updater, Downloads, Disk | **HTTPS-Only** upgrades `http://` → `https://` in a single `NavigationStarting` pass (respecting allowlist & per-site overrides), **fail-closed DoH** (`upstream.rs`, `doh.rs`) encrypts DNS queries, and `TEMP_CERT_BYPASSES` are scoped per workspace/private origin (`security_cert.rs`). **Native Self-Updater (`updater.rs`, `release.yml`)** eliminates TOCTOU via single-handle `FILE_SHARE_READ` verification, fail-closed `SHA256SUMS.txt` checks, and optional Authenticode signing. **Vault Pro** protects every entry with AES-256-GCM + AAD (binding entry ID & version) **and** a whole-vault HMAC-SHA256 MAC. **Downloads** verify streaming **SHA-256** (`sha2`) and write NTFS **Mark-of-the-Web** (`Zone.Identifier`). |

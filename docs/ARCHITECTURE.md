@@ -1,6 +1,6 @@
 # Aether Browser v2 — System Architecture
 
-**Version:** 2.6.6 (Native Rust + System WebView2 + 4-Engine `adblock-rust` + Aether Tunnel)  
+**Version:** 2.6.7 (Native Rust + System WebView2 + 4-Engine `adblock-rust` + Aether Tunnel)  
 **Host Stack:** Rust (`stable-x86_64-pc-windows-msvc` · `tao` · `wry` · `webview2-com` · `windows` · `adblock` · `aes-gcm` · `scrypt` · `zeroize` · `arti-client` · `sysinfo` · `rust-embed`)  
 **Chrome UI Stack:** React 19 · TypeScript · Pure Vite 6 · Tailwind CSS (embedded into `aether-browser.exe` via `aether://localhost`)  
 **Platform:** Windows 10 / 11 (x64)
@@ -137,7 +137,7 @@ aether-browser/
 │   │   ├── types.ts                          # Canonical domain interfaces (1:1 with aether-core::models)
 │   │   ├── security-types.ts                 # Shield, Tunnel, Permissions, Vault Pro, TOTP & Health types
 │   │   ├── ipc.ts                            # Canonical IPC_INVOKE, IPC_EVENTS & AetherAPI contracts
-│   │   └── constants.ts                      # APP_VERSION 2.6.6, Eco presets, Default settings/engines/apps
+│   │   └── constants.ts                      # APP_VERSION 2.6.7, Eco presets, Default settings/engines/apps
 │   └── renderer/
 │       └── src/
 │           ├── App.tsx                       # Split-context shell, shortcuts, mouse gestures, conditional overlays
