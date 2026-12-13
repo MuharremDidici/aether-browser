@@ -1,6 +1,6 @@
 # Aether Browser v2 — Performance & Resource Optimization Blueprint
 
-**Version:** 2.6.4 (Native Rust + System WebView2 + GX+ Resource Limiters + Aura Glass & Eco Split-Context UI)  
+**Version:** 2.6.5 (Native Rust + System WebView2 + GX+ Resource Limiters + Aura Glass & Eco Split-Context UI)  
 **Targets:** ~0.1% Idle CPU · ~0% Idle GPU · 60–75% Lower RAM than Electron · 0 MB Hibernated Tab RAM · < 5 ms Warm Shield Init · ~10–15 MB Native Binary
 
 ---
@@ -96,7 +96,7 @@ Every commercial news/social site loads 20–60 third-party ad, analytics, sessi
 
 ## 7. Aura Glass + Eco Split-Context Chrome UI (`src/renderer/`)
 
-Electron and unoptimized glassmorphic web shells frequently burn 5%–15% integrated GPU on unconditional `backdrop-filter: blur(...)`, continuous idle CSS animations, and full-tree React re-renders. Aether v2.6.4 pairs an **Aura Glass** visual craft with strict **Eco + GPU discipline**:
+Electron and unoptimized glassmorphic web shells frequently burn 5%–15% integrated GPU on unconditional `backdrop-filter: blur(...)`, continuous idle CSS animations, and full-tree React re-renders. Aether v2.6.5 pairs an **Aura Glass** visual craft with strict **Eco + GPU discipline**:
 - **Aura Glass with Automatic Eco / Reduced-Motion Fallback:** Active overlays, popovers, capsules, and rails use translucent `backdrop-filter` chrome surfaces (`.aether-glass`, `.aether-glass-popover`, `.aether-glass-capsule`, `.aether-rail-card`, `.surface-popover`), while static New Tab cards (`.aether-ntp-surface`) avoid offscreen blur render targets. Under `Eco` / `Ultra-Eco` (`html.aether-eco`, `.eco-reduced-motion`), `.high-contrast`, `html.aether-reduced-motion`, or `@media (prefers-reduced-motion: reduce)`, all glass surfaces automatically degrade to `backdrop-filter: none !important` with solid/elevated surface tokens.
 - **Zero Decorative Idle Animations:** Continuous decorative pulse animations are disallowed; status indicators (such as active Tunnel connecting dots in `AuraCaptionBar.tsx`) and `animate-spin` spinners are strictly conditional on non-idle work and suppressed when `Eco` / `Ultra-Eco` reduced-motion is active.
 - **Zero Idle Timers:** Focus Timer, TOTP countdown, Vault lockout countdown, and New Tab Clock intervals run **only** when their respective feature is active/visible and clean up immediately on unmount/lock.
