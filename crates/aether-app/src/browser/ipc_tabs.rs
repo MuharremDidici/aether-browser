@@ -999,6 +999,11 @@ impl BrowserEngine {
                 }
             }
             "screenshot" => {
+                if !self.should_save_tab_screenshot_to_disk(&tab_id) {
+                    self.focus_chrome_ui();
+                    self.emit("event:shortcut-triggered", json!({ "id": "tools.screenshot" }));
+                    return;
+                }
                 let dl_dir = self.resolve_download_dir();
                 let proxy = self.proxy.clone();
                 let is_private = self
@@ -1014,30 +1019,11 @@ impl BrowserEngine {
                     .map(|t| t.url.clone())
                     .unwrap_or_default();
                 let tab_id_owned = tab_id.clone();
-                let save_to_disk = self.should_save_tab_screenshot_to_disk(&tab_id);
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
                     webview2_hooks::capture_fullpage_screenshot_cdp(wv, move |bytes_opt| {
                         let Some(bytes) = bytes_opt else {
                             return;
                         };
-                        if !save_to_disk {
-                            if let Some(win_id) =
-                                webview2_hooks::accelerators::window_id_for_tab(&tab_id_owned)
-                            {
-                                let payload = build_cdp_screenshot_payload(
-                                    "full",
-                                    "aether-fullpage",
-                                    Some(bytes),
-                                    false,
-                                );
-                                let _ = proxy.send_event(UserEvent::EmitEvent {
-                                    window_id: win_id,
-                                    channel: "event:screenshot-captured".into(),
-                                    payload,
-                                });
-                            }
-                            return;
-                        }
                         let _ = std::fs::create_dir_all(&dl_dir);
                         let now = now_millis();
                         let filename = format!("aether-screenshot-{now}.png");
