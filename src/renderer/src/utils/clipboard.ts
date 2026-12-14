@@ -59,6 +59,23 @@ export function cancelClipboardAutoClear(): void {
 }
 
 /**
+ * Immediately cancels any pending auto-clear timer and scrubs the clipboard if it
+ * still contains the pending sensitive value (e.g., when the Password Vault locks).
+ */
+export async function flushClipboardAutoClear(): Promise<void> {
+  if (activeClearTimer !== null) {
+    clearTimeout(activeClearTimer);
+    activeClearTimer = null;
+  }
+  clearPendingFocusListener();
+  const expected = pendingExpectedValue;
+  pendingExpectedValue = null;
+  if (expected !== null) {
+    await scrubClipboardIfUnchanged(expected);
+  }
+}
+
+/**
  * Schedules clearing the clipboard after `delayMs` (default 30s) ONLY if the clipboard
  * still contains `value`. When a native clipboard bridge is registered, scrubs directly
  * via Win32 even while the window is blurred; otherwise defers DOM clipboard scrub until focus.

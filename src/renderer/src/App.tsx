@@ -16,6 +16,7 @@ import {
   useApi,
   useAppUpdate,
   useAutofillOverlay,
+  useBookmarksActions,
   useCutoutVersion,
   useOmniboxOverlay,
   useOmniboxOverlayDispatch,
@@ -24,10 +25,12 @@ import {
   useSettingsCore,
   useStatusBar,
   useTabsCore,
+  useTabsRef,
   useToast,
   useTunnel,
   useWindowState,
 } from './store/useBrowserStore';
+import { hasActiveFocusTrap } from './hooks/useFocusTrap';
 import { I18nProvider, useI18n } from './i18n';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Titlebar } from './components/Titlebar';
@@ -212,6 +215,977 @@ const UpdateBannerRegion: React.FC<{ isFullScreen: boolean }> = React.memo(({ is
 });
 UpdateBannerRegion.displayName = 'UpdateBannerRegion';
 
+/** Isolated permission prompt slot so prompt queue changes never re-render BrowserShell. */
+const PermissionPromptRegion: React.FC<{ isFullScreen: boolean }> = React.memo(
+  ({ isFullScreen }) => {
+    const { currentPrompt } = usePermissionPrompt();
+    if (isFullScreen || !currentPrompt) return null;
+    return <PermissionPromptBanner />;
+  }
+);
+PermissionPromptRegion.displayName = 'PermissionPromptRegion';
+
+/** Isolated telemetry toggle watcher so perf panel checks stay out of BrowserShell. */
+const PerfTelemetryWatcher: React.FC<{ isFullScreen: boolean }> = React.memo(({ isFullScreen }) => {
+  const api = useApi();
+  const { activeTab } = useTabsCore();
+  const { activePopover, sidebarPanel, glassDrawerOpen = false } = useOverlayCore();
+  const isPerfOpen =
+    Boolean(activeTab?.url?.toLowerCase().startsWith('aether://performance')) ||
+    activePopover === 'eco' ||
+    activePopover === 'control-center' ||
+    sidebarPanel === 'performance' ||
+    (glassDrawerOpen && !isFullScreen);
+
+  useEffect(() => {
+    api.performance.setTelemetryActive(isPerfOpen).catch(() => {});
+  }, [api, isPerfOpen]);
+
+  return null;
+});
+PerfTelemetryWatcher.displayName = 'PerfTelemetryWatcher';
+
+/** Isolated banners region (bootstrap error, unresponsive tab, crash recovery). */
+const ShellBanners: React.FC<{ edgeToEdge: boolean }> = React.memo(({ edgeToEdge }) => {
+  const api = useApi();
+  const { tabs, activeTab, uncleanShutdown, bootstrapError, retryBootstrap, dismissCrashBanner } =
+    useTabsCore();
+  const { showToast } = useToast();
+  const { t } = useI18n();
+  const [unresponsiveTabIds, setUnresponsiveTabIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    return api.on.tabUnresponsive((payload) => {
+      if (!payload?.tabId) return;
+      setUnresponsiveTabIds((prev) => {
+        if (payload.unresponsive === false) {
+          return prev.includes(payload.tabId)
+            ? prev.filter((id) => id !== payload.tabId)
+            : prev;
+        }
+        return prev.includes(payload.tabId) ? prev : [...prev, payload.tabId];
+      });
+    });
+  }, [api]);
+
+  useEffect(() => {
+    setUnresponsiveTabIds((prev) => {
+      if (prev.length === 0) return prev;
+      const openIds = new Set(tabs.map((tab) => tab.id));
+      const next = prev.filter((id) => openIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [tabs]);
+
+  const showHungTabBanner = Boolean(
+    !edgeToEdge && activeTab && unresponsiveTabIds.includes(activeTab.id)
+  );
+  const showCrashBanner = Boolean(!edgeToEdge && uncleanShutdown);
+  const showBootstrapBanner = Boolean(bootstrapError);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('aether:sync-insets'));
+    }
+  }, [showBootstrapBanner, showHungTabBanner, showCrashBanner]);
+
+  const handleRestoreCrash = async () => {
+    try {
+      const res = await api.sessions.restoreCrash();
+      showToast(t('crash.restoredToast', { count: res.restoredCount ?? 0 }), 'success');
+    } catch {
+      showToast(t('crash.title'), 'error');
+    } finally {
+      dismissCrashBanner();
+    }
+  };
+
+  const handleWaitHungTab = (tabId: string) => {
+    setUnresponsiveTabIds((prev) => prev.filter((id) => id !== tabId));
+  };
+
+  const handleKillHungTab = async (tabId: string) => {
+    setUnresponsiveTabIds((prev) => prev.filter((id) => id !== tabId));
+    try {
+      await api.performance.killTab(tabId);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  return (
+    <>
+      {bootstrapError && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-danger-fg)] bg-[var(--aether-danger-bg)] border-t border-rose-500/35 text-[12px] shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-[var(--aether-danger-fg)] shrink-0" />
+            <span className="font-semibold text-[var(--aether-danger-fg)] truncate">
+              {t('bootstrap.errorTitle')}
+            </span>
+            <span className="hidden md:inline text-chrome-muted truncate">{bootstrapError}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => retryBootstrap?.()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {t('bootstrap.retry')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showHungTabBanner && activeTab && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+            <span className="font-semibold text-[var(--aether-warning-fg)] truncate">
+              {t('tabs.unresponsiveTitle')}
+            </span>
+            <span className="hidden md:inline text-chrome-muted truncate">
+              {t('tabs.unresponsiveDesc', { title: activeTab.title || activeTab.url })}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleWaitHungTab(activeTab.id)}
+              className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome text-chrome text-[11px] font-medium hover:bg-chrome-hover"
+            >
+              {t('tabs.unresponsiveWait')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleKillHungTab(activeTab.id)}
+              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold hover:opacity-90"
+            >
+              {t('tabs.unresponsiveKill')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showCrashBanner && (
+        <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+            <span className="font-semibold text-[var(--aether-warning-fg)] truncate">
+              {t('crash.title')}
+            </span>
+            <span className="hidden md:inline text-chrome-muted truncate">{t('crash.desc')}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleRestoreCrash}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {t('crash.restoreBtn')}
+            </button>
+            <button
+              type="button"
+              onClick={dismissCrashBanner}
+              aria-label={t('crash.dismissBtn')}
+              className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+});
+ShellBanners.displayName = 'ShellBanners';
+
+/** Isolated mouse-gesture controller & HUD so gesture moves never re-render BrowserShell. */
+const MouseGestureOverlay: React.FC<{ isFullScreen: boolean }> = React.memo(({ isFullScreen }) => {
+  const { settings } = useSettingsCore();
+  const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const [gestureHud, setGestureHud] = useState<string | null>(null);
+  const gestureRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    seq: string;
+    suppressContext: boolean;
+  }>({ active: false, startX: 0, startY: 0, seq: '', suppressContext: false });
+
+  useEffect(() => {
+    if (!settings.mouseGesturesEnabled) {
+      setGestureHud(null);
+      return;
+    }
+
+    const THRESHOLD = 48;
+    let suppressResetTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearSuppressTimer = () => {
+      if (suppressResetTimer !== null) {
+        clearTimeout(suppressResetTimer);
+        suppressResetTimer = null;
+      }
+    };
+    const labelForSeq = (seq: string): string | null => {
+      if (seq === 'L') return tRef.current('gestures.back');
+      if (seq === 'R') return tRef.current('gestures.forward');
+      if (seq === 'U') return tRef.current('gestures.newTab');
+      if (seq === 'DR') return tRef.current('gestures.closeTab');
+      return null;
+    };
+
+    const resetGesture = () => {
+      clearSuppressTimer();
+      const g = gestureRef.current;
+      if (!g.active && !g.suppressContext && !g.seq) return;
+      g.active = false;
+      g.seq = '';
+      g.suppressContext = false;
+      setGestureHud(null);
+    };
+
+    const isEditableEventTarget = (target: EventTarget | null): boolean => {
+      if (!target || typeof (target as HTMLElement).tagName !== 'string') return false;
+      const el = target as HTMLElement;
+      if (
+        el.tagName === 'INPUT' ||
+        el.tagName === 'TEXTAREA' ||
+        el.tagName === 'SELECT' ||
+        el.isContentEditable
+      ) {
+        return true;
+      }
+      const ce = el.getAttribute?.('contenteditable');
+      if (ce !== null && ce !== 'false') return true;
+      return Boolean(
+        el.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]')
+      );
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 2) return;
+      if (isEditableEventTarget(e.target)) return;
+      clearSuppressTimer();
+      gestureRef.current = {
+        active: true,
+        startX: e.clientX,
+        startY: e.clientY,
+        seq: '',
+        suppressContext: false,
+      };
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      const g = gestureRef.current;
+      if (!g.active) return;
+      if ((e.buttons & 2) !== 2) {
+        resetGesture();
+        return;
+      }
+      const dx = e.clientX - g.startX;
+      const dy = e.clientY - g.startY;
+      if (Math.hypot(dx, dy) < THRESHOLD) return;
+
+      const dir =
+        Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'R' : 'L') : dy > 0 ? 'D' : 'U';
+      if (!g.seq.endsWith(dir) && g.seq.length < 2) {
+        g.seq += dir;
+        g.suppressContext = true;
+      }
+      g.startX = e.clientX;
+      g.startY = e.clientY;
+      const lbl = labelForSeq(g.seq);
+      setGestureHud(lbl ?? g.seq);
+    };
+
+    const dispatchAction = (shortcutId: string) => {
+      window.dispatchEvent(new CustomEvent('aether:run-shortcut', { detail: shortcutId }));
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button !== 2) return;
+      const g = gestureRef.current;
+      if (!g.active) return;
+      g.active = false;
+      const seq = g.seq;
+      g.seq = '';
+      setGestureHud(null);
+
+      if (g.suppressContext) {
+        clearSuppressTimer();
+        suppressResetTimer = setTimeout(() => {
+          gestureRef.current.suppressContext = false;
+          suppressResetTimer = null;
+        }, 250);
+      }
+
+      if (seq === 'L') dispatchAction('nav.back');
+      else if (seq === 'R') dispatchAction('nav.forward');
+      else if (seq === 'U') dispatchAction('tab.new');
+      else if (seq === 'DR') dispatchAction('tab.close');
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (gestureRef.current.suppressContext) {
+        e.preventDefault();
+        clearSuppressTimer();
+        gestureRef.current.suppressContext = false;
+      }
+    };
+
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('blur', resetGesture);
+    window.addEventListener('pointercancel', resetGesture);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('blur', resetGesture);
+      window.removeEventListener('pointercancel', resetGesture);
+      resetGesture();
+    };
+  }, [settings.mouseGesturesEnabled]);
+
+  if (isFullScreen || !gestureHud) return null;
+  return (
+    <div
+      data-aether-cutout="true"
+      className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none"
+    >
+      {gestureHud}
+    </div>
+  );
+});
+MouseGestureOverlay.displayName = 'MouseGestureOverlay';
+
+/** Isolated shortcut & keydown dispatcher using TabsRefContext and BookmarksActionsContext. */
+const ShellShortcutController: React.FC = React.memo(() => {
+  const api = useApi();
+  const { settings } = useSettingsCore();
+  const { windowState } = useWindowState();
+  const {
+    activeTabId,
+    workspaces,
+    activeWorkspaceId,
+    splitView,
+    toggleReaderMode,
+    openInternalPage,
+  } = useTabsCore();
+  const tabsRef = useTabsRef();
+  const { refreshBookmarks } = useBookmarksActions();
+  const refreshBookmarksRef = useRef(refreshBookmarks);
+  refreshBookmarksRef.current = refreshBookmarks;
+  const { omniboxDropdownOpenRef } = useOmniboxOverlayDispatch();
+  const {
+    sidebarPanel,
+    setSidebarPanel,
+    glassDrawerOpen = false,
+    setGlassDrawerOpen,
+    activePopover,
+    commandPaletteOpen,
+    findBarOpen,
+    clearDataModalOpen,
+    zenMode,
+    setZenMode,
+    visualSwitcherOpen,
+    setVisualSwitcherOpen,
+    qrModalOpen,
+    regionCaptureOpen,
+    readerContent,
+    tabContextMenu,
+    focusOmnibox,
+    setActivePopover,
+    setCommandPaletteOpen,
+    setFindBarOpen,
+    setClearDataModalOpen,
+    closeAllOverlays,
+  } = useOverlayCore();
+  const { showToast } = useToast();
+  const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
+  const { t } = useI18n();
+
+  const findBarOpenRef = useRef(findBarOpen);
+  findBarOpenRef.current = findBarOpen;
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const hasStaticOverlay =
+    activePopover !== 'none' ||
+    commandPaletteOpen ||
+    findBarOpen ||
+    clearDataModalOpen ||
+    visualSwitcherOpen ||
+    qrModalOpen ||
+    regionCaptureOpen ||
+    glassDrawerOpen ||
+    readerContent !== null ||
+    tabContextMenu !== null;
+
+  const rawChromeStyle = settings.chromeStyle ?? 'island';
+  const effectiveChromeStyle =
+    settings.tabLayout === 'horizontal' && rawChromeStyle === 'spatial'
+      ? 'island'
+      : rawChromeStyle;
+
+  const shellStateRef = useRef({
+    activeTabId,
+    workspaces,
+    activeWorkspaceId,
+    splitViewEnabled: splitView.enabled,
+    tabLayout: settings.tabLayout,
+    chromeStyle: effectiveChromeStyle,
+    showBookmarksBar: settings.showBookmarksBar,
+    homepageUrl: settings.homepageUrl,
+    isFullScreen: windowState.isFullScreen,
+    hasStaticOverlay,
+    glassDrawerOpen,
+    sidebarPanel,
+    zenMode,
+    visualSwitcherOpen,
+    currentPrompt,
+  });
+  shellStateRef.current = {
+    activeTabId,
+    workspaces,
+    activeWorkspaceId,
+    splitViewEnabled: splitView.enabled,
+    tabLayout: settings.tabLayout,
+    chromeStyle: effectiveChromeStyle,
+    showBookmarksBar: settings.showBookmarksBar,
+    homepageUrl: settings.homepageUrl,
+    isFullScreen: windowState.isFullScreen,
+    hasStaticOverlay,
+    glassDrawerOpen,
+    sidebarPanel,
+    zenMode,
+    visualSwitcherOpen,
+    currentPrompt,
+  };
+
+  const runShortcut = useCallback(
+    async (shortcutId: string) => {
+      const s = shellStateRef.current;
+      const tr = tRef.current;
+      const allTabs = tabsRef.current ?? [];
+      const currentWorkspaceTabs = allTabs.filter(
+        (tab) => tab.workspaceId === s.activeWorkspaceId
+      );
+      const currentActiveTab =
+        allTabs.find(
+          (tab) => tab.id === s.activeTabId && tab.workspaceId === s.activeWorkspaceId
+        ) ?? null;
+
+      try {
+        if (shortcutId.startsWith('workspace.select-')) {
+          const idx = Number(shortcutId.slice('workspace.select-'.length)) - 1;
+          const targetWs = s.workspaces[idx];
+          if (targetWs && targetWs.id !== s.activeWorkspaceId) {
+            await api.workspaces.switch(targetWs.id);
+          }
+          return;
+        }
+        if (shortcutId.startsWith('tab.select-') || shortcutId.startsWith('tab.index.')) {
+          const prefix = shortcutId.startsWith('tab.select-') ? 'tab.select-' : 'tab.index.';
+          const n = Number(shortcutId.slice(prefix.length));
+          if (n >= 1 && n <= 9) {
+            const target =
+              n === 9
+                ? currentWorkspaceTabs[currentWorkspaceTabs.length - 1]
+                : currentWorkspaceTabs[n - 1];
+            if (target) await api.tabs.activate(target.id);
+          }
+          return;
+        }
+
+        // Prevent floating overlays/popovers/modals/find-bar/sidebar from opening behind fullscreen WebView2
+        if (
+          s.isFullScreen &&
+          (shortcutId === 'view.commandPalette' ||
+            shortcutId === 'privacy.clear-data' ||
+            shortcutId === 'tab.visual-switcher' ||
+            shortcutId === 'privacy.shieldPanel' ||
+            shortcutId === 'security.shieldPopover' ||
+            shortcutId === 'tab.search' ||
+            shortcutId === 'tools.screenshot' ||
+            shortcutId === 'view.sidebar' ||
+            shortcutId === 'tools.findInPage' ||
+            shortcutId === 'tools.findNext' ||
+            shortcutId === 'tools.findPrev')
+        ) {
+          return;
+        }
+
+        switch (shortcutId) {
+          case 'tab.new':
+            await api.tabs.create({ activate: true });
+            focusOmnibox();
+            break;
+          case 'tab.close':
+            if (currentActiveTab && !currentActiveTab.isPinned) {
+              await api.tabs.close(currentActiveTab.id);
+            }
+            break;
+          case 'tab.reopen': {
+            const restored = await api.tabs.reopenClosed();
+            if (restored) {
+              showToast(`${tr('tabs.reopenClosed')}: ${restored.title || restored.url}`, 'info');
+            }
+            break;
+          }
+          case 'tab.next': {
+            if (currentWorkspaceTabs.length < 2 || !s.activeTabId) break;
+            const idx = currentWorkspaceTabs.findIndex((tab) => tab.id === s.activeTabId);
+            const next = currentWorkspaceTabs[(idx + 1) % currentWorkspaceTabs.length];
+            if (next) await api.tabs.activate(next.id);
+            break;
+          }
+          case 'tab.prev': {
+            if (currentWorkspaceTabs.length < 2 || !s.activeTabId) break;
+            const idx = currentWorkspaceTabs.findIndex((tab) => tab.id === s.activeTabId);
+            const prev =
+              currentWorkspaceTabs[
+                (idx - 1 + currentWorkspaceTabs.length) % currentWorkspaceTabs.length
+              ];
+            if (prev) await api.tabs.activate(prev.id);
+            break;
+          }
+          case 'tab.mute':
+            if (s.activeTabId) await api.tabs.toggleMute(s.activeTabId);
+            break;
+          case 'tab.hibernateAll': {
+            const count = await api.tabs.hibernateInactive();
+            showToast(
+              count > 0 ? `${count} ${tr('tabs.hibernated')}` : tr('eco.hibernateNow'),
+              'success'
+            );
+            break;
+          }
+          case 'nav.focusOmnibox':
+          case 'nav.focus-omnibox':
+            focusOmnibox();
+            break;
+          case 'nav.focusSearch':
+            window.dispatchEvent(new CustomEvent('aether:focus-omnibox-search'));
+            break;
+          case 'nav.reload':
+            if (s.activeTabId) await api.tabs.reload(s.activeTabId, false);
+            break;
+          case 'nav.hardReload':
+            if (s.activeTabId) await api.tabs.reload(s.activeTabId, true);
+            break;
+          case 'nav.back':
+            if (s.activeTabId) await api.tabs.goBack(s.activeTabId);
+            break;
+          case 'nav.forward':
+            if (s.activeTabId) await api.tabs.goForward(s.activeTabId);
+            break;
+          case 'nav.home':
+            if (s.activeTabId) {
+              await api.tabs.navigate(s.activeTabId, s.homepageUrl || INTERNAL_NEW_TAB_URL);
+            }
+            break;
+          case 'nav.stop':
+            if (s.activeTabId) await api.tabs.stop(s.activeTabId);
+            break;
+          case 'nav.escape':
+            if (s.hasStaticOverlay || omniboxDropdownOpenRef.current) {
+              closeAllOverlays(s.activeTabId);
+              if (s.glassDrawerOpen) setGlassDrawerOpen?.(false);
+            } else if (s.currentPrompt) {
+              await respondPermissionPrompt('deny', false);
+            } else if (s.sidebarPanel !== 'none') {
+              setSidebarPanel('none');
+            } else if (currentActiveTab?.isLoading && s.activeTabId) {
+              await api.tabs.stop(s.activeTabId);
+            }
+            break;
+          case 'view.commandPalette':
+            setCommandPaletteOpen(true);
+            break;
+          case 'view.splitView':
+            if (s.splitViewEnabled) {
+              await api.splitView.disable();
+              showToast(tr('split.exit'), 'info');
+            } else {
+              await api.splitView.enable();
+              showToast(tr('toolbar.splitView'), 'info');
+            }
+            break;
+          case 'view.sidebar':
+            setSidebarPanel(s.sidebarPanel !== 'none' ? 'none' : 'ai');
+            break;
+          case 'view.bookmarksBar':
+            await api.settings.update({ showBookmarksBar: !s.showBookmarksBar });
+            break;
+          case 'view.verticalTabs': {
+            const nextVertical = s.tabLayout !== 'vertical';
+            await api.settings.update({
+              tabLayout: nextVertical ? 'vertical' : 'horizontal',
+              chromeStyle: nextVertical
+                ? 'spatial'
+                : s.chromeStyle === 'classic'
+                  ? 'classic'
+                  : 'island',
+            });
+            break;
+          }
+          case 'view.readerMode':
+          case 'tools.readerMode':
+            await toggleReaderMode();
+            break;
+          case 'view.zoomIn':
+            if (currentActiveTab) {
+              const z = Math.min(
+                MAX_ZOOM_FACTOR,
+                Number((currentActiveTab.zoomFactor + 0.1).toFixed(2))
+              );
+              await api.tabs.setZoom(currentActiveTab.id, z);
+              showToast(`${tr('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
+            }
+            break;
+          case 'view.zoomOut':
+            if (currentActiveTab) {
+              const z = Math.max(
+                MIN_ZOOM_FACTOR,
+                Number((currentActiveTab.zoomFactor - 0.1).toFixed(2))
+              );
+              await api.tabs.setZoom(currentActiveTab.id, z);
+              showToast(`${tr('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
+            }
+            break;
+          case 'view.zoomReset':
+            if (s.activeTabId) {
+              await api.tabs.setZoom(s.activeTabId, 1);
+              showToast(`${tr('menu.zoom')} 100%`, 'info');
+            }
+            break;
+          case 'window.new':
+            await api.window.newWindow();
+            break;
+          case 'window.fullscreen':
+            await api.window.toggleFullScreen();
+            break;
+          case 'app.settings':
+          case 'view.settings':
+            await openInternalPage('settings');
+            break;
+          case 'tools.findInPage':
+            if (findBarOpenRef.current) {
+              window.dispatchEvent(new CustomEvent('aether:focus-findbar'));
+            } else {
+              setFindBarOpen(true);
+            }
+            break;
+          case 'tools.findNext':
+            if (findBarOpenRef.current) {
+              window.dispatchEvent(new CustomEvent('aether:find-next'));
+            } else {
+              setFindBarOpen(true);
+            }
+            break;
+          case 'tools.findPrev':
+            if (findBarOpenRef.current) {
+              window.dispatchEvent(new CustomEvent('aether:find-prev'));
+            } else {
+              setFindBarOpen(true);
+            }
+            break;
+          case 'tools.devTools':
+            if (s.activeTabId) await api.tabs.toggleDevTools(s.activeTabId);
+            break;
+          case 'tools.downloads':
+            await openInternalPage('downloads');
+            break;
+          case 'tools.history':
+            await openInternalPage('history');
+            break;
+          case 'tools.bookmarks':
+            await openInternalPage('bookmarks');
+            break;
+          case 'tools.viewSource':
+            if (currentActiveTab && /^https?:\/\//i.test(currentActiveTab.url)) {
+              await api.tabs.viewSource(currentActiveTab.id);
+            }
+            break;
+          case 'tools.bookmark': {
+            if (!currentActiveTab || isInternalUrl(currentActiveTab.url)) break;
+            const ev = new CustomEvent('aether:open-bookmark-popover', { cancelable: true });
+            window.dispatchEvent(ev);
+            if (!ev.defaultPrevented) {
+              const alreadyBookmarked = await api.bookmarks.isBookmarked(currentActiveTab.url);
+              if (!alreadyBookmarked) {
+                await api.bookmarks.add({
+                  title: currentActiveTab.title || currentActiveTab.url,
+                  url: currentActiveTab.url,
+                  favicon: currentActiveTab.favicon,
+                  folder: BOOKMARKS_BAR_FOLDER_ID,
+                });
+                await refreshBookmarksRef.current();
+                showToast(tr('toolbar.bookmarkPage'), 'success');
+              }
+            }
+            break;
+          }
+          case 'tools.print':
+            if (s.activeTabId) await api.tabs.print(s.activeTabId);
+            break;
+          case 'tools.screenshot':
+            setActivePopover('screenshot');
+            break;
+          case 'privacy.privateTab':
+            await api.window.newWindow({ isPrivate: true });
+            break;
+          case 'privacy.shieldPanel':
+          case 'security.shieldPopover':
+            setActivePopover('shield');
+            break;
+          case 'tab.search':
+            setActivePopover('tab-search');
+            break;
+          case 'privacy.clear-data':
+            setClearDataModalOpen(true);
+            break;
+          case 'ui.toggle-zen-mode':
+            setZenMode(!s.zenMode);
+            break;
+          case 'tab.visual-switcher':
+            setVisualSwitcherOpen(!s.visualSwitcherOpen);
+            break;
+          case 'nav.copy-clean-url':
+            if (currentActiveTab && s.activeTabId) {
+              const copied = await api.tabs.copyCleanUrl(s.activeTabId, currentActiveTab.url);
+              if (copied) {
+                showToast(tr('qr.copiedClean'), 'success');
+              } else {
+                showToast(tr('common.actionFailed'), 'error');
+              }
+            }
+            break;
+        }
+      } catch (err) {
+        console.warn('[App] Shortcut failed:', shortcutId, err);
+        showToast(tr('common.actionFailed'), 'error');
+      }
+    },
+    [
+      api,
+      tabsRef,
+      omniboxDropdownOpenRef,
+      focusOmnibox,
+      setActivePopover,
+      setCommandPaletteOpen,
+      setFindBarOpen,
+      setClearDataModalOpen,
+      setZenMode,
+      setVisualSwitcherOpen,
+      setGlassDrawerOpen,
+      setSidebarPanel,
+      toggleReaderMode,
+      openInternalPage,
+      closeAllOverlays,
+      respondPermissionPrompt,
+      showToast,
+    ]
+  );
+
+  const runShortcutRef = useRef(runShortcut);
+  runShortcutRef.current = runShortcut;
+  const activeTabForEsc = useMemo(
+    () =>
+      (tabsRef.current ?? []).find(
+        (tab) => tab.id === activeTabId && tab.workspaceId === activeWorkspaceId
+      ) ?? null,
+    [tabsRef, activeTabId, activeWorkspaceId]
+  );
+  const escapeContextRef = useRef({
+    hasStaticOverlay,
+    hasPrompt: Boolean(currentPrompt),
+    hasSidebar: sidebarPanel !== 'none',
+    isLoading: Boolean(activeTabForEsc?.isLoading),
+  });
+  escapeContextRef.current = {
+    hasStaticOverlay,
+    hasPrompt: Boolean(currentPrompt),
+    hasSidebar: sidebarPanel !== 'none',
+    isLoading: Boolean(activeTabForEsc?.isLoading),
+  };
+
+  // Subscribe to shortcuts forwarded by native Rust WebView2 or mouse gestures
+  useEffect(() => {
+    const unsubIpc = api.on.shortcutTriggered((shortcutId) => {
+      void runShortcutRef.current(shortcutId);
+    });
+    const onCustomShortcut = (ev: Event) => {
+      const id = (ev as CustomEvent<string>).detail;
+      if (typeof id === 'string' && id) {
+        void runShortcutRef.current(id);
+      }
+    };
+    window.addEventListener('aether:run-shortcut', onCustomShortcut);
+    return () => {
+      unsubIpc();
+      window.removeEventListener('aether:run-shortcut', onCustomShortcut);
+    };
+  }, [api]);
+
+  const comboToActionMap = useMemo(() => {
+    const resolved = resolveEffectiveShortcuts(settings.shortcutOverrides);
+    const map = new Map<string, ShortcutActionId>();
+    for (const [actionId, combo] of Object.entries(resolved) as Array<[ShortcutActionId, string]>) {
+      if (combo) map.set(combo, actionId);
+    }
+    return map;
+  }, [settings.shortcutOverrides]);
+  const comboToActionMapRef = useRef(comboToActionMap);
+  comboToActionMapRef.current = comboToActionMap;
+
+  // Global keyboard listener inside renderer chrome (bound once, supports custom shortcut overrides)
+  useEffect(() => {
+    const dispatch = (id: string) => {
+      void runShortcutRef.current(id);
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (e.key === 'Escape') {
+        if (hasActiveFocusTrap()) {
+          return;
+        }
+        const esc = escapeContextRef.current;
+        if (
+          esc.hasStaticOverlay ||
+          omniboxDropdownOpenRef.current ||
+          esc.hasPrompt ||
+          esc.hasSidebar ||
+          esc.isLoading
+        ) {
+          e.preventDefault();
+          dispatch('nav.escape');
+        }
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isEditableTarget = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+      const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(e.key);
+      const isAltGraph =
+        e.key === 'AltGraph' ||
+        (Boolean(e.getModifierState?.('AltGraph')) && (ctrl || !e.altKey));
+      if (isAltGraph) {
+        return;
+      }
+      if (isEditableTarget && !ctrl && !e.altKey && !isFunctionKey) {
+        return;
+      }
+
+      const combo = eventToKeyCombo(e);
+      if (combo) {
+        const customAction = comboToActionMapRef.current.get(combo);
+        if (customAction) {
+          e.preventDefault();
+          dispatch(customAction);
+          return;
+        }
+      }
+
+      // Secondary fixed/alias shortcuts that do not conflict with custom overrides
+      if (e.key === 'F3') {
+        e.preventDefault();
+        dispatch(e.shiftKey ? 'tools.findPrev' : 'tools.findNext');
+        return;
+      }
+      if (e.key === 'F5') {
+        e.preventDefault();
+        dispatch(ctrl ? 'nav.hardReload' : 'nav.reload');
+        return;
+      }
+      if (e.key === 'F6') {
+        e.preventDefault();
+        dispatch('nav.focusOmnibox');
+        return;
+      }
+      if (e.altKey && !ctrl && key === 'd') {
+        e.preventDefault();
+        dispatch('nav.focusOmnibox');
+        return;
+      }
+      if (e.altKey && !ctrl && !e.shiftKey && /^[1-4]$/.test(e.key)) {
+        e.preventDefault();
+        dispatch(`workspace.select-${e.key}`);
+        return;
+      }
+      if (!ctrl) return;
+
+      if (e.key === 'F4') {
+        e.preventDefault();
+        dispatch('tab.close');
+      } else if (key === 'p' && e.shiftKey) {
+        e.preventDefault();
+        dispatch('view.commandPalette');
+      } else if (key === 'i' && e.shiftKey) {
+        e.preventDefault();
+        dispatch('tools.devTools');
+      } else if (e.key === 'PageUp') {
+        e.preventDefault();
+        dispatch('tab.prev');
+      } else if (e.key === 'PageDown') {
+        e.preventDefault();
+        dispatch('tab.next');
+      } else if (e.key === '+') {
+        e.preventDefault();
+        dispatch('view.zoomIn');
+      } else if (/^[1-9]$/.test(e.key)) {
+        e.preventDefault();
+        dispatch(`tab.select-${e.key}`);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [omniboxDropdownOpenRef]);
+
+  // Global mouse side back/forward buttons inside chrome UI
+  useEffect(() => {
+    const onMouseUpSide = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        void runShortcutRef.current('nav.back');
+      } else if (e.button === 4) {
+        e.preventDefault();
+        void runShortcutRef.current('nav.forward');
+      }
+    };
+    window.addEventListener('mouseup', onMouseUpSide);
+    return () => window.removeEventListener('mouseup', onMouseUpSide);
+  }, []);
+
+  return null;
+});
+ShellShortcutController.displayName = 'ShellShortcutController';
+
 function hasChromeEditableFocus(): boolean {
   if (typeof document === 'undefined') return false;
   const el = document.activeElement as HTMLElement | null;
@@ -335,15 +1309,6 @@ const OverlayCutoutSync: React.FC<OverlayCutoutSyncProps> = React.memo(
         if (overlayRegionRef.current && !observedMoRoots.has(overlayRegionRef.current)) {
           observedMoRoots.add(overlayRegionRef.current);
           mo.observe(overlayRegionRef.current, attributeObserveOptions);
-        }
-        const floatingLayer = document.getElementById('aether-floating-layer');
-        if (
-          floatingLayer &&
-          floatingLayer !== overlayRegionRef.current &&
-          !observedMoRoots.has(floatingLayer)
-        ) {
-          observedMoRoots.add(floatingLayer);
-          mo.observe(floatingLayer, attributeObserveOptions);
         }
         if (
           s.showBookmarksBar &&
@@ -563,24 +1528,13 @@ const BrowserShell: React.FC = () => {
   const { windowState } = useWindowState();
   const {
     tabs,
-    workspaceTabs,
     activeTab,
-    activeTabId,
-    workspaces,
     activeWorkspace,
-    activeWorkspaceId,
     splitView,
-    uncleanShutdown,
-    bootstrapError,
-    retryBootstrap,
-    dismissCrashBanner,
-    toggleReaderMode,
-    openInternalPage,
   } = useTabsCore();
-  const { omniboxDropdownOpenRef } = useOmniboxOverlayDispatch();
+  const omniboxDispatch = useOmniboxOverlayDispatch();
   const {
     sidebarPanel,
-    setSidebarPanel,
     verticalTabsCollapsed,
     glassDrawerOpen = false,
     setGlassDrawerOpen,
@@ -589,22 +1543,20 @@ const BrowserShell: React.FC = () => {
     findBarOpen,
     clearDataModalOpen,
     zenMode,
-    setZenMode,
     visualSwitcherOpen,
-    setVisualSwitcherOpen,
     qrModalOpen,
     regionCaptureOpen,
     readerContent,
     tabContextMenu,
-    focusOmnibox,
     setActivePopover,
     setCommandPaletteOpen,
     setFindBarOpen,
     setClearDataModalOpen,
-    closeAllOverlays,
+    setVisualSwitcherOpen,
+    setQrModalOpen,
+    setRegionCaptureOpen,
+    setTabContextMenu,
   } = useOverlayCore();
-  const { showToast } = useToast();
-  const { currentPrompt, respondPermissionPrompt } = usePermissionPrompt();
   const { t } = useI18n();
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -621,22 +1573,17 @@ const BrowserShell: React.FC = () => {
   const [viewportLeft, setViewportLeft] = useState(0);
   const viewportLeftRef = useRef(0);
   const lastInsetsSigRef = useRef<string>('');
-  const [unresponsiveTabIds, setUnresponsiveTabIds] = useState<string[]>([]);
-  const [gestureHud, setGestureHud] = useState<string | null>(null);
-  const gestureRef = useRef<{
-    active: boolean;
-    startX: number;
-    startY: number;
-    seq: string;
-    suppressContext: boolean;
-  }>({ active: false, startX: 0, startY: 0, seq: '', suppressContext: false });
 
   const isFullScreen = windowState.isFullScreen;
   const isFullScreenRef = useRef(isFullScreen);
   isFullScreenRef.current = isFullScreen;
   const hideChrome = isFullScreen;
   const edgeToEdge = isFullScreen || zenMode;
-  const effectiveChromeStyle = settings.chromeStyle ?? 'island';
+  const rawChromeStyle = settings.chromeStyle ?? 'island';
+  const effectiveChromeStyle =
+    settings.tabLayout === 'horizontal' && rawChromeStyle === 'spatial'
+      ? 'island'
+      : rawChromeStyle;
   const useIslandHeader = settings.tabLayout === 'horizontal' && effectiveChromeStyle === 'island';
   const useVerticalAura =
     !hideChrome && !zenMode && settings.tabLayout === 'vertical' && effectiveChromeStyle !== 'classic';
@@ -744,15 +1691,11 @@ const BrowserShell: React.FC = () => {
     };
   }, [syncInsets, viewportEl]);
 
-  const showHungTabBanner = Boolean(
-    !edgeToEdge && activeTab && unresponsiveTabIds.includes(activeTab.id)
-  );
-
   useEffect(() => {
     scheduleSyncInsetsRef.current();
   }, [
     settings.tabLayout,
-    settings.chromeStyle,
+    effectiveChromeStyle,
     settings.framedCanvas,
     settings.showBookmarksBar,
     settings.compactMode,
@@ -763,9 +1706,6 @@ const BrowserShell: React.FC = () => {
     useVerticalAura,
     findBarOpen,
     zenMode,
-    uncleanShutdown,
-    bootstrapError,
-    showHungTabBanner,
     windowState.isFullScreen,
     windowState.isMaximized,
   ]);
@@ -777,56 +1717,33 @@ const BrowserShell: React.FC = () => {
     api.window.chromeReady?.().catch(() => {});
   }, [api]);
 
-  const hasStaticOverlay =
-    activePopover !== 'none' ||
-    commandPaletteOpen ||
-    findBarOpen ||
-    clearDataModalOpen ||
-    visualSwitcherOpen ||
-    qrModalOpen ||
-    regionCaptureOpen ||
-    glassDrawerOpen ||
-    readerContent !== null ||
-    tabContextMenu !== null;
+  // Close floating overlays when entering fullscreen so hidden modals never trap focus behind WebView2
+  useEffect(() => {
+    if (!isFullScreen) return;
+    setActivePopover('none');
+    setCommandPaletteOpen(false);
+    setClearDataModalOpen(false);
+    setVisualSwitcherOpen(false);
+    setQrModalOpen(false);
+    setRegionCaptureOpen(false);
+    setTabContextMenu(null);
+    setFindBarOpen(false);
+    setGlassDrawerOpen?.(false);
+    omniboxDispatch.setOmniboxDropdownOpen(false);
+  }, [
+    isFullScreen,
+    setActivePopover,
+    setCommandPaletteOpen,
+    setClearDataModalOpen,
+    setVisualSwitcherOpen,
+    setQrModalOpen,
+    setRegionCaptureOpen,
+    setTabContextMenu,
+    setFindBarOpen,
+    setGlassDrawerOpen,
+    omniboxDispatch,
+  ]);
 
-  const findBarOpenRef = useRef(findBarOpen);
-  findBarOpenRef.current = findBarOpen;
-  const tRef = useRef(t);
-  tRef.current = t;
-  const shellStateRef = useRef({
-    activeTab,
-    activeTabId,
-    workspaceTabs,
-    workspaces,
-    activeWorkspaceId,
-    splitViewEnabled: splitView.enabled,
-    tabLayout: settings.tabLayout,
-    showBookmarksBar: settings.showBookmarksBar,
-    homepageUrl: settings.homepageUrl,
-    hasStaticOverlay,
-    glassDrawerOpen,
-    sidebarPanel,
-    zenMode,
-    visualSwitcherOpen,
-    currentPrompt,
-  });
-  shellStateRef.current = {
-    activeTab,
-    activeTabId,
-    workspaceTabs,
-    workspaces,
-    activeWorkspaceId,
-    splitViewEnabled: splitView.enabled,
-    tabLayout: settings.tabLayout,
-    showBookmarksBar: settings.showBookmarksBar,
-    homepageUrl: settings.homepageUrl,
-    hasStaticOverlay,
-    glassDrawerOpen,
-    sidebarPanel,
-    zenMode,
-    visualSwitcherOpen,
-    currentPrompt,
-  };
   const splitDragCleanupRef = useRef<(() => void) | null>(null);
   const [internalResetKey, setInternalResetKey] = useState(0);
 
@@ -836,589 +1753,6 @@ const BrowserShell: React.FC = () => {
     };
   }, []);
 
-  // Execute named shortcut actions (from either DOM keydown or native Rust IPC)
-  const runShortcut = useCallback(
-    async (shortcutId: string) => {
-      const s = shellStateRef.current;
-      const tr = tRef.current;
-      try {
-        if (shortcutId.startsWith('workspace.select-')) {
-          const idx = Number(shortcutId.slice('workspace.select-'.length)) - 1;
-          const targetWs = s.workspaces[idx];
-          if (targetWs && targetWs.id !== s.activeWorkspaceId) {
-            await api.workspaces.switch(targetWs.id);
-          }
-          return;
-        }
-        if (shortcutId.startsWith('tab.select-') || shortcutId.startsWith('tab.index.')) {
-          const prefix = shortcutId.startsWith('tab.select-') ? 'tab.select-' : 'tab.index.';
-          const n = Number(shortcutId.slice(prefix.length));
-          if (n >= 1 && n <= 9) {
-            const target =
-              n === 9 ? s.workspaceTabs[s.workspaceTabs.length - 1] : s.workspaceTabs[n - 1];
-            if (target) await api.tabs.activate(target.id);
-          }
-          return;
-        }
-
-        switch (shortcutId) {
-          case 'tab.new':
-            await api.tabs.create({ activate: true });
-            focusOmnibox();
-            break;
-          case 'tab.close':
-            if (s.activeTab && !s.activeTab.isPinned) await api.tabs.close(s.activeTab.id);
-            break;
-          case 'tab.reopen': {
-            const restored = await api.tabs.reopenClosed();
-            if (restored) showToast(`${tr('tabs.reopenClosed')}: ${restored.title || restored.url}`, 'info');
-            break;
-          }
-          case 'tab.next': {
-            if (s.workspaceTabs.length < 2 || !s.activeTabId) break;
-            const idx = s.workspaceTabs.findIndex((tab) => tab.id === s.activeTabId);
-            const next = s.workspaceTabs[(idx + 1) % s.workspaceTabs.length];
-            if (next) await api.tabs.activate(next.id);
-            break;
-          }
-          case 'tab.prev': {
-            if (s.workspaceTabs.length < 2 || !s.activeTabId) break;
-            const idx = s.workspaceTabs.findIndex((tab) => tab.id === s.activeTabId);
-            const prev = s.workspaceTabs[(idx - 1 + s.workspaceTabs.length) % s.workspaceTabs.length];
-            if (prev) await api.tabs.activate(prev.id);
-            break;
-          }
-          case 'tab.mute':
-            if (s.activeTabId) await api.tabs.toggleMute(s.activeTabId);
-            break;
-          case 'tab.hibernateAll': {
-            const count = await api.tabs.hibernateInactive();
-            showToast(
-              count > 0 ? `${count} ${tr('tabs.hibernated')}` : tr('eco.hibernateNow'),
-              'success'
-            );
-            break;
-          }
-          case 'nav.focusOmnibox':
-          case 'nav.focus-omnibox':
-            focusOmnibox();
-            break;
-          case 'nav.focusSearch':
-            window.dispatchEvent(new CustomEvent('aether:focus-omnibox-search'));
-            break;
-          case 'nav.reload':
-            if (s.activeTabId) await api.tabs.reload(s.activeTabId, false);
-            break;
-          case 'nav.hardReload':
-            if (s.activeTabId) await api.tabs.reload(s.activeTabId, true);
-            break;
-          case 'nav.back':
-            if (s.activeTabId) await api.tabs.goBack(s.activeTabId);
-            break;
-          case 'nav.forward':
-            if (s.activeTabId) await api.tabs.goForward(s.activeTabId);
-            break;
-          case 'nav.home':
-            if (s.activeTabId) {
-              await api.tabs.navigate(s.activeTabId, s.homepageUrl || INTERNAL_NEW_TAB_URL);
-            }
-            break;
-          case 'nav.stop':
-            if (s.activeTabId) await api.tabs.stop(s.activeTabId);
-            break;
-          case 'nav.escape':
-            if (s.hasStaticOverlay || omniboxDropdownOpenRef.current) {
-              closeAllOverlays(s.activeTabId);
-              if (s.glassDrawerOpen) setGlassDrawerOpen?.(false);
-            } else if (s.currentPrompt) {
-              await respondPermissionPrompt('deny', false);
-            } else if (s.sidebarPanel !== 'none') {
-              setSidebarPanel('none');
-            } else if (s.activeTab?.isLoading && s.activeTabId) {
-              await api.tabs.stop(s.activeTabId);
-            }
-            break;
-          case 'view.commandPalette':
-            setCommandPaletteOpen(true);
-            break;
-          case 'view.splitView':
-            if (s.splitViewEnabled) {
-              await api.splitView.disable();
-              showToast(tr('split.exit'), 'info');
-            } else {
-              await api.splitView.enable();
-              showToast(tr('toolbar.splitView'), 'info');
-            }
-            break;
-          case 'view.sidebar':
-            setSidebarPanel(s.sidebarPanel !== 'none' ? 'none' : 'ai');
-            break;
-          case 'view.bookmarksBar':
-            await api.settings.update({ showBookmarksBar: !s.showBookmarksBar });
-            break;
-          case 'view.verticalTabs':
-            await api.settings.update({
-              tabLayout: s.tabLayout === 'vertical' ? 'horizontal' : 'vertical',
-            });
-            break;
-          case 'view.readerMode':
-          case 'tools.readerMode':
-            await toggleReaderMode();
-            break;
-          case 'view.zoomIn':
-            if (s.activeTab) {
-              const z = Math.min(MAX_ZOOM_FACTOR, Number((s.activeTab.zoomFactor + 0.1).toFixed(2)));
-              await api.tabs.setZoom(s.activeTab.id, z);
-              showToast(`${tr('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
-            }
-            break;
-          case 'view.zoomOut':
-            if (s.activeTab) {
-              const z = Math.max(MIN_ZOOM_FACTOR, Number((s.activeTab.zoomFactor - 0.1).toFixed(2)));
-              await api.tabs.setZoom(s.activeTab.id, z);
-              showToast(`${tr('menu.zoom')} ${Math.round(z * 100)}%`, 'info');
-            }
-            break;
-          case 'view.zoomReset':
-            if (s.activeTabId) {
-              await api.tabs.setZoom(s.activeTabId, 1);
-              showToast(`${tr('menu.zoom')} 100%`, 'info');
-            }
-            break;
-          case 'window.new':
-            await api.window.newWindow();
-            break;
-          case 'window.fullscreen':
-            await api.window.toggleFullScreen();
-            break;
-          case 'app.settings':
-          case 'view.settings':
-            await openInternalPage('settings');
-            break;
-          case 'tools.findInPage':
-            if (findBarOpenRef.current) {
-              window.dispatchEvent(new CustomEvent('aether:focus-findbar'));
-            } else {
-              setFindBarOpen(true);
-            }
-            break;
-          case 'tools.findNext':
-            if (findBarOpenRef.current) {
-              window.dispatchEvent(new CustomEvent('aether:find-next'));
-            } else {
-              setFindBarOpen(true);
-            }
-            break;
-          case 'tools.findPrev':
-            if (findBarOpenRef.current) {
-              window.dispatchEvent(new CustomEvent('aether:find-prev'));
-            } else {
-              setFindBarOpen(true);
-            }
-            break;
-          case 'tools.devTools':
-            if (s.activeTabId) await api.tabs.toggleDevTools(s.activeTabId);
-            break;
-          case 'tools.downloads':
-            await openInternalPage('downloads');
-            break;
-          case 'tools.history':
-            await openInternalPage('history');
-            break;
-          case 'tools.bookmarks':
-            await openInternalPage('bookmarks');
-            break;
-          case 'tools.viewSource':
-            if (s.activeTab && /^https?:\/\//i.test(s.activeTab.url)) {
-              await api.tabs.viewSource(s.activeTab.id);
-            }
-            break;
-          case 'tools.bookmark': {
-            if (!s.activeTab || isInternalUrl(s.activeTab.url)) break;
-            const ev = new CustomEvent('aether:open-bookmark-popover', { cancelable: true });
-            window.dispatchEvent(ev);
-            if (!ev.defaultPrevented) {
-              const alreadyBookmarked = await api.bookmarks.isBookmarked(s.activeTab.url);
-              if (!alreadyBookmarked) {
-                await api.bookmarks.add({
-                  title: s.activeTab.title || s.activeTab.url,
-                  url: s.activeTab.url,
-                  favicon: s.activeTab.favicon,
-                  folder: BOOKMARKS_BAR_FOLDER_ID,
-                });
-                showToast(tr('toolbar.bookmarkPage'), 'success');
-              }
-            }
-            break;
-          }
-          case 'tools.print':
-            if (s.activeTabId) await api.tabs.print(s.activeTabId);
-            break;
-          case 'tools.screenshot':
-            setActivePopover('screenshot');
-            break;
-          case 'privacy.privateTab':
-            await api.window.newWindow({ isPrivate: true });
-            break;
-          case 'privacy.shieldPanel':
-          case 'security.shieldPopover':
-            setActivePopover('shield');
-            break;
-          case 'tab.search':
-            setActivePopover('tab-search');
-            break;
-          case 'privacy.clear-data':
-            setClearDataModalOpen(true);
-            break;
-          case 'ui.toggle-zen-mode':
-            setZenMode(!s.zenMode);
-            break;
-          case 'tab.visual-switcher':
-            setVisualSwitcherOpen(!s.visualSwitcherOpen);
-            break;
-          case 'nav.copy-clean-url':
-            if (s.activeTab && s.activeTabId) {
-              const copied = await api.tabs.copyCleanUrl(s.activeTabId, s.activeTab.url);
-              if (copied) {
-                showToast(tr('qr.copiedClean'), 'success');
-              } else {
-                showToast(tr('common.actionFailed'), 'error');
-              }
-            }
-            break;
-        }
-      } catch (err) {
-        console.warn('[App] Shortcut failed:', shortcutId, err);
-        showToast(tr('common.actionFailed'), 'error');
-      }
-    },
-    [
-      api,
-      omniboxDropdownOpenRef,
-      focusOmnibox,
-      setActivePopover,
-      setCommandPaletteOpen,
-      setFindBarOpen,
-      setClearDataModalOpen,
-      setZenMode,
-      setVisualSwitcherOpen,
-      setGlassDrawerOpen,
-      setSidebarPanel,
-      toggleReaderMode,
-      openInternalPage,
-      closeAllOverlays,
-      respondPermissionPrompt,
-      showToast,
-    ]
-  );
-
-  const runShortcutRef = useRef(runShortcut);
-  runShortcutRef.current = runShortcut;
-  const escapeContextRef = useRef({
-    hasStaticOverlay,
-    hasPrompt: Boolean(currentPrompt),
-    hasSidebar: sidebarPanel !== 'none',
-    isLoading: Boolean(activeTab?.isLoading),
-  });
-  escapeContextRef.current = {
-    hasStaticOverlay,
-    hasPrompt: Boolean(currentPrompt),
-    hasSidebar: sidebarPanel !== 'none',
-    isLoading: Boolean(activeTab?.isLoading),
-  };
-
-  // Subscribe to hung-tab notifications from native Rust WebView2
-  useEffect(() => {
-    return api.on.tabUnresponsive((payload) => {
-      if (!payload?.tabId) return;
-      setUnresponsiveTabIds((prev) => {
-        if (payload.unresponsive === false) {
-          return prev.includes(payload.tabId)
-            ? prev.filter((id) => id !== payload.tabId)
-            : prev;
-        }
-        return prev.includes(payload.tabId) ? prev : [...prev, payload.tabId];
-      });
-    });
-  }, [api]);
-
-  useEffect(() => {
-    setUnresponsiveTabIds((prev) => {
-      if (prev.length === 0) return prev;
-      const openIds = new Set(tabs.map((tab) => tab.id));
-      const next = prev.filter((id) => openIds.has(id));
-      return next.length === prev.length ? prev : next;
-    });
-  }, [tabs]);
-
-  // Subscribe to shortcuts forwarded by native Rust WebView2 (bound once per api)
-  useEffect(() => {
-    return api.on.shortcutTriggered((shortcutId) => {
-      void runShortcutRef.current(shortcutId);
-    });
-  }, [api]);
-
-  const comboToActionMap = useMemo(() => {
-    const resolved = resolveEffectiveShortcuts(settings.shortcutOverrides);
-    const map = new Map<string, ShortcutActionId>();
-    for (const [actionId, combo] of Object.entries(resolved) as Array<[ShortcutActionId, string]>) {
-      if (combo) map.set(combo, actionId);
-    }
-    return map;
-  }, [settings.shortcutOverrides]);
-  const comboToActionMapRef = useRef(comboToActionMap);
-  comboToActionMapRef.current = comboToActionMap;
-
-  // Global keyboard listener inside renderer chrome (bound once, supports custom shortcut overrides)
-  useEffect(() => {
-    const dispatch = (id: string) => {
-      void runShortcutRef.current(id);
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented) return;
-      const ctrl = e.ctrlKey || e.metaKey;
-      const key = e.key.toLowerCase();
-
-      if (e.key === 'Escape') {
-        const esc = escapeContextRef.current;
-        if (
-          esc.hasStaticOverlay ||
-          omniboxDropdownOpenRef.current ||
-          esc.hasPrompt ||
-          esc.hasSidebar ||
-          esc.isLoading
-        ) {
-          e.preventDefault();
-          dispatch('nav.escape');
-        }
-        return;
-      }
-
-      const target = e.target as HTMLElement | null;
-      const isEditableTarget = Boolean(
-        target &&
-          (target.tagName === 'INPUT' ||
-            target.tagName === 'TEXTAREA' ||
-            target.tagName === 'SELECT' ||
-            target.isContentEditable)
-      );
-      const isFunctionKey = /^F([1-9]|1[0-2])$/i.test(e.key);
-      if (e.getModifierState?.('AltGraph')) {
-        return;
-      }
-      if (isEditableTarget && !ctrl && !e.altKey && !isFunctionKey) {
-        return;
-      }
-
-      const combo = eventToKeyCombo(e);
-      if (combo) {
-        const customAction = comboToActionMapRef.current.get(combo);
-        if (customAction) {
-          e.preventDefault();
-          dispatch(customAction);
-          return;
-        }
-      }
-
-      // Secondary fixed/alias shortcuts that do not conflict with custom overrides
-      if (e.key === 'F3') {
-        e.preventDefault();
-        dispatch(e.shiftKey ? 'tools.findPrev' : 'tools.findNext');
-        return;
-      }
-      if (e.key === 'F5') {
-        e.preventDefault();
-        dispatch(ctrl ? 'nav.hardReload' : 'nav.reload');
-        return;
-      }
-      if (e.key === 'F6') {
-        e.preventDefault();
-        dispatch('nav.focusOmnibox');
-        return;
-      }
-      if (e.altKey && !ctrl && key === 'd') {
-        e.preventDefault();
-        dispatch('nav.focusOmnibox');
-        return;
-      }
-      if (e.altKey && !ctrl && !e.shiftKey && /^[1-4]$/.test(e.key)) {
-        e.preventDefault();
-        dispatch(`workspace.select-${e.key}`);
-        return;
-      }
-      if (!ctrl) return;
-
-      if (e.key === 'F4') {
-        e.preventDefault();
-        dispatch('tab.close');
-      } else if (key === 'p' && e.shiftKey) {
-        e.preventDefault();
-        dispatch('view.commandPalette');
-      } else if (key === 'i' && e.shiftKey) {
-        e.preventDefault();
-        dispatch('tools.devTools');
-      } else if (e.key === 'PageUp') {
-        e.preventDefault();
-        dispatch('tab.prev');
-      } else if (e.key === 'PageDown') {
-        e.preventDefault();
-        dispatch('tab.next');
-      } else if (e.key === '+') {
-        e.preventDefault();
-        dispatch('view.zoomIn');
-      } else if (/^[1-9]$/.test(e.key)) {
-        e.preventDefault();
-        dispatch(`tab.select-${e.key}`);
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [omniboxDropdownOpenRef]);
-
-  // Global mouse side back/forward buttons inside chrome UI
-  useEffect(() => {
-    const onMouseUpSide = (e: MouseEvent) => {
-      if (e.button === 3) {
-        e.preventDefault();
-        void runShortcutRef.current('nav.back');
-      } else if (e.button === 4) {
-        e.preventDefault();
-        void runShortcutRef.current('nav.forward');
-      }
-    };
-    window.addEventListener('mouseup', onMouseUpSide);
-    return () => window.removeEventListener('mouseup', onMouseUpSide);
-  }, []);
-
-  // Optional Mouse Gestures (right-click drag when enabled in Settings)
-  useEffect(() => {
-    if (!settings.mouseGesturesEnabled) {
-      setGestureHud(null);
-      return;
-    }
-
-    const THRESHOLD = 48;
-    let suppressResetTimer: ReturnType<typeof setTimeout> | null = null;
-    const clearSuppressTimer = () => {
-      if (suppressResetTimer !== null) {
-        clearTimeout(suppressResetTimer);
-        suppressResetTimer = null;
-      }
-    };
-    const labelForSeq = (seq: string): string | null => {
-      if (seq === 'L') return tRef.current('gestures.back');
-      if (seq === 'R') return tRef.current('gestures.forward');
-      if (seq === 'U') return tRef.current('gestures.newTab');
-      if (seq === 'DR') return tRef.current('gestures.closeTab');
-      return null;
-    };
-
-    const resetGesture = () => {
-      clearSuppressTimer();
-      const g = gestureRef.current;
-      if (!g.active && !g.suppressContext && !g.seq) return;
-      g.active = false;
-      g.seq = '';
-      g.suppressContext = false;
-      setGestureHud(null);
-    };
-
-    const onMouseDown = (e: MouseEvent) => {
-      if (e.button !== 2) return;
-      clearSuppressTimer();
-      gestureRef.current = {
-        active: true,
-        startX: e.clientX,
-        startY: e.clientY,
-        seq: '',
-        suppressContext: false,
-      };
-    };
-
-    const onMouseMove = (e: MouseEvent) => {
-      const g = gestureRef.current;
-      if (!g.active) return;
-      if ((e.buttons & 2) !== 2) {
-        resetGesture();
-        return;
-      }
-      const dx = e.clientX - g.startX;
-      const dy = e.clientY - g.startY;
-      if (Math.hypot(dx, dy) < THRESHOLD) return;
-
-      const dir =
-        Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'R' : 'L') : dy > 0 ? 'D' : 'U';
-      if (!g.seq.endsWith(dir) && g.seq.length < 2) {
-        g.seq += dir;
-        g.suppressContext = true;
-      }
-      g.startX = e.clientX;
-      g.startY = e.clientY;
-      const lbl = labelForSeq(g.seq);
-      setGestureHud(lbl ?? g.seq);
-    };
-
-    const onMouseUp = (e: MouseEvent) => {
-      if (e.button !== 2) return;
-      const g = gestureRef.current;
-      if (!g.active) return;
-      g.active = false;
-      const seq = g.seq;
-      g.seq = '';
-      setGestureHud(null);
-
-      if (g.suppressContext) {
-        clearSuppressTimer();
-        suppressResetTimer = setTimeout(() => {
-          gestureRef.current.suppressContext = false;
-          suppressResetTimer = null;
-        }, 250);
-      }
-
-      if (seq === 'L') void runShortcutRef.current('nav.back');
-      else if (seq === 'R') void runShortcutRef.current('nav.forward');
-      else if (seq === 'U') void runShortcutRef.current('tab.new');
-      else if (seq === 'DR') void runShortcutRef.current('tab.close');
-    };
-
-    const onContextMenu = (e: MouseEvent) => {
-      if (gestureRef.current.suppressContext) {
-        e.preventDefault();
-        clearSuppressTimer();
-        gestureRef.current.suppressContext = false;
-      }
-    };
-
-    window.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-    window.addEventListener('contextmenu', onContextMenu);
-    window.addEventListener('blur', resetGesture);
-    window.addEventListener('pointercancel', resetGesture);
-    return () => {
-      window.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      window.removeEventListener('contextmenu', onContextMenu);
-      window.removeEventListener('blur', resetGesture);
-      window.removeEventListener('pointercancel', resetGesture);
-      resetGesture();
-    };
-  }, [settings.mouseGesturesEnabled]);
-
-  const handleRestoreCrash = async () => {
-    try {
-      const res = await api.sessions.restoreCrash();
-      showToast(t('crash.restoredToast', { count: res.restoredCount ?? 0 }), 'success');
-    } catch {
-      showToast(t('crash.title'), 'error');
-    } finally {
-      dismissCrashBanner();
-    }
-  };
-
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
 
   useLayoutEffect(() => {
@@ -1427,6 +1761,7 @@ const BrowserShell: React.FC = () => {
     root.classList.toggle('aether-private-mode', isPrivateMode);
     if (isPrivateMode) {
       root.setAttribute('data-private-mode', 'true');
+      root.classList.add('dark');
     } else {
       root.removeAttribute('data-private-mode');
     }
@@ -1454,17 +1789,6 @@ const BrowserShell: React.FC = () => {
       )
     : Boolean(activeTab && !isInternalUrl(activeTab.url));
 
-  const isPerfOpen =
-    Boolean(activeTab?.url?.toLowerCase().startsWith('aether://performance')) ||
-    activePopover === 'eco' ||
-    activePopover === 'control-center' ||
-    sidebarPanel === 'performance' ||
-    (glassDrawerOpen && !isFullScreen);
-
-  useEffect(() => {
-    api.performance.setTelemetryActive(isPerfOpen).catch(() => {});
-  }, [api, isPerfOpen]);
-
   // Reset cached border-radius values when theme or density mode changes
   useEffect(() => {
     radiusCacheRef.current = new WeakMap<HTMLElement, number>();
@@ -1473,116 +1797,16 @@ const BrowserShell: React.FC = () => {
   // Live zero-freeze WebView2 cutout sync: scoped to overlay/toast/status/bookmarks regions
   // (never observing document.body) and caches borderRadius per element to avoid style recalcs.
   const hasStaticFloatingUi =
-    activePopover !== 'none' ||
-    commandPaletteOpen ||
-    clearDataModalOpen ||
-    visualSwitcherOpen ||
-    qrModalOpen ||
-    regionCaptureOpen ||
-    tabContextMenu !== null ||
-    currentPrompt !== null ||
-    gestureHud !== null;
+    !isFullScreen &&
+    (activePopover !== 'none' ||
+      commandPaletteOpen ||
+      clearDataModalOpen ||
+      visualSwitcherOpen ||
+      qrModalOpen ||
+      regionCaptureOpen ||
+      tabContextMenu !== null);
 
   const splitRatio = splitView.ratio;
-
-  const handleWaitHungTab = (tabId: string) => {
-    setUnresponsiveTabIds((prev) => prev.filter((id) => id !== tabId));
-  };
-
-  const handleKillHungTab = async (tabId: string) => {
-    setUnresponsiveTabIds((prev) => prev.filter((id) => id !== tabId));
-    try {
-      await api.performance.killTab(tabId);
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
-
-  const bootstrapErrorBanner = bootstrapError && (
-    <div
-      role="alert"
-      className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-danger-fg)] bg-[var(--aether-danger-bg)] border-t border-rose-500/35 text-[12px] shrink-0"
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        <AlertTriangle className="w-4 h-4 text-[var(--aether-danger-fg)] shrink-0" />
-        <span className="font-semibold text-[var(--aether-danger-fg)] truncate">
-          {t('bootstrap.errorTitle')}
-        </span>
-        <span className="hidden md:inline text-chrome-muted truncate">{bootstrapError}</span>
-      </div>
-      <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={() => retryBootstrap?.()}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
-        >
-          <RotateCcw className="w-3 h-3" />
-          {t('bootstrap.retry')}
-        </button>
-      </div>
-    </div>
-  );
-
-  const hungTabBanner = showHungTabBanner && activeTab && (
-    <div
-      role="alert"
-      className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0"
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
-        <span className="font-semibold text-[var(--aether-warning-fg)] truncate">
-          {t('tabs.unresponsiveTitle')}
-        </span>
-        <span className="hidden md:inline text-chrome-muted truncate">
-          {t('tabs.unresponsiveDesc', { title: activeTab.title || activeTab.url })}
-        </span>
-      </div>
-      <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={() => handleWaitHungTab(activeTab.id)}
-          className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome text-chrome text-[11px] font-medium hover:bg-chrome-hover"
-        >
-          {t('tabs.unresponsiveWait')}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleKillHungTab(activeTab.id)}
-          className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold hover:opacity-90"
-        >
-          {t('tabs.unresponsiveKill')}
-        </button>
-      </div>
-    </div>
-  );
-
-  const crashRecoveryBanner = !edgeToEdge && uncleanShutdown && (
-    <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0">
-      <div className="flex items-center gap-2 min-w-0">
-        <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
-        <span className="font-semibold text-[var(--aether-warning-fg)] truncate">{t('crash.title')}</span>
-        <span className="hidden md:inline text-chrome-muted truncate">{t('crash.desc')}</span>
-      </div>
-      <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={handleRestoreCrash}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
-        >
-          <RotateCcw className="w-3 h-3" />
-          {t('crash.restoreBtn')}
-        </button>
-        <button
-          type="button"
-          onClick={dismissCrashBanner}
-          aria-label={t('crash.dismissBtn')}
-          className="p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
-      </div>
-    </div>
-  );
 
   const stageMainContent = (
     <main
@@ -1811,6 +2035,8 @@ const BrowserShell: React.FC = () => {
       )}
       <TorConnectReloader />
       <AutofillToastWatcher />
+      <PerfTelemetryWatcher isFullScreen={isFullScreen} />
+      <ShellShortcutController />
       <OverlayCutoutSync
         hasVisibleWebTab={hasVisibleWebTab}
         hasReaderContent={readerContent !== null}
@@ -1875,9 +2101,7 @@ const BrowserShell: React.FC = () => {
             </>
           )}
 
-          {bootstrapErrorBanner}
-          {hungTabBanner}
-          {crashRecoveryBanner}
+          <ShellBanners edgeToEdge={edgeToEdge} />
 
           {/* Main Content Area: Toggleable Glass Drawer / Vertical Rail + Framed Rounded Stage + Companion Sidebar */}
           <div
@@ -1907,43 +2131,40 @@ const BrowserShell: React.FC = () => {
       <div ref={overlayRegionRef} className="contents">
         <div id="aether-floating-layer" className="contents" />
         <Suspense fallback={null}>
-          {activePopover === 'site-info' && <SiteInfoPopover />}
-          {activePopover === 'shield' && <ShieldPopover />}
-          {activePopover === 'eco' && <EcoPopover />}
-          {activePopover === 'tunnel' && <TunnelPopover />}
-          {activePopover === 'workspace' && <WorkspacePopover />}
-          {activePopover === 'menu' && <BrowserMenuPopover />}
-          {activePopover === 'tab-search' && <TabSearchPopover />}
-          {activePopover === 'translate' && <TranslatePopover />}
-          {activePopover === 'boost' && <BoostPopover />}
-          {activePopover === 'focus-timer' && <FocusTimerPopover />}
-          {activePopover === 'media' && <MediaHubPopover />}
-          {activePopover === 'screenshot' && <ScreenshotPopover />}
-          {activePopover === 'password' && <PasswordPopover />}
-          {activePopover === 'downloads' && <DownloadsPopover />}
-          {activePopover === 'control-center' && <ControlCenterPopover />}
-          {qrModalOpen && <QrCodeModal />}
-          {regionCaptureOpen && <RegionCaptureOverlay viewportRef={viewportRef} />}
-          {visualSwitcherOpen && <VisualTabSwitcher />}
-          {clearDataModalOpen && <ClearDataModal />}
-          {commandPaletteOpen && <CommandPalette />}
-          {tabContextMenu && <TabContextMenu />}
-          {!isFullScreen && currentPrompt && <PermissionPromptBanner />}
-          <UpdateBannerRegion isFullScreen={isFullScreen} />
+          {!isFullScreen && (
+            <>
+              {activePopover === 'site-info' && <SiteInfoPopover />}
+              {activePopover === 'shield' && <ShieldPopover />}
+              {activePopover === 'eco' && <EcoPopover />}
+              {activePopover === 'tunnel' && <TunnelPopover />}
+              {activePopover === 'workspace' && <WorkspacePopover />}
+              {activePopover === 'menu' && <BrowserMenuPopover />}
+              {activePopover === 'tab-search' && <TabSearchPopover />}
+              {activePopover === 'translate' && <TranslatePopover />}
+              {activePopover === 'boost' && <BoostPopover />}
+              {activePopover === 'focus-timer' && <FocusTimerPopover />}
+              {activePopover === 'media' && <MediaHubPopover />}
+              {activePopover === 'screenshot' && <ScreenshotPopover />}
+              {activePopover === 'password' && <PasswordPopover />}
+              {activePopover === 'downloads' && <DownloadsPopover />}
+              {activePopover === 'control-center' && <ControlCenterPopover />}
+              {qrModalOpen && <QrCodeModal />}
+              {regionCaptureOpen && <RegionCaptureOverlay viewportRef={viewportRef} />}
+              {visualSwitcherOpen && <VisualTabSwitcher />}
+              {clearDataModalOpen && <ClearDataModal />}
+              {commandPaletteOpen && <CommandPalette />}
+              {tabContextMenu && <TabContextMenu />}
+              <PermissionPromptRegion isFullScreen={isFullScreen} />
+              <UpdateBannerRegion isFullScreen={isFullScreen} />
+            </>
+          )}
         </Suspense>
 
         {/* Zen Mode 2.0 Floating Hover Command Island */}
         {!isFullScreen && zenMode && <ZenCommandIsland />}
 
         {/* Mouse Gesture HUD */}
-        {!isFullScreen && gestureHud && (
-          <div
-            data-aether-cutout="true"
-            className="surface-popover fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50 px-4 py-2 rounded-2xl bg-chrome-surface border border-accent text-[13px] font-semibold text-chrome pointer-events-none"
-          >
-            {gestureHud}
-          </div>
-        )}
+        <MouseGestureOverlay isFullScreen={isFullScreen} />
 
         {/* Isolated Bottom-Left Link Hover Status Pill */}
         {!isFullScreen && <StatusBarPill />}

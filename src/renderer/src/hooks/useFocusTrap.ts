@@ -13,6 +13,14 @@ const FOCUSABLE_SELECTOR = [
 
 const activeTrapStack: symbol[] = [];
 
+/**
+ * Returns true when at least one focus trap is currently mounted and active.
+ * Used by global keydown handlers (e.g. App.tsx) to defer Escape handling to the active dialog/trap.
+ */
+export function hasActiveFocusTrap(): boolean {
+  return activeTrapStack.length > 0;
+}
+
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   const nodes = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
   return nodes.filter((el) => {
@@ -47,6 +55,8 @@ export interface UseFocusTrapOptions {
   initialFocusRef?: RefObject<HTMLElement | null>;
   /** Optional Escape handler invoked when Escape is pressed while the trap is active. */
   onEscape?: () => void;
+  /** When true, Escape still calls preventDefault/stopPropagation on the topmost trap without invoking onEscape. */
+  escapeDisabled?: boolean;
   /** Set false if focus is already managed elsewhere (e.g. Omnibox dropdown). */
   autoFocus?: boolean;
 }
@@ -60,12 +70,14 @@ export function useFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   options: UseFocusTrapOptions = {}
 ): void {
-  const { initialFocusRef, onEscape, autoFocus = true } = options;
+  const { initialFocusRef, onEscape, escapeDisabled = false, autoFocus = true } = options;
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const restoreRafIdRef = useRef<number>(0);
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
+  const escapeDisabledRef = useRef(escapeDisabled);
+  escapeDisabledRef.current = escapeDisabled;
   const initialFocusRefRef = useRef(initialFocusRef);
   initialFocusRefRef.current = initialFocusRef;
   const autoFocusRef = useRef(autoFocus);
@@ -120,11 +132,18 @@ export function useFocusTrap(
       const container = containerRef.current;
       if (!container) return;
 
-      if (e.key === 'Escape' && onEscapeRef.current) {
-        e.preventDefault();
-        e.stopPropagation();
-        onEscapeRef.current();
-        return;
+      if (e.key === 'Escape') {
+        if (escapeDisabledRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+        if (onEscapeRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          onEscapeRef.current();
+          return;
+        }
       }
 
       if (e.key !== 'Tab') return;

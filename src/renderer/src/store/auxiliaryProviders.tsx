@@ -14,6 +14,7 @@ import type {
 } from '@shared/security-types';
 import { normalizeLang, translateCached } from '../i18n/localeCache';
 import type { LanguageCode } from '../i18n/types';
+import { flushClipboardAutoClear } from '../utils/clipboard';
 import {
   ApiContext,
   AppUpdateContext,
@@ -204,6 +205,11 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
         setAutofillState(payload);
         if (payload?.showPicker && !payload.locked && payload.entries.length > 0) {
           setActivePopover('password');
+        }
+      }),
+      api.on.vaultStatus((status) => {
+        if (status && !status.unlocked) {
+          void flushClipboardAutoClear();
         }
       }),
     ];
@@ -640,7 +646,7 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
   useEffect(() => {
     let active = true;
     const startEpoch = statusEpochRef.current;
-    const unsub = api.tunnel.onStatusChanged((next) => {
+    const unsub = api.on.tunnelStatusChanged((next) => {
       if (!next) return;
       statusEpochRef.current += 1;
       const prevState = prevStateRef.current;

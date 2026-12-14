@@ -60,7 +60,7 @@ export interface FocusTimerState {
   presetMinutes: number;
 }
 
-export type ExtendedSidebarPanel = SidebarPanel | 'reading-list' | 'notes' | 'ai';
+export type ExtendedSidebarPanel = SidebarPanel;
 export type ToastTone = 'info' | 'success' | 'shield' | 'error';
 
 export interface ToastItem {
@@ -107,6 +107,7 @@ export interface SettingsInternalDispatch {
     accentOverride?: string,
     workspaceColor?: TabGroupColor
   ) => void;
+  setPrivateModeOverride?: (isPrivate: boolean) => void;
   markSettingsHydrated?: () => void;
   langRef: React.MutableRefObject<LanguageCode>;
   settingsPushedSeqRef?: React.MutableRefObject<number>;
@@ -276,6 +277,10 @@ export interface SiteSecurityContextValue {
 
 export interface BookmarksContextValue {
   bookmarks: Bookmark[];
+  refreshBookmarks: () => Promise<void>;
+}
+
+export interface BookmarksActionsContextValue {
   refreshBookmarks: () => Promise<void>;
 }
 
