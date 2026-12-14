@@ -9,7 +9,7 @@ import {
   DEFAULT_WORKSPACES,
 } from '@shared/constants';
 import type { Bookmark, BrowserSettings, Tab } from '@shared/types';
-import { I18nProvider, resetLocaleCache } from '../src/renderer/src/i18n';
+import { I18nProvider, loadLocale, resetLocaleCache } from '../src/renderer/src/i18n';
 import { translateCached } from '../src/renderer/src/i18n/localeCache';
 import { createPreviewFallbackAPI, resetAetherAPICache } from '../src/renderer/src/services/aetherClient';
 import { sanitizeBoostCustomCss } from '../src/renderer/src/services/boostUtils';
@@ -168,6 +168,7 @@ function TestBrowserWrapper({
           setAccentId,
           customAccentHex,
           setCustomAccentHex,
+          hydrated: true,
         }}
       >
         <BoostsContext.Provider
@@ -332,10 +333,11 @@ function TestBrowserWrapper({
 }
 
 describe('VER-01: Interactive DOM Behavior Tests (happy-dom)', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     localStorage.clear();
     resetLocaleCache();
     resetAetherAPICache();
+    await loadLocale('en');
   });
 
   afterEach(() => {

@@ -375,6 +375,12 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
     // GlassDrawer enables live performance telemetry
     expect(appSrc).toMatch(/const isPerfOpen =[\s\S]*glassDrawerOpen/);
 
+    const windowControlsSrc = fs.readFileSync(
+      path.join(ROOT, 'src/renderer/src/components/chrome/WindowControls.tsx'),
+      'utf8'
+    );
+    expect(windowControlsSrc).toContain('data-aether-max-button="true"');
+
     for (const rel of [
       'src/renderer/src/components/Titlebar.tsx',
       'src/renderer/src/components/UnifiedIslandBar.tsx',
@@ -382,7 +388,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       'src/renderer/src/components/Toolbar.tsx',
     ]) {
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      expect(src, `${rel} must tag maximize button`).toContain('data-aether-max-button="true"');
+      expect(src, `${rel} must render WindowControls`).toContain('<WindowControls');
     }
   });
 
@@ -575,7 +581,7 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
       'utf8'
     );
     expect(modalSrc).toContain('onMouseDown={(e) => {');
-    expect(modalSrc).toContain('if (e.target === e.currentTarget) onClose();');
+    expect(modalSrc).toContain('if (!closeDisabled && e.target === e.currentTarget) onClose();');
     expect(modalSrc).not.toMatch(/\n\s*onClick=\{onClose\}\s*\n\s*>/);
 
     const modalHtml = renderToStaticMarkup(

@@ -17,6 +17,7 @@ import {
   SettingsContext,
   ShieldStatsContext,
   TabsCoreContext,
+  TabsRefContext,
   type OverlayContextValue,
   type SettingsContextValue,
   type TabsCoreContextValue,
@@ -182,12 +183,16 @@ describe('Pages, Popovers, Panels & Modals Audit Regressions', () => {
           I18nProvider,
           null,
           React.createElement(
-            TabsCoreContext.Provider,
-            { value: makeTabsCoreValue([audibleTab]) },
+            TabsRefContext.Provider,
+            { value: { current: [audibleTab] } },
             React.createElement(
-              OverlayContext.Provider,
-              { value: makeOverlayValue({ activePopover: 'control-center' }) },
-              React.createElement(ControlCenterPopover)
+              TabsCoreContext.Provider,
+              { value: makeTabsCoreValue([audibleTab]) },
+              React.createElement(
+                OverlayContext.Provider,
+                { value: makeOverlayValue({ activePopover: 'control-center' }) },
+                React.createElement(ControlCenterPopover)
+              )
             )
           )
         )

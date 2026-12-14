@@ -535,7 +535,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       proxyPort: 49152,
     });
     expect(dohToolbar).toContain('DoH');
-    expect(dohToolbar).toContain('border-sky-500/40');
+    expect(dohToolbar).toContain('border-[var(--aether-info-border)]');
 
     const fastToolbar = renderToolbar({
       ...DEFAULT_TUNNEL_STATUS,
@@ -544,7 +544,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       proxyPort: 49152,
     });
     expect(fastToolbar).toContain('Hızlı DPI');
-    expect(fastToolbar).toContain('border-emerald-500/40');
+    expect(fastToolbar).toContain('border-[var(--aether-success-border)]');
 
     const proxyToolbar = renderToolbar({
       ...DEFAULT_TUNNEL_STATUS,
@@ -554,7 +554,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
       customProxyDisplay: 'socks5://edge.example:1080',
     });
     expect(proxyToolbar).toContain('>Proxy<');
-    expect(proxyToolbar).toContain('border-amber-500/45');
+    expect(proxyToolbar).toContain('border-[var(--aether-warning-border)]');
 
     const torConnectingToolbar = renderToolbar({
       ...DEFAULT_TUNNEL_STATUS,
@@ -573,7 +573,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     });
     expect(errToolbar).toContain('>Hata<');
     expect(errToolbar).toContain('Aether Tüneli: Bağlantı Hatası');
-    expect(errToolbar).toContain('border-rose-500/45');
+    expect(errToolbar).toContain('border-[var(--aether-danger-border)]');
 
     const privacyHtml = renderToStaticMarkup(
       React.createElement(

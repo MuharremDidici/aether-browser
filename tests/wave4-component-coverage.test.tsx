@@ -73,6 +73,10 @@ import { TotpCountdownRing } from '../src/renderer/src/components/vault/TotpCoun
 import { VaultChangePasswordModal } from '../src/renderer/src/components/vault/VaultChangePasswordModal';
 import { VaultEntryForm } from '../src/renderer/src/components/vault/VaultEntryForm';
 import { VaultGeneratorDrawer } from '../src/renderer/src/components/vault/VaultGeneratorDrawer';
+import { HorizontalTabStrip } from '../src/renderer/src/components/chrome/HorizontalTabStrip';
+import { NavigationCluster } from '../src/renderer/src/components/chrome/NavigationCluster';
+import { SiteFavicon } from '../src/renderer/src/components/chrome/SiteFavicon';
+import { WindowControls } from '../src/renderer/src/components/chrome/WindowControls';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -202,6 +206,7 @@ function CoverageBrowserWrapper({
           setAccentId,
           customAccentHex,
           setCustomAccentHex,
+          hydrated: true,
         }}
       >
         <BoostsContext.Provider
@@ -376,10 +381,11 @@ function CoverageBrowserWrapper({
 }
 
 describe('VER-02: Full Component Rendering Coverage & Static Guardrail', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     localStorage.clear();
     resetLocaleCache();
     resetAetherAPICache();
+    await loadLocale('en');
   });
 
   afterEach(() => {
@@ -679,6 +685,47 @@ describe('VER-02: Full Component Rendering Coverage & Static Guardrail', () => {
     expect(
       screen.getAllByText(translateCached('en', 'vault.generate')).length
     ).toBeGreaterThanOrEqual(1);
+  });
+
+  it('renders extracted chrome subcomponents (HorizontalTabStrip, NavigationCluster, SiteFavicon, WindowControls) cleanly', () => {
+    const api = createPreviewFallbackAPI();
+    const minSpy = vi.spyOn(api.window, 'minimize').mockResolvedValue();
+    const maxSpy = vi.spyOn(api.window, 'toggleMaximize').mockResolvedValue({
+      isMaximized: false,
+      isFullScreen: false,
+      isFocused: true,
+      width: 1280,
+      height: 800,
+    });
+    const tab = makeTab({
+      id: 'tab-chrome-1',
+      title: 'Chrome Strip Tab',
+      url: 'https://example.com',
+      canGoBack: true,
+    });
+
+    const { container } = render(
+      <CoverageBrowserWrapper options={{ api, tabs: [tab] }}>
+        <div>
+          <SiteFavicon src="aether://favicon/example.com" />
+          <SiteFavicon src="https://untrusted.example/icon.png" />
+          <NavigationCluster />
+          <HorizontalTabStrip />
+          <WindowControls />
+        </div>
+      </CoverageBrowserWrapper>
+    );
+
+    expect(container.querySelector('img[src="aether://favicon/example.com"]')).not.toBeNull();
+    expect(container.querySelector('img[src="https://untrusted.example/icon.png"]')).toBeNull();
+    expect(screen.getByText('Chrome Strip Tab')).toBeTruthy();
+    expect(screen.getByRole('button', { name: translateCached('en', 'toolbar.back') })).toBeTruthy();
+    expect(container.querySelector('[data-aether-max-button="true"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: translateCached('en', 'titlebar.minimize') }));
+    expect(minSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(container.querySelector('[data-aether-max-button="true"]')!);
+    expect(maxSpy).toHaveBeenCalledTimes(1);
   });
 
   it('static guardrail: every .tsx component under src/renderer/src/components is referenced by at least one test file under tests/', () => {

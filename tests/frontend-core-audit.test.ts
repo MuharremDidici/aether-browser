@@ -38,7 +38,7 @@ import {
   isSafeNavigationUrl,
 } from '../src/renderer/src/utils/format';
 import { parseNotesPayload } from '../src/renderer/src/utils/notesUtils';
-import { translateCached } from '../src/renderer/src/i18n/localeCache';
+import { loadLocale, translateCached } from '../src/renderer/src/i18n/localeCache';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
@@ -454,7 +454,8 @@ describe('UX, Shortcuts, Formatting & i18n Hardening', () => {
     expect(getHostname('  aether://settings ')).toBe('aether://settings');
   });
 
-  it('performs single-pass i18n interpolation without double-substituting placeholder-like values', () => {
+  it('performs single-pass i18n interpolation without double-substituting placeholder-like values', async () => {
+    await loadLocale('en');
     const out = translateCached('en', 'crash.restoredToast', {
       count: '{count}',
     });
