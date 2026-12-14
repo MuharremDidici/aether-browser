@@ -92,7 +92,8 @@ pub fn hit_test_max_button_rect(
 }
 
 /// Window style mask stripped during borderless fullscreen (`WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`).
-pub const FULLSCREEN_STRIP_STYLE_MASK: u32 = 0x0100_0000 | 0x00C0_0000 | 0x0004_0000 | 0x0002_0000 | 0x0001_0000;
+pub const FULLSCREEN_STRIP_STYLE_MASK: u32 =
+    0x0100_0000 | 0x00C0_0000 | 0x0004_0000 | 0x0002_0000 | 0x0001_0000;
 
 /// Strips `WS_MAXIMIZE`, `WS_CAPTION`, `WS_THICKFRAME`, `WS_MINIMIZEBOX`, and `WS_MAXIMIZEBOX`
 /// from a Win32 `GWL_STYLE` value so `tao`/`ShowWindow(SW_MAXIMIZE)` cannot clamp fullscreen to `rcWork`.
@@ -174,6 +175,8 @@ thread_local! {
     #[cfg(target_os = "windows")]
     static IN_SIZEMOVE_HWNDS: RefCell<HashSet<isize>> = RefCell::new(HashSet::new());
     #[cfg(target_os = "windows")]
+    static WINDOW_BG_BRUSHES: RefCell<HashMap<isize, (u32, isize)>> = RefCell::new(HashMap::new());
+    #[cfg(target_os = "windows")]
     static STARTING_NATIVE_DRAG: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -197,7 +200,8 @@ mod imp {
     use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         CreateSolidBrush, DeleteObject, FillRect, GetMonitorInfoW, MonitorFromRect,
-        MonitorFromWindow, ScreenToClient, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        MonitorFromWindow, ScreenToClient, HBRUSH, HDC, HMONITOR, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
@@ -209,7 +213,7 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClientRect, GetWindow, GetWindowLongW, IsWindow, IsWindowVisible, IsZoomed,
-        PostMessageW, SetWindowLongW, SetWindowPos, GW_CHILD, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT,
+        PostMessageW, SetWindowLongW, SetWindowPos, GWL_STYLE, GW_CHILD, HTBOTTOM, HTBOTTOMLEFT,
         HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
         HTTRANSPARENT, HWND_TOP, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
         SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPOS, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
@@ -266,7 +270,8 @@ mod imp {
         unsafe {
             let hr_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let should_uninit = hr_init.is_ok();
-            if let Ok(taskbar) = CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_ALL)
+            if let Ok(taskbar) =
+                CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_ALL)
             {
                 let _ = taskbar.HrInit();
                 let _ = taskbar.MarkFullscreenWindow(hwnd, fullscreen);
@@ -353,6 +358,39 @@ mod imp {
         });
     }
 
+    fn get_or_create_bg_brush(raw: isize, colorref: u32) -> HBRUSH {
+        WINDOW_BG_BRUSHES.with(|map| {
+            let mut guard = map.borrow_mut();
+            if let Some(&(cached_color, cached_brush)) = guard.get(&raw) {
+                if cached_color == colorref && cached_brush != 0 {
+                    return HBRUSH(cached_brush as *mut _);
+                }
+                if cached_brush != 0 {
+                    unsafe {
+                        let _ = DeleteObject(HBRUSH(cached_brush as *mut _).into());
+                    }
+                }
+            }
+            let brush = unsafe { CreateSolidBrush(COLORREF(colorref)) };
+            if !brush.is_invalid() {
+                guard.insert(raw, (colorref, brush.0 as isize));
+            }
+            brush
+        })
+    }
+
+    fn clear_cached_bg_brush(raw: isize) {
+        WINDOW_BG_BRUSHES.with(|map| {
+            if let Some((_, cached_brush)) = map.borrow_mut().remove(&raw) {
+                if cached_brush != 0 {
+                    unsafe {
+                        let _ = DeleteObject(HBRUSH(cached_brush as *mut _).into());
+                    }
+                }
+            }
+        });
+    }
+
     pub fn clear_window_subclass_state(window: &Window) {
         let raw = window.hwnd();
         FULLSCREEN_STATE.with(|map| {
@@ -364,27 +402,31 @@ mod imp {
         IN_SIZEMOVE_HWNDS.with(|set| {
             set.borrow_mut().remove(&raw);
         });
+        clear_cached_bg_brush(raw);
         compositor::clear_window_bg_colorref(raw);
     }
 
-    /// Records the target monitor `rcMonitor` in `FULLSCREEN_STATE` BEFORE `tao::Window::set_fullscreen`
-    /// runs so any synchronous/async `WM_NCCALCSIZE`, `WM_GETMINMAXINFO`, or `WM_WINDOWPOSCHANGING`
-    /// triggered during transition is already constrained to `rcMonitor`.
+    /// Records the target monitor `rcMonitor` and pre-fullscreen `GWL_STYLE` in `FULLSCREEN_STATE`
+    /// BEFORE `tao::Window::set_fullscreen` runs so any synchronous/async `WM_NCCALCSIZE`,
+    /// `WM_GETMINMAXINFO`, or `WM_WINDOWPOSCHANGING` triggered during transition is already
+    /// constrained to `rcMonitor`, and exiting fullscreen restores the original `GWL_STYLE`.
     pub fn prepare_borderless_fullscreen(window: &Window) {
         let raw = window.hwnd();
         let hwnd = HWND(raw as *mut _);
         let Some(rc) = query_monitor_rect(hwnd) else {
             return;
         };
+        let pre_style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) };
         FULLSCREEN_STATE.with(|map| {
             let mut guard = map.borrow_mut();
-            guard
-                .entry(raw)
-                .and_modify(|rec| rec.rect = rc)
-                .or_insert(FullscreenWindowRecord {
-                    rect: rc,
-                    saved_style: None,
-                });
+            let entry = guard.entry(raw).or_insert(FullscreenWindowRecord {
+                rect: rc,
+                saved_style: Some(pre_style),
+            });
+            entry.rect = rc;
+            if entry.saved_style.is_none() {
+                entry.saved_style = Some(pre_style);
+            }
         });
     }
 
@@ -515,7 +557,8 @@ mod imp {
         if is_hwnd_fullscreen(raw_hwnd) {
             return (true, None);
         }
-        let max_btn_rect = MAX_BUTTON_RECTS.with(|map| map.borrow().get(&raw_hwnd).copied().flatten());
+        let max_btn_rect =
+            MAX_BUTTON_RECTS.with(|map| map.borrow().get(&raw_hwnd).copied().flatten());
         ACTIVE_WIN_MGR.with(|slot| {
             let Some(ref arc) = *slot.borrow() else {
                 return (false, None);
@@ -549,15 +592,15 @@ mod imp {
     ) -> LRESULT {
         match msg {
             WM_ERASEBKGND => {
-                if let Some(colorref) = compositor::get_window_bg_colorref(hwnd.0 as isize) {
+                let raw = hwnd.0 as isize;
+                if let Some(colorref) = compositor::get_window_bg_colorref(raw) {
                     let hdc = HDC(wparam.0 as *mut _);
                     if !hdc.is_invalid() {
                         let mut rc = RECT::default();
                         if GetClientRect(hwnd, &mut rc).is_ok() {
-                            let brush = CreateSolidBrush(COLORREF(colorref));
+                            let brush = get_or_create_bg_brush(raw, colorref);
                             if !brush.is_invalid() {
                                 let _ = FillRect(hdc, &rc, brush);
-                                let _ = DeleteObject(brush.into());
                                 return LRESULT(1);
                             }
                         }
@@ -621,12 +664,7 @@ mod imp {
                             .unwrap_or(true);
                         if same_monitor {
                             if let Some((nx, ny, ncx, ncy)) = clamp_windowpos_to_fullscreen_rect(
-                                wp.flags.0,
-                                wp.x,
-                                wp.y,
-                                wp.cx,
-                                wp.cy,
-                                rc,
+                                wp.flags.0, wp.x, wp.y, wp.cx, wp.cy, rc,
                             ) {
                                 wp.x = nx;
                                 wp.y = ny;
@@ -702,7 +740,9 @@ mod imp {
                                     mgr.update_drop_preview(target);
                                 }
                             }
-                            if let Some(bw) = mgr.windows.values().find(|bw| bw.window.hwnd() == raw_hwnd) {
+                            if let Some(bw) =
+                                mgr.windows.values().find(|bw| bw.window.hwnd() == raw_hwnd)
+                            {
                                 bw.engine.notify_visible_webviews_moved();
                             }
                         }
@@ -739,6 +779,7 @@ mod imp {
                 IN_SIZEMOVE_HWNDS.with(|set| {
                     set.borrow_mut().remove(&raw);
                 });
+                clear_cached_bg_brush(raw);
                 compositor::clear_window_bg_colorref(raw);
                 let _ = RemoveWindowSubclass(hwnd, Some(parent_subclass_proc), uid_subclass);
             }
@@ -935,7 +976,8 @@ mod tests {
             use windows::Win32::UI::WindowsAndMessaging::{
                 WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
             };
-            let sdk_mask = (WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
+            let sdk_mask =
+                (WS_MAXIMIZE | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0;
             assert_eq!(FULLSCREEN_STRIP_STYLE_MASK, sdk_mask);
         }
     }

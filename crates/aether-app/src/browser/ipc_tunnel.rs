@@ -13,8 +13,7 @@ pub(crate) fn parse_allowed_tunnel_mode(raw: &str) -> Result<TunnelMode, String>
         "tor" => Ok(TunnelMode::Tor),
         "proxy" => Ok(TunnelMode::Proxy),
         _ => Err(
-            "Invalid tunnel mode; expected 'off', 'doh', 'fast-dpi', 'tor', or 'proxy'"
-                .to_string(),
+            "Invalid tunnel mode; expected 'off', 'doh', 'fast-dpi', 'tor', or 'proxy'".to_string(),
         ),
     }
 }
@@ -216,8 +215,14 @@ mod tests {
 
     #[test]
     fn parse_tunnel_mode_arg_validates_allow_list() {
-        assert_eq!(parse_tunnel_mode_arg(&[json!("off")]).unwrap(), TunnelMode::Off);
-        assert_eq!(parse_tunnel_mode_arg(&[json!("doh")]).unwrap(), TunnelMode::Doh);
+        assert_eq!(
+            parse_tunnel_mode_arg(&[json!("off")]).unwrap(),
+            TunnelMode::Off
+        );
+        assert_eq!(
+            parse_tunnel_mode_arg(&[json!("doh")]).unwrap(),
+            TunnelMode::Doh
+        );
         assert_eq!(
             parse_tunnel_mode_arg(&[json!("fast-dpi")]).unwrap(),
             TunnelMode::FastDpi
@@ -256,11 +261,8 @@ mod tests {
         assert_eq!(updated.dpi_chunk_size, 32);
         assert!(!updated.block_lan_in_tor);
 
-        let (doh_mode, doh_set) = parse_tunnel_config_update(
-            &base,
-            Some(&json!({ "mode": "doh" })),
-        )
-        .unwrap();
+        let (doh_mode, doh_set) =
+            parse_tunnel_config_update(&base, Some(&json!({ "mode": "doh" }))).unwrap();
         assert!(doh_set);
         assert_eq!(doh_mode.mode, "doh");
 

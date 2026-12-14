@@ -33,14 +33,7 @@ pub fn clamp_cutout_radius(radius: f64, scale_factor: f64, rect_w: i32, rect_h: 
 /// Returns true if a single cutout rectangle covers the entire child WebView2 HWND,
 /// which would carve an empty `SetWindowRgn` and blank out the live webpage.
 /// Intentional full-viewport hiding uses `window:set-overlay-visible(true)` instead.
-pub fn is_full_viewport_cutout(
-    l: i32,
-    t: i32,
-    r: i32,
-    b: i32,
-    phys_w: i32,
-    phys_h: i32,
-) -> bool {
+pub fn is_full_viewport_cutout(l: i32, t: i32, r: i32, b: i32, phys_w: i32, phys_h: i32) -> bool {
     phys_w > 0 && phys_h > 0 && l <= 0 && t <= 0 && r >= phys_w && b >= phys_h
 }
 
@@ -282,7 +275,15 @@ mod imp {
                 let hwnd_key = hwnd.0 as isize;
                 let target_bounds = (phys_x, phys_y, w, h);
                 if !super::bounds_cache_matches(hwnd_key, target_bounds) {
-                    let _ = SetWindowPos(hwnd, None, phys_x, phys_y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        phys_x,
+                        phys_y,
+                        w,
+                        h,
+                        SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
                     let _ = controller.SetBounds(RECT {
                         left: 0,
                         top: 0,
@@ -344,7 +345,8 @@ mod imp {
             return;
         }
 
-        let outer_rad = clamp_cutout_radius(corner_radius.max(0) as f64, scale_factor, phys_w, phys_h);
+        let outer_rad =
+            clamp_cutout_radius(corner_radius.max(0) as f64, scale_factor, phys_w, phys_h);
         let prev_has_region = super::region_cache_has_region(hwnd_key);
         if cutouts.is_empty() && outer_rad == 0 {
             if prev_has_region {

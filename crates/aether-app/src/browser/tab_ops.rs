@@ -186,7 +186,10 @@ mod tests {
     #[test]
     fn internal_page_titles_handle_vault_performance_and_suffixes() {
         assert_eq!(internal_page_default_title("aether://settings"), "Settings");
-        assert_eq!(internal_page_default_title("aether://vault"), "Password Vault");
+        assert_eq!(
+            internal_page_default_title("aether://vault"),
+            "Password Vault"
+        );
         assert_eq!(
             internal_page_default_title("aether://performance?tab=ram"),
             "Performance"

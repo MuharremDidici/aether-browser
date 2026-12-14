@@ -28,7 +28,10 @@ pub fn unregister_tab_window_id(tab_id: &str) {
 }
 
 pub fn window_id_for_tab(tab_id: &str) -> Option<WindowId> {
-    TAB_WINDOW_MAP.lock().ok().and_then(|map| map.get(tab_id).copied())
+    TAB_WINDOW_MAP
+        .lock()
+        .ok()
+        .and_then(|map| map.get(tab_id).copied())
 }
 
 #[cfg(target_os = "windows")]
@@ -328,10 +331,10 @@ pub fn attach_accelerator_keys(
     shortcut_map: Arc<Mutex<ShortcutMap>>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
+    use webview2_com::AcceleratorKeyPressedEventHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
     };
-    use webview2_com::AcceleratorKeyPressedEventHandler;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyState, VK_LCONTROL, VK_LMENU, VK_RCONTROL, VK_RMENU, VK_SHIFT,
     };

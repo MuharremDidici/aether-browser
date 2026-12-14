@@ -3,6 +3,7 @@
 use crate::browser::IpcReply;
 use crate::events::UserEvent;
 use crate::user_event_ops::handle_user_event_ops;
+use crate::webview2_hooks;
 use crate::window_manager::{
     emit_to_chrome, resolve_ipc_in_chrome, start_native_window_drag, SingleTabDragState,
     WindowManagerState,
@@ -20,7 +21,11 @@ pub(crate) fn handle_user_event(
         UserEvent::StartupInit => {
             let urls = std::mem::take(&mut state.startup_urls);
             if let Some(bw) = state.windows.values_mut().next() {
-                let restore = bw.engine.storage_lock().settings_ref().restore_session_on_startup;
+                let restore = bw
+                    .engine
+                    .storage_lock()
+                    .settings_ref()
+                    .restore_session_on_startup;
                 if urls.is_empty() || restore {
                     bw.engine.restore_or_create_initial_tab(&bw.window);
                 }
@@ -218,7 +223,11 @@ pub(crate) fn handle_user_event(
             }
         }
         UserEvent::TabWebViewFocused(tab_id) => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_webview_focused(tab_id, &bw.window);
             }
         }
@@ -248,18 +257,46 @@ pub(crate) fn handle_user_event(
                     .open_new_tab_from_link(url, &source_tab_id, activate, &bw.window);
             }
         }
+        UserEvent::OpenOAuthPopup {
+            request_id,
+            source_tab_id,
+            url,
+        } => {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&source_tab_id))
+            {
+                bw.engine
+                    .open_oauth_popup_tab(&request_id, &source_tab_id, &url, &bw.window);
+            } else {
+                webview2_hooks::complete_oauth_popup(&request_id, None);
+            }
+        }
         UserEvent::TabTitleChanged { tab_id, title } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_title_changed(&tab_id, title, &bw.window);
             }
         }
         UserEvent::TabNavigated { tab_id, url } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_navigated(&tab_id, url, &bw.window);
             }
         }
         UserEvent::TabLoadingChanged { tab_id, loading } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_loading_changed(&tab_id, loading);
             }
         }
@@ -268,18 +305,30 @@ pub(crate) fn handle_user_event(
             can_go_back,
             can_go_forward,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine
                     .on_tab_history_changed(&tab_id, can_go_back, can_go_forward);
             }
         }
         UserEvent::TabFaviconChanged { tab_id, favicon } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_favicon_changed(&tab_id, favicon);
             }
         }
         UserEvent::TabAudibleChanged { tab_id, is_audible } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_audible_changed(&tab_id, is_audible);
             }
         }
@@ -287,7 +336,11 @@ pub(crate) fn handle_user_event(
             tab_id,
             is_fullscreen,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine
                     .on_html_fullscreen_changed(tab_id, is_fullscreen, &bw.window);
             }
@@ -319,7 +372,11 @@ pub(crate) fn handle_user_event(
             }
         }
         UserEvent::StatusBarTextChanged { tab_id, text } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_status_bar_text(&tab_id, text);
             }
         }
@@ -327,7 +384,11 @@ pub(crate) fn handle_user_event(
             tab_id,
             zoom_factor,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_zoom_changed(tab_id, zoom_factor);
             }
         }
@@ -381,7 +442,11 @@ pub(crate) fn handle_user_event(
             }
         }
         UserEvent::TranslateDomExtractFailed { tab_id, ipc_id } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_translate_dom_extract_failed(tab_id, ipc_id);
             }
         }

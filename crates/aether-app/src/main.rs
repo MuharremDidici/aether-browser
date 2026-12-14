@@ -29,7 +29,25 @@ use std::time::{Duration, Instant};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget};
 
+#[cfg(target_os = "windows")]
+fn harden_process_dll_search_order() {
+    const LOAD_LIBRARY_SEARCH_APPLICATION_DIR: u32 = 0x0000_0200;
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+    }
+    unsafe {
+        let _ = SetDefaultDllDirectories(
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+    }
+}
+
 fn main() {
+    #[cfg(target_os = "windows")]
+    harden_process_dll_search_order();
+
     let Some(launch_opts) = installer::handle_cli_action_if_needed() else {
         return;
     };
@@ -42,7 +60,8 @@ fn main() {
         return;
     }
 
-    let external_webview2_args = std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some();
+    let external_webview2_args =
+        std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_some();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
@@ -55,14 +74,18 @@ fn main() {
         .data_dir
         .unwrap_or_else(StorageManager::default_data_dir);
     let _ = std::fs::create_dir_all(&data_dir);
-    let runtime = app_runtime::AppRuntime::initialize(data_dir, proxy.clone(), external_webview2_args);
+    let runtime =
+        app_runtime::AppRuntime::initialize(data_dir, proxy.clone(), external_webview2_args);
 
     let mut mgr = window_manager::WindowManagerState::new(
         Arc::clone(&runtime),
         proxy.clone(),
         launch_opts.startup_urls,
     );
-    if mgr.create_browser_window(&event_loop, false, None, None).is_none() {
+    if mgr
+        .create_browser_window(&event_loop, false, None, None)
+        .is_none()
+    {
         return;
     }
 
@@ -199,9 +222,18 @@ mod tests {
     fn telemetry_tick_interval_throttles_idle_polling_to_15s() {
         assert_eq!(telemetry_tick_interval(true), Duration::from_secs(2));
         assert_eq!(telemetry_tick_interval(false), Duration::from_secs(15));
-        assert_eq!(ticker_sleep_duration(true, false), Duration::from_millis(120));
-        assert_eq!(ticker_sleep_duration(false, true), Duration::from_millis(250));
-        assert_eq!(ticker_sleep_duration(false, false), Duration::from_millis(250));
+        assert_eq!(
+            ticker_sleep_duration(true, false),
+            Duration::from_millis(120)
+        );
+        assert_eq!(
+            ticker_sleep_duration(false, true),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            ticker_sleep_duration(false, false),
+            Duration::from_millis(250)
+        );
     }
 
     #[test]

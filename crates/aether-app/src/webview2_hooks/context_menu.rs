@@ -16,10 +16,9 @@ pub(super) unsafe fn attach_context_menu_handler(
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Environment9, ICoreWebView2_11, ICoreWebView2_2,
-        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
-        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE,
-        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE, COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_VIDEO,
+        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR,
+        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE, COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_PAGE,
+        COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_VIDEO,
     };
     use webview2_com::{
         take_pwstr, ContextMenuRequestedEventHandler, CustomItemSelectedEventHandler,
@@ -95,34 +94,32 @@ pub(super) unsafe fn attach_context_menu_handler(
                     }
                 }
 
-                let add_cmd = |idx: &mut u32,
-                               label: &str,
-                               action: &'static str,
-                               payload: String| {
-                    let label_h = HSTRING::from(label);
-                    if let Ok(item) = env9.CreateContextMenuItem(
-                        &label_h,
-                        None,
-                        COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
-                    ) {
-                        let tid = tab_id_ctx.clone();
-                        let prx = proxy.clone();
-                        let handler =
-                            CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
-                                let _ = prx.send_event(UserEvent::NativeContextAction {
-                                    tab_id: tid.clone(),
-                                    action: action.to_string(),
-                                    payload: payload.clone(),
-                                });
-                                Ok(())
-                            }));
-                        let mut tok = 0i64;
-                        let _ = item.add_CustomItemSelected(&handler, &mut tok);
-                        if menu_items.InsertValueAtIndex(*idx, &item).is_ok() {
-                            *idx += 1;
+                let add_cmd =
+                    |idx: &mut u32, label: &str, action: &'static str, payload: String| {
+                        let label_h = HSTRING::from(label);
+                        if let Ok(item) = env9.CreateContextMenuItem(
+                            &label_h,
+                            None,
+                            COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                        ) {
+                            let tid = tab_id_ctx.clone();
+                            let prx = proxy.clone();
+                            let handler =
+                                CustomItemSelectedEventHandler::create(Box::new(move |_, _| {
+                                    let _ = prx.send_event(UserEvent::NativeContextAction {
+                                        tab_id: tid.clone(),
+                                        action: action.to_string(),
+                                        payload: payload.clone(),
+                                    });
+                                    Ok(())
+                                }));
+                            let mut tok = 0i64;
+                            let _ = item.add_CustomItemSelected(&handler, &mut tok);
+                            if menu_items.InsertValueAtIndex(*idx, &item).is_ok() {
+                                *idx += 1;
+                            }
                         }
-                    }
-                };
+                    };
 
                 let add_sep = |idx: &mut u32| {
                     if let Ok(sep) = env9.CreateContextMenuItem(
@@ -138,7 +135,12 @@ pub(super) unsafe fn attach_context_menu_handler(
 
                 let mut top_idx = 0u32;
                 if let Some(ref link) = link_uri {
-                    add_cmd(&mut top_idx, loc.open_link_tab, "open-link-tab", link.clone());
+                    add_cmd(
+                        &mut top_idx,
+                        loc.open_link_tab,
+                        "open-link-tab",
+                        link.clone(),
+                    );
                     add_cmd(
                         &mut top_idx,
                         loc.open_link_window,
@@ -205,7 +207,12 @@ pub(super) unsafe fn attach_context_menu_handler(
                 let mut end_idx = 0u32;
                 let _ = menu_items.Count(&mut end_idx);
                 add_sep(&mut end_idx);
-                add_cmd(&mut end_idx, loc.translate_page, "translate-page", String::new());
+                add_cmd(
+                    &mut end_idx,
+                    loc.translate_page,
+                    "translate-page",
+                    String::new(),
+                );
                 add_cmd(&mut end_idx, loc.save_pdf, "save-pdf", String::new());
                 add_cmd(&mut end_idx, loc.screenshot, "screenshot", String::new());
                 add_sep(&mut end_idx);

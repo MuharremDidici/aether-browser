@@ -1,9 +1,9 @@
 //! Tab lifecycle: creation, activation, close, and navigation.
 
+use super::ipc_tab_groups::assign_tab_island_on_create;
 #[cfg(test)]
 pub(super) use super::tab_ops::prepare_adopted_live_tab;
 pub(super) use super::tab_ops::select_next_tab_in_workspace;
-use super::ipc_tab_groups::assign_tab_island_on_create;
 use super::tab_ops::{
     close_tabs_to_right_in_list, compute_tab_insert_index, internal_page_default_title,
     stamp_outgoing_active_tab,
@@ -57,7 +57,9 @@ impl BrowserEngine {
         let raw_url = match url {
             Some(ref u) if !u.trim().is_empty() => {
                 let t = u.trim();
-                if aether_shield::is_safe_local_file_url(t) || aether_shield::is_valid_view_source_url(t) {
+                if aether_shield::is_safe_local_file_url(t)
+                    || aether_shield::is_valid_view_source_url(t)
+                {
                     t.to_string()
                 } else {
                     resolve_omnibox_input_with_custom(t, &default_engine, &custom_engines)
@@ -95,6 +97,9 @@ impl BrowserEngine {
         if aether_shield::is_safe_local_file_url(&clean_url) {
             self.pending_allowed_local_files
                 .insert(id.clone(), clean_url.clone());
+            webview2_hooks::set_allowed_local_file_for_tab(&id, Some(clean_url.clone()));
+        } else {
+            webview2_hooks::set_allowed_local_file_for_tab(&id, None);
         }
         let is_internal = clean_url.starts_with(INTERNAL_PROTOCOL);
         let initial_title = if is_internal {
@@ -134,12 +139,8 @@ impl BrowserEngine {
             island_id,
         };
 
-        let insert_idx = compute_tab_insert_index(
-            &self.tabs,
-            &ws,
-            is_pinned,
-            opener_tab_id.as_deref(),
-        );
+        let insert_idx =
+            compute_tab_insert_index(&self.tabs, &ws, is_pinned, opener_tab_id.as_deref());
         if activate {
             if self.html_fullscreen {
                 self.exit_html_fullscreen_if_active(window);
@@ -197,6 +198,118 @@ impl BrowserEngine {
             Some(source_tab_id.to_string()),
             window,
         );
+    }
+
+    /// Opens an interactive user-initiated OAuth popup as a managed, fully hooked Aether tab
+    /// sharing the opener's `WebContext` so `SetNewWindow` preserves `window.opener`.
+    pub fn open_oauth_popup_tab(
+        &mut self,
+        request_id: &str,
+        source_tab_id: &str,
+        url: &str,
+        window: &Window,
+    ) {
+        let Some(clean_url) = self.sanitize_and_validate_url(url.to_string()) else {
+            #[cfg(target_os = "windows")]
+            webview2_hooks::complete_oauth_popup(request_id, None);
+            #[cfg(not(target_os = "windows"))]
+            webview2_hooks::complete_oauth_popup(request_id, None);
+            return;
+        };
+        let Some((ws, is_private)) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == source_tab_id)
+            .map(|t| (t.workspace_id.clone(), t.is_private))
+        else {
+            webview2_hooks::complete_oauth_popup(request_id, None);
+            return;
+        };
+        if clean_url.starts_with(INTERNAL_PROTOCOL) {
+            webview2_hooks::complete_oauth_popup(request_id, None);
+            return;
+        }
+
+        let auto_tab_islands = self.storage_lock().settings_ref().auto_tab_islands;
+        let island_id =
+            assign_tab_island_on_create(&mut self.tabs, auto_tab_islands, Some(source_tab_id));
+        let id = Uuid::new_v4().to_string();
+        webview2_hooks::set_allowed_local_file_for_tab(&id, None);
+        let zoom_factor = ipc_vault::extract_origin_strict(&clean_url)
+            .and_then(|o| self.runtime.get_origin_zoom(&o))
+            .unwrap_or(1.0);
+        let tab = Tab {
+            id: id.clone(),
+            title: clean_url.clone(),
+            url: clean_url.clone(),
+            favicon: String::new(),
+            workspace_id: ws.clone(),
+            group_id: None,
+            is_pinned: false,
+            is_hibernated: false,
+            is_suspended: false,
+            is_audible: false,
+            is_muted: false,
+            is_loading: true,
+            is_private,
+            is_pip: false,
+            can_go_back: false,
+            can_go_forward: false,
+            zoom_factor,
+            scroll_y: None,
+            last_active_at: now_millis(),
+            memory_kb: 0,
+            cpu_percent: 0.0,
+            media_paused: false,
+            parent_tab_id: Some(source_tab_id.to_string()),
+            blocked_count: None,
+            island_id,
+        };
+        let insert_idx = compute_tab_insert_index(&self.tabs, &ws, false, Some(source_tab_id));
+        if self.html_fullscreen {
+            self.exit_html_fullscreen_if_active(window);
+        }
+        stamp_outgoing_active_tab(
+            &mut self.tabs,
+            self.active_tab_id.as_deref(),
+            &id,
+            now_millis(),
+        );
+        self.active_tab_id = Some(id.clone());
+        self.active_workspace_id = ws;
+        self.sync_scheduled_themes_if_changed();
+        self.tabs.insert(insert_idx, tab);
+        self.ensure_tab_webview_deferred_for_oauth(&id, &clean_url, window);
+
+        let attached = {
+            #[cfg(target_os = "windows")]
+            {
+                use wry::WebViewExtWindows;
+                let core = self
+                    .tab_webviews
+                    .get(&id)
+                    .and_then(|wv| unsafe { wv.controller().CoreWebView2().ok() });
+                webview2_hooks::complete_oauth_popup(request_id, core.as_ref())
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                webview2_hooks::complete_oauth_popup(request_id, None)
+            }
+        };
+        if !attached {
+            if let Some(wv) = self.tab_webviews.get(&id) {
+                let _ = wv.load_url(&clean_url);
+            }
+        }
+
+        self.layout_webviews(window);
+        self.apply_eco_throttle_all();
+        self.sync_window_title(window);
+        self.sync_telemetry_active();
+        self.emit_tabs_now();
+        self.emit_autofill_state_for_active_tab(false);
+        self.persist_session();
+        self.focus_active_tab();
     }
 
     pub fn activate_tab(&mut self, tab_id: &str, window: &Window) {
@@ -264,11 +377,12 @@ impl BrowserEngine {
         let closing_tab = self.tabs[idx].clone();
         let forgetful = {
             let s = self.storage_lock();
-            super::forgetful::is_url_forgetful(&closing_tab.url, &s.settings_ref().shield.forgetful_domains)
+            super::forgetful::is_url_forgetful(
+                &closing_tab.url,
+                &s.settings_ref().shield.forgetful_domains,
+            )
         };
-        if !closing_tab.is_private
-            && !closing_tab.url.starts_with(INTERNAL_PROTOCOL)
-            && !forgetful
+        if !closing_tab.is_private && !closing_tab.url.starts_with(INTERNAL_PROTOCOL) && !forgetful
         {
             self.closed_tabs.insert(
                 0,
@@ -390,7 +504,12 @@ impl BrowserEngine {
                 self.emit("event:split-view-updated", json!(self.split_view));
             }
         }
-        let forgetful_domains = self.storage_lock().settings_ref().shield.forgetful_domains.clone();
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
         for tab in removed {
             if !tab.is_private
                 && !tab.url.starts_with(INTERNAL_PROTOCOL)
@@ -433,7 +552,10 @@ impl BrowserEngine {
         let (default_engine, custom_engines) = {
             let s = self.storage_lock();
             let cfg = s.settings_ref();
-            (cfg.default_search_engine_id.clone(), cfg.custom_search_engines.clone())
+            (
+                cfg.default_search_engine_id.clone(),
+                cfg.custom_search_engines.clone(),
+            )
         };
         let raw_target = if aether_shield::is_safe_local_file_url(trimmed)
             || aether_shield::is_valid_view_source_url(trimmed)
@@ -445,7 +567,11 @@ impl BrowserEngine {
         let Some(target) = self.sanitize_and_validate_url(raw_target) else {
             return;
         };
-        let Some(old_url) = self.tabs.iter().find(|t| t.id == tab_id).map(|t| t.url.clone())
+        let Some(old_url) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.url.clone())
         else {
             return;
         };
@@ -479,7 +605,13 @@ impl BrowserEngine {
             let title_snap = tab.title.clone();
             let (can_back, can_fwd) = if !is_private && !target.starts_with("aether://error") {
                 let stack = self.tab_nav_history.entry(tab_id.to_string()).or_default();
-                stack.record_navigation(tab_id, target.clone(), title_snap, Some(ws_id), now_millis());
+                stack.record_navigation(
+                    tab_id,
+                    target.clone(),
+                    title_snap,
+                    Some(ws_id),
+                    now_millis(),
+                );
                 (stack.can_go_back(), stack.can_go_forward())
             } else if let Some(stack) = self.tab_nav_history.get(tab_id) {
                 (stack.can_go_back(), stack.can_go_forward())
@@ -493,6 +625,10 @@ impl BrowserEngine {
             if aether_shield::is_safe_local_file_url(&target) {
                 self.pending_allowed_local_files
                     .insert(tab_id.to_string(), target.clone());
+                webview2_hooks::set_allowed_local_file_for_tab(tab_id, Some(target.clone()));
+            } else {
+                self.pending_allowed_local_files.remove(tab_id);
+                webview2_hooks::set_allowed_local_file_for_tab(tab_id, None);
             }
             tab.is_loading = true;
             if let Some(wv) = self.tab_webviews.get(tab_id) {

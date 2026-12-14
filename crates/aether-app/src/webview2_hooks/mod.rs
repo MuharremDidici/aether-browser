@@ -47,11 +47,15 @@ pub use ipc_bridge::{
     write_text_to_clipboard,
 };
 #[allow(unused_imports)]
-pub use navigation_gate::build_aether_error_url;
+pub use navigation_gate::{
+    build_aether_error_url, cancel_pending_oauth_popups_for_tab, clear_allowed_local_file_for_tab,
+    complete_oauth_popup, register_tab_workspace_id, set_allowed_local_file_for_tab,
+    unregister_tab_workspace_id,
+};
 #[allow(unused_imports)]
 pub use permissions::{
     attach_permission_handler, cancel_pending_permissions_for_tab, resolve_pending_permission,
-    PermissionsStore,
+    PermissionsStore, ResolvedPermissionInfo,
 };
 #[allow(unused_imports)]
 pub use process_info::{
@@ -61,14 +65,15 @@ pub use process_info::{
 #[allow(unused_imports)]
 pub use resource_filter::refresh_tab_shield_script_with_js;
 #[allow(unused_imports)]
-pub use security_cert::allow_temp_cert_bypass;
+pub use security_cert::{allow_temp_cert_bypass, clear_server_certificate_error_actions};
 #[allow(unused_imports)]
 pub use tab_hooks::{attach_chrome_webview_hooks, attach_tab_hooks, cleanup_tab_hooks};
 #[allow(unused_imports)]
 pub use theme_eco::{
     apply_background_eco_throttle, apply_background_eco_throttle_for_tab, apply_user_agent_preset,
     build_background_eco_throttle_script, build_chromium_hardening_args, cleanup_tab_eco_script,
-    clear_webview2_browsing_data, clear_webview2_browsing_data_granular, control_tab_media_async,
+    clear_webview2_browsing_data, clear_webview2_browsing_data_granular,
+    clear_webview2_browsing_data_granular_with_done, control_tab_media_async,
     map_theme_to_color_scheme_name, resume_webview, set_memory_usage_target_low,
     set_preferred_color_scheme, set_webview_muted, set_zoom_factor, suspend_webview,
     update_tracking_prevention,
@@ -154,9 +159,7 @@ mod nav_controls {
         unsafe {
             if let Ok(core) = webview.controller().CoreWebView2() {
                 let mut can = windows::core::BOOL(0);
-                return core.CanGoBack(&mut can).is_ok()
-                    && can.as_bool()
-                    && core.GoBack().is_ok();
+                return core.CanGoBack(&mut can).is_ok() && can.as_bool() && core.GoBack().is_ok();
             }
         }
         false
@@ -278,7 +281,10 @@ mod tests {
             "fetch",
             "https://cdn.example/stream/master.m3u8?token=1"
         ));
-        assert!(is_heavy_media_request("xhr", "https://cdn.example/clip.MP4"));
+        assert!(is_heavy_media_request(
+            "xhr",
+            "https://cdn.example/clip.MP4"
+        ));
         assert!(!is_heavy_media_request(
             "document",
             "https://cdn.example/clip.mp4"
@@ -311,11 +317,8 @@ mod tests {
 
     #[test]
     fn ipc_json_envelopes_match_protocol_contract() {
-        let res_raw = format_ipc_response_json(
-            "req-42",
-            true,
-            &json!({ "tabs": 3, "active": "tab-1" }),
-        );
+        let res_raw =
+            format_ipc_response_json("req-42", true, &json!({ "tabs": 3, "active": "tab-1" }));
         let res_val: Value = serde_json::from_str(&res_raw).expect("valid response json");
         assert_eq!(res_val["t"], "res");
         assert_eq!(res_val["id"], "req-42");
@@ -429,10 +432,7 @@ mod tests {
             Some("ERR_BROWSER_PROCESS_EXITED")
         );
         assert_eq!(map_process_failed_kind_raw(1), Some("STATUS_BREAKPOINT"));
-        assert_eq!(
-            map_process_failed_kind_raw(2),
-            Some("ERR_TAB_UNRESPONSIVE")
-        );
+        assert_eq!(map_process_failed_kind_raw(2), Some("ERR_TAB_UNRESPONSIVE"));
         assert_eq!(map_process_failed_kind_raw(3), None);
         assert_eq!(map_process_failed_kind_raw(4), None);
         assert_eq!(map_process_failed_kind_raw(-1), None);

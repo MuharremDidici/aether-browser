@@ -106,7 +106,11 @@ fn embed_windows_icon(out_path: &Path, ico_path: &Path, arch: &str) {
     let ico_escaped = ico_path.to_string_lossy().replace('\\', "/");
     let rc_path = out_path.join("aether_icon.rc");
     let rc_content = format!("1 ICON \"{ico_escaped}\"\n");
-    if fs::write(&rc_path, rc_content).is_err() {
+    if let Err(e) = fs::write(&rc_path, rc_content) {
+        println!(
+            "cargo:warning=Failed to write Windows icon resource script {}: {e}",
+            rc_path.display()
+        );
         return;
     }
 
@@ -129,11 +133,15 @@ fn embed_windows_icon(out_path: &Path, ico_path: &Path, arch: &str) {
                 }
             }
         }
+        println!(
+            "cargo:warning=rc.exe failed to compile Windows icon {} (arch={arch}); trying windres fallback",
+            ico_path.display()
+        );
     }
 
     // GNU/MinGW fallback via `windres`
     let obj_path = out_path.join("aether_icon.o");
-    if let Ok(status) = Command::new("windres")
+    match Command::new("windres")
         .arg(&rc_path)
         .arg("-O")
         .arg("coff")
@@ -141,8 +149,20 @@ fn embed_windows_icon(out_path: &Path, ico_path: &Path, arch: &str) {
         .arg(&obj_path)
         .status()
     {
-        if status.success() && obj_path.is_file() {
+        Ok(status) if status.success() && obj_path.is_file() => {
             println!("cargo:rustc-link-arg-bins={}", obj_path.display());
+        }
+        Ok(status) => {
+            println!(
+                "cargo:warning=Failed to embed Windows icon {}: windres exited with {status}",
+                ico_path.display()
+            );
+        }
+        Err(e) => {
+            println!(
+                "cargo:warning=Failed to embed Windows icon {}: could not invoke windres ({e})",
+                ico_path.display()
+            );
         }
     }
 }
@@ -177,6 +197,7 @@ fn ensure_renderer_out_dir_exists() {
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../assets/aether-icon.ico");
+    println!("cargo:rerun-if-changed=../../out/renderer");
     ensure_renderer_out_dir_exists();
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -204,6 +225,11 @@ fn main() {
             .join("aether-icon.ico");
         if ico_path.is_file() {
             embed_windows_icon(&out_path, &ico_path, arch);
+        } else {
+            println!(
+                "cargo:warning=Missing Windows application icon at {}",
+                ico_path.display()
+            );
         }
     }
 
@@ -220,6 +246,17 @@ fn main() {
 
     if let Some(dll_src) = find_webview2_loader(build_dir, arch) {
         let dll_dst = profile_dir.join("WebView2Loader.dll");
-        let _ = fs::copy(&dll_src, &dll_dst);
+        if let Err(e) = fs::copy(&dll_src, &dll_dst) {
+            println!(
+                "cargo:warning=Failed to copy WebView2Loader.dll from {} to {}: {e}",
+                dll_src.display(),
+                dll_dst.display()
+            );
+        }
+    } else {
+        println!(
+            "cargo:warning=Could not locate WebView2Loader.dll under {} for arch={arch}",
+            build_dir.display()
+        );
     }
 }

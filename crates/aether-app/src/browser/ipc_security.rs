@@ -10,7 +10,7 @@ use aether_core::models::{
     SiteShieldOverride, SplitViewState,
 };
 use aether_core::storage::StorageManager;
-use aether_shield::{FilterListStatus, ShieldEngine};
+use aether_shield::{FilterUpdateResult, ShieldEngine};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -41,6 +41,48 @@ pub fn spawn_unmounted_partition_wipes(data_dir: &std::path::Path, partitions: &
         for profile_dir in dirs_to_wipe {
             safely_remove_unmounted_partition_files(&profile_dir);
         }
+    });
+}
+
+/// Compiles newly downloaded filter lists on a worker thread, persists the binary snapshot,
+/// and notifies UI windows via `UserEvent::FilterListsUpdated` without blocking the UI thread.
+pub fn apply_downloaded_filters_and_notify(
+    shield: &Arc<Mutex<ShieldEngine>>,
+    filters_dir: &std::path::Path,
+    res: FilterUpdateResult,
+    ipc_id: Option<String>,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+) {
+    let any_changed = res.any_changed;
+    let (total_rules, lists, cosmetic_js, stats, snapshot_bytes) =
+        if let Ok(mut guard) = shield.lock() {
+            if any_changed {
+                guard.apply_downloaded_rules(res.extra_rules, res.statuses);
+            }
+            let (total, l) = guard.filter_lists_status();
+            let js = if any_changed {
+                Some(guard.cosmetic_script("*"))
+            } else {
+                None
+            };
+            let bytes = if any_changed {
+                Some(guard.serialize_engine_snapshot())
+            } else {
+                None
+            };
+            (total, l, js, guard.stats(), bytes)
+        } else {
+            (0, Vec::new(), None, Default::default(), None)
+        };
+    if let Some(bytes) = snapshot_bytes {
+        BrowserEngine::write_shield_snapshot_bytes_sync(filters_dir, &bytes);
+    }
+    let _ = proxy.send_event(UserEvent::FilterListsUpdated {
+        cosmetic_js,
+        total_rules,
+        lists,
+        stats,
+        ipc_id,
     });
 }
 
@@ -86,8 +128,11 @@ pub(crate) fn parse_site_override_payload(
     Ok((host, parsed_override))
 }
 
-pub(super) fn complete_permission_deferral(request_id: &str, allow: bool) {
-    let _ = webview2_hooks::resolve_pending_permission(request_id, allow);
+pub(super) fn complete_permission_deferral(
+    request_id: &str,
+    allow: bool,
+) -> Option<webview2_hooks::ResolvedPermissionInfo> {
+    webview2_hooks::resolve_pending_permission(request_id, allow)
 }
 
 /// Toggles a normalized domain in `list` and returns `(normalized_domain, enabled)`.
@@ -109,7 +154,7 @@ pub(crate) fn toggle_forgetful_domain_in_list(
     }
 }
 
-/// Persists a site permission decision to both `StorageManager` and the live `PermissionsStore`.
+/// Persists a canonicalized site permission decision to both `StorageManager` and the live `PermissionsStore`.
 pub(crate) fn save_site_permission_in_stores(
     storage: &mut StorageManager,
     permissions_map: &PermissionsStore,
@@ -117,25 +162,36 @@ pub(crate) fn save_site_permission_in_stores(
     permission: &str,
     decision: &str,
 ) {
-    if origin.is_empty() || permission.is_empty() || decision.is_empty() {
+    let Some(canon_origin) = webview2_hooks::permissions::canonical_permission_origin(origin)
+    else {
+        return;
+    };
+    if permission.is_empty() || decision.is_empty() {
         return;
     }
-    storage.set_permission(origin.to_string(), permission.to_string(), decision.to_string());
+    storage.set_permission(
+        canon_origin.clone(),
+        permission.to_string(),
+        decision.to_string(),
+    );
     if let Ok(mut map) = permissions_map.lock() {
-        map.insert((origin.to_string(), permission.to_string()), decision.to_string());
+        map.insert((canon_origin, permission.to_string()), decision.to_string());
     }
 }
 
-/// Handles `security:respond-permission-prompt` persistence and deferral completion.
-pub(crate) fn apply_permission_prompt_response(
+/// Handles `security:respond-permission-prompt` persistence and deferral completion using the
+/// authoritative `(origin, permission, is_private)` captured at prompt creation time.
+pub(crate) fn apply_permission_prompt_response_with<F>(
     storage: &mut StorageManager,
     permissions_map: &PermissionsStore,
     request_id: &str,
-    origin: &str,
-    permission: &str,
     decision: &str,
     remember: bool,
-) -> Value {
+    resolver: F,
+) -> Value
+where
+    F: FnOnce(&str, bool) -> Option<webview2_hooks::ResolvedPermissionInfo>,
+{
     let allow = decision.eq_ignore_ascii_case("allow");
     let normalized_decision = if allow {
         "allow"
@@ -144,16 +200,47 @@ pub(crate) fn apply_permission_prompt_response(
     } else {
         "deny"
     };
-    if remember {
-        save_site_permission_in_stores(storage, permissions_map, origin, permission, normalized_decision);
+    let Some(info) = resolver(request_id, allow) else {
+        return json!({
+            "ok": false,
+            "requestId": request_id,
+            "error": "Invalid or expired permission request",
+        });
+    };
+    let persisted = remember && !info.is_private;
+    if persisted {
+        save_site_permission_in_stores(
+            storage,
+            permissions_map,
+            &info.origin,
+            &info.permission,
+            normalized_decision,
+        );
     }
-    complete_permission_deferral(request_id, allow);
     json!({
         "ok": true,
         "requestId": request_id,
         "decision": normalized_decision,
-        "remember": remember,
+        "remember": persisted,
     })
+}
+
+/// Handles `security:respond-permission-prompt` persistence and deferral completion.
+pub(crate) fn apply_permission_prompt_response(
+    storage: &mut StorageManager,
+    permissions_map: &PermissionsStore,
+    request_id: &str,
+    decision: &str,
+    remember: bool,
+) -> Value {
+    apply_permission_prompt_response_with(
+        storage,
+        permissions_map,
+        request_id,
+        decision,
+        remember,
+        complete_permission_deferral,
+    )
 }
 
 /// Toggles a domain in `settings.shield.forgetful_domains`, syncs `ShieldEngine`, and persists settings.
@@ -226,67 +313,36 @@ impl BrowserEngine {
         }
     }
 
-    pub(super) fn save_shield_snapshot_bg(&self) {
+    fn write_shield_snapshot_bytes_sync(filters_dir: &std::path::Path, bytes: &[u8]) {
         use std::sync::LazyLock;
         static SNAPSHOT_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-        let snapshot_path = self
-            .storage_lock()
-            .data_dir()
-            .join("filters")
-            .join(SHIELD_SNAPSHOT_FILE);
-        if let Ok(guard) = self.shield.lock() {
-            let bytes = guard.serialize_engine_snapshot();
-            std::thread::spawn(move || {
-                let _lock = SNAPSHOT_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = aether_core::storage::write_bytes_atomic(&snapshot_path, &bytes);
-            });
+        let snapshot_path = filters_dir.join(SHIELD_SNAPSHOT_FILE);
+        let _lock = SNAPSHOT_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = aether_core::storage::write_bytes_atomic(&snapshot_path, bytes);
+    }
+
+    pub fn refresh_tab_shields_with_js(&self, cosmetic_js: &str) {
+        for (tid, wv) in &self.tab_webviews {
+            if self
+                .tabs
+                .iter()
+                .find(|t| &t.id == tid)
+                .map(|t| t.is_hibernated || t.is_suspended)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            webview2_hooks::refresh_tab_shield_script_with_js(wv, tid, cosmetic_js);
         }
     }
 
-    pub fn on_filter_lists_updated(
-        &mut self,
-        rules: Vec<String>,
-        statuses: Vec<FilterListStatus>,
-        any_changed: bool,
-        ipc_id: Option<String>,
-    ) {
-        let (total_rules, lists) = if let Ok(mut guard) = self.shield.lock() {
-            if any_changed {
-                guard.apply_downloaded_rules(rules, statuses);
-                let cosmetic_js = guard.cosmetic_script("*");
-                for (tid, wv) in &self.tab_webviews {
-                    if self
-                        .tabs
-                        .iter()
-                        .find(|t| &t.id == tid)
-                        .map(|t| t.is_hibernated || t.is_suspended)
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    webview2_hooks::refresh_tab_shield_script_with_js(wv, tid, &cosmetic_js);
-                }
-            }
-            guard.filter_lists_status()
-        } else {
-            (0, Vec::new())
-        };
-        if any_changed {
-            self.save_shield_snapshot_bg();
-            self.emit_shield_stats_now();
-        }
-        if let Some(id) = ipc_id {
-            let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                id,
-                ok: true,
-                payload: json!({
-                    "ok": true,
-                    "totalRules": total_rules,
-                    "lists": lists,
-                }),
-            });
-        }
+    pub fn on_filter_lists_applied_ui(&mut self, stats: &aether_core::models::ShieldStats) {
+        self.shield_stats_dirty = false;
+        self.last_shield_emit = Instant::now();
+        self.emit("event:shield-stats-updated", json!(stats));
     }
 
     pub fn on_permission_prompt_requested(
@@ -307,78 +363,397 @@ impl BrowserEngine {
         );
     }
 
-    fn clear_or_queue_single_partition(&mut self, part: &str, wipe: PendingPartitionWipe) {
-        if wipe.is_empty() || part.trim().is_empty() {
-            return;
-        }
-        let mut cleared = false;
-        for tab in &self.tabs {
-            let Some(wv) = self.tab_webviews.get(&tab.id) else {
-                continue;
-            };
-            let tab_part = if tab.is_private {
-                "private:ephemeral".to_string()
-            } else {
-                self.workspace_partition(&tab.workspace_id)
-            };
-            if tab_part == part {
-                if wipe.full_burn {
-                    webview2_hooks::clear_webview2_browsing_data(wv);
-                } else {
-                    webview2_hooks::clear_webview2_browsing_data_granular(
-                        wv,
-                        wipe.cookies,
-                        wipe.cache,
-                        wipe.local_storage,
-                        wipe.range_ms,
-                    );
-                }
-                cleared = true;
-                break;
-            }
-        }
-        if !cleared && !part.starts_with("private:") {
-            queue_partition_wipe(&mut self.pending_partition_wipes, part, wipe.clone());
-            let is_full_disk_wipe = wipe.full_burn
-                || (wipe.cookies && wipe.cache && wipe.local_storage && wipe.range_ms.is_none());
-            if is_full_disk_wipe {
-                let data_dir = self.storage_lock().data_dir().to_path_buf();
-                let profile_dir = partition_profile_dir(&data_dir, part);
+    pub(super) fn handle_ipc_security_deferred(&mut self, msg: &IpcMessage) -> Option<IpcReply> {
+        match msg.channel.as_str() {
+            "shield:update-filter-lists" => {
+                let filters_dir = self.storage_lock().data_dir().join("filters");
+                let proxy_url = self.runtime.active_http_proxy_url();
+                let shield = Arc::clone(&self.shield);
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
-                    safely_remove_unmounted_partition_files(&profile_dir);
+                    let res = aether_shield::update_filter_lists_with_proxy_sync(
+                        &filters_dir,
+                        proxy_url.as_deref(),
+                    );
+                    apply_downloaded_filters_and_notify(
+                        &shield,
+                        &filters_dir,
+                        res,
+                        Some(ipc_id),
+                        &proxy,
+                    );
                 });
+                Some(IpcReply::Deferred)
             }
-        }
-    }
+            "shield:set-filter-list-enabled" => {
+                let (id, enabled) = if let Some(obj) = msg.args.first().and_then(|v| v.as_object())
+                {
+                    (
+                        obj.get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        obj.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                    )
+                } else {
+                    (
+                        arg_str(&msg.args, 0),
+                        msg.args.get(1).and_then(|v| v.as_bool()).unwrap_or(true),
+                    )
+                };
+                if id.is_empty() {
+                    return Some(IpcReply::Immediate(
+                        msg.id.clone(),
+                        false,
+                        json!("Filter list ID is required"),
+                    ));
+                }
+                let filters_dir = self.storage_lock().data_dir().join("filters");
+                let mut settings = self.storage_lock().settings();
+                if enabled {
+                    settings.shield.disabled_filter_lists.retain(|x| x != &id);
+                } else if !settings.shield.disabled_filter_lists.contains(&id) {
+                    settings.shield.disabled_filter_lists.push(id.clone());
+                }
+                if let Ok(mut sh) = self.shield.lock() {
+                    sh.update_config(settings.shield.clone());
+                }
+                self.save_and_emit_settings(settings);
 
-    pub(super) fn handle_ipc_security_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
-        if msg.channel == "shield:update-filter-lists" {
-            let filters_dir = self.storage_lock().data_dir().join("filters");
-            let proxy_url = self.runtime.active_http_proxy_url();
-            let proxy = self.proxy.clone();
-            let ipc_id = msg.id.clone();
-            std::thread::spawn(move || {
-                let res = aether_shield::update_filter_lists_with_proxy_sync(
-                    &filters_dir,
-                    proxy_url.as_deref(),
-                );
-                let _ = proxy.send_event(UserEvent::FilterListsUpdated {
-                    rules: res.extra_rules,
-                    statuses: res.statuses,
-                    any_changed: res.any_changed,
-                    ipc_id: Some(ipc_id),
+                let shield = Arc::clone(&self.shield);
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let _ = aether_shield::set_filter_list_enabled(&filters_dir, &id, enabled);
+                    let (total_rules, lists, cosmetic_js, stats, snapshot_bytes) =
+                        if let Ok(mut sh) = shield.lock() {
+                            sh.load_cached_lists(&filters_dir);
+                            let (total, l) = sh.filter_lists_status();
+                            (
+                                total,
+                                l,
+                                Some(sh.cosmetic_script("*")),
+                                sh.stats(),
+                                Some(sh.serialize_engine_snapshot()),
+                            )
+                        } else {
+                            (0, Vec::new(), None, Default::default(), None)
+                        };
+                    if let Some(bytes) = snapshot_bytes {
+                        BrowserEngine::write_shield_snapshot_bytes_sync(&filters_dir, &bytes);
+                    }
+                    let _ = proxy.send_event(UserEvent::FilterListsUpdated {
+                        cosmetic_js,
+                        total_rules,
+                        lists,
+                        stats,
+                        ipc_id: Some(ipc_id),
+                    });
                 });
-            });
-            return Some(IpcReply::Deferred);
+                Some(IpcReply::Deferred)
+            }
+            "shield:add-custom-filter-url" => {
+                let raw_url = msg
+                    .args
+                    .first()
+                    .and_then(|v| v.as_str().or_else(|| v.get("url").and_then(|u| u.as_str())))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let filters_dir = self.storage_lock().data_dir().join("filters");
+                let entry = match aether_shield::register_custom_filter_url(&filters_dir, &raw_url)
+                {
+                    Ok(e) => e,
+                    Err(err) => {
+                        return Some(IpcReply::Immediate(msg.id.clone(), false, json!(err)));
+                    }
+                };
+                let mut settings = self.storage_lock().settings();
+                if !settings.shield.custom_filter_urls.contains(&entry.url) {
+                    settings.shield.custom_filter_urls.push(entry.url.clone());
+                }
+                if let Ok(mut sh) = self.shield.lock() {
+                    sh.update_config(settings.shield.clone());
+                }
+                self.save_and_emit_settings(settings);
+
+                let proxy_url = self.runtime.active_http_proxy_url();
+                let shield = Arc::clone(&self.shield);
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                let entry_id = entry.id;
+                std::thread::spawn(move || {
+                    let (total_rules, lists, cosmetic_js, stats, snapshot_bytes) =
+                        if let Ok(mut sh) = shield.lock() {
+                            sh.load_cached_lists(&filters_dir);
+                            let (total, l) = sh.filter_lists_status();
+                            (
+                                total,
+                                l,
+                                Some(sh.cosmetic_script("*")),
+                                sh.stats(),
+                                Some(sh.serialize_engine_snapshot()),
+                            )
+                        } else {
+                            (0, Vec::new(), None, Default::default(), None)
+                        };
+                    if let Some(bytes) = snapshot_bytes {
+                        BrowserEngine::write_shield_snapshot_bytes_sync(&filters_dir, &bytes);
+                    }
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!({
+                            "ok": true,
+                            "id": entry_id,
+                            "totalRules": total_rules,
+                            "lists": lists,
+                        }),
+                    });
+                    let _ = proxy.send_event(UserEvent::FilterListsUpdated {
+                        cosmetic_js,
+                        total_rules,
+                        lists,
+                        stats,
+                        ipc_id: None,
+                    });
+                    let res = aether_shield::update_filter_lists_with_proxy_sync(
+                        &filters_dir,
+                        proxy_url.as_deref(),
+                    );
+                    apply_downloaded_filters_and_notify(&shield, &filters_dir, res, None, &proxy);
+                });
+                Some(IpcReply::Deferred)
+            }
+            "shield:remove-custom-filter-url" => {
+                let raw_url = msg
+                    .args
+                    .first()
+                    .and_then(|v| v.as_str().or_else(|| v.get("url").and_then(|u| u.as_str())))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let filters_dir = self.storage_lock().data_dir().join("filters");
+                let _ = aether_shield::unregister_custom_filter_url(&filters_dir, &raw_url);
+                let mut settings = self.storage_lock().settings();
+                settings.shield.custom_filter_urls.retain(|u| u != &raw_url);
+                let id_to_remove = aether_shield::custom_list_id_for_url(&raw_url);
+                settings
+                    .shield
+                    .disabled_filter_lists
+                    .retain(|id| id != &id_to_remove);
+                if let Ok(mut sh) = self.shield.lock() {
+                    sh.update_config(settings.shield.clone());
+                }
+                self.save_and_emit_settings(settings);
+
+                let shield = Arc::clone(&self.shield);
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let (total_rules, lists, cosmetic_js, stats, snapshot_bytes) =
+                        if let Ok(mut sh) = shield.lock() {
+                            sh.load_cached_lists(&filters_dir);
+                            let (total, l) = sh.filter_lists_status();
+                            (
+                                total,
+                                l,
+                                Some(sh.cosmetic_script("*")),
+                                sh.stats(),
+                                Some(sh.serialize_engine_snapshot()),
+                            )
+                        } else {
+                            (0, Vec::new(), None, Default::default(), None)
+                        };
+                    if let Some(bytes) = snapshot_bytes {
+                        BrowserEngine::write_shield_snapshot_bytes_sync(&filters_dir, &bytes);
+                    }
+                    let _ = proxy.send_event(UserEvent::FilterListsUpdated {
+                        cosmetic_js,
+                        total_rules,
+                        lists,
+                        stats,
+                        ipc_id: Some(ipc_id),
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "security:clear-browsing-data" | "privacy:clear-browsing-data" => {
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                let opts = match msg.args.first() {
+                    None | Some(Value::Null) => ClearBrowsingDataOptions::default(),
+                    Some(val) => {
+                        match serde_json::from_value::<ClearBrowsingDataOptions>(val.clone()) {
+                            Ok(parsed) => parsed,
+                            Err(e) => {
+                                return Some(IpcReply::Immediate(
+                                    msg.id.clone(),
+                                    false,
+                                    json!(format!("Invalid ClearBrowsingDataOptions payload: {e}")),
+                                ));
+                            }
+                        }
+                    }
+                };
+
+                let effective_range = opts.effective_range_ms();
+                let effective_storage = opts.effective_local_storage();
+                if opts.history {
+                    self.storage_lock().clear_history_since(effective_range);
+                }
+                if opts.closed_tabs {
+                    self.closed_tabs.clear();
+                }
+                if opts.downloads {
+                    self.downloads
+                        .retain(|d| d.state == "progressing" || d.state == "paused");
+                    self.storage_lock().clear_completed_downloads();
+                    self.emit("event:downloads-updated", json!(self.downloads));
+                }
+
+                if !(opts.cookies || opts.cache || effective_storage) {
+                    return Some(IpcReply::Immediate(msg.id.clone(), true, json!(true)));
+                }
+
+                let wipe = PendingPartitionWipe::granular(
+                    opts.cookies,
+                    opts.cache,
+                    effective_storage,
+                    effective_range,
+                );
+                let target_part = opts
+                    .partition
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+
+                let mut seen_parts = HashSet::new();
+                let mut live_tab_ids = Vec::new();
+                for tab in &self.tabs {
+                    if !self.tab_webviews.contains_key(&tab.id) {
+                        continue;
+                    }
+                    let tab_part = if tab.is_private {
+                        "private:ephemeral".to_string()
+                    } else {
+                        self.workspace_partition(&tab.workspace_id)
+                    };
+                    if let Some(ref only_part) = target_part {
+                        if &tab_part != only_part {
+                            continue;
+                        }
+                    }
+                    if seen_parts.insert(tab_part.clone()) {
+                        let scope = webview2_hooks::security_cert::cert_scope_for_tab(
+                            tab.is_private,
+                            &tab_part,
+                        );
+                        webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope(&scope);
+                        live_tab_ids.push(tab.id.clone());
+                    }
+                }
+
+                if let Some(ref part) = target_part {
+                    if live_tab_ids.is_empty() && !part.starts_with("private:") {
+                        let scope = webview2_hooks::security_cert::cert_scope_for_tab(false, part);
+                        webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope(&scope);
+                        queue_partition_wipe(&mut self.pending_partition_wipes, part, wipe.clone());
+                        let is_full_disk_wipe = wipe.cookies
+                            && wipe.cache
+                            && wipe.local_storage
+                            && wipe.range_ms.is_none();
+                        if is_full_disk_wipe {
+                            let data_dir = self.storage_lock().data_dir().to_path_buf();
+                            let profile_dir = partition_profile_dir(&data_dir, part);
+                            std::thread::spawn(move || {
+                                safely_remove_unmounted_partition_files(&profile_dir);
+                            });
+                        }
+                    }
+                } else {
+                    webview2_hooks::security_cert::clear_all_temp_cert_bypasses();
+                    let is_full_disk_wipe =
+                        wipe.cookies && wipe.cache && wipe.local_storage && wipe.range_ms.is_none();
+                    let data_dir = self.storage_lock().data_dir().to_path_buf();
+                    let non_private_ws_ids: Vec<String> = self
+                        .workspaces
+                        .iter()
+                        .filter(|w| !w.is_private)
+                        .map(|w| w.id.clone())
+                        .collect();
+                    let mut dirs_to_wipe = Vec::new();
+                    for ws_id in non_private_ws_ids {
+                        let part = self.workspace_partition(&ws_id);
+                        if !seen_parts.contains(&part) {
+                            queue_partition_wipe(
+                                &mut self.pending_partition_wipes,
+                                &part,
+                                wipe.clone(),
+                            );
+                            if is_full_disk_wipe && !self.workspace_contexts.contains_key(&part) {
+                                dirs_to_wipe.push(partition_profile_dir(&data_dir, &part));
+                            }
+                        }
+                    }
+                    if !dirs_to_wipe.is_empty() {
+                        std::thread::spawn(move || {
+                            for profile_dir in dirs_to_wipe {
+                                safely_remove_unmounted_partition_files(&profile_dir);
+                            }
+                        });
+                    }
+                }
+
+                if live_tab_ids.is_empty() {
+                    return Some(IpcReply::Immediate(msg.id.clone(), true, json!(true)));
+                }
+
+                let remaining = Arc::new(AtomicUsize::new(live_tab_ids.len()));
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                for tid in live_tab_ids {
+                    if let Some(wv) = self.tab_webviews.get(&tid) {
+                        webview2_hooks::clear_server_certificate_error_actions(wv);
+                        let rem = Arc::clone(&remaining);
+                        let prx = proxy.clone();
+                        let id = ipc_id.clone();
+                        webview2_hooks::clear_webview2_browsing_data_granular_with_done(
+                            wv,
+                            wipe.cookies,
+                            wipe.cache,
+                            wipe.local_storage,
+                            wipe.range_ms,
+                            move |_ok| {
+                                if rem.fetch_sub(1, Ordering::AcqRel) == 1 {
+                                    let _ = prx.send_event(UserEvent::ResolveIpc {
+                                        id,
+                                        ok: true,
+                                        payload: json!(true),
+                                    });
+                                }
+                            },
+                        );
+                    } else if remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id.clone(),
+                            ok: true,
+                            payload: json!(true),
+                        });
+                    }
+                }
+                Some(IpcReply::Deferred)
+            }
+            _ => None,
         }
-        None
     }
 
     pub(super) fn handle_ipc_security(
         &mut self,
         channel: &str,
         args: &[Value],
-        window: &Window,
+        _window: &Window,
     ) -> Option<Result<Value, String>> {
         let res = match channel {
             "security:get-shield-config" => {
@@ -401,11 +776,9 @@ impl BrowserEngine {
                             || next.doh_enabled != current_cfg.doh_enabled;
                         if doh_changed {
                             if let Some(ref tunnel) = self.tunnel {
-                                let is_empty_custom = next
-                                    .doh_provider
-                                    .trim()
-                                    .eq_ignore_ascii_case("custom")
-                                    && next.doh_custom_url.trim().is_empty();
+                                let is_empty_custom =
+                                    next.doh_provider.trim().eq_ignore_ascii_case("custom")
+                                        && next.doh_custom_url.trim().is_empty();
                                 if !is_empty_custom {
                                     if let Err(err) = tunnel.update_doh(
                                         next.doh_provider.clone(),
@@ -527,126 +900,6 @@ impl BrowserEngine {
                     .unwrap_or_else(|_| (0, Vec::new()));
                 Ok(json!({ "totalRules": total_rules, "lists": lists }))
             }
-            "shield:set-filter-list-enabled" => {
-                let (id, enabled) = if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-                    (
-                        obj.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        obj.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
-                    )
-                } else {
-                    (
-                        arg_str(args, 0),
-                        args.get(1).and_then(|v| v.as_bool()).unwrap_or(true),
-                    )
-                };
-                if id.is_empty() {
-                    return Some(Err("Filter list ID is required".to_string()));
-                }
-                let filters_dir = self.storage_lock().data_dir().join("filters");
-                let _ = aether_shield::set_filter_list_enabled(&filters_dir, &id, enabled);
-                let (total_rules, lists) = if let Ok(mut sh) = self.shield.lock() {
-                    sh.load_cached_lists(&filters_dir);
-                    sh.filter_lists_status()
-                } else {
-                    (0, Vec::new())
-                };
-                let mut settings = self.storage_lock().settings();
-                if enabled {
-                    settings.shield.disabled_filter_lists.retain(|x| x != &id);
-                } else if !settings.shield.disabled_filter_lists.contains(&id) {
-                    settings.shield.disabled_filter_lists.push(id.clone());
-                }
-                if let Ok(mut sh) = self.shield.lock() {
-                    sh.update_config(settings.shield.clone());
-                }
-                self.save_and_emit_settings(settings);
-                self.refresh_all_tab_shields();
-                self.save_shield_snapshot_bg();
-                self.emit_shield_stats_now();
-                Ok(json!({ "ok": true, "totalRules": total_rules, "lists": lists }))
-            }
-            "shield:add-custom-filter-url" => {
-                let raw_url = args
-                    .first()
-                    .and_then(|v| {
-                        v.as_str()
-                            .or_else(|| v.get("url").and_then(|u| u.as_str()))
-                    })
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let filters_dir = self.storage_lock().data_dir().join("filters");
-                let entry = match aether_shield::register_custom_filter_url(&filters_dir, &raw_url)
-                {
-                    Ok(e) => e,
-                    Err(err) => return Some(Err(err)),
-                };
-                let mut settings = self.storage_lock().settings();
-                if !settings.shield.custom_filter_urls.contains(&entry.url) {
-                    settings.shield.custom_filter_urls.push(entry.url.clone());
-                }
-                if let Ok(mut sh) = self.shield.lock() {
-                    sh.update_config(settings.shield.clone());
-                }
-                self.save_and_emit_settings(settings);
-                let (total_rules, lists) = if let Ok(mut sh) = self.shield.lock() {
-                    sh.load_cached_lists(&filters_dir);
-                    sh.filter_lists_status()
-                } else {
-                    (0, Vec::new())
-                };
-                self.save_shield_snapshot_bg();
-                // Kick off non-blocking background refresh so newly added custom URL downloads rules
-                let proxy_url = self.runtime.active_http_proxy_url();
-                let proxy = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let res = aether_shield::update_filter_lists_with_proxy_sync(
-                        &filters_dir,
-                        proxy_url.as_deref(),
-                    );
-                    let _ = proxy.send_event(UserEvent::FilterListsUpdated {
-                        rules: res.extra_rules,
-                        statuses: res.statuses,
-                        any_changed: res.any_changed,
-                        ipc_id: None,
-                    });
-                });
-                Ok(json!({ "ok": true, "id": entry.id, "totalRules": total_rules, "lists": lists }))
-            }
-            "shield:remove-custom-filter-url" => {
-                let raw_url = args
-                    .first()
-                    .and_then(|v| {
-                        v.as_str()
-                            .or_else(|| v.get("url").and_then(|u| u.as_str()))
-                    })
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let filters_dir = self.storage_lock().data_dir().join("filters");
-                let _ = aether_shield::unregister_custom_filter_url(&filters_dir, &raw_url);
-                let mut settings = self.storage_lock().settings();
-                settings.shield.custom_filter_urls.retain(|u| u != &raw_url);
-                let id_to_remove = aether_shield::custom_list_id_for_url(&raw_url);
-                settings
-                    .shield
-                    .disabled_filter_lists
-                    .retain(|id| id != &id_to_remove);
-                if let Ok(mut sh) = self.shield.lock() {
-                    sh.update_config(settings.shield.clone());
-                }
-                self.save_and_emit_settings(settings);
-                let (total_rules, lists) = if let Ok(mut sh) = self.shield.lock() {
-                    sh.load_cached_lists(&filters_dir);
-                    sh.filter_lists_status()
-                } else {
-                    (0, Vec::new())
-                };
-                self.refresh_all_tab_shields();
-                self.save_shield_snapshot_bg();
-                self.emit_shield_stats_now();
-                Ok(json!({ "ok": true, "totalRules": total_rules, "lists": lists }))
-            }
             "security:reset-shield-stats" => {
                 if let Ok(mut sh) = self.shield.lock() {
                     sh.reset_stats();
@@ -690,15 +943,7 @@ impl BrowserEngine {
             }
             "security:respond-permission-prompt" => {
                 let obj = args.first().cloned().unwrap_or(json!({}));
-                let request_id = obj
-                    .get("requestId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let origin = obj.get("origin").and_then(|v| v.as_str()).unwrap_or("");
-                let permission = obj
-                    .get("permission")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let request_id = obj.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
                 let decision = obj
                     .get("decision")
                     .and_then(|v| v.as_str())
@@ -712,17 +957,23 @@ impl BrowserEngine {
                     &mut storage,
                     &self.permissions_map,
                     request_id,
-                    origin,
-                    permission,
                     decision,
                     remember,
                 ))
             }
             "security:clear-permissions" => {
-                let origin = args.first().and_then(|v| v.as_str());
-                self.storage_lock().clear_permissions(origin);
+                let raw_origin = args.first().and_then(|v| v.as_str());
+                let canon = raw_origin
+                    .filter(|s| !s.trim().is_empty())
+                    .and_then(webview2_hooks::permissions::canonical_permission_origin);
+                let effective = match (raw_origin, canon.as_deref()) {
+                    (Some(r), Some(c)) if !r.trim().is_empty() => Some(c.to_string()),
+                    (Some(r), None) if !r.trim().is_empty() => Some(r.to_string()),
+                    _ => None,
+                };
+                self.storage_lock().clear_permissions(effective.as_deref());
                 if let Ok(mut map) = self.permissions_map.lock() {
-                    match origin {
+                    match effective.as_deref() {
                         Some(orig) if !orig.is_empty() => map.retain(|(o, _), _| o != orig),
                         _ => map.clear(),
                     }
@@ -730,14 +981,15 @@ impl BrowserEngine {
                 Ok(Value::Null)
             }
             "security:allow-cert-bypass" => {
-                let (url, explicit_tab_id) =
+                let (url, explicit_tab_id, explicit_fp) =
                     if let Some(obj) = args.first().and_then(|v| v.as_object()) {
                         (
                             obj.get("url")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string(),
-                            obj.get("tabId")
+                            obj.get("tabId").and_then(|v| v.as_str()).map(String::from),
+                            obj.get("fingerprint")
                                 .and_then(|v| v.as_str())
                                 .map(String::from),
                         )
@@ -745,9 +997,19 @@ impl BrowserEngine {
                         (
                             arg_str(args, 0),
                             args.get(1).and_then(|v| v.as_str()).map(String::from),
+                            args.get(2).and_then(|v| v.as_str()).map(String::from),
                         )
                     };
                 let target_tab_id = explicit_tab_id.or_else(|| self.active_tab_id.clone());
+                let fingerprint = explicit_fp
+                    .filter(|f| !f.trim().is_empty())
+                    .or_else(|| {
+                        target_tab_id
+                            .as_deref()
+                            .and_then(|tid| self.tab_certificates.get(tid))
+                            .map(|c| c.fingerprint.clone())
+                    })
+                    .unwrap_or_default();
                 let scope = if let Some(tab) = target_tab_id
                     .as_deref()
                     .and_then(|tid| self.tabs.iter().find(|t| t.id == tid))
@@ -764,57 +1026,12 @@ impl BrowserEngine {
                     let part = self.workspace_partition(&self.active_workspace_id);
                     webview2_hooks::security_cert::cert_scope_for_tab(active_ws_private, &part)
                 };
-                let ok =
-                    webview2_hooks::security_cert::allow_temp_cert_bypass_scoped(&scope, &url);
+                let ok = webview2_hooks::security_cert::allow_temp_cert_bypass_scoped(
+                    &scope,
+                    &url,
+                    &fingerprint,
+                );
                 Ok(json!({ "ok": ok }))
-            }
-            "security:clear-browsing-data" | "privacy:clear-browsing-data" => {
-                let opts = match args.first() {
-                    None | Some(Value::Null) => ClearBrowsingDataOptions::default(),
-                    Some(val) => match serde_json::from_value::<ClearBrowsingDataOptions>(val.clone())
-                    {
-                        Ok(parsed) => parsed,
-                        Err(e) => {
-                            return Some(Err(format!(
-                                "Invalid ClearBrowsingDataOptions payload: {e}"
-                            )));
-                        }
-                    },
-                };
-
-                let effective_range = opts.effective_range_ms();
-                let effective_storage = opts.effective_local_storage();
-                if opts.history {
-                    self.storage_lock().clear_history_since(effective_range);
-                }
-                if opts.closed_tabs {
-                    self.closed_tabs.clear();
-                }
-                if opts.downloads {
-                    self.downloads
-                        .retain(|d| d.state == "progressing" || d.state == "paused");
-                    self.storage_lock().clear_completed_downloads();
-                    self.emit("event:downloads-updated", json!(self.downloads));
-                }
-                if opts.cookies || opts.cache || effective_storage {
-                    let wipe = PendingPartitionWipe::granular(
-                        opts.cookies,
-                        opts.cache,
-                        effective_storage,
-                        effective_range,
-                    );
-                    if let Some(part) = opts
-                        .partition
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        self.clear_or_queue_single_partition(part, wipe);
-                    } else {
-                        self.clear_or_queue_all_workspaces(wipe);
-                    }
-                }
-                Ok(json!(true))
             }
             "security:clear-site-data" => {
                 let raw_origin = arg_str(args, 0);
@@ -857,33 +1074,6 @@ impl BrowserEngine {
                     );
                 }
                 Ok(json!(true))
-            }
-            "security:panic-burn" => {
-                let vault_status = {
-                    let mut vault = self.vault_lock();
-                    vault.lock();
-                    vault.status()
-                };
-                webview2_hooks::security_cert::clear_all_temp_cert_bypasses();
-                webview2_hooks::cancel_all_downloads();
-                {
-                    let mut storage = self.storage_lock();
-                    storage.clear_history_since(None);
-                    storage.save_downloads(Vec::new());
-                    storage.clear_permissions(None);
-                }
-                if let Ok(mut map) = self.permissions_map.lock() {
-                    map.clear();
-                }
-
-                let cleared = self.panic_burn_window_phase1(window, &json!(vault_status));
-                let mounted: HashSet<String> = self.workspace_contexts.keys().cloned().collect();
-                let unmounted = self.queue_panic_burn_for_unmounted(&cleared, &mounted);
-                let data_dir = self.storage_lock().data_dir().to_path_buf();
-                spawn_unmounted_partition_wipes(&data_dir, &unmounted);
-                self.panic_burn_window_phase2(window);
-                self.persist_session_now();
-                Ok(json!({ "ok": true }))
             }
             "security:get-audit" => {
                 let cfg = self
@@ -944,6 +1134,9 @@ impl BrowserEngine {
 
         let cleared_partitions =
             self.clear_or_queue_all_workspaces_inner(PendingPartitionWipe::full(), true);
+        for wv in self.tab_webviews.values() {
+            webview2_hooks::clear_server_certificate_error_actions(wv);
+        }
 
         let priv_ids: Vec<String> = self
             .tabs
@@ -1101,7 +1294,10 @@ mod tests {
     #[test]
     fn try_parse_panic_burn_ipc_id_matches_only_panic_burn_channel() {
         let valid = r#"{"id":"req-99","channel":"security:panic-burn","args":[]}"#;
-        assert_eq!(try_parse_panic_burn_ipc_id(valid).as_deref(), Some("req-99"));
+        assert_eq!(
+            try_parse_panic_burn_ipc_id(valid).as_deref(),
+            Some("req-99")
+        );
 
         let other = r#"{"id":"req-100","channel":"security:get-audit","args":[]}"#;
         assert_eq!(try_parse_panic_burn_ipc_id(other), None);

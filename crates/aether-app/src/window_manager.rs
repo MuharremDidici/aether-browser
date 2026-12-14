@@ -135,7 +135,11 @@ fn build_chrome_webview_for_window(
 }
 
 impl WindowManagerState {
-    pub fn new(runtime: Arc<AppRuntime>, proxy: EventLoopProxy<UserEvent>, startup_urls: Vec<String>) -> Self {
+    pub fn new(
+        runtime: Arc<AppRuntime>,
+        proxy: EventLoopProxy<UserEvent>,
+        startup_urls: Vec<String>,
+    ) -> Self {
         let chrome_dir = browser::partition_profile_dir(&runtime.data_dir, "persist:personal");
         let _ = std::fs::create_dir_all(&chrome_dir);
         let prune_data_dir = runtime.data_dir.clone();
@@ -170,6 +174,17 @@ impl WindowManagerState {
         payload: Option<&DetachedWindowPayload>,
         detached_live: Option<DetachedLiveTab>,
     ) -> Option<WindowId> {
+        self.create_browser_window_with_fallback(target, is_secondary, payload, detached_live)
+            .ok()
+    }
+
+    pub fn create_browser_window_with_fallback(
+        &mut self,
+        target: &EventLoopWindowTarget<UserEvent>,
+        is_secondary: bool,
+        payload: Option<&DetachedWindowPayload>,
+        detached_live: Option<DetachedLiveTab>,
+    ) -> Result<WindowId, Option<Box<DetachedLiveTab>>> {
         let is_private_window = payload.and_then(|p| p.is_private) == Some(true)
             || detached_live.as_ref().is_some_and(|l| l.tab.is_private);
         let initial_title = if is_private_window {
@@ -195,18 +210,26 @@ impl WindowManagerState {
                         &format!("Failed to create main window: {e}"),
                     );
                 }
-                return None;
+                return Err(detached_live.map(Box::new));
             }
         };
 
         if let Some(p) = payload {
             let scale = window.scale_factor();
-            let logical_w = p
-                .width
-                .map(|w| if p.size_is_logical { w as f64 } else { w as f64 / scale });
-            let logical_h = p
-                .height
-                .map(|h| if p.size_is_logical { h as f64 } else { h as f64 / scale });
+            let logical_w = p.width.map(|w| {
+                if p.size_is_logical {
+                    w as f64
+                } else {
+                    w as f64 / scale
+                }
+            });
+            let logical_h = p.height.map(|h| {
+                if p.size_is_logical {
+                    h as f64
+                } else {
+                    h as f64 / scale
+                }
+            });
             if let (Some(sx), Some(sy)) = (p.screen_x, p.screen_y) {
                 browser::position_window_at_point(&window, sx, sy, logical_w, logical_h);
             } else {
@@ -248,7 +271,7 @@ impl WindowManagerState {
                 if !is_secondary {
                     instance_bootstrap::show_fatal_error("Aether Browser Startup Error", &err);
                 }
-                return None;
+                return Err(detached_live.map(Box::new));
             }
         };
         window_subclass::subclass_tab_webview_child(&chrome_wv, &window);
@@ -292,7 +315,7 @@ impl WindowManagerState {
             });
         }
 
-        Some(window_id)
+        Ok(window_id)
     }
 
     pub fn reveal_window_if_hidden(&mut self, window_id: WindowId) {
@@ -308,8 +331,7 @@ impl WindowManagerState {
     }
 
     pub fn clear_single_tab_drag(&mut self) {
-        if self.active_single_tab_drag.take().is_some()
-            || self.active_drop_preview_window.is_some()
+        if self.active_single_tab_drag.take().is_some() || self.active_drop_preview_window.is_some()
         {
             self.update_drop_preview(None);
         }
@@ -344,7 +366,9 @@ impl WindowManagerState {
                 bw.engine.layout_webviews(&bw.window);
             }
             Err(err) => {
-                eprintln!("[aether] failed to rebuild crashed chrome webview ({err}); closing window");
+                eprintln!(
+                    "[aether] failed to rebuild crashed chrome webview ({err}); closing window"
+                );
                 self.close_browser_window(window_id);
                 if self.windows.is_empty() {
                     self.exit_armed = true;
@@ -390,7 +414,9 @@ impl WindowManagerState {
             .map(|(_, bw)| &bw.engine)
             .collect();
         if let Some(promoted) = self.windows.get(&target_wid) {
-            promoted.engine.save_multi_window_session_from(&survivor_refs);
+            promoted
+                .engine
+                .save_multi_window_session_from(&survivor_refs);
         }
     }
 
@@ -410,7 +436,9 @@ impl WindowManagerState {
                 let all_engines: Vec<&BrowserEngine> =
                     self.windows.values().map(|bw| &bw.engine).collect();
                 if let Some(primary) = self.windows.get(&pwid) {
-                    primary.engine.save_multi_window_session_for_quit(&all_engines);
+                    primary
+                        .engine
+                        .save_multi_window_session_for_quit(&all_engines);
                 }
             }
         }
@@ -469,16 +497,16 @@ impl WindowManagerState {
         }
         window_subclass::clear_window_subclass_state(&bw.window);
         webview2_hooks::invalidate_webview_region_cache(&bw.chrome_webview);
+        let _ = self
+            .runtime
+            .telemetry_tx
+            .send(browser::TelemetryJob::RemoveWindow(window_id));
         drop(bw);
     }
 
     pub fn execute_panic_burn(&mut self, origin_window_id: WindowId, ipc_id: &str) {
         let vault_status = {
-            let mut vault = self
-                .runtime
-                .vault
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut vault = self.runtime.vault.lock().unwrap_or_else(|e| e.into_inner());
             vault.lock();
             vault.status()
         };
@@ -495,9 +523,23 @@ impl WindowManagerState {
             storage.clear_history_since(None);
             storage.save_downloads(Vec::new());
             storage.clear_permissions(None);
+            let boost_origins: Vec<String> = storage.list_boost_configs().into_keys().collect();
+            for origin in boost_origins {
+                storage.delete_boost(&origin);
+            }
         }
         if let Ok(mut map) = self.runtime.permissions_map.lock() {
             map.clear();
+        }
+        if let Ok(mut zooms) = self.runtime.origin_zooms.lock() {
+            zooms.clear();
+        }
+        let _ = aether_core::storage::write_json_atomic(
+            &self.runtime.data_dir.join("zoom-levels.json"),
+            &HashMap::<String, f64>::new(),
+        );
+        if let Ok(mut boosts) = self.runtime.boost_css_map.lock() {
+            boosts.clear();
         }
 
         let mut all_cleared: HashSet<String> = HashSet::new();
@@ -534,7 +576,9 @@ impl WindowManagerState {
             let all_engines: Vec<&BrowserEngine> =
                 self.windows.values().map(|bw| &bw.engine).collect();
             if let Some(primary) = self.windows.get(&pwid) {
-                primary.engine.save_multi_window_session_for_quit(&all_engines);
+                primary
+                    .engine
+                    .save_multi_window_session_for_quit(&all_engines);
             }
         }
 
@@ -557,7 +601,10 @@ impl WindowManagerState {
         #[cfg(target_os = "windows")]
         let exclude_hwnd = {
             use tao::platform::windows::WindowExtWindows;
-            self.windows.get(&exclude_wid).map(|bw| bw.window.hwnd()).unwrap_or(0)
+            self.windows
+                .get(&exclude_wid)
+                .map(|bw| bw.window.hwnd())
+                .unwrap_or(0)
         };
         #[cfg(not(target_os = "windows"))]
         let exclude_hwnd = 0isize;
@@ -578,7 +625,10 @@ impl WindowManagerState {
         let target_wid = if let Some(top_hwnd) =
             browser::find_topmost_window_at_point(screen_x, screen_y, exclude_hwnd, &hwnds)
         {
-            candidates.iter().find(|(_, h)| *h == top_hwnd).map(|(w, _)| *w)
+            candidates
+                .iter()
+                .find(|(_, h)| *h == top_hwnd)
+                .map(|(w, _)| *w)
         } else {
             None
         }?;
@@ -641,9 +691,18 @@ impl WindowManagerState {
             return;
         };
         if let Some(target_bw) = self.windows.get_mut(&target_wid) {
-            target_bw.engine.adopt_redocked_live_tab(live, ratio, &target_bw.window);
+            target_bw
+                .engine
+                .adopt_redocked_live_tab(live, ratio, &target_bw.window);
             target_bw.window.set_focus();
             target_bw.engine.on_window_focused();
+        } else {
+            if let Some(source_bw) = self.windows.get_mut(&source_wid) {
+                source_bw
+                    .engine
+                    .adopt_detached_live_tab(live, &source_bw.window);
+            }
+            return;
         }
         let should_close_source = self
             .windows
@@ -652,6 +711,10 @@ impl WindowManagerState {
             .unwrap_or(false);
         if should_close_source {
             self.close_browser_window(source_wid);
+        } else if let Some(source_bw) = self.windows.get_mut(&source_wid) {
+            source_bw
+                .engine
+                .refresh_after_tab_extracted(&source_bw.window);
         }
     }
 }
@@ -717,7 +780,10 @@ mod tests {
             private_profile_dir: None,
             private_profile_hold: None,
         };
-        assert_eq!(resolve_initial_window_theme(&settings, Some(&live)), "paper");
+        assert_eq!(
+            resolve_initial_window_theme(&settings, Some(&live)),
+            "paper"
+        );
 
         let mut private_live = live;
         private_live.tab.is_private = true;

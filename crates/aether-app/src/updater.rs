@@ -271,7 +271,9 @@ fn get_with_validated_redirects(
             req = req.set("Accept", acc);
         }
         if close_conn {
-            req = req.set("Connection", "close").set("Accept-Encoding", "identity");
+            req = req
+                .set("Connection", "close")
+                .set("Accept-Encoding", "identity");
         }
         let resp = req.call()?;
         if matches!(resp.status(), 301 | 302 | 303 | 307 | 308) {
@@ -281,9 +283,9 @@ fn get_with_validated_redirects(
                     "Redirect missing Location header",
                 )
             })?;
-            let next_url = current_url.join(loc).map_err(|e| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
-            })?;
+            let next_url = current_url
+                .join(loc)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
             if !is_allowed_release_url(next_url.as_str()) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
@@ -311,7 +313,9 @@ pub fn is_allowed_release_url(raw: &str) -> bool {
     {
         return false;
     }
-    let Some(host) = parsed.host_str().map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    let Some(host) = parsed
+        .host_str()
+        .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
     else {
         return false;
     };
@@ -454,7 +458,8 @@ pub fn parse_github_release_json(
             if is_installer {
                 continue;
             }
-            let is_preferred = lower.starts_with("aether-browser-") && lower.ends_with("-windows-x64.exe");
+            let is_preferred =
+                lower.starts_with("aether-browser-") && lower.ends_with("-windows-x64.exe");
             let is_fallback_exe = lower.ends_with(".exe");
             if is_preferred || (chosen_exe.is_none() && is_fallback_exe) {
                 chosen_exe = Some((name.to_string(), dl.to_string(), size));
@@ -499,11 +504,7 @@ pub fn parse_latest_tag_from_redirect_location(location: &str) -> Option<String>
         }
         url.path().to_string()
     } else if trimmed.starts_with('/') {
-        trimmed
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("")
-            .to_string()
+        trimmed.split(['?', '#']).next().unwrap_or("").to_string()
     } else {
         return None;
     };
@@ -534,13 +535,15 @@ pub fn build_web_fallback_state(
     }
 
     let latest_version = tag.trim_start_matches(['v', 'V']).to_string();
-    let release_url = format!("https://github.com/MuharremDidici/aether-browser/releases/tag/{tag}");
+    let release_url =
+        format!("https://github.com/MuharremDidici/aether-browser/releases/tag/{tag}");
     let asset_name = format!("aether-browser-{tag}-windows-x64.exe");
     let download_url = format!(
         "https://github.com/MuharremDidici/aether-browser/releases/download/{tag}/{asset_name}"
     );
-    let sha256_url =
-        format!("https://github.com/MuharremDidici/aether-browser/releases/download/{tag}/SHA256SUMS.txt");
+    let sha256_url = format!(
+        "https://github.com/MuharremDidici/aether-browser/releases/download/{tag}/SHA256SUMS.txt"
+    );
 
     if !is_allowed_release_url(&release_url)
         || !is_allowed_release_url(&download_url)
@@ -704,16 +707,119 @@ fn verify_open_staged_binary(
     Ok(true)
 }
 
+#[cfg(target_os = "windows")]
+pub fn verify_authenticode_signature(path: &Path) -> Result<(), String> {
+    use crate::limiter::to_wide_os;
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    const WTD_UI_NONE: u32 = 2;
+    const WTD_REVOKE_NONE: u32 = 0;
+    const WTD_CHOICE_FILE: u32 = 1;
+    const WTD_STATEACTION_VERIFY: u32 = 1;
+    const WTD_STATEACTION_CLOSE: u32 = 2;
+    const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct WinTrustFileInfo {
+        cb_struct: u32,
+        pcwsz_file_path: *const u16,
+        h_file: *mut c_void,
+        pg_known_subject: *const Guid,
+    }
+
+    #[repr(C)]
+    struct WinTrustData {
+        cb_struct: u32,
+        p_policy_callback_data: *mut c_void,
+        p_sip_client_data: *mut c_void,
+        dw_ui_choice: u32,
+        fdw_revocation_checks: u32,
+        dw_union_choice: u32,
+        p_file: *mut WinTrustFileInfo,
+        dw_state_action: u32,
+        h_wvt_state_data: *mut c_void,
+        pwsz_url_reference: *mut u16,
+        dw_prov_flags: u32,
+        dw_ui_context: u32,
+        p_signature_settings: *mut c_void,
+    }
+
+    #[link(name = "wintrust")]
+    extern "system" {
+        fn WinVerifyTrust(
+            hwnd: *mut c_void,
+            pg_action_id: *mut Guid,
+            p_wvt_data: *mut WinTrustData,
+        ) -> i32;
+    }
+
+    // WINTRUST_ACTION_GENERIC_VERIFY_V2 {00AAC56B-CD44-11d0-8CC2-00C04FC295EE}
+    let mut action_guid = Guid {
+        data1: 0x00AA_C56B,
+        data2: 0xCD44,
+        data3: 0x11D0,
+        data4: [0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE],
+    };
+
+    let wide_path = to_wide_os(path.as_os_str());
+    let mut file_info = WinTrustFileInfo {
+        cb_struct: std::mem::size_of::<WinTrustFileInfo>() as u32,
+        pcwsz_file_path: wide_path.as_ptr(),
+        h_file: null_mut(),
+        pg_known_subject: null(),
+    };
+    let mut trust_data = WinTrustData {
+        cb_struct: std::mem::size_of::<WinTrustData>() as u32,
+        p_policy_callback_data: null_mut(),
+        p_sip_client_data: null_mut(),
+        dw_ui_choice: WTD_UI_NONE,
+        fdw_revocation_checks: WTD_REVOKE_NONE,
+        dw_union_choice: WTD_CHOICE_FILE,
+        p_file: &mut file_info,
+        dw_state_action: WTD_STATEACTION_VERIFY,
+        h_wvt_state_data: null_mut(),
+        pwsz_url_reference: null_mut(),
+        dw_prov_flags: 0,
+        dw_ui_context: 0,
+        p_signature_settings: null_mut(),
+    };
+
+    let status = unsafe { WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action_guid, &mut trust_data) };
+    trust_data.dw_state_action = WTD_STATEACTION_CLOSE;
+    unsafe {
+        let _ = WinVerifyTrust(INVALID_HANDLE_VALUE, &mut action_guid, &mut trust_data);
+    }
+
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "Authenticode signature verification failed (WinVerifyTrust 0x{:08X})",
+            status as u32
+        ))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn verify_authenticode_signature(_path: &Path) -> Result<(), String> {
+    Err("Authenticode verification is only supported on Windows".into())
+}
+
 pub fn verify_staged_binary(path: &Path, expected_sha256: Option<&str>) -> Result<bool, String> {
     let mut file = File::open(path).map_err(|e| format!("Failed to open downloaded file: {e}"))?;
     verify_open_staged_binary(&mut file, expected_sha256)
 }
 
-fn fetch_expected_sha256(
-    sha256_url: &str,
-    asset_name: &str,
-    ua: &str,
-) -> Result<String, String> {
+fn fetch_expected_sha256(sha256_url: &str, asset_name: &str, ua: &str) -> Result<String, String> {
     if !is_allowed_release_url(sha256_url) {
         return Err("Blocked untrusted SHA256SUMS URL".into());
     }
@@ -870,7 +976,8 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
                 .checked_div(total_bytes)
                 .map(|v| v.min(99) as u8)
                 .unwrap_or(0);
-            if last_emit.elapsed() >= Duration::from_millis(200) || pct >= last_pct.saturating_add(2)
+            if last_emit.elapsed() >= Duration::from_millis(200)
+                || pct >= last_pct.saturating_add(2)
             {
                 on_progress(downloaded, total_bytes, pct);
                 last_emit = Instant::now();
@@ -897,9 +1004,17 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
             return Err(e);
         }
     };
-    if strict_signature && !verified {
-        let _ = fs::remove_file(&part_path);
-        return Err("Strict signature verification requires a verified SHA-256 checksum".into());
+    if strict_signature {
+        if !verified {
+            let _ = fs::remove_file(&part_path);
+            return Err(
+                "Strict signature verification requires a verified SHA-256 checksum".into(),
+            );
+        }
+        if let Err(e) = verify_authenticode_signature(&part_path) {
+            let _ = fs::remove_file(&part_path);
+            return Err(e);
+        }
     }
 
     if final_path.exists() {
@@ -908,10 +1023,19 @@ pub fn download_and_verify_update<F: FnMut(u64, u64, u8)>(
     fs::rename(&part_path, &final_path)
         .map_err(|e| format!("Failed finalizing staged update binary: {e}"))?;
 
-    let actual_sha = if let Some(expected) = expected_sha.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        expected.to_ascii_lowercase()
-    } else {
-        compute_binary_sha256_hex(&final_path)?
+    let actual_sha = match expected_sha
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(expected) => expected.to_ascii_lowercase(),
+        None if strict_signature => {
+            let _ = fs::remove_file(&final_path);
+            return Err(
+                "Strict signature verification requires a verified SHA-256 checksum".into(),
+            );
+        }
+        None => compute_binary_sha256_hex(&final_path)?,
     };
 
     on_progress(downloaded, total_bytes.max(downloaded), 100);
@@ -1092,12 +1216,77 @@ pub fn validate_staged_path_in_dir(
     Ok(canon_staged)
 }
 
+#[cfg(target_os = "windows")]
+fn known_aether_install_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(pf) = std::env::var_os("ProgramFiles").or_else(|| std::env::var_os("PROGRAMFILES"))
+    {
+        paths.push(
+            PathBuf::from(pf)
+                .join("Aether Browser")
+                .join("aether-browser.exe"),
+        );
+    }
+    paths.push(crate::installer::installed_exe_path());
+    paths
+}
+
+#[cfg(not(target_os = "windows"))]
+fn known_aether_install_paths() -> Vec<PathBuf> {
+    vec![crate::installer::installed_exe_path()]
+}
+
+pub(crate) fn is_allowed_apply_target_exe(
+    canon_target: &Path,
+    elevated: bool,
+    known_paths: &[PathBuf],
+    current_exe: Option<&Path>,
+) -> bool {
+    let is_exe = canon_target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("exe"))
+        .unwrap_or(false);
+    if !canon_target.is_file() || !is_exe {
+        return false;
+    }
+    let eq_ci = |a: &Path, b: &Path| {
+        #[cfg(target_os = "windows")]
+        {
+            a.to_string_lossy()
+                .eq_ignore_ascii_case(&b.to_string_lossy())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            a == b
+        }
+    };
+    if known_paths.iter().any(|p| {
+        p.canonicalize()
+            .ok()
+            .is_some_and(|cp| eq_ci(canon_target, &cp))
+    }) {
+        return true;
+    }
+    if !elevated {
+        if let Some(cur) = current_exe {
+            if let Ok(canon_cur) = cur.canonicalize() {
+                if eq_ci(canon_target, &canon_cur) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Validates native apply-update paths: `staged_exe` must canonicalize inside `updates_root` and
-/// `target_exe` must be an existing `.exe` file.
+/// `target_exe` must canonicalize to a known Aether install path (or `current_exe` when non-elevated).
 pub fn validate_native_apply_update_paths(
     staged_exe: &Path,
     target_exe: &Path,
     updates_root: &Path,
+    elevated: bool,
 ) -> Result<PathBuf, String> {
     let canon_staged = validate_staged_path_in_dir(staged_exe, updates_root)?;
     let canon_target = target_exe
@@ -1113,6 +1302,11 @@ pub fn validate_native_apply_update_paths(
         .unwrap_or(false);
     if !is_exe {
         return Err("Target executable path must have a .exe extension".into());
+    }
+    let known = known_aether_install_paths();
+    let cur = std::env::current_exe().ok();
+    if !is_allowed_apply_target_exe(&canon_target, elevated, &known, cur.as_deref()) {
+        return Err("Target executable is not an authorized Aether Browser install path".into());
     }
     Ok(canon_staged)
 }
@@ -1192,19 +1386,47 @@ pub fn apply_staged_update_to_target(args: &ApplyUpdateArgs) -> Result<(), Strin
     if let Err(copy_err) = write_res {
         let _ = fs::remove_file(&args.target_exe);
         let _ = fs::rename(&old_path, &args.target_exe);
-        return Err(format!("Failed writing staged update into target: {copy_err}"));
+        return Err(format!(
+            "Failed writing staged update into target: {copy_err}"
+        ));
     }
 
     drop(staged_file);
     let _ = fs::remove_file(&args.staged_exe);
-    let _ = fs::remove_file(&old_path);
+    if fs::remove_file(&old_path).is_err() && args.elevated {
+        #[cfg(target_os = "windows")]
+        schedule_delete_on_reboot(&old_path);
+    }
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
+fn schedule_delete_on_reboot(path: &Path) {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
+    let path_h = HSTRING::from(path.as_os_str());
+    unsafe {
+        let _ = MoveFileExW(&path_h, PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn harden_updater_dll_search_order() {
+    const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetDefaultDllDirectories(directory_flags: u32) -> i32;
+    }
+    unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+}
+#[cfg(target_os = "windows")]
 fn wait_for_parent_exit(pid: u32) {
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
     if pid == 0 || pid == std::process::id() {
         return;
     }
@@ -1252,13 +1474,19 @@ fn update_uninstall_display_version(elevated: bool, version: &str) {
     for &(subkey, root) in subkeys {
         let sub_w = to_wide_str(subkey);
         let mut hkey = HKEY::default();
-        if unsafe { RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ | KEY_WRITE, &mut hkey) }
-            .is_ok()
+        if unsafe {
+            RegOpenKeyExW(
+                root,
+                PCWSTR(sub_w.as_ptr()),
+                Some(0),
+                KEY_READ | KEY_WRITE,
+                &mut hkey,
+            )
+        }
+        .is_ok()
         {
-            if unsafe {
-                RegQueryValueExW(hkey, PCWSTR(val_name.as_ptr()), None, None, None, None)
-            }
-            .is_ok()
+            if unsafe { RegQueryValueExW(hkey, PCWSTR(val_name.as_ptr()), None, None, None, None) }
+                .is_ok()
             {
                 let _ = unsafe {
                     RegSetValueExW(
@@ -1275,17 +1503,37 @@ fn update_uninstall_display_version(elevated: bool, version: &str) {
     }
 }
 
+fn resolve_apply_update_data_dir(elevated: bool, arg_data_dir: Option<&Path>) -> PathBuf {
+    // Ignore untrusted --data-dir when running elevated so an unprivileged caller cannot
+    // redirect updates_root to an attacker-controlled directory.
+    if elevated {
+        StorageManager::default_data_dir()
+    } else {
+        arg_data_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(StorageManager::default_data_dir)
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn run_native_apply_update(args: &ApplyUpdateArgs) -> Result<(), String> {
-    let runtime_data_dir = args
-        .data_dir
-        .clone()
-        .unwrap_or_else(StorageManager::default_data_dir);
+    harden_updater_dll_search_order();
+
+    let runtime_data_dir = resolve_apply_update_data_dir(args.elevated, args.data_dir.as_deref());
     let canon_staged = validate_native_apply_update_paths(
         &args.staged_exe,
         &args.target_exe,
         &updates_dir(&runtime_data_dir),
+        args.elevated,
     )?;
+    if args.elevated {
+        let strict_sig = StorageManager::new(runtime_data_dir)
+            .settings_ref()
+            .strict_update_signature;
+        if strict_sig {
+            verify_authenticode_signature(&canon_staged)?;
+        }
+    }
     let mut validated_args = args.clone();
     validated_args.staged_exe = canon_staged;
 
@@ -1326,17 +1574,26 @@ pub fn spawn_windows_self_updater(
     let upd_dir = updates_dir(data_dir);
     let canon_staged = validate_staged_path_in_dir(staged_exe, &upd_dir)?;
 
-    if strict_signature && expected_sha256.map(str::trim).filter(|s| !s.is_empty()).is_none() {
-        return Err("Strict update verification requires a verified SHA-256 checksum".into());
+    if strict_signature {
+        if expected_sha256
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            return Err("Strict update verification requires a verified SHA-256 checksum".into());
+        }
+        verify_authenticode_signature(&canon_staged)?;
     }
     let verified = verify_staged_binary(&canon_staged, expected_sha256)?;
     if strict_signature && !verified {
         return Err("Pre-elevation SHA-256 verification failed".into());
     }
-    let sha256 = if let Some(exp) = expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
-        exp.to_ascii_lowercase()
-    } else {
-        compute_binary_sha256_hex(&canon_staged)?
+    let sha256 = match expected_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(exp) => exp.to_ascii_lowercase(),
+        None if strict_signature => {
+            return Err("Strict update verification requires a verified SHA-256 checksum".into());
+        }
+        None => compute_binary_sha256_hex(&canon_staged)?,
     };
 
     let current_exe = std::env::current_exe()
@@ -1356,54 +1613,41 @@ pub fn spawn_windows_self_updater(
         Err(_) => true,
     };
 
-    fs::create_dir_all(&upd_dir).map_err(|e| format!("Failed creating updates folder: {e}"))?;
-    let helper_exe = upd_dir.join(format!("aether-apply-update-{}.exe", std::process::id()));
-    fs::copy(&current_exe, &helper_exe)
-        .map_err(|e| format!("Failed staging native update helper: {e}"))?;
-    crate::installer::copy_sibling_webview2_loader_if_present(&current_exe, &upd_dir);
-
+    // Invoke the installed protected executable directly (never stage/run an elevated helper
+    // from user-writable updates/ where DLL hijacking could occur).
     let apply_args = ApplyUpdateArgs {
         pid: std::process::id(),
-        target_exe: current_exe,
+        target_exe: current_exe.clone(),
         staged_exe: canon_staged,
         sha256,
         new_version: new_version.map(String::from),
         elevated: needs_elevation,
-        data_dir: Some(data_dir.to_path_buf()),
+        data_dir: if needs_elevation {
+            None
+        } else {
+            Some(data_dir.to_path_buf())
+        },
     };
     let cli_args = build_apply_update_cli_args(&apply_args);
 
     if !needs_elevation {
-        if let Err(e) = std::process::Command::new(&helper_exe)
+        std::process::Command::new(&current_exe)
             .args(&cli_args)
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
-        {
-            let _ = fs::remove_file(&helper_exe);
-            return Err(format!("Failed launching native self-updater process: {e}"));
-        }
+            .map_err(|e| format!("Failed launching native self-updater process: {e}"))?;
     } else {
         let verb = HSTRING::from("runas");
-        let file = HSTRING::from(helper_exe.as_os_str());
+        let file = HSTRING::from(current_exe.as_os_str());
         let joined_params = cli_args
             .iter()
             .map(|a| format_win32_cmdline_arg(a))
             .collect::<Vec<_>>()
             .join(" ");
         let params = HSTRING::from(joined_params);
-        let res = unsafe {
-            ShellExecuteW(
-                None,
-                &verb,
-                &file,
-                &params,
-                PCWSTR::null(),
-                SW_HIDE,
-            )
-        };
+        let res = unsafe { ShellExecuteW(None, &verb, &file, &params, PCWSTR::null(), SW_HIDE) };
         let code = res.0 as isize;
         if code <= 32 {
-            let _ = fs::remove_file(&helper_exe);
             if code == 5 {
                 return Err(
                     "Administrator permission (UAC) was cancelled. Approve the prompt to update Aether Browser in Program Files."
@@ -1566,7 +1810,11 @@ mod tests {
         let expected = format!("{:x}", Sha256::digest(content));
         assert_eq!(verify_staged_binary(&tmp, Some(&expected)), Ok(true));
         assert_eq!(verify_staged_binary(&tmp, None), Ok(false));
-        assert!(verify_staged_binary(&tmp, Some("0000000000000000000000000000000000000000000000000000000000000000")).is_err());
+        assert!(verify_staged_binary(
+            &tmp,
+            Some("0000000000000000000000000000000000000000000000000000000000000000")
+        )
+        .is_err());
 
         fs::write(&tmp, b"NOTMZ").unwrap();
         assert!(verify_staged_binary(&tmp, None).is_err());
@@ -1575,7 +1823,8 @@ mod tests {
 
     #[test]
     fn native_apply_update_cli_args_and_post_elevation_sha256_verify() {
-        let tmp_dir = std::env::temp_dir().join(format!("aether-apply-upd-{}", uuid::Uuid::new_v4()));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("aether-apply-upd-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&tmp_dir).unwrap();
         let target = tmp_dir.join("aether-browser.exe");
         let staged = tmp_dir.join("aether-browser-2.3.2.exe");
@@ -1690,7 +1939,10 @@ mod tests {
         use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
         let v6_a = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 443);
         let v4_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 443);
-        let v6_b = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)), 443);
+        let v6_b = SocketAddr::new(
+            IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+            443,
+        );
         let v4_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(140, 82, 121, 4)), 443);
 
         let sorted = prefer_ipv4_addrs(vec![v6_a, v4_a, v6_b, v4_b]);
@@ -1702,7 +1954,8 @@ mod tests {
         assert_eq!(
             parse_latest_tag_from_redirect_location(
                 "https://github.com/MuharremDidici/aether-browser/releases/tag/v2.2.5"
-            ).as_deref(),
+            )
+            .as_deref(),
             Some("v2.2.5")
         );
         assert_eq!(
@@ -1714,13 +1967,15 @@ mod tests {
         assert_eq!(
             parse_latest_tag_from_redirect_location(
                 "/MuharremDidici/aether-browser/releases/tag/v2.2.4"
-            ).as_deref(),
+            )
+            .as_deref(),
             Some("v2.2.4")
         );
         assert_eq!(
             parse_latest_tag_from_redirect_location(
                 "/MuharremDidici/aether-browser/releases/tag/2.2.5/"
-            ).as_deref(),
+            )
+            .as_deref(),
             Some("2.2.5")
         );
         assert_eq!(
@@ -1760,8 +2015,12 @@ mod tests {
             Some("https://github.com/MuharremDidici/aether-browser/releases/download/v2.2.5/SHA256SUMS.txt")
         );
         assert_eq!(newer.checked_at, Some(12345));
-        assert!(is_allowed_release_url(newer.release_url.as_deref().unwrap()));
-        assert!(is_allowed_release_url(newer.download_url.as_deref().unwrap()));
+        assert!(is_allowed_release_url(
+            newer.release_url.as_deref().unwrap()
+        ));
+        assert!(is_allowed_release_url(
+            newer.download_url.as_deref().unwrap()
+        ));
         assert!(is_allowed_release_url(newer.sha256_url.as_deref().unwrap()));
 
         let same = build_web_fallback_state("2.2.5", "v2.2.5", 12345).unwrap();
@@ -1809,10 +2068,8 @@ mod tests {
 
     #[test]
     fn validate_native_apply_update_paths_enforces_updates_dir_and_exe_target() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "aether-allowlist-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let tmp_dir =
+            std::env::temp_dir().join(format!("aether-allowlist-test-{}", uuid::Uuid::new_v4()));
         let updates = tmp_dir.join("updates");
         let outside = tmp_dir.join("outside");
         fs::create_dir_all(&updates).unwrap();
@@ -1820,24 +2077,89 @@ mod tests {
 
         let good_staged = updates.join("aether-browser-v2.6.5.exe");
         let evil_staged = outside.join("evil.exe");
-        let good_target = outside.join("aether-browser.exe");
+        let arbitrary_target = outside.join("aether-browser.exe");
         let bad_target = outside.join("readme.txt");
+        let cur_exe = std::env::current_exe().unwrap();
         fs::write(&good_staged, b"MZ\x90\x00").unwrap();
         fs::write(&evil_staged, b"MZ\x90\x00").unwrap();
-        fs::write(&good_target, b"MZ\x90\x00").unwrap();
+        fs::write(&arbitrary_target, b"MZ\x90\x00").unwrap();
         fs::write(&bad_target, b"not-exe").unwrap();
 
-        assert!(validate_native_apply_update_paths(&good_staged, &good_target, &updates).is_ok());
-        assert!(validate_native_apply_update_paths(&evil_staged, &good_target, &updates).is_err());
+        // Non-elevated allows matching current_exe
+        assert!(
+            validate_native_apply_update_paths(&good_staged, &cur_exe, &updates, false).is_ok()
+        );
+        // Elevated rejects arbitrary current_exe / outside exe targets not in Program Files or LocalAppData
+        assert!(
+            validate_native_apply_update_paths(&good_staged, &cur_exe, &updates, true).is_err()
+        );
+        assert!(validate_native_apply_update_paths(
+            &good_staged,
+            &arbitrary_target,
+            &updates,
+            false
+        )
+        .is_err());
+        assert!(validate_native_apply_update_paths(
+            &good_staged,
+            &arbitrary_target,
+            &updates,
+            true
+        )
+        .is_err());
+
+        // Known install path allowlist allows canonicalized known paths even when elevated
+        let known_target = outside
+            .join("Program Files")
+            .join("Aether Browser")
+            .join("aether-browser.exe");
+        fs::create_dir_all(known_target.parent().unwrap()).unwrap();
+        fs::write(&known_target, b"MZ\x90\x00").unwrap();
+        assert!(is_allowed_apply_target_exe(
+            &known_target.canonicalize().unwrap(),
+            true,
+            std::slice::from_ref(&known_target),
+            Some(&cur_exe),
+        ));
+
+        assert!(
+            validate_native_apply_update_paths(&evil_staged, &cur_exe, &updates, false).is_err()
+        );
         let traversal = updates.join("..").join("outside").join("evil.exe");
-        assert!(validate_native_apply_update_paths(&traversal, &good_target, &updates).is_err());
-        assert!(validate_native_apply_update_paths(&good_staged, &bad_target, &updates).is_err());
+        assert!(validate_native_apply_update_paths(&traversal, &cur_exe, &updates, false).is_err());
+        assert!(
+            validate_native_apply_update_paths(&good_staged, &bad_target, &updates, false).is_err()
+        );
         assert!(validate_native_apply_update_paths(
             &good_staged,
             &outside.join("missing.exe"),
-            &updates
+            &updates,
+            false
         )
         .is_err());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn verify_authenticode_signature_rejects_unsigned_binary_and_strict_spawn_rejects_it() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("aether-auth-test-{}", uuid::Uuid::new_v4()));
+        let updates = updates_dir(&tmp_dir);
+        fs::create_dir_all(&updates).unwrap();
+        let unsigned = updates.join("aether-browser-2.6.8.exe");
+        let payload = b"MZ\x90\x00unsigned-payload";
+        fs::write(&unsigned, payload).unwrap();
+        let sha = format!("{:x}", Sha256::digest(payload));
+
+        assert!(verify_authenticode_signature(&unsigned).is_err());
+        let err = spawn_windows_self_updater(&unsigned, Some(&sha), true, Some("2.6.8"), &tmp_dir)
+            .unwrap_err();
+        assert!(err.contains("Authenticode"));
+        let err_missing_sha =
+            spawn_windows_self_updater(&unsigned, None, true, Some("2.6.8"), &tmp_dir).unwrap_err();
+        assert!(err_missing_sha.contains("SHA-256"));
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
@@ -1852,5 +2174,20 @@ mod tests {
             .and_then(|n| n.to_str())
             .map(|n| n.eq_ignore_ascii_case("explorer.exe"))
             .unwrap_or(false));
+    }
+
+    #[test]
+    fn elevated_apply_update_ignores_untrusted_data_dir() {
+        let untrusted = PathBuf::from(r"C:\Temp\attacker-data-dir");
+        let default_dir = StorageManager::default_data_dir();
+        assert_eq!(
+            resolve_apply_update_data_dir(true, Some(&untrusted)),
+            default_dir
+        );
+        assert_eq!(
+            resolve_apply_update_data_dir(false, Some(&untrusted)),
+            untrusted
+        );
+        assert_eq!(resolve_apply_update_data_dir(false, None), default_dir);
     }
 }

@@ -64,10 +64,12 @@ pub fn try_forward_to_running_instance(
     custom_data_dir: Option<&Path>,
 ) -> bool {
     use windows::core::HSTRING;
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_BUSY, INVALID_HANDLE_VALUE};
+    use windows::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_PIPE_BUSY, INVALID_HANDLE_VALUE,
+    };
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FlushFileBuffers, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
-        FILE_SHARE_NONE, OPEN_EXISTING,
+        FILE_SHARE_NONE, OPEN_EXISTING, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
     };
     use windows::Win32::System::Pipes::WaitNamedPipeW;
 
@@ -91,7 +93,7 @@ pub fn try_forward_to_running_instance(
                 FILE_SHARE_NONE,
                 None,
                 OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
+                FILE_ATTRIBUTE_NORMAL | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
                 None,
             )
         };
@@ -157,26 +159,133 @@ pub fn sanitize_single_instance_urls(raw_urls: Vec<String>) -> Vec<String> {
 }
 
 #[cfg(target_os = "windows")]
+struct CurrentUserPipeSecurity {
+    _user_buf: Vec<u8>,
+    _acl_buf: Vec<u8>,
+    sd: windows::Win32::Security::SECURITY_DESCRIPTOR,
+    sa: windows::Win32::Security::SECURITY_ATTRIBUTES,
+}
+
+#[cfg(target_os = "windows")]
+fn build_current_user_only_pipe_security() -> Option<CurrentUserPipeSecurity> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
+        InitializeSecurityDescriptor, SetSecurityDescriptorDacl, TokenUser, ACCESS_ALLOWED_ACE,
+        ACL, ACL_REVISION, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
+    };
+    const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+    use windows::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return None;
+        }
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        if needed == 0 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let mut user_buf = vec![0u8; needed as usize];
+        if GetTokenInformation(
+            token,
+            TokenUser,
+            Some(user_buf.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+        .is_err()
+        {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let _ = CloseHandle(token);
+
+        let token_user = &*(user_buf.as_ptr().cast::<TOKEN_USER>());
+        let user_sid: PSID = token_user.User.Sid;
+        let sid_len = GetLengthSid(user_sid) as usize;
+        if sid_len == 0 {
+            return None;
+        }
+
+        let acl_size = (std::mem::size_of::<ACL>() + std::mem::size_of::<ACCESS_ALLOWED_ACE>()
+            - std::mem::size_of::<u32>()
+            + sid_len
+            + 3)
+            & !3usize;
+        let mut acl_buf = vec![0u8; acl_size];
+        let acl_ptr = acl_buf.as_mut_ptr().cast::<ACL>();
+        if InitializeAcl(acl_ptr, acl_size as u32, ACL_REVISION).is_err() {
+            return None;
+        }
+        if AddAccessAllowedAce(acl_ptr, ACL_REVISION, FILE_ALL_ACCESS.0, user_sid).is_err() {
+            return None;
+        }
+
+        let mut sd = SECURITY_DESCRIPTOR::default();
+        if InitializeSecurityDescriptor(
+            windows::Win32::Security::PSECURITY_DESCRIPTOR(
+                (&mut sd as *mut SECURITY_DESCRIPTOR).cast(),
+            ),
+            SECURITY_DESCRIPTOR_REVISION,
+        )
+        .is_err()
+        {
+            return None;
+        }
+        if SetSecurityDescriptorDacl(
+            windows::Win32::Security::PSECURITY_DESCRIPTOR(
+                (&mut sd as *mut SECURITY_DESCRIPTOR).cast(),
+            ),
+            true,
+            Some(acl_ptr),
+            false,
+        )
+        .is_err()
+        {
+            return None;
+        }
+
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: (&mut sd as *mut SECURITY_DESCRIPTOR).cast(),
+            bInheritHandle: false.into(),
+        };
+
+        Some(CurrentUserPipeSecurity {
+            _user_buf: user_buf,
+            _acl_buf: acl_buf,
+            sd,
+            sa,
+        })
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub fn start_single_instance_pipe_server(
     proxy: EventLoopProxy<UserEvent>,
     custom_data_dir: Option<&Path>,
 ) {
+    use std::time::{Duration, Instant};
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
         WAIT_OBJECT_0,
     };
     use windows::Win32::Storage::FileSystem::{
-        ReadFile, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND,
+        ReadFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND,
     };
-    use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+        PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     };
     use windows::Win32::System::Threading::{
         CreateEventW, ResetEvent, WaitForSingleObject, INFINITE,
     };
+    use windows::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
     let pipe_name = single_instance_pipe_name_for_data_dir(custom_data_dir);
     let _ = std::thread::Builder::new()
@@ -186,27 +295,36 @@ pub fn start_single_instance_pipe_server(
                 return;
             };
             let pipe_h = HSTRING::from(&pipe_name);
-            loop {
-                let h = unsafe {
-                    CreateNamedPipeW(
-                        &pipe_h,
-                        PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED,
-                        PIPE_TYPE_BYTE
-                            | PIPE_READMODE_BYTE
-                            | PIPE_WAIT
-                            | PIPE_REJECT_REMOTE_CLIENTS,
-                        PIPE_UNLIMITED_INSTANCES,
-                        4096,
-                        8192,
-                        0,
-                        None,
-                    )
-                };
-                if h.is_invalid() || h == INVALID_HANDLE_VALUE {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    continue;
-                }
+            let mut pipe_sec = build_current_user_only_pipe_security();
+            if let Some(ref mut sec) = pipe_sec {
+                // Ensure sa.lpSecurityDescriptor points to the moved `sd` field on stack.
+                sec.sa.lpSecurityDescriptor =
+                    (&mut sec.sd as *mut windows::Win32::Security::SECURITY_DESCRIPTOR).cast();
+            }
+            let sa_ptr = pipe_sec
+                .as_ref()
+                .map(|s| &s.sa as *const windows::Win32::Security::SECURITY_ATTRIBUTES);
 
+            let h = unsafe {
+                CreateNamedPipeW(
+                    &pipe_h,
+                    PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    1,
+                    4096,
+                    8192,
+                    0,
+                    sa_ptr,
+                )
+            };
+            if h.is_invalid() || h == INVALID_HANDLE_VALUE {
+                unsafe {
+                    let _ = CloseHandle(event);
+                }
+                return;
+            }
+
+            loop {
                 let _ = unsafe { ResetEvent(event) };
                 let mut connect_ov = OVERLAPPED {
                     hEvent: event,
@@ -244,7 +362,16 @@ pub fn start_single_instance_pipe_server(
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 4096];
                     let mut timed_out = false;
+                    let deadline = Instant::now() + Duration::from_millis(1500);
                     while buf.len() < 32 * 1024 {
+                        let remaining_ms = deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_millis()
+                            .min(1500) as u32;
+                        if remaining_ms == 0 {
+                            timed_out = true;
+                            break;
+                        }
                         let _ = unsafe { ResetEvent(event) };
                         let mut read_ov = OVERLAPPED {
                             hEvent: event,
@@ -264,11 +391,16 @@ pub fn start_single_instance_pipe_server(
                             Err(_) => {
                                 let err = unsafe { GetLastError() };
                                 if err == ERROR_IO_PENDING {
-                                    let wait = unsafe { WaitForSingleObject(event, 1500) };
+                                    let wait = unsafe { WaitForSingleObject(event, remaining_ms) };
                                     if wait == WAIT_OBJECT_0 {
                                         let mut transferred = 0u32;
                                         if unsafe {
-                                            GetOverlappedResult(h, &read_ov, &mut transferred, false)
+                                            GetOverlappedResult(
+                                                h,
+                                                &read_ov,
+                                                &mut transferred,
+                                                false,
+                                            )
                                         }
                                         .is_err()
                                             || transferred == 0
@@ -305,8 +437,6 @@ pub fn start_single_instance_pipe_server(
                             {
                                 unsafe {
                                     let _ = DisconnectNamedPipe(h);
-                                    let _ = CloseHandle(h);
-                                    let _ = CloseHandle(event);
                                 }
                                 break;
                             }
@@ -315,8 +445,11 @@ pub fn start_single_instance_pipe_server(
                 }
                 unsafe {
                     let _ = DisconnectNamedPipe(h);
-                    let _ = CloseHandle(h);
                 }
+            }
+            unsafe {
+                let _ = CloseHandle(h);
+                let _ = CloseHandle(event);
             }
         });
 }
@@ -325,7 +458,8 @@ pub fn start_single_instance_pipe_server(
 pub fn start_single_instance_pipe_server(
     _proxy: EventLoopProxy<UserEvent>,
     _custom_data_dir: Option<&Path>,
-) {}
+) {
+}
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn chrome_args_fingerprint(chrome_args: &str) -> String {
@@ -346,8 +480,8 @@ pub fn is_webview2_user_data_dir_locked(dir: &Path) -> bool {
         CloseHandle, GetLastError, ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE,
     };
     use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-        FILE_SHARE_NONE, OPEN_EXISTING,
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
+        OPEN_EXISTING,
     };
 
     for candidate in [
@@ -393,8 +527,10 @@ pub fn resolve_chrome_webview_data_dir_in(base_data_dir: &Path, chrome_args: &st
     let suffix = chrome_args_fingerprint(chrome_args);
     let primary = base_data_dir.join(format!("webview-chrome-{suffix}"));
     if is_webview2_user_data_dir_locked(&primary) {
-        let pid_scoped =
-            base_data_dir.join(format!("webview-chrome-{suffix}-pid-{}", std::process::id()));
+        let pid_scoped = base_data_dir.join(format!(
+            "webview-chrome-{suffix}-pid-{}",
+            std::process::id()
+        ));
         if std::fs::create_dir_all(&pid_scoped).is_ok() {
             return pid_scoped;
         }
@@ -467,7 +603,11 @@ pub fn prune_stale_chrome_webview_dirs_in_with_min_age(
 }
 
 /// Removes stale `webview-chrome-*` directories that no longer match `active_dir` on single-instance launch.
-pub fn prune_stale_chrome_webview_dirs_in(parent_dir: &Path, active_dir: &Path, prefix: &str) -> usize {
+pub fn prune_stale_chrome_webview_dirs_in(
+    parent_dir: &Path,
+    active_dir: &Path,
+    prefix: &str,
+) -> usize {
     prune_stale_chrome_webview_dirs_in_with_min_age(
         parent_dir,
         active_dir,
@@ -518,10 +658,7 @@ pub(crate) fn is_shield_snapshot_fresh(snapshot_path: &Path, filters_dir: &Path)
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let is_filter_artifact = path.extension().and_then(|e| e.to_str()) == Some("txt")
             || file_name == "metadata.json"
             || file_name == "custom_lists.json";
@@ -596,7 +733,8 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
 
-        let sandbox = std::env::temp_dir().join(format!("aether-prune-test-{}", uuid::Uuid::new_v4()));
+        let sandbox =
+            std::env::temp_dir().join(format!("aether-prune-test-{}", uuid::Uuid::new_v4()));
         let active = sandbox.join("webview-chrome-active");
         let stale = sandbox.join("webview-chrome-stale");
         std::fs::create_dir_all(&active).unwrap();
@@ -649,10 +787,8 @@ mod tests {
 
     #[test]
     fn sanitize_single_instance_urls_filters_unsafe_and_allows_valid_urls() {
-        let sandbox = std::env::temp_dir().join(format!(
-            "aether-pipe-urls-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let sandbox =
+            std::env::temp_dir().join(format!("aether-pipe-urls-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&sandbox).unwrap();
         let exe_path = sandbox.join("evil.exe");
         std::fs::write(&exe_path, b"MZ").unwrap();

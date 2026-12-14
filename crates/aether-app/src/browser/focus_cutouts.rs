@@ -175,16 +175,7 @@ impl BrowserEngine {
         };
         let cutouts = effective_cutouts_for_mode(is_fullscreen, &self.overlay_cutouts);
         if let Some(wv) = self.tab_webviews.get(tab_id) {
-            webview2_hooks::apply_webview_cutouts(
-                wv,
-                x,
-                y,
-                w,
-                h,
-                scale,
-                cutouts,
-                effective_radius,
-            );
+            webview2_hooks::apply_webview_cutouts(wv, x, y, w, h, scale, cutouts, effective_radius);
         }
     }
 
@@ -219,8 +210,13 @@ impl BrowserEngine {
 
         let size = window.inner_size().to_logical::<i32>(scale);
         if self.split_view.enabled && !self.f11_fullscreen && !self.html_fullscreen {
-            let split =
-                compute_split_bounds(size.width, size.height, self.insets, self.split_view.ratio, 6);
+            let split = compute_split_bounds(
+                size.width,
+                size.height,
+                self.insets,
+                self.split_view.ratio,
+                6,
+            );
             for (opt_id, rect) in [
                 (&self.split_view.left_tab_id, split.left),
                 (&self.split_view.right_tab_id, split.right),
@@ -364,41 +360,105 @@ mod tests {
     fn focus_restore_target_preserves_content_tab_across_alttab_and_respects_overlays() {
         // Hidden, minimized, or unfocused windows must skip focus restoration
         assert_eq!(
-            decide_focus_restore_target(false, false, true, false, false, FocusOwner::ContentTab, true),
+            decide_focus_restore_target(
+                false,
+                false,
+                true,
+                false,
+                false,
+                FocusOwner::ContentTab,
+                true
+            ),
             FocusRestoreTarget::Skip
         );
         assert_eq!(
-            decide_focus_restore_target(true, true, true, false, false, FocusOwner::ContentTab, true),
+            decide_focus_restore_target(
+                true,
+                true,
+                true,
+                false,
+                false,
+                FocusOwner::ContentTab,
+                true
+            ),
             FocusRestoreTarget::Skip
         );
         assert_eq!(
-            decide_focus_restore_target(true, false, false, false, false, FocusOwner::ContentTab, true),
+            decide_focus_restore_target(
+                true,
+                false,
+                false,
+                false,
+                false,
+                FocusOwner::ContentTab,
+                true
+            ),
             FocusRestoreTarget::Skip
         );
 
         // Live web tab with ContentTab ownership restores ContentTab
         assert_eq!(
-            decide_focus_restore_target(true, false, true, false, false, FocusOwner::ContentTab, true),
+            decide_focus_restore_target(
+                true,
+                false,
+                true,
+                false,
+                false,
+                FocusOwner::ContentTab,
+                true
+            ),
             FocusRestoreTarget::ContentTab
         );
 
         // Internal/hibernated tab or ChromeUi ownership restores ChromeUi
         assert_eq!(
-            decide_focus_restore_target(true, false, true, false, false, FocusOwner::ContentTab, false),
+            decide_focus_restore_target(
+                true,
+                false,
+                true,
+                false,
+                false,
+                FocusOwner::ContentTab,
+                false
+            ),
             FocusRestoreTarget::ChromeUi
         );
         assert_eq!(
-            decide_focus_restore_target(true, false, true, false, false, FocusOwner::ChromeUi, true),
+            decide_focus_restore_target(
+                true,
+                false,
+                true,
+                false,
+                false,
+                FocusOwner::ChromeUi,
+                true
+            ),
             FocusRestoreTarget::ChromeUi
         );
 
         // Active overlays always keep focus in ChromeUi
         assert_eq!(
-            decide_focus_restore_target(true, false, true, true, false, FocusOwner::ContentTab, true),
+            decide_focus_restore_target(
+                true,
+                false,
+                true,
+                true,
+                false,
+                FocusOwner::ContentTab,
+                true
+            ),
             FocusRestoreTarget::ChromeUi
         );
         assert_eq!(
-            decide_focus_restore_target(true, false, true, false, true, FocusOwner::ContentTab, true),
+            decide_focus_restore_target(
+                true,
+                false,
+                true,
+                false,
+                true,
+                FocusOwner::ContentTab,
+                true
+            ),
             FocusRestoreTarget::ChromeUi
         );
     }

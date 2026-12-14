@@ -2,7 +2,6 @@
 
 use crate::events::UserEvent;
 use crate::user_event_dispatch::handle_user_event;
-use crate::webview2_hooks;
 use crate::window_manager::{emit_to_chrome, WindowManagerState};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopWindowTarget};
@@ -17,7 +16,9 @@ pub fn handle_event(
     *control_flow = ControlFlow::Wait;
 
     match event {
-        Event::WindowEvent { window_id, event, .. } => {
+        Event::WindowEvent {
+            window_id, event, ..
+        } => {
             handle_window_event(window_id, event, control_flow, state);
         }
         Event::UserEvent(user_event) => {
@@ -50,14 +51,7 @@ fn handle_window_event(
                             crate::window_subclass::sync_borderless_fullscreen_bounds(&bw.window);
                         }
                     }
-                    if bw.last_chrome_phys != (new_size.width, new_size.height) {
-                        webview2_hooks::sync_webview_to_client_rect(
-                            &bw.chrome_webview,
-                            new_size.width,
-                            new_size.height,
-                        );
-                        bw.last_chrome_phys = (new_size.width, new_size.height);
-                    }
+                    bw.last_chrome_phys = (new_size.width, new_size.height);
                     bw.engine
                         .layout_webviews_with_metrics(&bw.window, new_size, scale);
                     if was_minimized {
@@ -85,11 +79,6 @@ fn handle_window_event(
                 }
                 let phys = *new_inner_size;
                 if phys.width > 0 && phys.height > 0 {
-                    webview2_hooks::sync_webview_to_client_rect(
-                        &bw.chrome_webview,
-                        phys.width,
-                        phys.height,
-                    );
                     bw.last_chrome_phys = (phys.width, phys.height);
                     bw.engine
                         .layout_webviews_with_metrics(&bw.window, phys, scale_factor);
@@ -105,7 +94,9 @@ fn handle_window_event(
         WindowEvent::Moved(_) => {
             if let Some(bw) = state.windows.get(&window_id) {
                 if bw.engine.f11_fullscreen || bw.engine.html_fullscreen {
-                    crate::window_subclass::refresh_fullscreen_bounds_if_monitor_changed(&bw.window);
+                    crate::window_subclass::refresh_fullscreen_bounds_if_monitor_changed(
+                        &bw.window,
+                    );
                 }
                 bw.engine.notify_visible_webviews_moved();
             }
@@ -118,7 +109,9 @@ fn handle_window_event(
                 if let Some(bw) = state.windows.get(&window_id) {
                     bw.engine.mark_window_activated();
                     bw.engine.on_window_focused();
-                    let _ = state.proxy.send_event(UserEvent::RestoreWindowFocus(window_id));
+                    let _ = state
+                        .proxy
+                        .send_event(UserEvent::RestoreWindowFocus(window_id));
                 }
             }
             if let Some(bw) = state.windows.get(&window_id) {

@@ -3,7 +3,9 @@
 use super::tab_ops::internal_page_default_title;
 use super::{forgetful, BrowserEngine, DetachedWindowPayload};
 use crate::webview2_hooks;
-use aether_core::models::{now_millis, ClosedTabEntry, Tab, INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL};
+use aether_core::models::{
+    now_millis, ClosedTabEntry, Tab, INTERNAL_NEW_TAB_URL, INTERNAL_PROTOCOL,
+};
 use serde_json::json;
 use tao::window::Window;
 use uuid::Uuid;
@@ -158,14 +160,13 @@ impl BrowserEngine {
                                 .cloned()
                                 .collect();
                             for id in split_ids {
-                                let url_opt = if let Some(t) =
-                                    self.tabs.iter_mut().find(|t| t.id == id)
-                                {
-                                    t.is_hibernated = false;
-                                    Some(t.url.clone())
-                                } else {
-                                    None
-                                };
+                                let url_opt =
+                                    if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                                        t.is_hibernated = false;
+                                        Some(t.url.clone())
+                                    } else {
+                                        None
+                                    };
                                 if let Some(url) = url_opt {
                                     if !url.starts_with(INTERNAL_PROTOCOL) {
                                         self.ensure_tab_webview(&id, &url, window);
@@ -203,24 +204,11 @@ impl BrowserEngine {
 
     pub fn open_startup_urls(&mut self, window: &Window, urls: &[String]) {
         for clean_url in filter_startup_urls(urls) {
-            self.create_tab(
-                Some(clean_url),
-                None,
-                None,
-                true,
-                false,
-                None,
-                None,
-                window,
-            );
+            self.create_tab(Some(clean_url), None, None, true, false, None, None, window);
         }
     }
 
-    pub fn init_detached_window_tab(
-        &mut self,
-        payload: &DetachedWindowPayload,
-        window: &Window,
-    ) {
+    pub fn init_detached_window_tab(&mut self, payload: &DetachedWindowPayload, window: &Window) {
         if let Some(ref ws_id) = payload.workspace_id {
             if self.workspaces.iter().any(|w| &w.id == ws_id) {
                 self.active_workspace_id = ws_id.clone();
@@ -268,5 +256,33 @@ impl BrowserEngine {
         }
         self.sync_window_title(window);
         self.emit_tabs_now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_startup_urls;
+
+    #[test]
+    fn filter_startup_urls_keeps_safe_urls_and_drops_dangerous_schemes() {
+        let inputs = vec![
+            "https://example.com/start".to_string(),
+            "http://localhost:8080/app".to_string(),
+            "aether://settings".to_string(),
+            "javascript:alert(1)".to_string(),
+            "data:text/html,<script>alert(1)</script>".to_string(),
+            "vbscript:msgbox(1)".to_string(),
+            "https://example.com/\nnewline".to_string(),
+            "   ".to_string(),
+        ];
+        let filtered = filter_startup_urls(&inputs);
+        assert_eq!(
+            filtered,
+            vec![
+                "https://example.com/start".to_string(),
+                "http://localhost:8080/app".to_string(),
+                "aether://settings".to_string(),
+            ]
+        );
     }
 }

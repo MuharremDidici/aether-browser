@@ -9,8 +9,8 @@ use std::path::Path;
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON", "CONIN$", "CONOUT$", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
-    "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
-    "LPT8", "LPT9",
+    "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
+    "LPT9",
 ];
 
 fn is_bidi_control(c: char) -> bool {
@@ -55,14 +55,11 @@ pub fn sanitize_filename(name: &str) -> String {
         trimmed.to_string()
     };
 
-    // Guard against Windows reserved device names (e.g. `CON`, `NUL.txt`, `COM1.exe`)
-    let stem = Path::new(&result)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    // Guard against Windows reserved device names, including multi-dot stems like `CON.tar.gz`
+    let first_seg = result.split('.').next().unwrap_or("").trim_end_matches(' ');
     if WINDOWS_RESERVED_NAMES
         .iter()
-        .any(|r| r.eq_ignore_ascii_case(stem))
+        .any(|r| r.eq_ignore_ascii_case(first_seg))
     {
         result = format!("_{result}");
     }
@@ -73,6 +70,8 @@ pub fn sanitize_filename(name: &str) -> String {
             .extension()
             .and_then(|e| e.to_str())
             .filter(|e| e.len() <= 16)
+            .map(|e| e.trim_end_matches([' ', '.']))
+            .filter(|e| !e.is_empty())
             .map(|e| format!(".{e}"))
             .unwrap_or_default();
         let max_stem = 200usize.saturating_sub(ext.len());
@@ -83,15 +82,25 @@ pub fn sanitize_filename(name: &str) -> String {
             }
             prefix.push(ch);
         }
+        let trimmed_prefix = prefix.trim_end_matches([' ', '.']);
         if ext.is_empty() {
-            let trimmed_prefix = prefix.trim_end_matches([' ', '.']);
             result = if trimmed_prefix.is_empty() || trimmed_prefix.chars().all(|c| c == '_') {
                 "download.bin".to_string()
             } else {
                 trimmed_prefix.to_string()
             };
         } else {
-            result = format!("{prefix}{ext}");
+            let safe_prefix =
+                if trimmed_prefix.is_empty() || trimmed_prefix.chars().all(|c| c == '_') {
+                    "download"
+                } else {
+                    trimmed_prefix
+                };
+            result = format!("{safe_prefix}{ext}");
+        }
+        result = result.trim_end_matches([' ', '.']).to_string();
+        if result.is_empty() {
+            result = "download.bin".to_string();
         }
     }
 
@@ -270,11 +279,8 @@ mod win {
             cb_job_object_information_length: u32,
         ) -> i32;
         fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
-        fn OpenProcess(
-            dw_desired_access: u32,
-            b_inherit_handle: i32,
-            dw_process_id: u32,
-        ) -> Handle;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32)
+            -> Handle;
         fn CloseHandle(h_object: Handle) -> i32;
         fn SetProcessWorkingSetSizeEx(
             h_process: Handle,
@@ -329,9 +335,16 @@ mod win {
         fn ILFree(pidl: *mut c_void);
     }
 
+    /// `Send` wrapper for the Win32 Job Object handle owned solely by `CpuLimiter`.
+    struct SendJobHandle(Handle);
+
+    // SAFETY: Win32 Job Object handles are kernel handles usable from any thread when
+    // synchronized by `Mutex<CpuLimiter>`, and `CpuLimiter` exclusively owns and closes it.
+    unsafe impl Send for SendJobHandle {}
+
     /// Win32 Job Object hard CPU rate capper for Aether + its WebView2 child processes.
     pub struct CpuLimiter {
-        job: Handle,
+        job: SendJobHandle,
         assigned_pids: HashSet<u32>,
         current_percent: u32,
     }
@@ -340,7 +353,7 @@ mod win {
         pub fn new() -> Self {
             let job = unsafe { CreateJobObjectW(null(), null()) };
             let mut limiter = Self {
-                job,
+                job: SendJobHandle(job),
                 assigned_pids: HashSet::new(),
                 current_percent: 100,
             };
@@ -350,13 +363,13 @@ mod win {
 
         /// Assigns a process PID to the Job Object (records PID only when Win32 assignment succeeds).
         pub fn assign_pid(&mut self, pid: u32) {
-            if self.job.is_null() || pid == 0 || self.assigned_pids.contains(&pid) {
+            if self.job.0.is_null() || pid == 0 || self.assigned_pids.contains(&pid) {
                 return;
             }
             unsafe {
                 let proc_h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
                 if !proc_h.is_null() {
-                    let ok = AssignProcessToJobObject(self.job, proc_h) != 0;
+                    let ok = AssignProcessToJobObject(self.job.0, proc_h) != 0;
                     let _ = CloseHandle(proc_h);
                     if ok {
                         self.assigned_pids.insert(pid);
@@ -377,11 +390,15 @@ mod win {
 
         /// Sets hard CPU cap percentage (10..=100; 100 or `enabled == false` disables the cap).
         pub fn set_limit(&mut self, enabled: bool, percent: u32) -> bool {
-            if self.job.is_null() {
+            if self.job.0.is_null() {
                 return false;
             }
             let clamped = percent.clamp(10, 100);
-            let effective = if enabled && clamped < 100 { clamped } else { 100 };
+            let effective = if enabled && clamped < 100 {
+                clamped
+            } else {
+                100
+            };
             if effective == self.current_percent {
                 return true;
             }
@@ -401,7 +418,7 @@ mod win {
 
             let ok = unsafe {
                 SetInformationJobObject(
-                    self.job,
+                    self.job.0,
                     JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION_CLASS,
                     (&info as *const JobObjectCpuRateControlInformation).cast::<c_void>(),
                     std::mem::size_of::<JobObjectCpuRateControlInformation>() as u32,
@@ -422,11 +439,11 @@ mod win {
 
     impl Drop for CpuLimiter {
         fn drop(&mut self) {
-            if !self.job.is_null() {
+            if !self.job.0.is_null() {
                 unsafe {
-                    let _ = CloseHandle(self.job);
+                    let _ = CloseHandle(self.job.0);
                 }
-                self.job = null_mut();
+                self.job.0 = null_mut();
             }
         }
     }
@@ -451,8 +468,11 @@ mod win {
                 continue;
             }
             unsafe {
-                let proc_h =
-                    OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                let proc_h = OpenProcess(
+                    PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    pid,
+                );
                 if !proc_h.is_null() {
                     let before = read_working_set_bytes(proc_h);
                     if SetProcessWorkingSetSizeEx(proc_h, usize::MAX, usize::MAX, 0) != 0 {
@@ -542,7 +562,11 @@ mod win {
         pub fn assign_pids(&mut self, _pids: &[u32]) {}
         pub fn set_limit(&mut self, enabled: bool, percent: u32) -> bool {
             let clamped = percent.clamp(10, 100);
-            self.current_percent = if enabled && clamped < 100 { clamped } else { 100 };
+            self.current_percent = if enabled && clamped < 100 {
+                clamped
+            } else {
+                100
+            };
             true
         }
     }
@@ -582,8 +606,13 @@ mod tests {
     #[test]
     fn sanitizes_rlo_traversal_metachars_and_reserved_names() {
         assert_eq!(sanitize_filename("../../evil&calc.exe"), "evil_calc.exe");
-        assert_eq!(sanitize_filename("invoice\u{202E}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(
+            sanitize_filename("invoice\u{202E}fdp.exe"),
+            "invoicefdp.exe"
+        );
         assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
+        assert_eq!(sanitize_filename("CON.tar.gz"), "_CON.tar.gz");
+        assert_eq!(sanitize_filename("lpt1.tar.bz2"), "_lpt1.tar.bz2");
         assert_eq!(sanitize_filename("CONIN$"), "CONIN_");
         assert_eq!(sanitize_filename("conout$.log"), "conout_.log");
         assert!(WINDOWS_RESERVED_NAMES.contains(&"CONIN$"));
@@ -596,6 +625,13 @@ mod tests {
         assert!(!sanitized.ends_with('.'));
         assert!(!sanitized.ends_with(' '));
         assert!(sanitized.len() <= 200);
+
+        let dotted_ext_long = format!("{}...   .tar.gz", "a".repeat(195));
+        let sanitized_ext = sanitize_filename(&dotted_ext_long);
+        assert!(!sanitized_ext.contains(" .gz"));
+        assert!(!sanitized_ext.contains("..gz"));
+        assert!(sanitized_ext.ends_with(".gz"));
+        assert!(sanitized_ext.len() <= 200);
     }
 
     #[test]

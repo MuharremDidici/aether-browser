@@ -4,9 +4,9 @@ use super::{
     PendingPartitionWipe,
 };
 use crate::webview2_hooks;
-use aether_core::models::{effective_global_theme, BrowserSettings, Workspace, INTERNAL_PROTOCOL};
 #[cfg(test)]
 use aether_core::models::resolve_scheduled_theme_at;
+use aether_core::models::{effective_global_theme, BrowserSettings, Workspace, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
@@ -161,10 +161,6 @@ impl BrowserEngine {
         );
     }
 
-    pub(super) fn clear_or_queue_all_workspaces(&mut self, wipe: PendingPartitionWipe) {
-        let _ = self.clear_or_queue_all_workspaces_inner(wipe, false);
-    }
-
     pub(super) fn clear_or_queue_all_workspaces_inner(
         &mut self,
         wipe: PendingPartitionWipe,
@@ -184,6 +180,7 @@ impl BrowserEngine {
                 self.workspace_partition(&tab.workspace_id)
             };
             if cleared_partitions.insert(part) {
+                webview2_hooks::clear_server_certificate_error_actions(wv);
                 if wipe.full_burn {
                     webview2_hooks::clear_webview2_browsing_data(wv);
                 } else {
@@ -202,8 +199,8 @@ impl BrowserEngine {
             return cleared_partitions;
         }
 
-        let is_full_disk_wipe =
-            wipe.full_burn || (wipe.cookies && wipe.cache && wipe.local_storage && wipe.range_ms.is_none());
+        let is_full_disk_wipe = wipe.full_burn
+            || (wipe.cookies && wipe.cache && wipe.local_storage && wipe.range_ms.is_none());
         let data_dir = self.storage_lock().data_dir().to_path_buf();
         let non_private_ws_ids: Vec<String> = self
             .workspaces
@@ -304,9 +301,11 @@ impl BrowserEngine {
             self.tabs[idx].scroll_y = None;
 
             self.remove_tab_webview(tab_id);
+            webview2_hooks::register_tab_workspace_id(tab_id, &target_ws.id);
             if let Some(local_url) = preserved_local_file {
                 self.pending_allowed_local_files
-                    .insert(tab_id.to_string(), local_url);
+                    .insert(tab_id.to_string(), local_url.clone());
+                webview2_hooks::set_allowed_local_file_for_tab(tab_id, Some(local_url));
             }
             if old_private && !target_ws.is_private {
                 self.wipe_private_context_if_empty();
@@ -327,16 +326,7 @@ impl BrowserEngine {
                     self.activate_tab(&next_id, window);
                     return true;
                 } else {
-                    self.create_tab(
-                        None,
-                        Some(source_ws),
-                        None,
-                        true,
-                        false,
-                        None,
-                        None,
-                        window,
-                    );
+                    self.create_tab(None, Some(source_ws), None, true, false, None, None, window);
                     return true;
                 }
             } else if self.active_tab_id.is_none() && self.active_workspace_id == target_ws.id {
@@ -444,8 +434,7 @@ impl BrowserEngine {
                         }
                     }
                     if !w.is_private {
-                        if let Some(strict) =
-                            patch.get("strictIsolation").and_then(|v| v.as_bool())
+                        if let Some(strict) = patch.get("strictIsolation").and_then(|v| v.as_bool())
                         {
                             w.strict_isolation = strict;
                         }
@@ -710,14 +699,29 @@ mod tests {
         std::fs::create_dir_all(sibling_prof.join("EBWebView")).unwrap();
 
         // Default/private partitions must never be deleted
-        assert!(!safely_delete_workspace_profile_dir(&root, "persist:personal"));
-        assert!(!safely_delete_workspace_profile_dir(&root, "persist:ws-default"));
-        assert!(!safely_delete_workspace_profile_dir(&root, "private:ephemeral"));
-        assert!(!safely_delete_workspace_profile_dir(&root, "private:ws-123"));
+        assert!(!safely_delete_workspace_profile_dir(
+            &root,
+            "persist:personal"
+        ));
+        assert!(!safely_delete_workspace_profile_dir(
+            &root,
+            "persist:ws-default"
+        ));
+        assert!(!safely_delete_workspace_profile_dir(
+            &root,
+            "private:ephemeral"
+        ));
+        assert!(!safely_delete_workspace_profile_dir(
+            &root,
+            "private:ws-123"
+        ));
         assert!(default_prof.exists());
 
         // Valid custom workspace profile inside Profiles/ is deleted, sibling untouched
-        assert!(safely_delete_workspace_profile_dir(&root, "persist:ws-work"));
+        assert!(safely_delete_workspace_profile_dir(
+            &root,
+            "persist:ws-work"
+        ));
         assert!(!work_prof.exists());
         assert!(sibling_prof.exists());
 

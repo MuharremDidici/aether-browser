@@ -6,9 +6,7 @@ use super::{
 use crate::events::UserEvent;
 use crate::translator;
 use crate::webview2_hooks;
-use aether_core::models::{
-    now_millis, ScreenshotClip, SplitViewState, INTERNAL_PROTOCOL,
-};
+use aether_core::models::{now_millis, ScreenshotClip, SplitViewState, INTERNAL_PROTOCOL};
 use aether_core::omnibox::resolve_omnibox_input_with_custom;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -164,8 +162,7 @@ pub fn reorder_tab_in_list(
             let Some(raw_to_idx) = tabs.iter().position(|t| t.id == to_id) else {
                 return false;
             };
-            if tabs[raw_to_idx].is_pinned != from_pinned
-                || tabs[raw_to_idx].workspace_id != from_ws
+            if tabs[raw_to_idx].is_pinned != from_pinned || tabs[raw_to_idx].workspace_id != from_ws
             {
                 return false;
             }
@@ -175,7 +172,11 @@ pub fn reorder_tab_in_list(
             } else {
                 raw_to_idx
             };
-            let insert_at = if place_after { adj_to_idx + 1 } else { adj_to_idx };
+            let insert_at = if place_after {
+                adj_to_idx + 1
+            } else {
+                adj_to_idx
+            };
             tabs.insert(insert_at.min(tabs.len()), item);
             true
         }
@@ -265,11 +266,7 @@ impl BrowserEngine {
             .map(|t| t.url.clone());
         let new_origin = extract_origin_strict(&url);
         let origin_changed = url.starts_with(INTERNAL_PROTOCOL)
-            || old_url
-                .as_deref()
-                .and_then(extract_origin_strict)
-                .as_ref()
-                != new_origin.as_ref();
+            || old_url.as_deref().and_then(extract_origin_strict).as_ref() != new_origin.as_ref();
         if origin_changed {
             self.password_form_tabs.remove(tab_id);
         }
@@ -330,13 +327,7 @@ impl BrowserEngine {
                     .unwrap_or_else(|| (url.clone(), self.active_workspace_id.clone()));
                 let stack = self.tab_nav_history.entry(tab_id.to_string()).or_default();
                 let ts = now_millis();
-                stack.record_navigation(
-                    tab_id,
-                    url.clone(),
-                    title_for_nav,
-                    Some(ws_for_nav),
-                    ts,
-                );
+                stack.record_navigation(tab_id, url.clone(), title_for_nav, Some(ws_for_nav), ts);
                 PENDING_HISTORY_TABS.with(|cell| {
                     cell.borrow_mut().insert(tab_id.to_string(), url.clone());
                 });
@@ -604,10 +595,8 @@ impl BrowserEngine {
                     let translated =
                         translator::translate_single_scoped(&trimmed, &target_lang, is_private)
                             .unwrap_or(trimmed);
-                    let _ = proxy.send_event(UserEvent::SelectionTranslationReady {
-                        tab_id,
-                        translated,
-                    });
+                    let _ = proxy
+                        .send_event(UserEvent::SelectionTranslationReady { tab_id, translated });
                 });
             }
             _ => {}
@@ -646,18 +635,19 @@ impl BrowserEngine {
             Some((ws, priv_flag)) => (ws, Some(priv_flag)),
             None => (self.active_workspace_id.clone(), None),
         };
+        let target_private = is_private.unwrap_or(false);
         let mut left_id = self
             .active_tab_id
             .clone()
             .filter(|aid| {
-                self.tabs
-                    .iter()
-                    .any(|t| &t.id == aid && t.workspace_id == ws_id)
+                self.tabs.iter().any(|t| {
+                    &t.id == aid && t.workspace_id == ws_id && t.is_private == target_private
+                })
             })
             .or_else(|| {
                 self.tabs
                     .iter()
-                    .any(|t| t.id == source_tab_id)
+                    .any(|t| t.id == source_tab_id && t.is_private == target_private)
                     .then(|| source_tab_id.to_string())
             });
         let new_tab = self.create_tab(
@@ -670,15 +660,18 @@ impl BrowserEngine {
             Some(source_tab_id.to_string()),
             window,
         );
-        if left_id.as_deref() == Some(new_tab.id.as_str()) {
+        if left_id.as_deref() == Some(new_tab.id.as_str())
+            || left_id.as_ref().is_some_and(|lid| {
+                !self
+                    .tabs
+                    .iter()
+                    .any(|t| t.id == *lid && t.is_private == new_tab.is_private)
+            })
+        {
             left_id = None;
         }
         if let Some(ref lid) = left_id {
-            if self
-                .tabs
-                .iter()
-                .any(|t| t.id == *lid && t.is_suspended)
-            {
+            if self.tabs.iter().any(|t| t.id == *lid && t.is_suspended) {
                 self.wake_tab(lid, window);
             }
         }
@@ -720,10 +713,11 @@ impl BrowserEngine {
         let dl_dir = self.resolve_download_dir();
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let result = translator::download_image_to_dir(&img_url, &dl_dir);
-            if let Ok((ref saved_path, _)) = result {
-                crate::limiter::write_motw(saved_path, &img_url);
-            }
+            let result =
+                translator::download_image_to_dir(&img_url, &dl_dir).map(|(saved_path, size)| {
+                    let sha = webview2_hooks::compute_file_sha256(&saved_path);
+                    (saved_path, size, sha)
+                });
             let _ = proxy.send_event(UserEvent::SaveImageFinished {
                 ipc_id,
                 tab_id,
@@ -810,6 +804,7 @@ impl BrowserEngine {
             self.password_form_tabs.remove(&tab.id);
             self.tab_certificates.remove(&tab.id);
             self.tab_media_states.remove(&tab.id);
+            self.tab_nav_history.remove(&tab.id);
             self.pending_suspend_tabs.remove(&tab.id);
             self.tab_visual_state.remove(&tab.id);
             self.remove_tab_webview(&tab.id);
@@ -1024,35 +1019,41 @@ impl BrowserEngine {
                         let Some(bytes) = bytes_opt else {
                             return;
                         };
-                        let _ = std::fs::create_dir_all(&dl_dir);
-                        let now = now_millis();
-                        let filename = format!("aether-screenshot-{now}.png");
-                        let save_path = dl_dir.join(&filename);
-                        if std::fs::write(&save_path, &bytes).is_ok() {
-                            let sha = webview2_hooks::compute_file_sha256(&save_path);
-                            let size = bytes.len() as u64;
-                            let item = aether_core::models::DownloadItem {
-                                id: uuid::Uuid::new_v4().to_string(),
-                                filename,
-                                url: page_url,
-                                save_path: save_path.to_string_lossy().to_string(),
-                                mime_type: "image/png".into(),
-                                total_bytes: size,
-                                received_bytes: size,
-                                speed_bytes_per_sec: 0,
-                                state: "completed".into(),
-                                started_at: now,
-                                completed_at: Some(now),
-                                sha256: sha,
-                                is_dangerous: false,
-                                danger_reason: None,
-                            };
-                            let _ = proxy.send_event(UserEvent::DownloadUpdated {
-                                item,
-                                tab_id: tab_id_owned,
-                                is_private,
-                            });
-                        }
+                        let dl_dir_bg = dl_dir.clone();
+                        let proxy_bg = proxy.clone();
+                        let page_url_bg = page_url.clone();
+                        let tab_id_bg = tab_id_owned.clone();
+                        std::thread::spawn(move || {
+                            let _ = std::fs::create_dir_all(&dl_dir_bg);
+                            let now = now_millis();
+                            let filename = format!("aether-screenshot-{now}.png");
+                            let save_path = dl_dir_bg.join(&filename);
+                            if std::fs::write(&save_path, &bytes).is_ok() {
+                                let sha = webview2_hooks::compute_file_sha256(&save_path);
+                                let size = bytes.len() as u64;
+                                let item = aether_core::models::DownloadItem {
+                                    id: uuid::Uuid::new_v4().to_string(),
+                                    filename,
+                                    url: page_url_bg,
+                                    save_path: save_path.to_string_lossy().to_string(),
+                                    mime_type: "image/png".into(),
+                                    total_bytes: size,
+                                    received_bytes: size,
+                                    speed_bytes_per_sec: 0,
+                                    state: "completed".into(),
+                                    started_at: now,
+                                    completed_at: Some(now),
+                                    sha256: sha,
+                                    is_dangerous: false,
+                                    danger_reason: None,
+                                };
+                                let _ = proxy_bg.send_event(UserEvent::DownloadUpdated {
+                                    item,
+                                    tab_id: tab_id_bg,
+                                    is_private,
+                                });
+                            }
+                        });
                     });
                 }
             }
@@ -1099,11 +1100,7 @@ impl BrowserEngine {
                 .forgetful_domains
                 .clone()
         };
-        super::forgetful::should_persist_origin_zoom(
-            tab.is_private,
-            &tab.url,
-            &forgetful_domains,
-        )
+        super::forgetful::should_persist_origin_zoom(tab.is_private, &tab.url, &forgetful_domains)
     }
 
     pub(super) fn handle_ipc_tabs_deferred(&self, msg: &IpcMessage) -> Option<IpcReply> {
@@ -1244,10 +1241,7 @@ impl BrowserEngine {
                         .map(String::from)
                         .or_else(|| self.active_tab_id.clone())
                         .unwrap_or_default();
-                    let raw_img_url = obj
-                        .get("payload")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                    let raw_img_url = obj.get("payload").and_then(|v| v.as_str()).unwrap_or("");
                     let Ok(img_url) = super::ipc_data::validate_http_https_url(raw_img_url) else {
                         return Some(IpcReply::Immediate(
                             msg.id.clone(),
@@ -1350,11 +1344,7 @@ impl BrowserEngine {
             "tab:reopen-closed" => {
                 if let Some(entry) = self.closed_tabs.first().cloned() {
                     self.closed_tabs.remove(0);
-                    let target_ws = if self
-                        .workspaces
-                        .iter()
-                        .any(|w| w.id == entry.workspace_id)
-                    {
+                    let target_ws = if self.workspaces.iter().any(|w| w.id == entry.workspace_id) {
                         entry.workspace_id
                     } else {
                         self.active_workspace_id.clone()
@@ -1423,7 +1413,8 @@ impl BrowserEngine {
                 let place_after = args.get(2).and_then(|v| v.as_bool()).unwrap_or(false);
                 let changed = if let Some(to_id) = args.get(1).and_then(|v| v.as_str()) {
                     reorder_tab_in_list(&mut self.tabs, &from_id, Ok(to_id), place_after)
-                } else if let Some(to_idx) = args.get(1).and_then(|v| v.as_u64()).map(|n| n as usize)
+                } else if let Some(to_idx) =
+                    args.get(1).and_then(|v| v.as_u64()).map(|n| n as usize)
                 {
                     reorder_tab_in_list(&mut self.tabs, &from_id, Err(to_idx), place_after)
                 } else {
@@ -1443,8 +1434,14 @@ impl BrowserEngine {
                             .and_then(|v| v.as_str())
                             .unwrap_or("")
                             .to_string();
-                        let sx = obj.get("screenX").and_then(|v| v.as_i64()).map(|n| n as i32);
-                        let sy = obj.get("screenY").and_then(|v| v.as_i64()).map(|n| n as i32);
+                        let sx = obj
+                            .get("screenX")
+                            .and_then(|v| v.as_i64())
+                            .map(|n| n as i32);
+                        let sy = obj
+                            .get("screenY")
+                            .and_then(|v| v.as_i64())
+                            .map(|n| n as i32);
                         (tid, sx.zip(sy))
                     } else {
                         let tid = arg_str(args, 0);
@@ -1533,10 +1530,7 @@ impl BrowserEngine {
                 if let Some(target_url) = retry_url {
                     self.navigate(&id, &target_url, window);
                 } else {
-                    let was_suspended = self
-                        .tabs
-                        .iter()
-                        .any(|t| t.id == id && t.is_suspended);
+                    let was_suspended = self.tabs.iter().any(|t| t.id == id && t.is_suspended);
                     if was_suspended {
                         self.wake_tab(&id, window);
                     }
@@ -1658,14 +1652,18 @@ impl BrowserEngine {
                             .or_else(|| self.active_tab_id.clone())
                             .unwrap_or_default(),
                         obj.get("scrollY")
-                            .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
+                            .and_then(|v| {
+                                v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
+                            })
                             .unwrap_or(0),
                     )
                 } else {
                     (
                         arg_str(args, 0),
                         args.get(1)
-                            .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
+                            .and_then(|v| {
+                                v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
+                            })
                             .unwrap_or(0),
                     )
                 };
@@ -1953,7 +1951,10 @@ impl BrowserEngine {
 pub(crate) fn build_view_source_url(url: &str) -> Option<String> {
     let trimmed = url.trim();
     let lower = trimmed.to_ascii_lowercase();
-    if trimmed.is_empty() || lower.starts_with(INTERNAL_PROTOCOL) || lower.starts_with("view-source:") {
+    if trimmed.is_empty()
+        || lower.starts_with(INTERNAL_PROTOCOL)
+        || lower.starts_with("view-source:")
+    {
         return None;
     }
     let candidate = format!("view-source:{trimmed}");
@@ -1961,9 +1962,10 @@ pub(crate) fn build_view_source_url(url: &str) -> Option<String> {
 }
 
 fn parse_tab_ids_arg(args: &[Value]) -> Vec<String> {
-    let arr_opt = args
-        .first()
-        .and_then(|v| v.as_array().or_else(|| v.get("tabIds").and_then(|ids| ids.as_array())));
+    let arr_opt = args.first().and_then(|v| {
+        v.as_array()
+            .or_else(|| v.get("tabIds").and_then(|ids| ids.as_array()))
+    });
     match arr_opt {
         Some(arr) => arr
             .iter()
@@ -2049,7 +2051,10 @@ impl BrowserEngine {
 }
 
 pub(crate) fn extract_error_page_retry_url(error_url: &str) -> Option<String> {
-    let query = error_url.strip_prefix("aether://error")?.split('?').nth(1)?;
+    let query = error_url
+        .strip_prefix("aether://error")?
+        .split('?')
+        .nth(1)?;
     for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
         if k == "url" {
             let trimmed = v.trim();
@@ -2126,8 +2131,14 @@ mod tests {
             build_view_source_url("https://example.com/a"),
             Some("view-source:https://example.com/a".into())
         );
-        assert_eq!(build_view_source_url("view-source:https://example.com"), None);
-        assert_eq!(build_view_source_url("VIEW-SOURCE:https://example.com"), None);
+        assert_eq!(
+            build_view_source_url("view-source:https://example.com"),
+            None
+        );
+        assert_eq!(
+            build_view_source_url("VIEW-SOURCE:https://example.com"),
+            None
+        );
         assert_eq!(build_view_source_url("aether://settings"), None);
     }
 
@@ -2161,7 +2172,10 @@ mod tests {
             ),
             None
         );
-        assert_eq!(super::extract_error_page_retry_url("https://example.com"), None);
+        assert_eq!(
+            super::extract_error_page_retry_url("https://example.com"),
+            None
+        );
     }
 
     #[test]

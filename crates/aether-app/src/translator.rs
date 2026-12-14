@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -27,17 +27,33 @@ static TRANSLATION_CACHE: LazyLock<Mutex<TranslationCacheMap>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static ACTIVE_PROXY_URL: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
+static ACTIVE_PROXY_IS_TOR: AtomicBool = AtomicBool::new(false);
 
 type ProxyAgentKey = (String, u64, u32);
 static PROXY_AGENT_CACHE: LazyLock<Mutex<HashMap<ProxyAgentKey, ureq::Agent>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Updates the process-wide local HTTP tunnel proxy URL (`http://127.0.0.1:<port>`) and whether
+/// it routes through Tor (`is_tor`) used by native `ureq` agents.
+pub fn set_active_proxy_mode(proxy_url: Option<String>, is_tor: bool) {
+    let cleaned = proxy_url.filter(|s| !s.trim().is_empty());
+    let tor_flag = cleaned.is_some() && is_tor;
+    ACTIVE_PROXY_IS_TOR.store(tor_flag, Ordering::Release);
+    if let Ok(mut g) = ACTIVE_PROXY_URL.lock() {
+        *g = cleaned;
+    }
+}
+
 /// Updates the process-wide local HTTP tunnel proxy URL (`http://127.0.0.1:<port>`) used by
 /// native `ureq` agents (translator, image downloader, remote AI, updater, HIBP, shield).
+#[allow(dead_code)]
 pub fn set_active_proxy_url(proxy_url: Option<String>) {
-    if let Ok(mut g) = ACTIVE_PROXY_URL.lock() {
-        *g = proxy_url.filter(|s| !s.trim().is_empty());
-    }
+    set_active_proxy_mode(proxy_url, false);
+}
+
+/// Returns `true` when the active local proxy routes through Tor (so DNS must not leak locally).
+pub fn active_proxy_is_tor() -> bool {
+    ACTIVE_PROXY_IS_TOR.load(Ordering::Acquire)
 }
 
 /// Returns the active local tunnel proxy URL, if any.
@@ -548,10 +564,7 @@ fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
         || host_lower.ends_with(".arpa")
         || matches!(
             host_lower.as_str(),
-            "metadata.google.internal"
-                | "metadata.goog"
-                | "instance-data"
-                | "metadata.azure.com"
+            "metadata.google.internal" | "metadata.goog" | "instance-data" | "metadata.azure.com"
         )
         || host_lower.ends_with(".metadata.google.internal")
         || host_lower.ends_with(".metadata.goog")
@@ -577,9 +590,9 @@ fn validate_public_http_url(raw_url: &str) -> Result<url::Url, String> {
         _ => {}
     }
 
-    // Avoid clearnet OS DNS resolution when a local tunnel/Tor proxy is active; the tunnel
-    // proxy performs DoH/Tor resolution and enforces SSRF/LAN blocking remotely.
-    if active_proxy_url().is_some() {
+    // Avoid clearnet OS DNS resolution ONLY when Tor is active; non-Tor local proxies
+    // (FastDPI / custom upstream proxy) still require local public-IP SSRF verification.
+    if active_proxy_url().is_some() && active_proxy_is_tor() {
         return Ok(parsed);
     }
 
@@ -758,8 +771,7 @@ fn normalize_ollama_base_url(endpoint: &str) -> Result<(String, bool), String> {
     if trimmed.is_empty() {
         return Ok(("http://127.0.0.1:11434".to_string(), true));
     }
-    let mut parsed =
-        url::Url::parse(trimmed).map_err(|_| "Invalid Ollama endpoint".to_string())?;
+    let mut parsed = url::Url::parse(trimmed).map_err(|_| "Invalid Ollama endpoint".to_string())?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Ollama endpoint must not include credentials".into());
     }
@@ -791,15 +803,15 @@ fn normalize_ollama_base_url(endpoint: &str) -> Result<(String, bool), String> {
     Ok((normalized, is_loopback))
 }
 
-fn normalize_ai_chat_endpoint(
-    provider: &str,
-    endpoint: &str,
-) -> Result<(String, bool), String> {
+fn normalize_ai_chat_endpoint(provider: &str, endpoint: &str) -> Result<(String, bool), String> {
     let trimmed = endpoint.trim();
     if trimmed.is_empty() {
         return match provider {
             "anthropic" => Ok(("https://api.anthropic.com/v1/messages".to_string(), false)),
-            _ => Ok(("https://api.openai.com/v1/chat/completions".to_string(), false)),
+            _ => Ok((
+                "https://api.openai.com/v1/chat/completions".to_string(),
+                false,
+            )),
         };
     }
     let err_label = if provider == "anthropic" {
@@ -1031,8 +1043,8 @@ fn extract_ai_reply_text(parsed: &Value) -> Result<String, String> {
 }
 
 fn parse_ollama_tags_response(raw: &str) -> Result<Vec<String>, String> {
-    let parsed: Value = serde_json::from_str(raw)
-        .map_err(|e| format!("Invalid Ollama tags JSON response: {e}"))?;
+    let parsed: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid Ollama tags JSON response: {e}"))?;
     let mut models = Vec::new();
     if let Some(arr) = parsed.get("models").and_then(|v| v.as_array()) {
         for item in arr {
@@ -1151,7 +1163,9 @@ pub fn ai_chat_sync(
                 }
             }
             if conv_msgs.is_empty() {
-                return Err("At least one user or assistant message is required for Anthropic".into());
+                return Err(
+                    "At least one user or assistant message is required for Anthropic".into(),
+                );
             }
             let req = active_ai_agent(is_local)
                 .post(&target)
@@ -1214,13 +1228,22 @@ mod tests {
 
     #[test]
     fn rejects_svg_and_forces_safe_raster_extension() {
-        assert_eq!(safe_raster_ext_for_content_type("image/png; charset=utf-8"), Some("png"));
+        assert_eq!(
+            safe_raster_ext_for_content_type("image/png; charset=utf-8"),
+            Some("png")
+        );
         assert_eq!(safe_raster_ext_for_content_type("image/jpeg"), Some("jpg"));
         assert_eq!(safe_raster_ext_for_content_type("image/svg+xml"), None);
         assert_eq!(safe_raster_ext_for_content_type("text/html"), None);
 
-        assert_eq!(force_safe_image_filename("dropper.exe", "png"), "dropper.png");
-        assert_eq!(force_safe_image_filename("payload.svg", "webp"), "payload.webp");
+        assert_eq!(
+            force_safe_image_filename("dropper.exe", "png"),
+            "dropper.png"
+        );
+        assert_eq!(
+            force_safe_image_filename("payload.svg", "webp"),
+            "payload.webp"
+        );
         assert_eq!(force_safe_image_filename("photo.jpg", "png"), "photo.jpg");
     }
 
@@ -1241,7 +1264,10 @@ mod tests {
         assert!(!is_forbidden_ssrf_ip("8.8.8.8".parse().unwrap()));
         assert!(!is_forbidden_ssrf_ip("64:ff9b::0808:0808".parse().unwrap()));
         // Cloud metadata hostnames must be blocked explicitly before proxy check
-        assert!(validate_public_http_url("http://metadata.google.internal/computeMetadata/v1/").is_err());
+        assert!(
+            validate_public_http_url("http://metadata.google.internal/computeMetadata/v1/")
+                .is_err()
+        );
         assert!(validate_public_http_url("http://metadata.goog/computeMetadata/v1/").is_err());
         assert!(validate_public_http_url("http://instance-data/latest/meta-data/").is_err());
         assert!(validate_public_http_url("https://metadata.azure.com/metadata/instance").is_err());
@@ -1267,7 +1293,10 @@ mod tests {
         let allowed = resolver
             .resolve("93.184.216.34:443")
             .expect("public IP literal should resolve");
-        assert_eq!(allowed, vec!["93.184.216.34:443".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(
+            allowed,
+            vec!["93.184.216.34:443".parse::<SocketAddr>().unwrap()]
+        );
     }
 
     #[test]
@@ -1314,7 +1343,10 @@ mod tests {
         let openai_reasoning = json!({
             "choices": [{ "message": { "content": "", "reasoning_content": "Reasoned reply" } }]
         });
-        assert_eq!(extract_ai_reply_text(&openai_reasoning).unwrap(), "Reasoned reply");
+        assert_eq!(
+            extract_ai_reply_text(&openai_reasoning).unwrap(),
+            "Reasoned reply"
+        );
 
         let openai_blocks = json!({
             "choices": [{
@@ -1424,7 +1456,10 @@ mod tests {
         assert!(normalize_ai_chat_endpoint("openai", "http://127.0.0.1:8080/#frag").is_err());
         assert_eq!(
             normalize_ai_chat_endpoint("openai", "http://127.0.0.1:1234/v1").unwrap(),
-            ("http://127.0.0.1:1234/v1/chat/completions".to_string(), true)
+            (
+                "http://127.0.0.1:1234/v1/chat/completions".to_string(),
+                true
+            )
         );
     }
 

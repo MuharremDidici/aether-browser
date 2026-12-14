@@ -245,7 +245,9 @@ mod imp {
                         serde_json::from_str::<Value>(&raw)
                             .ok()
                             .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(String::from))
-                            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+                            .and_then(|b64| {
+                                base64::engine::general_purpose::STANDARD.decode(b64).ok()
+                            })
                     } else {
                         None
                     };
@@ -278,11 +280,8 @@ mod imp {
 
     /// Captures a clipped region PNG screenshot via CDP `Page.captureScreenshot`, offsetting
     /// viewport-relative `clip` coordinates by `(window.scrollX, window.scrollY)`.
-    pub fn capture_region_screenshot_cdp<F>(
-        webview: &WebView,
-        clip: ScreenshotClip,
-        callback: F,
-    ) where
+    pub fn capture_region_screenshot_cdp<F>(webview: &WebView, clip: ScreenshotClip, callback: F)
+    where
         F: FnOnce(Option<Vec<u8>>) + Send + 'static,
     {
         let cb_slot = Arc::new(Mutex::new(Some(callback)));
@@ -295,44 +294,54 @@ mod imp {
             };
             let core_for_cdp = core.clone();
             let cb_scroll = cb_slot.clone();
-            let scroll_handler = ExecuteScriptCompletedHandler::create(Box::new(move |_hr, raw| {
-                let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-                let sx = val.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i32;
-                let sy = val.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i32;
-                let page_clip = ScreenshotClip {
-                    x: (clip.x as i64 + sx as i64).max(0) as u32,
-                    y: (clip.y as i64 + sy as i64).max(0) as u32,
-                    width: clip.width,
-                    height: clip.height,
-                };
-                let params_str = build_cdp_capture_screenshot_params(Some(page_clip), false);
-                let params_h = HSTRING::from(params_str);
-                let cb_cdp = cb_scroll.clone();
-                let handler =
-                    CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
-                        let bytes = if hr.is_ok() {
-                            serde_json::from_str::<Value>(&raw)
-                                .ok()
-                                .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(String::from))
-                                .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
-                        } else {
-                            None
-                        };
-                        if let Some(cb) = cb_cdp.lock().ok().and_then(|mut g| g.take()) {
-                            cb(bytes);
+            let scroll_handler =
+                ExecuteScriptCompletedHandler::create(Box::new(move |_hr, raw| {
+                    let val: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+                    let sx = val.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i32;
+                    let sy = val.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0).round() as i32;
+                    let page_clip = ScreenshotClip {
+                        x: (clip.x as i64 + sx as i64).max(0) as u32,
+                        y: (clip.y as i64 + sy as i64).max(0) as u32,
+                        width: clip.width,
+                        height: clip.height,
+                    };
+                    let params_str = build_cdp_capture_screenshot_params(Some(page_clip), false);
+                    let params_h = HSTRING::from(params_str);
+                    let cb_cdp = cb_scroll.clone();
+                    let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                        move |hr, raw| {
+                            let bytes = if hr.is_ok() {
+                                serde_json::from_str::<Value>(&raw)
+                                    .ok()
+                                    .and_then(|v| {
+                                        v.get("data").and_then(|d| d.as_str()).map(String::from)
+                                    })
+                                    .and_then(|b64| {
+                                        base64::engine::general_purpose::STANDARD.decode(b64).ok()
+                                    })
+                            } else {
+                                None
+                            };
+                            if let Some(cb) = cb_cdp.lock().ok().and_then(|mut g| g.take()) {
+                                cb(bytes);
+                            }
+                            Ok(())
+                        },
+                    ));
+                    if core_for_cdp
+                        .CallDevToolsProtocolMethod(
+                            w!("Page.captureScreenshot"),
+                            &params_h,
+                            &handler,
+                        )
+                        .is_err()
+                    {
+                        if let Some(cb) = cb_scroll.lock().ok().and_then(|mut g| g.take()) {
+                            cb(None);
                         }
-                        Ok(())
-                    }));
-                if core_for_cdp
-                    .CallDevToolsProtocolMethod(w!("Page.captureScreenshot"), &params_h, &handler)
-                    .is_err()
-                {
-                    if let Some(cb) = cb_scroll.lock().ok().and_then(|mut g| g.take()) {
-                        cb(None);
                     }
-                }
-                Ok(())
-            }));
+                    Ok(())
+                }));
             if core
                 .ExecuteScript(
                     w!("({ x: window.scrollX || window.pageXOffset || 0, y: window.scrollY || window.pageYOffset || 0 })"),
@@ -407,10 +416,8 @@ mod imp {
             let err_proxy = proxy.clone();
             let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, raw| {
                 if hr.is_err() {
-                    let _ = proxy.send_event(UserEvent::TranslateDomExtractFailed {
-                        tab_id,
-                        ipc_id,
-                    });
+                    let _ =
+                        proxy.send_event(UserEvent::TranslateDomExtractFailed { tab_id, ipc_id });
                     return Ok(());
                 }
                 let texts: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
@@ -468,7 +475,8 @@ mod imp {
     {
         let slot: std::sync::Arc<std::sync::Mutex<Option<F>>> =
             std::sync::Arc::new(std::sync::Mutex::new(Some(on_done)));
-        let finish = |slot: &std::sync::Arc<std::sync::Mutex<Option<F>>>, res: Result<PathBuf, String>| {
+        let finish = |slot: &std::sync::Arc<std::sync::Mutex<Option<F>>>,
+                      res: Result<PathBuf, String>| {
             if let Some(cb) = slot.lock().ok().and_then(|mut g| g.take()) {
                 cb(res);
             }
@@ -480,15 +488,23 @@ mod imp {
                 return;
             };
             let Ok(core7) = core.cast::<ICoreWebView2_7>() else {
-                finish(&slot, Err("WebView2 ICoreWebView2_7 unavailable".to_string()));
+                finish(
+                    &slot,
+                    Err("WebView2 ICoreWebView2_7 unavailable".to_string()),
+                );
                 return;
             };
             if let Err(e) = std::fs::create_dir_all(&download_dir) {
-                finish(&slot, Err(format!("Failed to create PDF output directory: {e}")));
+                finish(
+                    &slot,
+                    Err(format!("Failed to create PDF output directory: {e}")),
+                );
                 return;
             }
-            let pdf_path =
-                download_dir.join(format!("aether-page-{}.pdf", aether_core::models::now_millis()));
+            let pdf_path = download_dir.join(format!(
+                "aether-page-{}.pdf",
+                aether_core::models::now_millis()
+            ));
             let path_str = pdf_path.to_string_lossy().to_string();
             let path_h = HSTRING::from(&path_str);
             let cb_slot = std::sync::Arc::clone(&slot);
@@ -691,10 +707,8 @@ mod imp {
                         .get("activeMatchOrdinal")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(0) as u32;
-                    let matches = parsed
-                        .get("matches")
-                        .and_then(|v| v.as_u64())
-                        .unwrap_or(0) as u32;
+                    let matches =
+                        parsed.get("matches").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
                     let _ = proxy.send_event(UserEvent::FindInPageResult {
                         tab_id: tab_id.clone(),
                         active_match_ordinal: active,
@@ -722,11 +736,8 @@ mod imp {
         );
     }
 
-    pub fn capture_screenshot_with_done_opt<F>(
-        webview: &WebView,
-        save_to_disk: bool,
-        on_done: F,
-    ) where
+    pub fn capture_screenshot_with_done_opt<F>(webview: &WebView, save_to_disk: bool, on_done: F)
+    where
         F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
     {
         let slot: std::sync::Arc<std::sync::Mutex<Option<F>>> =
@@ -744,46 +755,55 @@ mod imp {
                 return;
             };
             let Ok(stream) = CreateStreamOnHGlobal(Default::default(), true) else {
-                finish(&slot, Err("Failed to allocate screenshot stream".to_string()));
+                finish(
+                    &slot,
+                    Err("Failed to allocate screenshot stream".to_string()),
+                );
                 return;
             };
 
             let stream_clone = stream.clone();
             let cb_slot = std::sync::Arc::clone(&slot);
             let handler = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
-                let res = if hr.is_err() {
-                    Err(format!("CapturePreview failed (hr={hr:?})"))
-                } else {
-                    let bytes = read_exact_istream_bytes(&stream_clone);
-                    if bytes.is_empty() {
-                        Err("CapturePreview returned empty PNG stream".to_string())
-                    } else {
-                        let file_path = if save_to_disk {
-                            let dir = dirs::picture_dir()
-                                .or_else(dirs::download_dir)
-                                .unwrap_or_else(|| PathBuf::from("."))
-                                .join("AetherBrowser");
-                            let _ = std::fs::create_dir_all(&dir);
-                            let path = dir.join(format!(
-                                "aether-screenshot-{}.png",
-                                aether_core::models::now_millis()
-                            ));
-                            let _ = std::fs::write(&path, &bytes);
-                            path
-                        } else {
-                            PathBuf::new()
-                        };
-                        let (width, height) = parse_png_dimensions(&bytes).unwrap_or((0, 0));
-                        let data_url = format!(
-                            "data:image/png;base64,{}",
-                            base64::engine::general_purpose::STANDARD.encode(&bytes)
-                        );
-                        Ok((file_path, data_url, width, height))
+                if hr.is_err() {
+                    if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                        cb(Err(format!("CapturePreview failed (hr={hr:?})")));
                     }
-                };
-                if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
-                    cb(res);
+                    return Ok(());
                 }
+                let bytes = read_exact_istream_bytes(&stream_clone);
+                if bytes.is_empty() {
+                    if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                        cb(Err("CapturePreview returned empty PNG stream".to_string()));
+                    }
+                    return Ok(());
+                }
+                let slot_bg = std::sync::Arc::clone(&cb_slot);
+                std::thread::spawn(move || {
+                    let file_path = if save_to_disk {
+                        let dir = dirs::picture_dir()
+                            .or_else(dirs::download_dir)
+                            .unwrap_or_else(|| PathBuf::from("."))
+                            .join("AetherBrowser");
+                        let _ = std::fs::create_dir_all(&dir);
+                        let path = dir.join(format!(
+                            "aether-screenshot-{}.png",
+                            aether_core::models::now_millis()
+                        ));
+                        let _ = std::fs::write(&path, &bytes);
+                        path
+                    } else {
+                        PathBuf::new()
+                    };
+                    let (width, height) = parse_png_dimensions(&bytes).unwrap_or((0, 0));
+                    let data_url = format!(
+                        "data:image/png;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(&bytes)
+                    );
+                    if let Some(cb) = slot_bg.lock().ok().and_then(|mut g| g.take()) {
+                        cb(Ok((file_path, data_url, width, height)));
+                    }
+                });
                 Ok(())
             }));
 
@@ -909,7 +929,9 @@ mod imp {
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id.clone(),
                         ok: false,
-                        payload: Value::String(format!("Reader extraction script failed (hr={hr:?})")),
+                        payload: Value::String(format!(
+                            "Reader extraction script failed (hr={hr:?})"
+                        )),
                     });
                     return Ok(());
                 }
@@ -950,11 +972,7 @@ mod imp {
                             }
                             _ => "p",
                         };
-                        let text = b
-                            .get("text")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .trim();
+                        let text = b.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
                         if text.is_empty() {
                             continue;
                         }
@@ -1033,7 +1051,11 @@ mod imp {
     pub fn clear_origin_storage_cdp(_webview: &WebView, _origin: &str) -> bool {
         false
     }
-    pub fn clear_origin_storage_cdp_with_done<F>(_webview: &WebView, _origin: &str, on_done: F) -> bool
+    pub fn clear_origin_storage_cdp_with_done<F>(
+        _webview: &WebView,
+        _origin: &str,
+        on_done: F,
+    ) -> bool
     where
         F: FnOnce(bool) + Send + 'static,
     {
@@ -1046,11 +1068,8 @@ mod imp {
     {
         callback(None);
     }
-    pub fn capture_region_screenshot_cdp<F>(
-        _webview: &WebView,
-        _clip: ScreenshotClip,
-        callback: F,
-    ) where
+    pub fn capture_region_screenshot_cdp<F>(_webview: &WebView, _clip: ScreenshotClip, callback: F)
+    where
         F: FnOnce(Option<Vec<u8>>) + Send + 'static,
     {
         callback(None);
@@ -1095,14 +1114,13 @@ mod imp {
     ) {
     }
     pub fn stop_find(_webview: &WebView) {}
-    pub fn capture_screenshot_with_done_opt<F>(
-        _webview: &WebView,
-        _save_to_disk: bool,
-        on_done: F,
-    ) where
+    pub fn capture_screenshot_with_done_opt<F>(_webview: &WebView, _save_to_disk: bool, on_done: F)
+    where
         F: FnOnce(Result<(PathBuf, String, u32, u32), String>) + Send + 'static,
     {
-        on_done(Err("CapturePreview is only supported on Windows".to_string()));
+        on_done(Err(
+            "CapturePreview is only supported on Windows".to_string()
+        ));
     }
     #[allow(dead_code)]
     pub fn capture_screenshot_with_done<F>(_webview: &WebView, on_done: F)
@@ -1167,9 +1185,8 @@ mod tests {
 
     #[test]
     fn cdp_clear_origin_storage_params_validate_and_canonicalize() {
-        let params_raw =
-            build_clear_origin_storage_cdp_params("https://Example.com/some/path?q=1")
-                .expect("http/https origin should be accepted");
+        let params_raw = build_clear_origin_storage_cdp_params("https://Example.com/some/path?q=1")
+            .expect("http/https origin should be accepted");
         let parsed: Value = serde_json::from_str(&params_raw).expect("valid cdp json");
         assert_eq!(parsed["origin"], "https://example.com");
         assert_eq!(

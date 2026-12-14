@@ -128,3 +128,42 @@ impl BrowserEngine {
         Err(format!("Unknown IPC channel: {channel}"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{arg_str, merge_json_object_patch, IpcMessage};
+    use serde_json::json;
+
+    #[test]
+    fn ipc_message_deserializes_and_arg_str_handles_missing_and_non_strings() {
+        let msg: IpcMessage = serde_json::from_str(r#"{"id":"1","channel":"tabs:list"}"#).unwrap();
+        assert_eq!(msg.id, "1");
+        assert_eq!(msg.channel, "tabs:list");
+        assert!(msg.args.is_empty());
+
+        let args = vec![json!("hello"), json!(42), serde_json::Value::Null];
+        assert_eq!(arg_str(&args, 0), "hello");
+        assert_eq!(arg_str(&args, 1), "");
+        assert_eq!(arg_str(&args, 9), "");
+    }
+
+    #[test]
+    fn merge_json_object_patch_merges_nested_objects_and_rejects_non_objects() {
+        let mut cur = json!({
+            "shield": { "enabled": true, "level": "strict" },
+            "theme": "obsidian"
+        });
+        let patch = json!({
+            "shield": { "level": "aggressive" },
+            "language": "en"
+        });
+        merge_json_object_patch(&mut cur, Some(&patch), "Settings").unwrap();
+        assert_eq!(cur["shield"]["enabled"], json!(true));
+        assert_eq!(cur["shield"]["level"], json!("aggressive"));
+        assert_eq!(cur["theme"], json!("obsidian"));
+        assert_eq!(cur["language"], json!("en"));
+
+        assert!(merge_json_object_patch(&mut cur, None, "Settings").is_ok());
+        assert!(merge_json_object_patch(&mut cur, Some(&json!("bad")), "Settings").is_err());
+    }
+}

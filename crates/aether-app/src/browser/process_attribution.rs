@@ -252,9 +252,7 @@ impl super::BrowserEngine {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        attribute_renderers_to_tabs, EnvProcessBatch, TabAttributionCandidate,
-    };
+    use super::{attribute_renderers_to_tabs, EnvProcessBatch, TabAttributionCandidate};
     use crate::webview2_hooks::ProcessExtendedInfo;
     use aether_core::telemetry::ProcessRole;
 
@@ -279,9 +277,30 @@ mod tests {
     #[test]
     fn exact_url_and_origin_match_beat_active_tab_fallback() {
         let tabs = vec![
-            tab("t1", "GitHub", "https://github.com/aether", "ws-default", false, true),
-            tab("t2", "Docs", "https://docs.rs/wry/latest", "ws-default", false, false),
-            tab("t3", "Search", "https://duckduckgo.com/?q=rust", "ws-default", false, false),
+            tab(
+                "t1",
+                "GitHub",
+                "https://github.com/aether",
+                "ws-default",
+                false,
+                true,
+            ),
+            tab(
+                "t2",
+                "Docs",
+                "https://docs.rs/wry/latest",
+                "ws-default",
+                false,
+                false,
+            ),
+            tab(
+                "t3",
+                "Search",
+                "https://duckduckgo.com/?q=rust",
+                "ws-default",
+                false,
+                false,
+            ),
         ];
 
         let batches = vec![EnvProcessBatch {
@@ -312,7 +331,8 @@ mod tests {
             ],
         }];
 
-        let (roles, tab_map) = attribute_renderers_to_tabs(&[(900, "browser".into())], &tabs, &batches);
+        let (roles, tab_map) =
+            attribute_renderers_to_tabs(&[(900, "browser".into())], &tabs, &batches);
         assert_eq!(roles.get(&1001), Some(&ProcessRole::Gpu));
         assert_eq!(roles.get(&2001), Some(&ProcessRole::Renderer));
         assert_eq!(tab_map.get(&1001), None);
@@ -324,32 +344,51 @@ mod tests {
     #[test]
     fn respects_workspace_isolation_and_falls_back_to_active_tab_when_frames_empty() {
         let tabs = vec![
-            tab("t-pers", "Personal", "https://example.com/app", "ws-default", false, false),
-            tab("t-work-1", "Work Active", "https://mail.corp.example", "ws-work", false, true),
-            tab("t-work-2", "Work Other", "https://example.com/app", "ws-work", false, false),
+            tab(
+                "t-pers",
+                "Personal",
+                "https://example.com/app",
+                "ws-default",
+                false,
+                false,
+            ),
+            tab(
+                "t-work-1",
+                "Work Active",
+                "https://mail.corp.example",
+                "ws-work",
+                false,
+                true,
+            ),
+            tab(
+                "t-work-2",
+                "Work Other",
+                "https://example.com/app",
+                "ws-work",
+                false,
+                false,
+            ),
         ];
 
-        let batches = vec![
-            EnvProcessBatch {
-                workspace_id: "ws-work".into(),
-                is_private: false,
-                fallback_tab_id: "t-work-2".into(),
-                processes: vec![
-                    // Empty frame_urls (GetProcessInfos fallback) picks active tab in ws-work
-                    ProcessExtendedInfo {
-                        pid: 3001,
-                        kind: "renderer".into(),
-                        frame_urls: vec![],
-                    },
-                    // Matches t-work-2 in ws-work, never t-pers in ws-default
-                    ProcessExtendedInfo {
-                        pid: 3002,
-                        kind: "renderer".into(),
-                        frame_urls: vec!["https://example.com/app".into()],
-                    },
-                ],
-            },
-        ];
+        let batches = vec![EnvProcessBatch {
+            workspace_id: "ws-work".into(),
+            is_private: false,
+            fallback_tab_id: "t-work-2".into(),
+            processes: vec![
+                // Empty frame_urls (GetProcessInfos fallback) picks active tab in ws-work
+                ProcessExtendedInfo {
+                    pid: 3001,
+                    kind: "renderer".into(),
+                    frame_urls: vec![],
+                },
+                // Matches t-work-2 in ws-work, never t-pers in ws-default
+                ProcessExtendedInfo {
+                    pid: 3002,
+                    kind: "renderer".into(),
+                    frame_urls: vec!["https://example.com/app".into()],
+                },
+            ],
+        }];
 
         let (_roles, tab_map) = attribute_renderers_to_tabs(&[], &tabs, &batches);
         assert_eq!(

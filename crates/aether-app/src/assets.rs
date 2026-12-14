@@ -65,7 +65,9 @@ fn is_vite_hashed_asset(lookup: &str) -> bool {
     if let Some((prefix, suffix)) = stem.rsplit_once('-') {
         if !prefix.is_empty()
             && suffix.len() >= 8
-            && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && (suffix
                 .bytes()
                 .any(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
@@ -88,7 +90,10 @@ pub fn handle_aether_protocol(uri: &str) -> Response<std::borrow::Cow<'static, [
     };
 
     let raw_path = parsed.path().trim_start_matches('/').to_string();
-    if raw_path.split('/').any(|seg| seg == ".." || seg.contains('\\')) {
+    if raw_path
+        .split('/')
+        .any(|seg| seg == ".." || seg.contains('\\'))
+    {
         return forbidden_response();
     }
 
@@ -166,7 +171,9 @@ fn internal_error_response() -> Response<std::borrow::Cow<'static, [u8]>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{handle_aether_protocol, is_allowed_chrome_uri, is_vite_hashed_asset, RendererAssets};
+    use super::{
+        handle_aether_protocol, is_allowed_chrome_uri, is_vite_hashed_asset, RendererAssets,
+    };
     use wry::http::{header, StatusCode};
 
     #[test]
@@ -184,8 +191,12 @@ mod tests {
         assert!(!is_allowed_chrome_uri(
             "http://aether.localhost.evil.com/index.html"
         ));
-        assert!(!is_allowed_chrome_uri("http://aether.localhost:8080/index.html"));
-        assert!(!is_allowed_chrome_uri("http://user@aether.localhost/index.html"));
+        assert!(!is_allowed_chrome_uri(
+            "http://aether.localhost:8080/index.html"
+        ));
+        assert!(!is_allowed_chrome_uri(
+            "http://user@aether.localhost/index.html"
+        ));
         assert!(!is_allowed_chrome_uri("http://localhost/index.html"));
         assert!(!is_allowed_chrome_uri("file:///C:/Windows/win.ini"));
         assert!(!is_allowed_chrome_uri("javascript:alert(1)"));
@@ -236,7 +247,9 @@ mod tests {
             .filter(|p| p.starts_with("assets/"))
             .map(|p| p.into_owned())
             .collect();
-        assert!(!hashed_assets.is_empty());
+        // When running cargo test before `pnpm build:renderer`, `build.rs` creates only a
+        // placeholder `out/renderer/index.html` without `assets/*` bundles; verify embedded
+        // hashed bundles whenever present.
         for asset in hashed_assets {
             let resp = handle_aether_protocol(&format!("https://aether.localhost/{asset}"));
             assert_eq!(resp.status(), StatusCode::OK);
@@ -253,15 +266,27 @@ mod tests {
     #[test]
     fn allows_aether_and_aether_chrome_uris_and_rejects_spoofs() {
         assert!(is_allowed_chrome_uri("aether://localhost/index.html"));
-        assert!(is_allowed_chrome_uri("aether-chrome://localhost/index.html"));
+        assert!(is_allowed_chrome_uri(
+            "aether-chrome://localhost/index.html"
+        ));
         assert!(is_allowed_chrome_uri("https://aether.localhost/index.html"));
-        assert!(is_allowed_chrome_uri("https://aether-chrome.localhost/index.html"));
-        assert!(is_allowed_chrome_uri("http://aether-chrome.localhost/settings"));
+        assert!(is_allowed_chrome_uri(
+            "https://aether-chrome.localhost/index.html"
+        ));
+        assert!(is_allowed_chrome_uri(
+            "http://aether-chrome.localhost/settings"
+        ));
 
-        assert!(!is_allowed_chrome_uri("https://aether-chrome.localhost.evil.com/index.html"));
+        assert!(!is_allowed_chrome_uri(
+            "https://aether-chrome.localhost.evil.com/index.html"
+        ));
         assert!(!is_allowed_chrome_uri("https://aether.localhost.evil.com/"));
-        assert!(!is_allowed_chrome_uri("https://user@aether-chrome.localhost/"));
-        assert!(!is_allowed_chrome_uri("https://aether-chrome.localhost:8443/"));
+        assert!(!is_allowed_chrome_uri(
+            "https://user@aether-chrome.localhost/"
+        ));
+        assert!(!is_allowed_chrome_uri(
+            "https://aether-chrome.localhost:8443/"
+        ));
         assert!(!is_allowed_chrome_uri("file:///C:/Windows/win.ini"));
     }
 }

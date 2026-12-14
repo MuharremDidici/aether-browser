@@ -1,6 +1,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPermissionInfo {
+    pub origin: String,
+    pub permission: String,
+    pub is_private: bool,
+}
+
 /// Shared per-origin permission store keyed by `(origin, permission_kind)` -> `"allow" | "deny" | "ask"`.
 pub type PermissionsStore = Arc<Mutex<HashMap<(String, String), String>>>;
 
@@ -84,7 +91,9 @@ pub(crate) fn resolve_permission_decision(
                 "media" => Some("autoplay"),
                 _ => None,
             }?;
-            permissions.get(&(canonical_origin, legacy.to_string())).cloned()
+            permissions
+                .get(&(canonical_origin, legacy.to_string()))
+                .cloned()
         })
 }
 
@@ -133,11 +142,11 @@ mod imp {
     use tao::event_loop::EventLoopProxy;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Deferral, ICoreWebView2LaunchingExternalUriSchemeEventArgs,
-        ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_18,
-        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
-        COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
-        COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
-        COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_18, COREWEBVIEW2_PERMISSION_KIND,
+        COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE,
+        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS,
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
         COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
         COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
         COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
@@ -145,7 +154,8 @@ mod imp {
         COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
     };
     use webview2_com::{
-        take_pwstr, LaunchingExternalUriSchemeEventHandler, PermissionRequestedEventHandler,
+        take_pwstr, LaunchingExternalUriSchemeEventHandler, NavigationStartingEventHandler,
+        PermissionRequestedEventHandler,
     };
     use windows::core::{Interface, PWSTR};
     use wry::{WebView, WebViewExtWindows};
@@ -157,6 +167,9 @@ mod imp {
 
     struct PendingPermission {
         tab_id: String,
+        origin: String,
+        permission: String,
+        is_private: bool,
         target: PendingPermissionTarget,
         deferral: ICoreWebView2Deferral,
     }
@@ -203,14 +216,20 @@ mod imp {
     }
 
     /// Resolves a deferred `PermissionRequested` prompt by `request_id` (`allow == true` -> Allow,
-    /// `allow == false` -> Deny) and completes its COM deferral. Returns `false` if not found.
-    pub fn resolve_pending_permission(request_id: &str, allow: bool) -> bool {
-        let pending = pending_registry()
+    /// `allow == false` -> Deny) and completes its COM deferral. Returns authoritative
+    /// `ResolvedPermissionInfo` or `None` if `request_id` is invalid/expired.
+    pub fn resolve_pending_permission(
+        request_id: &str,
+        allow: bool,
+    ) -> Option<super::ResolvedPermissionInfo> {
+        let entry = pending_registry()
             .lock()
             .ok()
-            .and_then(|mut map| map.remove(request_id));
-        let Some(entry) = pending else {
-            return false;
+            .and_then(|mut map| map.remove(request_id))?;
+        let info = super::ResolvedPermissionInfo {
+            origin: entry.origin,
+            permission: entry.permission,
+            is_private: entry.is_private,
         };
         unsafe {
             match entry.target {
@@ -228,7 +247,7 @@ mod imp {
             }
             let _ = entry.deferral.Complete();
         }
-        true
+        Some(info)
     }
 
     /// Denies and completes all pending permission deferrals belonging to `tab_id` (e.g. on tab close).
@@ -293,7 +312,7 @@ mod imp {
         } else if kind == COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT {
             ("window-management", true)
         } else {
-            ("other", false)
+            ("other", true)
         }
     }
 
@@ -315,6 +334,7 @@ mod imp {
                 .and_then(|map| map.get(&core_ptr).cloned());
 
             let tab_ctx_ext = tab_ctx.clone();
+            let tab_ctx_nav = tab_ctx.clone();
             let perms_req = permissions_store.clone();
             let handler =
                 PermissionRequestedEventHandler::create(Box::new(move |_sender, args| {
@@ -374,7 +394,12 @@ mod imp {
                                                 request_id.clone(),
                                                 PendingPermission {
                                                     tab_id: ctx.tab_id.clone(),
-                                                    target: PendingPermissionTarget::Permission(args.clone()),
+                                                    origin: origin.clone(),
+                                                    permission: perm_name.to_string(),
+                                                    is_private,
+                                                    target: PendingPermissionTarget::Permission(
+                                                        args.clone(),
+                                                    ),
                                                     deferral,
                                                 },
                                             );
@@ -457,9 +482,13 @@ mod imp {
                                                     request_id.clone(),
                                                     PendingPermission {
                                                         tab_id: ctx.tab_id.clone(),
-                                                        target: PendingPermissionTarget::ExternalUri(
-                                                            args.clone(),
-                                                        ),
+                                                        origin: origin.clone(),
+                                                        permission: "openExternal".to_string(),
+                                                        is_private,
+                                                        target:
+                                                            PendingPermissionTarget::ExternalUri(
+                                                                args.clone(),
+                                                            ),
                                                         deferral,
                                                     },
                                                 );
@@ -489,13 +518,32 @@ mod imp {
                 let mut ext_token = 0i64;
                 let _ = core18.add_LaunchingExternalUriScheme(&ext_handler, &mut ext_token);
             }
+
+            if let Some(ctx) = tab_ctx_nav {
+                let nav_tab_id = ctx.tab_id;
+                let nav_perm_cancel =
+                    NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
+                        if let Some(args) = args {
+                            let mut uri_raw = PWSTR::null();
+                            if args.Uri(&mut uri_raw).is_ok() {
+                                let uri = take_pwstr(uri_raw);
+                                if !uri.is_empty() && !uri.eq_ignore_ascii_case("about:blank") {
+                                    cancel_pending_permissions_for_tab(&nav_tab_id);
+                                }
+                            }
+                        }
+                        Ok(())
+                    }));
+                let mut nav_tok = 0i64;
+                let _ = core.add_NavigationStarting(&nav_perm_cancel, &mut nav_tok);
+            }
         }
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod imp {
-    use super::PermissionsStore;
+    use super::{PermissionsStore, ResolvedPermissionInfo};
     use wry::WebView;
 
     pub fn attach_permission_handler(
@@ -505,8 +553,11 @@ mod imp {
     ) {
     }
 
-    pub fn resolve_pending_permission(_request_id: &str, _allow: bool) -> bool {
-        false
+    pub fn resolve_pending_permission(
+        _request_id: &str,
+        _allow: bool,
+    ) -> Option<ResolvedPermissionInfo> {
+        None
     }
 
     pub fn cancel_pending_permissions_for_tab(_tab_id: &str) {}
@@ -514,11 +565,11 @@ mod imp {
 
 #[cfg(all(target_os = "windows", test))]
 pub(in crate::webview2_hooks) use imp::permission_kind_to_str;
-#[cfg(target_os = "windows")]
-pub(in crate::webview2_hooks) use imp::{register_tab_context, unregister_tab_context};
 pub use imp::{
     attach_permission_handler, cancel_pending_permissions_for_tab, resolve_pending_permission,
 };
+#[cfg(target_os = "windows")]
+pub(in crate::webview2_hooks) use imp::{register_tab_context, unregister_tab_context};
 
 #[cfg(test)]
 mod tests {
@@ -548,7 +599,8 @@ mod tests {
         );
 
         assert_eq!(
-            resolve_permission_decision(&store, "https://example.com", "camera", true, true).as_deref(),
+            resolve_permission_decision(&store, "https://example.com", "camera", true, true)
+                .as_deref(),
             Some("deny")
         );
         assert_eq!(
@@ -559,13 +611,20 @@ mod tests {
             resolve_permission_decision(&store, "https://example.com", "other", false, true),
             None
         );
+        assert_eq!(
+            resolve_permission_decision(&store, "https://example.com", "other", true, true)
+                .as_deref(),
+            Some("deny")
+        );
 
         assert_eq!(
-            resolve_permission_decision(&store, "https://example.com", "camera", true, false).as_deref(),
+            resolve_permission_decision(&store, "https://example.com", "camera", true, false)
+                .as_deref(),
             Some("allow")
         );
         assert_eq!(
-            resolve_permission_decision(&store, "https://example.com", "media", false, false).as_deref(),
+            resolve_permission_decision(&store, "https://example.com", "media", false, false)
+                .as_deref(),
             Some("allow")
         );
     }
@@ -582,7 +641,10 @@ mod tests {
         );
         assert_eq!(canonical_permission_origin("null"), None);
         assert_eq!(canonical_permission_origin("data:text/html,hi"), None);
-        assert_eq!(canonical_permission_origin("file:///C:/Windows/win.ini"), None);
+        assert_eq!(
+            canonical_permission_origin("file:///C:/Windows/win.ini"),
+            None
+        );
         assert_eq!(canonical_permission_origin("about:blank"), None);
 
         let mut store = HashMap::new();
@@ -603,7 +665,9 @@ mod tests {
         assert!(is_blocked_external_scheme("file:///C:/Windows/notepad.exe"));
         assert!(is_blocked_external_scheme("aether://settings"));
         assert!(!is_blocked_external_scheme("mailto:user@example.com"));
-        assert!(!is_blocked_external_scheme("zoommtg://zoom.us/join?confno=123"));
+        assert!(!is_blocked_external_scheme(
+            "zoommtg://zoom.us/join?confno=123"
+        ));
     }
 
     #[test]
@@ -630,7 +694,10 @@ mod tests {
 
         // Private tabs and dangerous schemes -> always denied
         store.insert(
-            ("https://app.example.com".to_string(), "openExternal".to_string()),
+            (
+                "https://app.example.com".to_string(),
+                "openExternal".to_string(),
+            ),
             "allow".to_string(),
         );
         assert_eq!(
@@ -643,12 +710,7 @@ mod tests {
             ExternalUriAction::Deny
         );
         assert_eq!(
-            resolve_external_uri_action(
-                &store,
-                false,
-                "https://app.example.com",
-                "ms-msdt:/id"
-            ),
+            resolve_external_uri_action(&store, false, "https://app.example.com", "ms-msdt:/id"),
             ExternalUriAction::Deny
         );
         assert_eq!(
@@ -662,7 +724,10 @@ mod tests {
         );
 
         store.insert(
-            ("https://app.example.com".to_string(), "openExternal".to_string()),
+            (
+                "https://app.example.com".to_string(),
+                "openExternal".to_string(),
+            ),
             "deny".to_string(),
         );
         assert_eq!(
@@ -673,6 +738,28 @@ mod tests {
                 "zoommtg://zoom.us/join"
             ),
             ExternalUriAction::Deny
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn unknown_webview2_permission_kind_defaults_to_sensitive_other() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
+            COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
+        };
+
+        assert_eq!(
+            super::imp::permission_kind_to_str(COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION),
+            ("other", true)
+        );
+        assert_eq!(
+            super::imp::permission_kind_to_str(COREWEBVIEW2_PERMISSION_KIND(9999)),
+            ("other", true)
+        );
+        assert_eq!(
+            super::imp::permission_kind_to_str(COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY),
+            ("media", false)
         );
     }
 }

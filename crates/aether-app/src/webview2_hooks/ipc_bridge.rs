@@ -179,8 +179,12 @@ mod imp {
             if let Ok(core) = webview.controller().CoreWebView2() {
                 let params_json = serde_json::json!({ "text": text }).to_string();
                 let params_h = HSTRING::from(params_json);
-                core.CallDevToolsProtocolMethod(windows::core::w!("Input.insertText"), &params_h, None)
-                    .is_ok()
+                core.CallDevToolsProtocolMethod(
+                    windows::core::w!("Input.insertText"),
+                    &params_h,
+                    None,
+                )
+                .is_ok()
             } else {
                 false
             }
@@ -903,11 +907,8 @@ mod imp {
       postMsg('{{"__aetherToken":' + TOKEN_JSON + ',"__aetherMediaState":{{"isPip":' + (isPip ? 'true' : 'false') + '}}}}');
     }}
   }};
-  document.addEventListener('enterpictureinpicture', () => reportPip(), true);
+  document.addEventListener('enterpictureinpicture', () => reportPip(true), true);
   document.addEventListener('leavepictureinpicture', () => reportPip(), true);
-  setInterval(() => {{
-    if (!document.hidden) reportPip();
-  }}, 1500);
 
   const canTrackScroll = () => {{
     const p = (location && location.protocol) || '';
@@ -981,7 +982,11 @@ mod imp {
                         if !matches!(action, "copy" | "search" | "open" | "translate") {
                             return Ok(());
                         }
-                        let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let text = val
+                            .get("text")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
                         if !text.is_empty() && text.len() <= MAX_SELECTION_TEXT_LEN {
                             let _ = proxy.send_event(UserEvent::SelectionToolbarAction {
                                 tab_id: tab_id_msg.clone(),

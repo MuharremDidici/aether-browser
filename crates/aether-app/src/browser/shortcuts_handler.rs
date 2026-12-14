@@ -175,3 +175,44 @@ pub(crate) fn shortcut_requires_chrome_focus(shortcut_id: &str) -> bool {
             | "view.sidebar"
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::shortcut_requires_chrome_focus;
+
+    #[test]
+    fn shortcut_requires_chrome_focus_distinguishes_ui_and_page_actions() {
+        for ui_shortcut in [
+            "tab.new",
+            "nav.focusOmnibox",
+            "nav.focusSearch",
+            "view.commandPalette",
+            "tools.findInPage",
+            "privacy.clear-data",
+            "app.settings",
+            "tools.screenshot",
+            "view.sidebar",
+        ] {
+            assert!(
+                shortcut_requires_chrome_focus(ui_shortcut),
+                "expected {ui_shortcut} to focus chrome UI"
+            );
+        }
+
+        for page_shortcut in [
+            "nav.reload",
+            "nav.hardReload",
+            "nav.back",
+            "nav.forward",
+            "window.fullscreen",
+            "view.zoomIn",
+            "view.zoomReset",
+            "unknown.shortcut",
+        ] {
+            assert!(
+                !shortcut_requires_chrome_focus(page_shortcut),
+                "expected {page_shortcut} not to steal page focus"
+            );
+        }
+    }
+}

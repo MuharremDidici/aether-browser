@@ -6,6 +6,7 @@ use aether_core::models::{
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -154,7 +155,9 @@ where
     }
 
     let unique_prefixes: Vec<String> = prefix_groups.keys().cloned().collect();
-    let worker_count = max_concurrency.clamp(1, MAX_HIBP_CONCURRENCY).min(unique_prefixes.len().max(1));
+    let worker_count = max_concurrency
+        .clamp(1, MAX_HIBP_CONCURRENCY)
+        .min(unique_prefixes.len().max(1));
     let queue = Arc::new(Mutex::new(VecDeque::from(unique_prefixes)));
     let results = Arc::new(Mutex::new(BTreeMap::<String, Result<String, String>>::new()));
 
@@ -298,7 +301,10 @@ fn zeroize_pending_prompt(mut prompt: PendingPasswordPrompt) {
 }
 
 impl BrowserEngine {
-    pub(super) fn try_build_autofill_state_payload(&mut self, tab_id: Option<&str>) -> Option<Value> {
+    pub(super) fn try_build_autofill_state_payload(
+        &mut self,
+        tab_id: Option<&str>,
+    ) -> Option<Value> {
         let target_tab = tab_id
             .or(self.active_tab_id.as_deref())
             .and_then(|id| self.tabs.iter().find(|t| t.id == id))
@@ -576,15 +582,46 @@ impl BrowserEngine {
             "vault:setup" => {
                 let mut pw = arg_str(&msg.args, 0);
                 let vault = self.runtime.vault.clone();
+                let kdf_lock = self.runtime.vault_kdf_lock.clone();
+                let write_gen = self.runtime.vault_write_gen.clone();
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
-                    let (res, status) = {
-                        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
-                        let r = guard.setup(&pw);
-                        (r, guard.status())
+                    let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let (vault_path, auto_lock_min, start_gen, already_status) = {
+                        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        let st = guard.status();
+                        (
+                            guard.vault_file_path().to_path_buf(),
+                            guard.auto_lock_minutes(),
+                            write_gen.load(Ordering::Acquire),
+                            st,
+                        )
                     };
+                    if already_status.initialized {
+                        aether_vault::zeroize_string(&mut pw);
+                        let _ = proxy.send_event(UserEvent::ResolveIpc {
+                            id: ipc_id,
+                            ok: false,
+                            payload: json!(
+                                "Vault is already initialized. Unlock it or call reset_vault() explicitly."
+                            ),
+                        });
+                        return;
+                    }
+                    let mut staged = aether_vault::PasswordVault::new(vault_path);
+                    staged.set_auto_lock_minutes(auto_lock_min);
+                    let res = staged.setup(&pw);
                     aether_vault::zeroize_string(&mut pw);
+                    let status = {
+                        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        if matches!(res, Ok(true)) && write_gen.load(Ordering::Acquire) == start_gen
+                        {
+                            staged.set_auto_lock_minutes(guard.auto_lock_minutes());
+                            *guard = staged;
+                        }
+                        guard.status()
+                    };
                     match res {
                         Ok(ok) => {
                             if ok {
@@ -610,15 +647,32 @@ impl BrowserEngine {
             "vault:unlock" => {
                 let mut pw = arg_str(&msg.args, 0);
                 let vault = self.runtime.vault.clone();
+                let kdf_lock = self.runtime.vault_kdf_lock.clone();
+                let write_gen = self.runtime.vault_write_gen.clone();
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
-                    let (res, status) = {
-                        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
-                        let r = guard.unlock(&pw);
-                        (r, guard.status())
+                    let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let (vault_path, auto_lock_min, start_gen) = {
+                        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        (
+                            guard.vault_file_path().to_path_buf(),
+                            guard.auto_lock_minutes(),
+                            write_gen.load(Ordering::Acquire),
+                        )
                     };
+                    let mut staged = aether_vault::PasswordVault::new(vault_path);
+                    staged.set_auto_lock_minutes(auto_lock_min);
+                    let res = staged.unlock(&pw);
                     aether_vault::zeroize_string(&mut pw);
+                    let status = {
+                        let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        if write_gen.load(Ordering::Acquire) == start_gen {
+                            staged.set_auto_lock_minutes(guard.auto_lock_minutes());
+                            *guard = staged;
+                        }
+                        guard.status()
+                    };
                     let _ = proxy.send_event(UserEvent::VaultStatusUpdated(status));
                     match res {
                         Ok(ok) => {
@@ -643,13 +697,38 @@ impl BrowserEngine {
                 let mut cur = arg_str(&msg.args, 0);
                 let mut next = arg_str(&msg.args, 1);
                 let vault = self.runtime.vault.clone();
+                let kdf_lock = self.runtime.vault_kdf_lock.clone();
+                let write_gen = self.runtime.vault_write_gen.clone();
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
-                    let (res, status) = {
+                    let _kdf_guard = kdf_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let (vault_path, auto_lock_min, start_gen, was_unlocked) = {
+                        let guard = vault.lock().unwrap_or_else(|e| e.into_inner());
+                        (
+                            guard.vault_file_path().to_path_buf(),
+                            guard.auto_lock_minutes(),
+                            write_gen.load(Ordering::Acquire),
+                            guard.is_unlocked(),
+                        )
+                    };
+                    let mut staged = aether_vault::PasswordVault::new(vault_path);
+                    staged.set_auto_lock_minutes(auto_lock_min);
+                    let mut res = staged.change_master_password(&cur, &next);
+                    let status = {
                         let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
-                        let r = guard.change_master_password(&cur, &next);
-                        (r, guard.status())
+                        if write_gen.load(Ordering::Acquire) == start_gen {
+                            if res.is_ok() && was_unlocked {
+                                let _ = staged.unlock(&next);
+                            }
+                            if res.is_ok() || !guard.is_unlocked() {
+                                staged.set_auto_lock_minutes(guard.auto_lock_minutes());
+                                *guard = staged;
+                            }
+                        } else if res.is_ok() {
+                            res = guard.change_master_password(&cur, &next);
+                        }
+                        guard.status()
                     };
                     aether_vault::zeroize_string(&mut cur);
                     aether_vault::zeroize_string(&mut next);
@@ -701,16 +780,12 @@ impl BrowserEngine {
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
-                    let agent = crate::translator::build_proxy_ureq_agent(
-                        proxy_url.as_deref(),
-                        10,
-                        0,
-                    );
-                    let report = run_hibp_breach_check_bounded(
-                        hashes,
-                        MAX_HIBP_CONCURRENCY,
-                        |prefix| fetch_hibp_range(&agent, prefix),
-                    );
+                    let agent =
+                        crate::translator::build_proxy_ureq_agent(proxy_url.as_deref(), 10, 0);
+                    let report =
+                        run_hibp_breach_check_bounded(hashes, MAX_HIBP_CONCURRENCY, |prefix| {
+                            fetch_hibp_range(&agent, prefix)
+                        });
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,
@@ -734,6 +809,7 @@ impl BrowserEngine {
                 Ok(json!(self.vault_lock().status()))
             }
             "vault:lock" => {
+                self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
                 let status = {
                     let mut vault = self.vault_lock();
                     vault.lock();
@@ -813,6 +889,7 @@ impl BrowserEngine {
                     .to_string();
 
                 let save_res = {
+                    self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
                     let mut vault = self.vault_lock();
                     let mut existing = req_id.as_deref().and_then(|id| vault.get(id));
                     let (created_at, last_used_at, password_updated_at) =
@@ -874,6 +951,7 @@ impl BrowserEngine {
             "vault:delete" => {
                 self.check_vault_auto_lock();
                 let id = arg_str(args, 0);
+                self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
                 let del_res = self.vault_lock().delete(&id);
                 del_res.map(|res| {
                     self.emit_autofill_state_for_active_tab(false);
@@ -939,16 +1017,14 @@ impl BrowserEngine {
                     .get("excludeAmbiguous")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                Ok(json!(self
-                    .vault_lock()
-                    .generate_password_with_options(
-                        len,
-                        upper,
-                        lower,
-                        numbers,
-                        symbols,
-                        exclude_ambiguous
-                    )))
+                Ok(json!(self.vault_lock().generate_password_with_options(
+                    len,
+                    upper,
+                    lower,
+                    numbers,
+                    symbols,
+                    exclude_ambiguous
+                )))
             }
             _ => return None,
         };
@@ -1069,6 +1145,7 @@ impl BrowserEngine {
         };
         zeroize_pending_prompt(prompt);
 
+        self.runtime.vault_write_gen.fetch_add(1, Ordering::AcqRel);
         let saved = self.vault_lock().save(entry)?;
         self.emit("event:vault-password-prompt", Value::Null);
         self.emit_autofill_state_for_active_tab(false);
@@ -1157,12 +1234,36 @@ mod tests {
     #[test]
     fn hibp_bounded_concurrency_deduplicates_prefixes_and_caps_workers() {
         let hashes = vec![
-            ("1".into(), "A".into(), "5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8".into()),
-            ("2".into(), "B".into(), "5BAA6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()),
-            ("3".into(), "C".into(), "11111BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".into()),
-            ("4".into(), "D".into(), "22222CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC".into()),
-            ("5".into(), "E".into(), "33333DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD".into()),
-            ("6".into(), "F".into(), "44444EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE".into()),
+            (
+                "1".into(),
+                "A".into(),
+                "5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8".into(),
+            ),
+            (
+                "2".into(),
+                "B".into(),
+                "5BAA6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into(),
+            ),
+            (
+                "3".into(),
+                "C".into(),
+                "11111BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".into(),
+            ),
+            (
+                "4".into(),
+                "D".into(),
+                "22222CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC".into(),
+            ),
+            (
+                "5".into(),
+                "E".into(),
+                "33333DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD".into(),
+            ),
+            (
+                "6".into(),
+                "F".into(),
+                "44444EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE".into(),
+            ),
         ];
         let active = AtomicUsize::new(0);
         let max_seen = AtomicUsize::new(0);

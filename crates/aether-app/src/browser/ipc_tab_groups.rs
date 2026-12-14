@@ -17,7 +17,7 @@ pub(crate) fn assign_tab_island_on_create(
     let isl = parent
         .island_id
         .clone()
-        .unwrap_or_else(|| format!("isl-{}", &pid[..pid.len().min(8)]));
+        .unwrap_or_else(|| format!("isl-{}", pid.chars().take(8).collect::<String>()));
     parent.island_id = Some(isl.clone());
     Some(isl)
 }

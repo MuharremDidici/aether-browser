@@ -10,8 +10,41 @@ pub struct DownloadSettings {
 }
 
 const DANGEROUS_EXTENSIONS: &[&str] = &[
-    ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".scr",
-    ".pif", ".com", ".cpl", ".hta", ".jar", ".reg", ".dll", ".sys", ".iso", ".img", ".lnk", ".sh",
+    ".exe",
+    ".msi",
+    ".msix",
+    ".appx",
+    ".appxbundle",
+    ".msixbundle",
+    ".msc",
+    ".bat",
+    ".cmd",
+    ".ps1",
+    ".vbs",
+    ".vbe",
+    ".js",
+    ".jse",
+    ".wsf",
+    ".wsh",
+    ".scr",
+    ".pif",
+    ".com",
+    ".cpl",
+    ".hta",
+    ".jar",
+    ".reg",
+    ".dll",
+    ".sys",
+    ".iso",
+    ".img",
+    ".vhd",
+    ".vhdx",
+    ".lnk",
+    ".url",
+    ".chm",
+    ".scf",
+    ".svg",
+    ".sh",
 ];
 
 pub fn inspect_download_safety(filename: &str) -> (bool, Option<String>) {
@@ -22,7 +55,10 @@ pub fn inspect_download_safety(filename: &str) -> (bool, Option<String>) {
             if parts.len() >= 3 {
                 return (true, Some(format!("Suspicious double extension ({ext})")));
             }
-            return (true, Some(format!("Executable or script file type ({ext})")));
+            return (
+                true,
+                Some(format!("Executable or script file type ({ext})")),
+            );
         }
     }
     (false, None)
@@ -94,9 +130,8 @@ mod imp {
         ICoreWebView2DownloadStartingEventArgs, ICoreWebView2_4,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
-        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED,
-        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
-        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
     };
     use webview2_com::{
         take_pwstr, BytesReceivedChangedEventHandler, DownloadStartingEventHandler,
@@ -112,12 +147,10 @@ mod imp {
         GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
         OPENFILENAMEW,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     use windows::Win32::UI::Shell::{
         FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
         FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GA_ROOT};
 
     struct PendingSaveAsDownload {
         args: ICoreWebView2DownloadStartingEventArgs,
@@ -225,8 +258,12 @@ mod imp {
                 let owner = owner_hwnd_raw
                     .filter(|&raw| raw != 0)
                     .map(|raw| HWND(raw as *mut _))
-                    .unwrap_or_else(|| GetActiveWindow());
-                let owner_opt = if owner.is_invalid() { None } else { Some(owner) };
+                    .unwrap_or_default();
+                let owner_opt = if owner.is_invalid() {
+                    None
+                } else {
+                    Some(owner)
+                };
                 dialog.Show(owner_opt).ok()?;
 
                 let item = dialog.GetResult().ok()?;
@@ -297,7 +334,10 @@ mod imp {
         if !ok {
             return None;
         }
-        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let end = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
         let chosen = String::from_utf16_lossy(&file_buf[..end]);
         if chosen.trim().is_empty() {
             None
@@ -363,14 +403,6 @@ mod imp {
                     let _ = std::fs::create_dir_all(&live_dir);
                     if ask_where_to_save {
                         let deferral = args.GetDeferral().ok();
-                        let mut root_owner = GetActiveWindow();
-                        if !root_owner.is_invalid() {
-                            let ga = GetAncestor(root_owner, GA_ROOT);
-                            if !ga.is_invalid() {
-                                root_owner = ga;
-                            }
-                        }
-                        let root_owner_raw = root_owner.0 as isize;
                         let request_id = uuid::Uuid::new_v4().to_string();
                         PENDING_SAVE_AS.with(|m| {
                             m.borrow_mut().insert(
@@ -391,15 +423,10 @@ mod imp {
                         let proxy_thread = proxy.clone();
                         std::thread::spawn(move || {
                             let _com_guard = ComStaGuard::enter();
-                            let chosen = prompt_save_as_dialog(
-                                HWND(root_owner_raw as *mut _),
-                                &live_dir,
-                                &filename,
-                            );
-                            let _ = proxy_thread.send_event(UserEvent::DownloadSaveAsChosen {
-                                request_id,
-                                chosen,
-                            });
+                            let chosen =
+                                prompt_save_as_dialog(HWND::default(), &live_dir, &filename);
+                            let _ = proxy_thread
+                                .send_event(UserEvent::DownloadSaveAsChosen { request_id, chosen });
                         });
                         return Ok(());
                     }
@@ -586,6 +613,9 @@ mod imp {
                         DOWNLOAD_OPS.with(|m| {
                             m.borrow_mut().remove(&id_state);
                         });
+                        // Write Zone.Identifier MOTW synchronously BEFORE emitting "completed" so
+                        // Windows SmartScreen marks the file even if opened immediately.
+                        limiter::write_motw(&path_for_hash, &url_for_motw);
                         // Emit completion immediately so large downloads do not appear stuck at 99% while hashing.
                         let _ = proxy_state.send_event(UserEvent::DownloadUpdated {
                             item: snapshot.clone(),
@@ -593,7 +623,6 @@ mod imp {
                             is_private,
                         });
                         std::thread::spawn(move || {
-                            limiter::write_motw(&path_for_hash, &url_for_motw);
                             let mut done_item = snapshot;
                             done_item.sha256 = compute_file_sha256(&path_for_hash);
                             let _ = proxy_hash.send_event(UserEvent::DownloadUpdated {
@@ -671,3 +700,97 @@ pub use imp::{
     cancel_all_downloads, cancel_download, complete_save_as_download, pause_download,
     pick_folder_dialog, pick_folder_dialog_with_owner, resume_download,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        compute_file_sha256, inspect_download_safety, resolve_unique_download_path,
+        should_emit_download_progress, DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS,
+    };
+
+    #[test]
+    fn inspect_download_safety_flags_newly_hardened_and_double_extensions() {
+        for dangerous in [
+            "installer.msix",
+            "app.appx",
+            "bundle.appxbundle",
+            "suite.msixbundle",
+            "tools.msc",
+            "shortcut.url",
+            "manual.chm",
+            "disk.vhd",
+            "disk2.vhdx",
+            "explorer.scf",
+            "vector.svg",
+            "script.jse",
+            "script2.vbe",
+            "  PAYLOAD.EXE  ",
+        ] {
+            let (is_bad, reason) = inspect_download_safety(dangerous);
+            assert!(is_bad, "expected {dangerous} to be flagged dangerous");
+            assert!(reason.is_some());
+        }
+
+        let (dbl, reason) = inspect_download_safety("invoice.pdf.exe");
+        assert!(dbl);
+        assert_eq!(
+            reason.as_deref(),
+            Some("Suspicious double extension (.exe)")
+        );
+
+        let (dbl_svg, reason_svg) = inspect_download_safety("photo.png.svg");
+        assert!(dbl_svg);
+        assert_eq!(
+            reason_svg.as_deref(),
+            Some("Suspicious double extension (.svg)")
+        );
+
+        assert_eq!(inspect_download_safety("report.pdf"), (false, None));
+        assert_eq!(inspect_download_safety("archive.tar.gz"), (false, None));
+    }
+
+    #[test]
+    fn compute_file_sha256_and_unique_download_path_handle_collisions() {
+        let dir = std::env::temp_dir().join(format!("aether-dl-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p0 = resolve_unique_download_path(&dir, "CON.tar.gz");
+        assert_ne!(
+            p0.file_name()
+                .and_then(|s| s.to_str())
+                .unwrap()
+                .to_ascii_uppercase(),
+            "CON.TAR.GZ"
+        );
+
+        let p1 = resolve_unique_download_path(&dir, "notes.txt");
+        assert_eq!(p1.file_name().and_then(|s| s.to_str()), Some("notes.txt"));
+        std::fs::write(&p1, b"abc").unwrap();
+        assert_eq!(
+            compute_file_sha256(&p1).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        assert!(compute_file_sha256(&dir.join("missing.bin")).is_none());
+
+        let p2 = resolve_unique_download_path(&dir, "notes.txt");
+        assert_eq!(
+            p2.file_name().and_then(|s| s.to_str()),
+            Some("notes (1).txt")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn should_emit_download_progress_respects_throttle_completion_and_state() {
+        assert!(!should_emit_download_progress(50, 512, 1024, false));
+        assert!(should_emit_download_progress(
+            DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS,
+            512,
+            1024,
+            false
+        ));
+        assert!(should_emit_download_progress(10, 1024, 1024, false));
+        assert!(should_emit_download_progress(10, 0, 1024, true));
+    }
+}

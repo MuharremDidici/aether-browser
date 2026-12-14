@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Sender};
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
 
-pub struct TelemetryJob {
+pub struct TelemetryCollectJob {
     pub window_id: Option<WindowId>,
     pub roles: HashMap<u32, ProcessRole>,
     pub tab_map: HashMap<u32, (String, String)>,
@@ -17,6 +17,11 @@ pub struct TelemetryJob {
     pub hibernated_tab_count: usize,
     pub estimated_memory_saved_mb: u64,
     pub estimated_cpu_saved_percent: f32,
+}
+
+pub enum TelemetryJob {
+    Collect(TelemetryCollectJob),
+    RemoveWindow(WindowId),
 }
 
 /// Spawns the single shared process-wide telemetry worker thread.
@@ -28,18 +33,27 @@ pub fn spawn_telemetry_worker(proxy: EventLoopProxy<UserEvent>) -> Sender<Teleme
             let mut collectors: HashMap<Option<WindowId>, TelemetryCollector> = HashMap::new();
             while let Ok(first) = rx.recv() {
                 // Keep the latest pending job PER WindowId so rapid multi-window ticks
-                // never starve earlier windows.
-                let mut latest_by_win: Vec<(Option<WindowId>, TelemetryJob)> =
-                    vec![(first.window_id, first)];
-                for newer in rx.try_iter() {
-                    if let Some((_, slot)) = latest_by_win
-                        .iter_mut()
-                        .find(|(wid, _)| *wid == newer.window_id)
-                    {
-                        *slot = newer;
-                    } else {
-                        latest_by_win.push((newer.window_id, newer));
+                // never starve earlier windows, and drop collectors on RemoveWindow.
+                let mut latest_by_win: Vec<(Option<WindowId>, TelemetryCollectJob)> = Vec::new();
+                let mut apply_msg = |msg: TelemetryJob| match msg {
+                    TelemetryJob::RemoveWindow(wid) => {
+                        collectors.remove(&Some(wid));
+                        latest_by_win.retain(|(w, _)| *w != Some(wid));
                     }
+                    TelemetryJob::Collect(job) => {
+                        if let Some((_, slot)) = latest_by_win
+                            .iter_mut()
+                            .find(|(wid, _)| *wid == job.window_id)
+                        {
+                            *slot = job;
+                        } else {
+                            latest_by_win.push((job.window_id, job));
+                        }
+                    }
+                };
+                apply_msg(first);
+                for newer in rx.try_iter() {
+                    apply_msg(newer);
                 }
                 for (wid_opt, job) in latest_by_win {
                     let collector = collectors.entry(wid_opt).or_default();
@@ -76,10 +90,7 @@ pub(crate) fn aggregate_tab_process_metrics(
     tabs: &mut [aether_core::models::Tab],
     processes: &[aether_core::models::ProcessMetric],
 ) -> bool {
-    let prev: Vec<(u64, f32)> = tabs
-        .iter()
-        .map(|t| (t.memory_kb, t.cpu_percent))
-        .collect();
+    let prev: Vec<(u64, f32)> = tabs.iter().map(|t| (t.memory_kb, t.cpu_percent)).collect();
     for tab in tabs.iter_mut() {
         tab.memory_kb = 0;
         tab.cpu_percent = 0.0;
@@ -92,9 +103,11 @@ pub(crate) fn aggregate_tab_process_metrics(
             }
         }
     }
-    tabs.iter().zip(prev.iter()).any(|(tab, &(old_mem, old_cpu))| {
-        tab.memory_kb != old_mem || (tab.cpu_percent - old_cpu).abs() > 0.1
-    })
+    tabs.iter()
+        .zip(prev.iter())
+        .any(|(tab, &(old_mem, old_cpu))| {
+            tab.memory_kb != old_mem || (tab.cpu_percent - old_cpu).abs() > 0.1
+        })
 }
 
 impl super::BrowserEngine {
@@ -111,7 +124,9 @@ impl super::BrowserEngine {
             .lock()
             .map(|s| s.stats().total_blocked)
             .unwrap_or(0);
-        let (mem_saved, cpu_saved) = self.hibernation_lock().estimate_savings(hibernated, blocked);
+        let (mem_saved, cpu_saved) = self
+            .hibernation_lock()
+            .estimate_savings(hibernated, blocked);
         let (roles, tab_map) = self.collect_webview_roles();
         let pids: Vec<u32> = roles.keys().copied().collect();
         if !pids.is_empty() {
@@ -119,16 +134,18 @@ impl super::BrowserEngine {
             self.tracked_pids = pids;
         }
 
-        let _ = self.telemetry_tx.send(TelemetryJob {
-            window_id: self.window_id,
-            roles,
-            tab_map,
-            eco_mode: self.hibernation_lock().policy().mode,
-            active_tab_count: active,
-            hibernated_tab_count: hibernated,
-            estimated_memory_saved_mb: mem_saved,
-            estimated_cpu_saved_percent: cpu_saved,
-        });
+        let _ = self
+            .telemetry_tx
+            .send(TelemetryJob::Collect(TelemetryCollectJob {
+                window_id: self.window_id,
+                roles,
+                tab_map,
+                eco_mode: self.hibernation_lock().policy().mode,
+                active_tab_count: active,
+                hibernated_tab_count: hibernated,
+                estimated_memory_saved_mb: mem_saved,
+                estimated_cpu_saved_percent: cpu_saved,
+            }));
     }
 
     pub fn on_metrics_ready(
