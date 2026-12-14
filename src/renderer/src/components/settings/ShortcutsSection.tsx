@@ -371,7 +371,6 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                             setRecordingId((prev) => (prev === sc.id ? null : sc.id));
                           }}
                           onBlur={() => {
-                            setConflictInfo(null);
                             setDisallowedHintId(null);
                             if (recordingId === sc.id) {
                               setRecordingId(null);

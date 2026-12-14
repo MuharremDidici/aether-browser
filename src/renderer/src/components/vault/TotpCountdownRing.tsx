@@ -1,17 +1,51 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 
 export const TotpCountdownRing: React.FC<{
-  remainingSecs: number;
+  remainingSecs?: number;
+  expiresAtMs?: number;
   period: number;
   size?: number;
-}> = ({ remainingSecs, period, size = 26 }) => {
+}> = React.memo(({ remainingSecs, expiresAtMs, period, size = 26 }) => {
   const safePeriod = Math.max(1, period || 30);
-  const ratio = Math.max(0, Math.min(1, remainingSecs / safePeriod));
+
+  const computeRemaining = useCallback(() => {
+    if (typeof expiresAtMs === 'number' && expiresAtMs > 0) {
+      return Math.max(0, Math.min(safePeriod, Math.ceil((expiresAtMs - Date.now()) / 1000)));
+    }
+    return Math.max(0, remainingSecs ?? safePeriod);
+  }, [expiresAtMs, remainingSecs, safePeriod]);
+
+  const [liveRemaining, setLiveRemaining] = useState<number>(computeRemaining);
+
+  useEffect(() => {
+    setLiveRemaining(computeRemaining());
+    if (typeof expiresAtMs !== 'number' || expiresAtMs <= 0) return;
+
+    let timer: number | null = null;
+    let cancelled = false;
+
+    const tick = () => {
+      if (cancelled) return;
+      setLiveRemaining(computeRemaining());
+      const nowMs = Date.now();
+      const delay = 1000 - (nowMs % 1000) + 15;
+      timer = window.setTimeout(tick, delay);
+    };
+
+    const nowMs = Date.now();
+    timer = window.setTimeout(tick, 1000 - (nowMs % 1000) + 15);
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [expiresAtMs, computeRemaining]);
+
+  const ratio = Math.max(0, Math.min(1, liveRemaining / safePeriod));
   const stroke = 2.5;
   const r = (size - stroke) / 2;
   const circumference = 2 * Math.PI * r;
   const dashOffset = circumference * (1 - ratio);
-  const urgent = remainingSecs <= 5;
+  const urgent = liveRemaining <= 5;
 
   return (
     <div
@@ -45,8 +79,9 @@ export const TotpCountdownRing: React.FC<{
           urgent ? 'text-[var(--aether-danger-fg)]' : 'text-chrome-muted'
         }`}
       >
-        {remainingSecs}
+        {liveRemaining}
       </span>
     </div>
   );
-};
+});
+TotpCountdownRing.displayName = 'TotpCountdownRing';

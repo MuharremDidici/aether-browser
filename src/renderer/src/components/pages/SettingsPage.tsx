@@ -155,9 +155,10 @@ export const SettingsPage: React.FC<{
   useEffect(() => {
     const rawUrl = propUrl ?? (!compact ? activeTab?.url : undefined);
     if (!rawUrl) return;
-    if (lastHandledUrlRef.current === rawUrl) return;
+    const navKey = `${rawUrl}::${activeTab?.id ?? ''}::${activeTab?.lastActiveAt ?? ''}`;
+    if (lastHandledUrlRef.current === navKey) return;
     if (!rawUrl.toLowerCase().startsWith('aether://settings')) return;
-    lastHandledUrlRef.current = rawUrl;
+    lastHandledUrlRef.current = navKey;
     const qIdx = rawUrl.indexOf('?');
     if (qIdx === -1) return;
     const params = new URLSearchParams(rawUrl.slice(qIdx + 1).split('#')[0]);
@@ -165,7 +166,7 @@ export const SettingsPage: React.FC<{
     if (sec && VALID_SETTINGS_SECTIONS.has(sec)) {
       setSection(sec);
     }
-  }, [propUrl, activeTab?.url, compact]);
+  }, [propUrl, activeTab?.url, activeTab?.id, activeTab?.lastActiveAt, compact]);
 
   const runSettingUpdate = async (action: () => Promise<unknown>) => {
     try {
@@ -505,7 +506,10 @@ export const SettingsPage: React.FC<{
                   key={item.id}
                   type="button"
                   aria-current={active ? 'page' : undefined}
-                  onClick={() => setSection(item.id)}
+                  onClick={() => {
+                    lastHandledUrlRef.current = null;
+                    setSection(item.id);
+                  }}
                   className={`relative flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] font-medium shrink-0 transition-colors ${
                     compact
                       ? 'whitespace-nowrap'
@@ -762,7 +766,7 @@ export const SettingsPage: React.FC<{
               </SettingCard>
 
               <SettingCard title={t('settings.customSearch')}>
-                <form onSubmit={handleAddCustomEngine} className="space-y-3">
+                <form onSubmit={handleAddCustomEngine} noValidate className="space-y-3">
                   <div
                     className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}
                   >

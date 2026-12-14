@@ -274,7 +274,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
           <div className="flex items-center gap-3">
             <CheckCircle2 className="w-6 h-6 text-[var(--aether-success-fg)] shrink-0" />
             <div className="text-[13px] font-medium">
-              {activeFilter === 'all' ? t('vault.healthClean') : t('vault.empty')}
+              {activeFilter === 'all' ? t('vault.healthClean') : t('vault.noSearchMatches')}
             </div>
           </div>
           {activeFilter !== 'all' && (

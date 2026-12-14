@@ -72,6 +72,8 @@ export const AiAssistantSection: React.FC<{
   );
   const [aiApiKey, setAiApiKey] = useState(settings.aiApiKey || '');
   const [aiKeyDirty, setAiKeyDirty] = useState(false);
+  const aiKeyDirtyRef = useRef(false);
+  aiKeyDirtyRef.current = aiKeyDirty;
   const [showApiKey, setShowApiKey] = useState(false);
   const [aiEndpointError, setAiEndpointError] = useState('');
   const [testingConnection, setTestingConnection] = useState(false);
@@ -93,16 +95,19 @@ export const AiAssistantSection: React.FC<{
     setAiProvider(prov);
     setAiEndpoint(settings.aiEndpoint || def?.endpoint || '');
     setAiEndpointError('');
+  }, [settings.aiProvider, settings.aiEndpoint]);
+
+  useEffect(() => {
+    const prov = settings.aiProvider || 'ollama';
+    const def = AI_PROVIDER_DEFAULTS[prov];
     setAiModel(settings.aiModel || def?.model || '');
+  }, [settings.aiProvider, settings.aiModel]);
+
+  useEffect(() => {
+    if (aiKeyDirtyRef.current) return;
     setAiApiKey(settings.aiApiKey || '');
     setAiKeyDirty(false);
-  }, [
-    settings.aiProvider,
-    settings.aiEndpoint,
-    settings.aiModel,
-    settings.aiApiKey,
-    settings.aiApiKeyConfigured,
-  ]);
+  }, [settings.aiApiKey, settings.aiApiKeyConfigured]);
 
   const fetchOllamaModels = useCallback(
     async (endpointOverride?: string) => {
@@ -147,12 +152,20 @@ export const AiAssistantSection: React.FC<{
 
   const handleProviderChange = (nextProvider: string) => {
     setAiProvider(nextProvider);
+    setAiEndpointError('');
     const preset = AI_PROVIDER_DEFAULTS[nextProvider];
     if (preset) {
       const isKnownDefaultEndpoint =
         !aiEndpoint.trim() ||
         Object.values(AI_PROVIDER_DEFAULTS).some((d) => d.endpoint && d.endpoint === aiEndpoint);
-      if (isKnownDefaultEndpoint && preset.endpoint) {
+      if (nextProvider === 'ollama') {
+        const isLocalOllama = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(
+          aiEndpoint.trim()
+        );
+        if (isKnownDefaultEndpoint || !isLocalOllama) {
+          setAiEndpoint(preset.endpoint);
+        }
+      } else if (isKnownDefaultEndpoint) {
         setAiEndpoint(preset.endpoint);
       }
       const isKnownDefaultModel =
@@ -436,8 +449,12 @@ export const AiAssistantSection: React.FC<{
                   aria-label={t('ai.apiKey')}
                   value={aiApiKey}
                   onChange={(e) => {
-                    setAiApiKey(e.target.value);
+                    const nextVal = e.target.value;
+                    setAiApiKey(nextVal);
                     setAiKeyDirty(true);
+                    if (!nextVal) {
+                      setShowApiKey(false);
+                    }
                   }}
                   placeholder={
                     aiProvider === 'ollama'
@@ -450,11 +467,12 @@ export const AiAssistantSection: React.FC<{
                 />
                 <button
                   type="button"
+                  disabled={aiApiKey.length === 0}
                   aria-label={showApiKey ? t('ai.hideKey') : t('ai.showKey')}
-                  aria-pressed={showApiKey}
+                  aria-pressed={showApiKey && aiApiKey.length > 0}
                   title={showApiKey ? t('ai.hideKey') : t('ai.showKey')}
                   onClick={() => setShowApiKey((v) => !v)}
-                  className="p-2 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome shrink-0"
+                  className="p-2 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                 >
                   {showApiKey ? (
                     <EyeOff className="w-3.5 h-3.5" />
@@ -652,6 +670,13 @@ export const BrowserImporterSection: React.FC = () => {
   }, [api, detectBrowsers, refreshVaultStatus]);
 
   useEffect(() => {
+    return () => {
+      setPasswordsCsvText('');
+      setPasswordsCsvName('');
+    };
+  }, []);
+
+  useEffect(() => {
     if (!importPasswordsCsv) return;
     void refreshVaultStatus();
     const onFocus = () => void refreshVaultStatus();
@@ -807,6 +832,24 @@ export const BrowserImporterSection: React.FC = () => {
                     <span className="text-[11px] font-mono text-chrome truncate max-w-[220px]">
                       {passwordsCsvName}
                     </span>
+                  )}
+                  {(passwordsCsvText || passwordsCsvName) && (
+                    <button
+                      type="button"
+                      disabled={importingBrowserId !== null}
+                      onClick={() => {
+                        setPasswordsCsvText('');
+                        setPasswordsCsvName('');
+                        if (csvInputRef.current) {
+                          csvInputRef.current.value = '';
+                        }
+                      }}
+                      aria-label={t('common.clear')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px] font-medium text-chrome-muted hover:text-chrome disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{t('common.clear')}</span>
+                    </button>
                   )}
                   {passwordsCsvText.trim() && (
                     <button

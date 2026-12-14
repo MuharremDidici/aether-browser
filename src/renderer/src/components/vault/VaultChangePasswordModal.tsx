@@ -29,7 +29,6 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
   const currentMasterInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!open) return;
     setCurrentMasterInput('');
     setNewMasterInput('');
     setConfirmNewMasterInput('');
@@ -42,12 +41,15 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
     [newMasterInput]
   );
 
+  const isSameAsCurrent =
+    newMasterInput.length > 0 && newMasterInput === currentMasterInput;
   const hasMismatch =
     confirmNewMasterInput.length > 0 && newMasterInput !== confirmNewMasterInput;
   const canSubmit =
     !changeMasterBusy &&
     currentMasterInput.length > 0 &&
     newMasterInput.length >= MIN_MASTER_PASSWORD_LENGTH &&
+    newMasterInput !== currentMasterInput &&
     newMasterInput === confirmNewMasterInput;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -55,6 +57,10 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
     setChangeMasterError('');
     if (newMasterInput.length < MIN_MASTER_PASSWORD_LENGTH) {
       setChangeMasterError(t('vault.minLengthError'));
+      return;
+    }
+    if (newMasterInput === currentMasterInput) {
+      setChangeMasterError(t('vault.changeMasterError'));
       return;
     }
     if (newMasterInput !== confirmNewMasterInput) {
@@ -134,6 +140,12 @@ export const VaultChangePasswordModal: React.FC<VaultChangePasswordModalProps> =
           level={newMasterStrength.level}
           bits={newMasterStrength.bits}
         />
+
+        {isSameAsCurrent && (
+          <div className="text-[11px] text-[var(--aether-danger-fg)] px-1">
+            {t('vault.changeMasterError')}
+          </div>
+        )}
 
         <input
           type={showChangeMaster ? 'text' : 'password'}

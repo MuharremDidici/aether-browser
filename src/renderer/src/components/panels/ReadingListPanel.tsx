@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Circle,
   Globe,
+  Loader2,
   Plus,
   RotateCcw,
   Search,
@@ -22,6 +23,7 @@ import {
   isSafeChromeImageSrc,
   isSafeNavigationUrl,
 } from '../../utils/format';
+import { openUrlInBrowser } from '../../utils/navigation';
 
 type ReadingFilter = 'all' | 'unread' | 'read';
 const READING_LIST_PAGE_SIZE = 50;
@@ -56,11 +58,13 @@ export const ReadingListPanel: React.FC = () => {
   const api = useApi();
   const { showToast } = useToast();
   const { activeTab, activeTabId, toggleReaderMode } = useTabsCore();
-  const { setReaderContent } = useOverlayCore();
+  const { readerContent, setReaderContent } = useOverlayCore();
   const { t, lang } = useI18n();
 
   const [items, setItems] = useState<ReadingListItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [openingReaderId, setOpeningReaderId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<ReadingFilter>('all');
@@ -117,12 +121,15 @@ export const ReadingListPanel: React.FC = () => {
   );
 
   const load = useCallback(async () => {
+    setLoadError(false);
     try {
       const list = await api.readingList.list();
       if (!mountedRef.current) return;
       setItems(list);
+      setLoadError(false);
     } catch {
       if (!mountedRef.current) return;
+      setLoadError(true);
       showToast(t('common.actionFailed'), 'error');
     } finally {
       if (mountedRef.current) {
@@ -165,32 +172,20 @@ export const ReadingListPanel: React.FC = () => {
     }
   };
 
-  const openUrl = async (url: string) => {
-    if (!isSafeNavigationUrl(url)) {
-      showToast(t('common.actionFailed'), 'error');
-      return;
-    }
-    try {
-      if (activeTabId) {
-        await api.tabs.navigate(activeTabId, url);
-      } else {
-        await api.tabs.create({ url, activate: true });
-      }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
-
-  const openInReaderView = async (url: string) => {
+  const openInReaderView = async (url: string, itemId: string) => {
     if (!isSafeNavigationUrl(url)) {
       showToast(t('reader.unavailable'), 'error');
       return;
     }
     if (readerInFlightRef.current) return;
     readerInFlightRef.current = true;
+    setOpeningReaderId(itemId);
     const seq = ++readerSeqRef.current;
     try {
       if (activeTab && activeTab.url === url) {
+        if (readerContent) {
+          return;
+        }
         await toggleReaderMode();
         return;
       }
@@ -223,6 +218,9 @@ export const ReadingListPanel: React.FC = () => {
     } finally {
       if (readerSeqRef.current === seq) {
         readerInFlightRef.current = false;
+        if (mountedRef.current) {
+          setOpeningReaderId(null);
+        }
       }
     }
   };
@@ -387,6 +385,26 @@ export const ReadingListPanel: React.FC = () => {
                 </div>
               ))}
             </div>
+          ) : loadError && items.length === 0 ? (
+            <div className="text-center py-10 px-4 space-y-3">
+              <div className="w-11 h-11 rounded-2xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] flex items-center justify-center mx-auto text-[var(--aether-danger-fg)]">
+                <BookMarked className="w-5 h-5" />
+              </div>
+              <p className="text-[12px] text-[var(--aether-danger-fg)] leading-relaxed">
+                {t('common.actionFailed')}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  void load();
+                }}
+                className="aether-btn-secondary py-1.5 px-3 text-[11.5px]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                {t('common.retry')}
+              </button>
+            </div>
           ) : items.length === 0 ? (
             <div className="text-center py-10 px-4 space-y-3">
               <div className="w-11 h-11 rounded-2xl bg-chrome-surface border border-chrome flex items-center justify-center mx-auto text-chrome-muted">
@@ -435,7 +453,12 @@ export const ReadingListPanel: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void openUrl(item.url)}
+                    onClick={() =>
+                      void openUrlInBrowser(api, item.url, {
+                        activeTabId,
+                        onError: () => showToast(t('common.actionFailed'), 'error'),
+                      })
+                    }
                     className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
                   >
                     <FaviconBadge favicon={item.favicon} url={item.url} />
@@ -481,12 +504,17 @@ export const ReadingListPanel: React.FC = () => {
                       <>
                         <button
                           type="button"
+                          disabled={openingReaderId !== null}
                           aria-label={t('reader.title')}
                           title={t('reader.title')}
-                          onClick={() => void openInReaderView(item.url)}
-                          className="btn-ghost w-7 h-7 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-accent"
+                          onClick={() => void openInReaderView(item.url, item.id)}
+                          className="btn-ghost w-7 h-7 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-accent disabled:opacity-70"
                         >
-                          <BookOpen className="w-3.5 h-3.5" />
+                          {openingReaderId === item.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                          ) : (
+                            <BookOpen className="w-3.5 h-3.5" />
+                          )}
                         </button>
                         <button
                           type="button"

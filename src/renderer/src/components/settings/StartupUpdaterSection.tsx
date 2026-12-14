@@ -23,6 +23,7 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatBytes, formatDate, formatDateTime } from '../../utils/format';
+import { isSafeHttpUrl } from '../../utils/navigation';
 import { SafeMarkdownPreview } from '../panels/SafeMarkdownPreview';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
@@ -376,7 +377,7 @@ export const StartupSection: React.FC<{
 
       {/* Saved Sessions */}
       <SettingCard title={t('sessions.title')}>
-        <form onSubmit={handleSaveSession} className="space-y-1.5">
+        <form onSubmit={handleSaveSession} noValidate className="space-y-1.5">
           <div className="flex gap-2">
             <input
               required
@@ -835,7 +836,7 @@ export const UpdaterAboutSection: React.FC<{ onSettingSaved?: () => void }> = ({
               void api.tabs
                 .create({
                   url:
-                    updateState.releaseUrl ||
+                    isSafeHttpUrl(updateState.releaseUrl) ??
                     'https://github.com/MuharremDidici/aether-browser/releases',
                   activate: true,
                 })

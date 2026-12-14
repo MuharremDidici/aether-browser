@@ -44,11 +44,16 @@ export const QuickNotesPanel: React.FC = () => {
   const [notes, setNotes] = useState<QuickNoteItem[]>(() => [createEmptyNote('note-1')]);
   const [activeId, setActiveId] = useState<string>('note-1');
   const [notesLoaded, setNotesLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
   const [savedIndicator, setSavedIndicator] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [deletedUndo, setDeletedUndo] = useState<{ note: QuickNoteItem; index: number } | null>(null);
+  const [deletedUndo, setDeletedUndo] = useState<{
+    note: QuickNoteItem;
+    index: number;
+    placeholderId: string | null;
+  } | null>(null);
 
   const apiRef = useRef(api);
   apiRef.current = api;
@@ -82,6 +87,21 @@ export const QuickNotesPanel: React.FC = () => {
     )
   );
 
+  const loadNotes = useCallback(async () => {
+    setLoadError(false);
+    try {
+      const raw = await api.notes.get();
+      const parsed = parseNotesPayload(raw);
+      setNotes(parsed.notes);
+      setActiveId(parsed.activeId);
+      setNotesLoaded(true);
+      setLoadError(false);
+    } catch {
+      setLoadError(true);
+      showToastRef.current(tRef.current('common.actionFailed'), 'error');
+    }
+  }, [api]);
+
   useEffect(() => {
     let active = true;
     const controller = saveControllerRef.current;
@@ -93,9 +113,13 @@ export const QuickNotesPanel: React.FC = () => {
         setNotes(parsed.notes);
         setActiveId(parsed.activeId);
         setNotesLoaded(true);
+        setLoadError(false);
       })
       .catch(() => {
-        if (active) showToastRef.current(tRef.current('common.actionFailed'), 'error');
+        if (active) {
+          setLoadError(true);
+          showToastRef.current(tRef.current('common.actionFailed'), 'error');
+        }
       });
 
     const onNotesUpdated = (e: Event) => {
@@ -199,7 +223,8 @@ export const QuickNotesPanel: React.FC = () => {
     const idx = currentNotes.findIndex((n) => n.id === id);
     const removed = idx >= 0 ? currentNotes[idx] : undefined;
     const remaining = currentNotes.filter((n) => n.id !== id);
-    const nextNotes = remaining.length > 0 ? remaining : [createEmptyNote()];
+    const placeholder = remaining.length === 0 ? createEmptyNote() : null;
+    const nextNotes = placeholder ? [placeholder] : remaining;
     const currentActiveId = activeIdRef.current;
     const nextActiveId = nextNotes.some((n) => n.id === currentActiveId)
       ? currentActiveId
@@ -210,7 +235,11 @@ export const QuickNotesPanel: React.FC = () => {
     scheduleSave(nextNotes, nextActiveId);
 
     if (removed) {
-      setDeletedUndo({ note: removed, index: Math.max(0, idx) });
+      setDeletedUndo({
+        note: removed,
+        index: Math.max(0, idx),
+        placeholderId: placeholder?.id ?? null,
+      });
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
       }
@@ -222,9 +251,21 @@ export const QuickNotesPanel: React.FC = () => {
 
   const handleUndoDelete = () => {
     if (!deletedUndo) return;
-    const nextNotes = [...notes];
-    const insertAt = Math.min(deletedUndo.index, nextNotes.length);
-    nextNotes.splice(insertAt, 0, deletedUndo.note);
+    let base = notesRef.current;
+    if (
+      deletedUndo.placeholderId &&
+      base.length === 1 &&
+      base[0]?.id === deletedUndo.placeholderId &&
+      !base[0].title.trim() &&
+      !base[0].content.trim()
+    ) {
+      base = [];
+    }
+    const nextNotes = [...base];
+    if (!nextNotes.some((n) => n.id === deletedUndo.note.id)) {
+      const insertAt = Math.min(deletedUndo.index, nextNotes.length);
+      nextNotes.splice(insertAt, 0, deletedUndo.note);
+    }
     setNotes(nextNotes);
     setActiveId(deletedUndo.note.id);
     setSearchQuery('');
@@ -319,6 +360,20 @@ export const QuickNotesPanel: React.FC = () => {
 
       {/* Main Content */}
       <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5">
+        {loadError && !notesLoaded && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11.5px] shrink-0">
+            <span>{t('common.actionFailed')}</span>
+            <button
+              type="button"
+              onClick={() => void loadNotes()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome text-chrome font-semibold hover:bg-chrome-hover shrink-0"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {t('common.retry')}
+            </button>
+          </div>
+        )}
+
         {/* Note Search */}
         {notes.length > 1 && (
           <div className="flex items-center gap-2 h-8 px-2.5 rounded-xl bg-chrome-input border border-chrome focus-within:border-accent shrink-0">

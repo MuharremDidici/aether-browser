@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
@@ -38,6 +38,14 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
   const [showMaster, setShowMaster] = useState(false);
 
   const masterStrength = useMemo(() => scorePasswordStrength(masterPassword), [masterPassword]);
+
+  useEffect(() => {
+    if (lockoutSecs > 0) {
+      setMasterPassword('');
+      setConfirmPassword('');
+      setShowMaster(false);
+    }
+  }, [lockoutSecs > 0]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -115,10 +123,11 @@ export const VaultUnlockScreen: React.FC<VaultUnlockScreenProps> = ({
             />
             <button
               type="button"
+              disabled={busy || lockoutSecs > 0}
               aria-label={showMaster ? t('vault.hidePassword') : t('vault.showPassword')}
               aria-pressed={showMaster}
               onClick={() => setShowMaster((v) => !v)}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-chrome-muted hover:text-chrome hover:bg-chrome-hover disabled:opacity-40 disabled:cursor-not-allowed"
             >
               {showMaster ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </button>

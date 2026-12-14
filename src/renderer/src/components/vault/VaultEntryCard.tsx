@@ -39,6 +39,7 @@ export interface VaultEntryCardProps {
   entry: VaultEntrySummary;
   totp?: TotpCode;
   totpRemainingSecs?: number;
+  totpExpiresAtMs?: number;
   revealedPassword?: string;
   confirmingDelete: boolean;
   onSelect?: (id: string) => void;
@@ -58,6 +59,7 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
   entry,
   totp,
   totpRemainingSecs,
+  totpExpiresAtMs,
   revealedPassword,
   confirmingDelete,
   onSelect,
@@ -256,7 +258,12 @@ export const VaultEntryCard: React.FC<VaultEntryCardProps> = React.memo(({
       {entry.hasTotp && totp && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-chrome">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <TotpCountdownRing remainingSecs={effectiveTotpRemaining} period={totpPeriod} size={26} />
+            <TotpCountdownRing
+              remainingSecs={effectiveTotpRemaining}
+              expiresAtMs={totpExpiresAtMs}
+              period={totpPeriod}
+              size={26}
+            />
             <div className="min-w-0">
               <div className="text-[10px] uppercase tracking-wider text-chrome-muted leading-none mb-0.5">
                 {t('vault.totpCode')}

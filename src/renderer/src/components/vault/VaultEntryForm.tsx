@@ -4,6 +4,27 @@ import { useI18n } from '../../i18n';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 import { scorePasswordStrength } from './vaultUtils';
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Validates and normalizes a vault entry origin to a strict `http:` or `https:` origin.
+ * Returns `''` for empty input, canonical `parsed.origin` for valid HTTP(S) URLs, or `null` if invalid.
+ */
+export function normalizeVaultOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (CONTROL_CHAR_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 export function isValidTotpInput(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return true;
@@ -74,13 +95,21 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
 
   const passwordStrength = useMemo(() => scorePasswordStrength(password), [password]);
   const totpValid = isValidTotpInput(totpSecret);
+  const normalizedOrigin = normalizeVaultOrigin(origin);
+  const originValid = normalizedOrigin !== null;
 
   return (
     <form
+      noValidate
       onSubmit={(e) => {
         if (!title.trim()) {
           e.preventDefault();
           setFormError(t('vault.siteTitle'));
+          return;
+        }
+        if (!originValid) {
+          e.preventDefault();
+          setFormError(t('vault.origin'));
           return;
         }
         if (!username.trim()) {
@@ -97,6 +126,9 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
           e.preventDefault();
           setFormError(t('vault.invalidTotp'));
           return;
+        }
+        if (normalizedOrigin && normalizedOrigin !== origin) {
+          onChangeOrigin(normalizedOrigin);
         }
         setFormError('');
         onSubmit(e);
@@ -135,10 +167,20 @@ export const VaultEntryForm: React.FC<VaultEntryFormProps> = ({
           <span className="text-[11px] text-chrome-muted">{t('vault.origin')}</span>
           <input
             value={origin}
-            onChange={(e) => onChangeOrigin(e.target.value)}
+            onChange={(e) => {
+              onChangeOrigin(e.target.value);
+              if (formError) setFormError('');
+            }}
             placeholder="https://github.com"
-            className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+            className={`w-full px-3 py-1.5 rounded-lg bg-chrome-bg border text-[12px] font-mono outline-none focus:border-accent ${
+              originValid ? 'border-chrome' : 'border-[var(--aether-danger-border)]'
+            }`}
           />
+          {!originValid && (
+            <span className="block text-[11px] text-[var(--aether-danger-fg)]">
+              {t('vault.origin')}
+            </span>
+          )}
         </label>
         <label className="block space-y-1">
           <span className="text-[11px] text-chrome-muted">{t('vault.username')}</span>
