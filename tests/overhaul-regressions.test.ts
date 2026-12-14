@@ -48,15 +48,20 @@ describe('Overhaul Regressions', () => {
     expect(content).toContain('removeCustomFilterUrl');
   });
 
-  it('imports TabGroupContextMenu from its dedicated split module in Titlebar and VerticalTabBar', () => {
+  it('imports TabGroupContextMenu from its dedicated split module in HorizontalTabStrip and VerticalTabBar', () => {
     const titlebar = readFileSync(join(COMPONENTS_DIR, 'Titlebar.tsx'), 'utf8');
+    const unifiedIslandBar = readFileSync(join(COMPONENTS_DIR, 'UnifiedIslandBar.tsx'), 'utf8');
+    const horizontalTabStrip = readFileSync(join(COMPONENTS_DIR, 'chrome', 'HorizontalTabStrip.tsx'), 'utf8');
     const verticalTabBar = readFileSync(join(COMPONENTS_DIR, 'VerticalTabBar.tsx'), 'utf8');
     const groupMenu = readFileSync(join(COMPONENTS_DIR, 'TabGroupContextMenu.tsx'), 'utf8');
     const tabMenu = readFileSync(join(COMPONENTS_DIR, 'TabContextMenu.tsx'), 'utf8');
 
-    expect(titlebar).toMatch(/from\s+['"]\.\/TabGroupContextMenu['"]/);
+    expect(titlebar).toMatch(/from\s+['"]\.\/chrome\/HorizontalTabStrip['"]/);
+    expect(unifiedIslandBar).toMatch(/from\s+['"]\.\/chrome\/HorizontalTabStrip['"]/);
+    expect(horizontalTabStrip).toMatch(/from\s+['"]\.\.\/TabGroupContextMenu['"]/);
     expect(verticalTabBar).toMatch(/from\s+['"]\.\/TabGroupContextMenu['"]/);
     expect(titlebar).not.toMatch(/TabGroupContextMenu.*from\s+['"]\.\/TabContextMenu['"]/);
+    expect(horizontalTabStrip).not.toMatch(/TabGroupContextMenu.*from\s+['"]\.\.\/TabContextMenu['"]/);
     expect(verticalTabBar).not.toMatch(/TabGroupContextMenu.*from\s+['"]\.\/TabContextMenu['"]/);
     expect(groupMenu).toContain('export const TabGroupContextMenu');
     expect(tabMenu).not.toContain('TabGroupContextMenu');

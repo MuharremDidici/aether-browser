@@ -165,6 +165,7 @@ function PrivateTestWrapper({
           setAccentId: vi.fn(),
           customAccentHex: '#6366f1',
           setCustomAccentHex: vi.fn(),
+          hydrated: true,
         }}
       >
         <BoostsContext.Provider

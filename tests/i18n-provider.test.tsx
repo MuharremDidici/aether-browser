@@ -35,7 +35,7 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
     );
   });
 
-  it('falls back synchronously to English for unloaded tr/de/fr/es before loadLocale resolves', () => {
+  it('falls back synchronously to key when unloaded and to English for unloaded tr/de/fr/es once en is loaded', async () => {
     function Probe() {
       const { lang, t, languages } = useI18n();
       const repeated = t('crash.restoredToast', { count: 4 });
@@ -48,8 +48,12 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
       });
     }
 
-    expect(getCachedLocale('en')).toBeDefined();
+    expect(getCachedLocale('en')).toBeUndefined();
     expect(getCachedLocale('tr')).toBeUndefined();
+    expect(translateCached('tr', 'crash.restoredToast', { count: 4 })).toBe('crash.restoredToast');
+
+    await loadLocale('en');
+    expect(getCachedLocale('en')).toBeDefined();
     expect(translateCached('tr', 'crash.restoredToast', { count: 4 })).toBe('Restored 4 tabs');
 
     const fallbackHtml = renderToStaticMarkup(
@@ -69,12 +73,16 @@ describe('I18nProvider & useI18n (lazy locale loading)', () => {
     expect(translateCached('de', 'crash.restoredToast', { count: 4 })).toBe('Restored 4 tabs');
   });
 
-  it('preloads only en synchronously while lazily importing tr, de, fr, es on demand', async () => {
-    expect(getCachedLocale('en')).toBeDefined();
+  it('lazily imports all 5 locales (en, tr, de, fr, es) on demand and caches them', async () => {
+    expect(getCachedLocale('en')).toBeUndefined();
     expect(getCachedLocale('tr')).toBeUndefined();
     expect(getCachedLocale('de')).toBeUndefined();
     expect(getCachedLocale('fr')).toBeUndefined();
     expect(getCachedLocale('es')).toBeUndefined();
+
+    const enDict = await loadLocale('en');
+    expect(enDict['fullscreen.exitHint']).toBeTruthy();
+    expect(getCachedLocale('en')).toBe(enDict);
 
     const trDict = await loadLocale('tr');
     expect(trDict['fullscreen.exitHint']).toBeTruthy();

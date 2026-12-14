@@ -140,12 +140,12 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
     expect(css.match(/\.border-chrome\{border-color:var\(--aether-border\)\}/g)).toHaveLength(1);
 
     // WCP-04: button/input/select avoid implicit `all` transitions and glass disables blur in eco/reduced-motion
-    expect(css).toContain(
-      'transition-property:color,background-color,border-color,opacity,transform'
-    );
-    expect(css).toContain('html.aether-reduced-motion .aether-glass');
-    expect(css).toContain('html.aether-eco .aether-glass-popover');
-    expect(css).toContain('html.aether-eco .aether-glass-capsule');
+    expect(css).not.toMatch(/button,\s*input,\s*select\s*\{[^}]*transition/);
+    expect(css).toMatch(/\.btn-ghost\{[^}]*transition:background-color /);
+    expect(css).toContain('.eco-reduced-motion .aether-glass');
+    expect(css).toContain('.eco-reduced-motion .aether-glass-popover');
+    expect(css).toContain('.eco-reduced-motion .aether-glass-capsule');
+    expect(css).toContain('.high-contrast .aether-glass');
   });
 
   it('verifies production JS bundle excludes previewFallback mock completely', () => {
