@@ -196,7 +196,10 @@ pub(crate) fn build_persisted_vault(
             + entry.origin.len()
             + entry.username.len()
             + entry.password.len().saturating_mul(2)
-            + entry.notes.as_ref().map_or(0, |s| s.len().saturating_mul(2))
+            + entry
+                .notes
+                .as_ref()
+                .map_or(0, |s| s.len().saturating_mul(2))
             + entry
                 .totp_secret
                 .as_ref()

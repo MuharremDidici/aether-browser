@@ -162,13 +162,18 @@ impl BrowserEngine {
         );
     }
 
-    pub(super) fn emit_and_broadcast_workspaces_updated(&self, deleted_workspace_id: Option<String>) {
+    pub(super) fn emit_and_broadcast_workspaces_updated(
+        &self,
+        deleted_workspace_id: Option<String>,
+    ) {
         self.emit_workspaces_updated();
-        let _ = self.proxy.send_event(UserEvent::WorkspacesUpdatedBroadcast {
-            source_window_id: self.window_id,
-            workspaces: self.workspaces.clone(),
-            deleted_workspace_id,
-        });
+        let _ = self
+            .proxy
+            .send_event(UserEvent::WorkspacesUpdatedBroadcast {
+                source_window_id: self.window_id,
+                workspaces: self.workspaces.clone(),
+                deleted_workspace_id,
+            });
     }
 
     pub fn on_workspaces_synced_from_sibling(

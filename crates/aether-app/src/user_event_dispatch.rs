@@ -114,9 +114,7 @@ pub(crate) fn handle_user_event(
                     }
                     IpcReply::Deferred => {
                         if let Some(id) = extract_deferred_ipc_id(&raw) {
-                            state
-                                .ipc_owners
-                                .insert(id, (window_id, Instant::now()));
+                            state.ipc_owners.insert(id, (window_id, Instant::now()));
                         }
                     }
                 }

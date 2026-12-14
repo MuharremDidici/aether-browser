@@ -135,7 +135,8 @@ impl BrowserEngine {
         self.tab_groups = tab_groups.to_vec();
         let mut tabs_changed = false;
         for t in &mut self.tabs {
-            let group_invalid = deleted_group_id.is_some_and(|gid| t.group_id.as_deref() == Some(gid))
+            let group_invalid = deleted_group_id
+                .is_some_and(|gid| t.group_id.as_deref() == Some(gid))
                 || t.group_id
                     .as_deref()
                     .is_some_and(|gid| !self.tab_groups.iter().any(|g| g.id == gid));

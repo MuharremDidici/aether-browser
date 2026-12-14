@@ -500,8 +500,8 @@ mod imp {
 
             if let Some((auth_realm, auth_password)) = proxy_auth {
                 if let Ok(core10) = core.cast::<ICoreWebView2_10>() {
-                    let auth_handler = BasicAuthenticationRequestedEventHandler::create(
-                        Box::new(move |_sender, args| {
+                    let auth_handler = BasicAuthenticationRequestedEventHandler::create(Box::new(
+                        move |_sender, args| {
                             let Some(args) = args else {
                                 return Ok(());
                             };
@@ -513,13 +513,13 @@ mod imp {
                             if challenge_matches_proxy_realm(&challenge, &auth_realm) {
                                 if let Ok(resp) = args.Response() {
                                     let _ = resp.SetUserName(w!("aether"));
-                                    let _ = resp
-                                        .SetPassword(&HSTRING::from(auth_password.as_str()));
+                                    let _ =
+                                        resp.SetPassword(&HSTRING::from(auth_password.as_str()));
                                 }
                             }
                             Ok(())
-                        }),
-                    );
+                        },
+                    ));
                     let mut token = 0i64;
                     let _ = core10.add_BasicAuthenticationRequested(&auth_handler, &mut token);
                 }
@@ -587,10 +587,7 @@ mod tests {
             Some("ERR_BROWSER_PROCESS_EXITED")
         );
         assert_eq!(map_process_failed_kind_raw(1), Some("STATUS_BREAKPOINT"));
-        assert_eq!(
-            map_process_failed_kind_raw(2),
-            Some("ERR_TAB_UNRESPONSIVE")
-        );
+        assert_eq!(map_process_failed_kind_raw(2), Some("ERR_TAB_UNRESPONSIVE"));
         assert_eq!(map_process_failed_kind_raw(3), None);
         assert_eq!(map_process_failed_kind_raw(-1), None);
     }

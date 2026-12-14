@@ -109,10 +109,8 @@ impl ShieldEngine {
         if extra_rules.is_empty() && statuses.iter().any(|s| s.enabled && s.rule_count > 0) {
             if self.cached_lists.is_empty() {
                 if let Some(cache_dir) = self.cache_dir.clone() {
-                    let (categorized, _) = self.load_filtered_cached_lists(
-                        &cache_dir,
-                        &self.config.disabled_filter_lists,
-                    );
+                    let (categorized, _) = self
+                        .load_filtered_cached_lists(&cache_dir, &self.config.disabled_filter_lists);
                     if !categorized.is_empty() {
                         self.apply_categorized_rules(categorized, statuses);
                         return;
@@ -149,12 +147,7 @@ impl ShieldEngine {
                     .get(idx)
                     .map(|s| s.id.clone())
                     .unwrap_or_else(|| format!("extra-{idx}"));
-                if self
-                    .config
-                    .disabled_filter_lists
-                    .iter()
-                    .any(|d| d == &id)
-                {
+                if self.config.disabled_filter_lists.iter().any(|d| d == &id) {
                     return None;
                 }
                 let category = category_for_list_id(&id);

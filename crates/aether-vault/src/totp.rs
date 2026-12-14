@@ -433,8 +433,7 @@ fn is_weak_password(password: &str, username: &str, origin: &str) -> bool {
     }
     if let Some(parsed) = crate::parse_origin_strict(origin) {
         let host = parsed.host.as_str();
-        let meaningful_prefix =
-            if let Some(ps) = aether_core::net::public_suffix_for_host(host) {
+        let meaningful_prefix = if let Some(ps) = aether_core::net::public_suffix_for_host(host) {
             host.strip_suffix(ps)
                 .and_then(|s| s.strip_suffix('.'))
                 .unwrap_or(host)

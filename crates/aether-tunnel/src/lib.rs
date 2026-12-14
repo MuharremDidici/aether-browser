@@ -130,8 +130,8 @@ impl TunnelRuntimeConfig {
             .unwrap_or(TunnelMode::Off)
             .as_str()
             .to_string();
-        self.tor_exit_country = crate::tor::parse_exit_country(&self.tor_exit_country)
-            .unwrap_or_default();
+        self.tor_exit_country =
+            crate::tor::parse_exit_country(&self.tor_exit_country).unwrap_or_default();
         self.custom_proxy_url = sanitize_upstream_proxy_url(&self.custom_proxy_url);
         self
     }
@@ -583,7 +583,10 @@ impl TunnelManager {
                 *err = Some(err_msg.clone());
             }
         } else {
-            let _ = self.state.tor.try_set_exit_country(&sanitized.tor_exit_country);
+            let _ = self
+                .state
+                .tor
+                .try_set_exit_country(&sanitized.tor_exit_country);
         }
         let proxy_changed = if let Ok(mut guard) = self.state.config.write() {
             let changed = guard.custom_proxy_url != sanitized.custom_proxy_url;

@@ -395,7 +395,11 @@ pub(super) unsafe fn attach_navigation_handlers(
             let mut is_redirected = windows::core::BOOL(0);
             let _ = args.IsRedirected(&mut is_redirected);
             if let Ok(mut pending_main) = pending_main_start.lock() {
-                pending_main.start_navigation(&uri, is_redirected.as_bool(), std::time::Instant::now());
+                pending_main.start_navigation(
+                    &uri,
+                    is_redirected.as_bool(),
+                    std::time::Instant::now(),
+                );
             }
 
             // Allow ONLY user-initiated safe local file:// URL (and #fragment / reloads on that same file);
@@ -506,11 +510,7 @@ pub(super) unsafe fn attach_navigation_handlers(
                 NavOutcome::Redirect(clean_url) => {
                     let _ = args.SetCancel(true);
                     if let Ok(mut pending_main) = pending_main_start.lock() {
-                        pending_main.start_navigation(
-                            &clean_url,
-                            true,
-                            std::time::Instant::now(),
-                        );
+                        pending_main.start_navigation(&clean_url, true, std::time::Instant::now());
                     }
                     let _ = sender.Navigate(&HSTRING::from(clean_url));
                     let _ = proxy_nav.send_event(UserEvent::ShieldStatsChanged);

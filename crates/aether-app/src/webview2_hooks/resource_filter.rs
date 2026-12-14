@@ -338,8 +338,8 @@ mod imp {
         if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
             let top_url_resp = current_top_url.clone();
             let pending_nav_resp = pending_main_nav.clone();
-            let resp_handler = WebResourceResponseReceivedEventHandler::create(Box::new(
-                move |_sender, args| {
+            let resp_handler =
+                WebResourceResponseReceivedEventHandler::create(Box::new(move |_sender, args| {
                     let Some(args) = args else {
                         return Ok(());
                     };
@@ -378,8 +378,7 @@ mod imp {
                         );
                     }
                     Ok(())
-                },
-            ));
+                }));
             let mut resp_tok = 0i64;
             let _ = core2.add_WebResourceResponseReceived(&resp_handler, &mut resp_tok);
         }
@@ -484,15 +483,15 @@ mod imp {
                 let mut source_cache = String::new();
 
                 let is_main_frame = if res_type == "document" {
-                    let pending_hit = if !nav_top_no_frag.is_empty() && uri_no_frag == nav_top_no_frag
-                    {
-                        false
-                    } else {
-                        pending_nav_req
-                            .lock()
-                            .map(|mut p| p.contains(uri_no_frag, Instant::now()))
-                            .unwrap_or(false)
-                    };
+                    let pending_hit =
+                        if !nav_top_no_frag.is_empty() && uri_no_frag == nav_top_no_frag {
+                            false
+                        } else {
+                            pending_nav_req
+                                .lock()
+                                .map(|mut p| p.contains(uri_no_frag, Instant::now()))
+                                .unwrap_or(false)
+                        };
                     if !pending_hit
                         && (nav_top_no_frag.is_empty() || uri_no_frag != nav_top_no_frag)
                     {

@@ -332,8 +332,8 @@ pub fn read_cached_categorized_lists_with_disabled(
     let mut push_entry = |id: &str, name: &str, category: FilterCategory, is_trusted: bool| {
         let file_path = cache_dir.join(format!("{id}.txt"));
         let prev = saved_meta.iter().find(|m| m.id == id);
-        let enabled = prev.map(|m| m.enabled).unwrap_or(true)
-            && !disabled_ids.iter().any(|d| d == id);
+        let enabled =
+            prev.map(|m| m.enabled).unwrap_or(true) && !disabled_ids.iter().any(|d| d == id);
 
         match fs::read(&file_path) {
             Ok(bytes) => {
@@ -1628,7 +1628,9 @@ mod tests {
     fn proxied_validation_skips_os_dns_and_read_bounded_utf8_handles_latin1() {
         assert!(validate_proxied_target_without_dns("https://easylist.to/easylist.txt").is_ok());
         assert!(validate_proxied_target_without_dns("https://127.0.0.1/a.txt").is_err());
-        assert!(validate_proxied_target_without_dns("https://metadata.google.internal/a.txt").is_err());
+        assert!(
+            validate_proxied_target_without_dns("https://metadata.google.internal/a.txt").is_err()
+        );
 
         // Latin-1 / ISO-8859-1 comment bytes (0xE9 = 'é') must not fail list ingestion
         let latin1: &[u8] = b"! Liste fran\xe9aise\n||ad.example^\n";

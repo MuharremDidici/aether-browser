@@ -29,9 +29,9 @@ use zeroize::{Zeroize, Zeroizing};
 use aether_core::models::{
     now_millis, TotpCode, VaultEntry, VaultEntrySummary, VaultHealthReport, VaultStatus,
 };
-use aether_core::net::{host_matches_suffix, registrable_domain};
 #[cfg(test)]
 use aether_core::net::PUBLIC_SUFFIXES;
+use aether_core::net::{host_matches_suffix, registrable_domain};
 
 use crypto::{
     build_persisted_vault, compute_lockout_mac, constant_time_eq, decrypt_persisted_entries,
@@ -2002,14 +2002,24 @@ pub(crate) mod tests {
         vault.save(e).unwrap();
 
         // Updating title/username with unchanged password and password_updated_at=0 preserves 42_000
-        let mut unchanged = sample_entry("Site Renamed", "https://site.example", "alice2", "SecretPass#1");
+        let mut unchanged = sample_entry(
+            "Site Renamed",
+            "https://site.example",
+            "alice2",
+            "SecretPass#1",
+        );
         unchanged.id = "entry-1".into();
         unchanged.password_updated_at = 0;
         let s1 = vault.save(unchanged).unwrap();
         assert_eq!(s1.password_updated_at, 42_000);
 
         // Changing password updates password_updated_at to now (> 42_000)
-        let mut changed = sample_entry("Site Renamed", "https://site.example", "alice2", "SecretPass#2");
+        let mut changed = sample_entry(
+            "Site Renamed",
+            "https://site.example",
+            "alice2",
+            "SecretPass#2",
+        );
         changed.id = "entry-1".into();
         changed.password_updated_at = 0;
         let s2 = vault.save(changed).unwrap();
@@ -2034,12 +2044,8 @@ pub(crate) mod tests {
         let v1 = PersistedVaultFile {
             version: 1,
             kdf: legacy_kdf.clone(),
-            verifier: crypto::encrypt_bytes_with_aad(
-                b"aether-vault-v2-verified",
-                &legacy_key,
-                b"",
-            )
-            .unwrap(),
+            verifier: crypto::encrypt_bytes_with_aad(b"aether-vault-v2-verified", &legacy_key, b"")
+                .unwrap(),
             entries: vec![crypto::PersistedVaultEntry {
                 id: "leg-1".into(),
                 encrypted: crypto::encrypt_bytes_with_aad(&entry_json, &legacy_key, b"").unwrap(),

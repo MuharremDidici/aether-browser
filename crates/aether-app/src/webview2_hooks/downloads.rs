@@ -101,7 +101,10 @@ fn resolve_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
         }
         candidate = dir.join(format!("{stem} ({counter}){ext}"));
     }
-    dir.join(format!("{stem}-{}{ext}", &uuid::Uuid::new_v4().to_string()[..8]))
+    dir.join(format!(
+        "{stem}-{}{ext}",
+        &uuid::Uuid::new_v4().to_string()[..8]
+    ))
 }
 
 pub(crate) const DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS: u64 = 150;
@@ -442,23 +445,20 @@ mod imp {
                         std::thread::spawn(move || {
                             let _com_guard = ComStaGuard::enter();
                             let owner_hwnd = if owner_hwnd_raw != 0 {
-                                let candidate =
-                                    HWND(owner_hwnd_raw as *mut core::ffi::c_void);
+                                let candidate = HWND(owner_hwnd_raw as *mut core::ffi::c_void);
                                 if unsafe { !IsWindow(Some(candidate)).as_bool() } {
-                                    let _ = proxy_thread.send_event(
-                                        UserEvent::DownloadSaveAsChosen {
+                                    let _ =
+                                        proxy_thread.send_event(UserEvent::DownloadSaveAsChosen {
                                             request_id,
                                             chosen: None,
-                                        },
-                                    );
+                                        });
                                     return;
                                 }
                                 candidate
                             } else {
                                 HWND::default()
                             };
-                            let chosen =
-                                prompt_save_as_dialog(owner_hwnd, &live_dir, &filename);
+                            let chosen = prompt_save_as_dialog(owner_hwnd, &live_dir, &filename);
                             let _ = proxy_thread
                                 .send_event(UserEvent::DownloadSaveAsChosen { request_id, chosen });
                         });

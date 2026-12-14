@@ -456,6 +456,9 @@ mod tests {
                 && new_inner_size.width == 1200
                 && new_inner_size.height == 900
         ));
-        assert!(super::format_profile_locked_message(std::path::Path::new("C:\\Data")).contains("C:\\Data"));
+        assert!(
+            super::format_profile_locked_message(std::path::Path::new("C:\\Data"))
+                .contains("C:\\Data")
+        );
     }
 }

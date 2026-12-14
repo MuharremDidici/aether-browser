@@ -121,8 +121,7 @@ fn is_safe_http_url(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(trimmed) else {
         return false;
     };
-    matches!(parsed.scheme(), "http" | "https")
-        && parsed.host_str().is_some_and(|h| !h.is_empty())
+    matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some_and(|h| !h.is_empty())
 }
 
 fn is_local_or_ip_input(trimmed: &str) -> bool {

@@ -86,7 +86,9 @@ impl AppRuntime {
             return Arc::new(Self {
                 data_dir: data_dir.clone(),
                 storage: Arc::new(Mutex::new(storage_mgr)),
-                vault: Arc::new(Mutex::new(PasswordVault::new(data_dir.join("vault.enc.json")))),
+                vault: Arc::new(Mutex::new(PasswordVault::new(
+                    data_dir.join("vault.enc.json"),
+                ))),
                 vault_kdf_lock: Arc::new(Mutex::new(())),
                 vault_write_gen: Arc::new(AtomicU64::new(0)),
                 shield: Arc::new(Mutex::new(ShieldEngine::new_empty(settings.shield))),
@@ -767,7 +769,10 @@ mod tests {
             .expect("active proxy URL should be returned when mode != Off");
         assert_eq!(
             url,
-            format!("http://aether:secret-uuid-pw@127.0.0.1:{}", mgr.proxy_port())
+            format!(
+                "http://aether:secret-uuid-pw@127.0.0.1:{}",
+                mgr.proxy_port()
+            )
         );
         mgr.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

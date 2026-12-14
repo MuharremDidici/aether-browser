@@ -686,8 +686,10 @@ impl BrowserEngine {
                 let cancel_flag = Arc::new(AtomicBool::new(false));
                 self.active_ai_requests
                     .retain(|_, (_, f)| Arc::strong_count(f) > 1);
-                self.active_ai_requests
-                    .insert(request_id.clone(), (msg.id.clone(), Arc::clone(&cancel_flag)));
+                self.active_ai_requests.insert(
+                    request_id.clone(),
+                    (msg.id.clone(), Arc::clone(&cancel_flag)),
+                );
                 let messages: Vec<(String, String)> = obj
                     .get("messages")
                     .and_then(|v| v.as_array())
@@ -807,8 +809,10 @@ impl BrowserEngine {
                 let cancel_flag = Arc::new(AtomicBool::new(false));
                 self.active_ai_requests
                     .retain(|_, (_, f)| Arc::strong_count(f) > 1);
-                self.active_ai_requests
-                    .insert(request_id.clone(), (msg.id.clone(), Arc::clone(&cancel_flag)));
+                self.active_ai_requests.insert(
+                    request_id.clone(),
+                    (msg.id.clone(), Arc::clone(&cancel_flag)),
+                );
                 let tab_id = obj
                     .get("tabId")
                     .and_then(|v| v.as_str())

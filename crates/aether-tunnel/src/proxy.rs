@@ -2432,7 +2432,10 @@ mod tests {
             ) -> Poll<std::io::Result<usize>> {
                 Poll::Ready(Ok(buf.len()))
             }
-            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
                 Poll::Ready(Ok(()))
             }
             fn poll_shutdown(

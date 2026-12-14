@@ -607,8 +607,8 @@ impl BrowserEngine {
                 }
                 let mut download_cutoff = None;
                 if opts.downloads {
-                    download_cutoff =
-                        effective_range.map(|ms| aether_core::models::now_millis().saturating_sub(ms));
+                    download_cutoff = effective_range
+                        .map(|ms| aether_core::models::now_millis().saturating_sub(ms));
                     let keep_download = |d: &aether_core::models::DownloadItem| {
                         d.state == "progressing"
                             || d.state == "paused"
@@ -641,13 +641,15 @@ impl BrowserEngine {
 
                 if !(opts.cookies || opts.cache || effective_storage) {
                     if opts.downloads {
-                        let _ = self.proxy.send_event(UserEvent::ClearBrowsingDataBroadcast {
-                            source_window_id: self.window_id,
-                            target_partition: None,
-                            wipe: PendingPartitionWipe::default(),
-                            cleared_downloads: true,
-                            download_cutoff,
-                        });
+                        let _ = self
+                            .proxy
+                            .send_event(UserEvent::ClearBrowsingDataBroadcast {
+                                source_window_id: self.window_id,
+                                target_partition: None,
+                                wipe: PendingPartitionWipe::default(),
+                                cleared_downloads: true,
+                                download_cutoff,
+                            });
                     }
                     return Some(IpcReply::Immediate(msg.id.clone(), true, json!(true)));
                 }
@@ -742,13 +744,15 @@ impl BrowserEngine {
                     }
                 }
 
-                let _ = self.proxy.send_event(UserEvent::ClearBrowsingDataBroadcast {
-                    source_window_id: self.window_id,
-                    target_partition: target_part.clone(),
-                    wipe: wipe.clone(),
-                    cleared_downloads: opts.downloads,
-                    download_cutoff,
-                });
+                let _ = self
+                    .proxy
+                    .send_event(UserEvent::ClearBrowsingDataBroadcast {
+                        source_window_id: self.window_id,
+                        target_partition: target_part.clone(),
+                        wipe: wipe.clone(),
+                        cleared_downloads: opts.downloads,
+                        download_cutoff,
+                    });
 
                 if live_tab_ids.is_empty() {
                     return Some(IpcReply::Immediate(msg.id.clone(), true, json!(true)));
@@ -1224,7 +1228,8 @@ impl BrowserEngine {
                 );
                 self.runtime
                     .queue_partition_wipe(&part, PendingPartitionWipe::full());
-                if !all_mounted.contains(&part) && !self.runtime.is_partition_mounted_anywhere(&part)
+                if !all_mounted.contains(&part)
+                    && !self.runtime.is_partition_mounted_anywhere(&part)
                 {
                     unmounted.push(part);
                 }
@@ -1244,8 +1249,7 @@ impl BrowserEngine {
             self.downloads.retain(|d| {
                 d.state == "progressing"
                     || d.state == "paused"
-                    || download_cutoff
-                        .is_some_and(|ts| d.completed_at.unwrap_or(d.started_at) < ts)
+                    || download_cutoff.is_some_and(|ts| d.completed_at.unwrap_or(d.started_at) < ts)
             });
             self.private_download_ids
                 .retain(|pid| self.downloads.iter().any(|d| &d.id == pid));
@@ -1272,10 +1276,8 @@ impl BrowserEngine {
                 }
             }
             if cleared_parts.insert(tab_part.clone()) {
-                let scope = webview2_hooks::security_cert::cert_scope_for_tab(
-                    tab.is_private,
-                    &tab_part,
-                );
+                let scope =
+                    webview2_hooks::security_cert::cert_scope_for_tab(tab.is_private, &tab_part);
                 webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope(&scope);
                 webview2_hooks::clear_server_certificate_error_actions(wv);
                 webview2_hooks::clear_webview2_browsing_data_granular(
@@ -1289,15 +1291,15 @@ impl BrowserEngine {
         }
 
         if let Some(only_part) = target_partition {
-            if !cleared_parts.contains(only_part)
-                && self.workspace_contexts.contains_key(only_part)
+            if !cleared_parts.contains(only_part) && self.workspace_contexts.contains_key(only_part)
             {
                 self.runtime.queue_partition_wipe(only_part, wipe.clone());
             }
         } else {
             for mounted_part in self.workspace_contexts.keys() {
                 if !cleared_parts.contains(mounted_part) {
-                    self.runtime.queue_partition_wipe(mounted_part, wipe.clone());
+                    self.runtime
+                        .queue_partition_wipe(mounted_part, wipe.clone());
                 }
             }
         }

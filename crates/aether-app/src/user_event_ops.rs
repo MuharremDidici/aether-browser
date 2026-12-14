@@ -472,8 +472,10 @@ pub(crate) fn handle_user_event_ops(
         } => {
             for (&wid, bw) in &mut state.windows {
                 if should_broadcast_to_sibling(source_window_id, wid) {
-                    bw.engine
-                        .on_tab_groups_synced_from_sibling(&tab_groups, deleted_group_id.as_deref());
+                    bw.engine.on_tab_groups_synced_from_sibling(
+                        &tab_groups,
+                        deleted_group_id.as_deref(),
+                    );
                 }
             }
         }

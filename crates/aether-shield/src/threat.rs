@@ -221,8 +221,7 @@ impl ShieldEngine {
                     kind: "phishing".to_string(),
                     reason: format!(
                         "Deceptive URL credentials ('{}@{}') attempting to spoof destination",
-                        shown,
-                        host
+                        shown, host
                     ),
                     host,
                     rule: Some("aether:userinfo-phish-guard".to_string()),

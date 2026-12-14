@@ -781,7 +781,10 @@ fn create_unique_image_file(
             Err(err) => return Err(err),
         }
     }
-    let fallback = dir.join(format!("{stem}-{}.{ext}", &uuid::Uuid::new_v4().to_string()[..8]));
+    let fallback = dir.join(format!(
+        "{stem}-{}.{ext}",
+        &uuid::Uuid::new_v4().to_string()[..8]
+    ));
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1266,8 +1269,8 @@ pub fn ai_chat_sync_cancellable(
         }
         raw_bytes.extend_from_slice(&chunk[..n]);
     }
-    let raw = String::from_utf8(raw_bytes)
-        .map_err(|e| format!("Failed reading AI response: {e}"))?;
+    let raw =
+        String::from_utf8(raw_bytes).map_err(|e| format!("Failed reading AI response: {e}"))?;
 
     let parsed: Value =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid AI response JSON: {e}"))?;

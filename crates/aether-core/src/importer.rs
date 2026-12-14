@@ -219,7 +219,9 @@ pub fn detect_browsers_in_roots(
 
     if let Some(roaming) = roaming_app_data {
         let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
-        if let Some((profile_dir, bookmark_count)) = find_best_firefox_profile_for_detect(&profiles_dir) {
+        if let Some((profile_dir, bookmark_count)) =
+            find_best_firefox_profile_for_detect(&profiles_dir)
+        {
             let places_file = profile_dir.join("places.sqlite");
             let has_history = places_file.is_file();
             let history_count_estimate = if let Ok(meta) = fs::metadata(&places_file) {
