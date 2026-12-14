@@ -22,9 +22,18 @@ import {
 import { useI18n } from '../../i18n';
 import { renderDownloadFileIcon } from '../../utils/downloadIcons';
 import { computeItemDownloadProgress } from '../../utils/downloads';
-import { formatBytes, formatNumber, formatSpeed } from '../../utils/format';
+import {
+  formatBytes,
+  formatNumber,
+  formatSpeed,
+  isSafeNavigationUrl,
+} from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
 
 export const DownloadsPopover: React.FC = () => {
   const api = useApi();
@@ -40,6 +49,7 @@ export const DownloadsPopover: React.FC = () => {
 
   const isOpen = activePopover === 'downloads';
   const anchorRect = usePopoverAnchorRect(isOpen, [
+    popoverTriggerSelector('downloads'),
     ariaLabelButtonSelector(t('toolbar.downloads')),
     ariaLabelButtonSelector(t('menu.downloads')),
     ariaLabelButtonSelector(t('toolbar.moreTools')),
@@ -89,7 +99,7 @@ export const DownloadsPopover: React.FC = () => {
   const handleRetry = async (id: string, url: string) => {
     try {
       const resumed = await api.downloads.resume(id).catch(() => false);
-      if (!resumed && url) {
+      if (!resumed && url && isSafeNavigationUrl(url)) {
         await api.tabs.create({ url, activate: false });
       }
     } catch {

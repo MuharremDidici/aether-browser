@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   Check,
+  ChevronDown,
   Copy,
   ExternalLink,
   Eye,
@@ -13,49 +14,35 @@ import {
   ShieldCheck,
   Sparkles,
   User,
+  X,
 } from 'lucide-react';
-import { useApi, useOverlay, useTabsCore, useToast } from '../../store/useBrowserStore';
+import {
+  useApi,
+  useAutofillOverlay,
+  useOverlayCore,
+  useTabsCore,
+  useToast,
+} from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { scheduleClipboardAutoClear } from '../../utils/clipboard';
+import { clipboardAutoClear } from '../../utils/clipboard';
 import { AnchoredPopover } from '../AnchoredPopover';
+import { PasswordStrengthMeter } from '../vault/PasswordStrengthMeter';
+import {
+  MIN_MASTER_PASSWORD_LENGTH,
+  NEVER_SAVE_CHANGED_EVENT,
+  addNeverSaveOrigin,
+  loadNeverSaveOrigins,
+  removeNeverSaveOrigin,
+  scorePasswordStrength,
+} from '../vault/vaultUtils';
 import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
-
-const NEVER_SAVE_STORAGE_KEY = 'aether.vault.neverSaveOrigins';
-
-function loadNeverSaveOrigins(): string[] {
-  try {
-    const raw = localStorage.getItem(NEVER_SAVE_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function addNeverSaveOrigin(origin: string): void {
-  try {
-    const list = loadNeverSaveOrigins();
-    if (!list.includes(origin)) {
-      list.push(origin);
-      localStorage.setItem(NEVER_SAVE_STORAGE_KEY, JSON.stringify(list.slice(-200)));
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
 
 export const PasswordPopover: React.FC = () => {
   const api = useApi();
   const { activeTabId, openInternalPage } = useTabsCore();
-  const {
-    activePopover,
-    setActivePopover,
-    passwordPrompt,
-    setPasswordPrompt,
-    autofillState,
-    setAutofillState,
-  } = useOverlay();
+  const { activePopover, setActivePopover } = useOverlayCore();
+  const { passwordPrompt, setPasswordPrompt, autofillState, setAutofillState } =
+    useAutofillOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -68,8 +55,11 @@ export const PasswordPopover: React.FC = () => {
   const [generatedPreview, setGeneratedPreview] = useState('');
   const [copiedTotpId, setCopiedTotpId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [neverSaveOrigins, setNeverSaveOrigins] = useState<string[]>(() => loadNeverSaveOrigins());
+  const [showNeverSaveList, setShowNeverSaveList] = useState(false);
   const masterInputRef = useRef<HTMLInputElement>(null);
   const totpTimerRef = useRef<number | null>(null);
+  const masterStrength = useMemo(() => scorePasswordStrength(masterPass), [masterPass]);
 
   const isOpen = activePopover === 'password';
   const anchorRect = usePopoverAnchorRect(isOpen, [
@@ -88,11 +78,19 @@ export const PasswordPopover: React.FC = () => {
     if (!isOpen) {
       setGeneratedPreview('');
       setCopiedTotpId(null);
+      setShowNeverSaveList(false);
+    } else {
+      setNeverSaveOrigins(loadNeverSaveOrigins());
     }
   }, [passwordPrompt, isOpen]);
 
   useEffect(() => {
+    const sync = () => setNeverSaveOrigins(loadNeverSaveOrigins());
+    window.addEventListener(NEVER_SAVE_CHANGED_EVENT, sync);
+    window.addEventListener('storage', sync);
     return () => {
+      window.removeEventListener(NEVER_SAVE_CHANGED_EVENT, sync);
+      window.removeEventListener('storage', sync);
       if (totpTimerRef.current !== null) {
         window.clearTimeout(totpTimerRef.current);
       }
@@ -140,7 +138,7 @@ export const PasswordPopover: React.FC = () => {
 
   const ensureVaultUnlocked = async (initialized: boolean): Promise<boolean> => {
     if (!initialized) {
-      if (masterPass.length < 10) {
+      if (masterPass.length < MIN_MASTER_PASSWORD_LENGTH) {
         setErrorMsg(t('vault.minLengthError'));
         return false;
       }
@@ -286,8 +284,11 @@ export const PasswordPopover: React.FC = () => {
         showToast(t('common.actionFailed'), 'error');
         return;
       }
-      await navigator.clipboard.writeText(code.code);
-      scheduleClipboardAutoClear(code.code, 30_000);
+      const copied = await clipboardAutoClear(code.code, 30_000);
+      if (!copied) {
+        showToast(t('common.actionFailed'), 'error');
+        return;
+      }
       setCopiedTotpId(entryId);
       if (totpTimerRef.current !== null) window.clearTimeout(totpTimerRef.current);
       totpTimerRef.current = window.setTimeout(() => {
@@ -313,11 +314,12 @@ export const PasswordPopover: React.FC = () => {
         excludeAmbiguous: true,
       });
       setGeneratedPreview(generated);
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(generated);
-        scheduleClipboardAutoClear(generated, 30_000);
+      const copied = await clipboardAutoClear(generated, 30_000);
+      if (copied) {
+        showToast(`${t('vault.generate')} · ${t('common.copied')}`, 'shield');
+      } else {
+        showToast(t('common.actionFailed'), 'error');
       }
-      showToast(`${t('vault.generate')} · ${t('common.copied')}`, 'shield');
     } catch {
       showToast(t('common.actionFailed'), 'error');
     } finally {
@@ -430,14 +432,21 @@ export const PasswordPopover: React.FC = () => {
                     </button>
                   </div>
                   {!passwordPrompt.vaultInitialized && (
-                    <input
-                      type={showMaster ? 'text' : 'password'}
-                      aria-label={t('vault.confirmPlaceholder')}
-                      value={confirmPass}
-                      onChange={(e) => setConfirmPass(e.target.value)}
-                      placeholder={t('vault.confirmPlaceholder')}
-                      className="aether-input w-full h-8 px-2.5 text-[12px]"
-                    />
+                    <>
+                      <PasswordStrengthMeter
+                        length={masterPass.length}
+                        level={masterStrength.level}
+                        bits={masterStrength.bits}
+                      />
+                      <input
+                        type={showMaster ? 'text' : 'password'}
+                        aria-label={t('vault.confirmPlaceholder')}
+                        value={confirmPass}
+                        onChange={(e) => setConfirmPass(e.target.value)}
+                        placeholder={t('vault.confirmPlaceholder')}
+                        className="aether-input w-full h-8 px-2.5 text-[12px]"
+                      />
+                    </>
                   )}
                 </div>
               )}
@@ -505,14 +514,21 @@ export const PasswordPopover: React.FC = () => {
                   </button>
                 </div>
                 {!autofillState.initialized && (
-                  <input
-                    type={showMaster ? 'text' : 'password'}
-                    aria-label={t('vault.confirmPlaceholder')}
-                    value={confirmPass}
-                    onChange={(e) => setConfirmPass(e.target.value)}
-                    placeholder={t('vault.confirmPlaceholder')}
-                    className="aether-input w-full h-9 py-1.5 px-2.5 text-[12px]"
-                  />
+                  <>
+                    <PasswordStrengthMeter
+                      length={masterPass.length}
+                      level={masterStrength.level}
+                      bits={masterStrength.bits}
+                    />
+                    <input
+                      type={showMaster ? 'text' : 'password'}
+                      aria-label={t('vault.confirmPlaceholder')}
+                      value={confirmPass}
+                      onChange={(e) => setConfirmPass(e.target.value)}
+                      placeholder={t('vault.confirmPlaceholder')}
+                      className="aether-input w-full h-9 py-1.5 px-2.5 text-[12px]"
+                    />
+                  </>
                 )}
                 {errorMsg && (
                   <div className="rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] px-2.5 py-1.5 text-[11px] text-[var(--aether-danger-fg)]">
@@ -540,11 +556,7 @@ export const PasswordPopover: React.FC = () => {
                       key={entry.id}
                       className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-chrome-bg border border-chrome hover:border-chrome-strong transition-colors"
                     >
-                      <button
-                        type="button"
-                        onClick={() => void handleFillEntry(entry.id)}
-                        className="flex-1 min-w-0 text-left flex items-center gap-2.5"
-                      >
+                      <div className="flex-1 min-w-0 flex items-center gap-2.5">
                         <span className="w-7 h-7 rounded-lg bg-accent-soft text-accent text-[11.5px] font-bold flex items-center justify-center shrink-0">
                           {initial}
                         </span>
@@ -558,7 +570,7 @@ export const PasswordPopover: React.FC = () => {
                               : entry.origin}
                           </div>
                         </div>
-                      </button>
+                      </div>
                       <div className="flex items-center gap-1 shrink-0">
                         {entry.hasTotp && (
                           <button
@@ -631,6 +643,48 @@ export const PasswordPopover: React.FC = () => {
                 <div className="font-mono text-[11.5px] text-chrome break-all select-all bg-chrome-surface border border-chrome rounded-lg px-2 py-1.5">
                   {generatedPreview}
                 </div>
+              </div>
+            )}
+
+            {neverSaveOrigins.length > 0 && (
+              <div className="pt-1 border-t border-chrome space-y-1.5">
+                <button
+                  type="button"
+                  aria-expanded={showNeverSaveList}
+                  onClick={() => setShowNeverSaveList((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] text-chrome-muted hover:text-chrome hover:bg-chrome-hover transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Ban className="w-3 h-3" />
+                    <span>
+                      {t('vault.neverSaveTitle')} ({neverSaveOrigins.length})
+                    </span>
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${showNeverSaveList ? 'rotate-180' : ''}`}
+                  />
+                </button>
+                {showNeverSaveList && (
+                  <div className="max-h-28 overflow-y-auto space-y-1 px-1">
+                    {neverSaveOrigins.map((origin) => (
+                      <div
+                        key={origin}
+                        className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-chrome-bg border border-chrome text-[11px] font-mono"
+                      >
+                        <span className="truncate">{origin}</span>
+                        <button
+                          type="button"
+                          aria-label={`${t('vault.neverSaveRemove')}: ${origin}`}
+                          title={t('vault.neverSaveRemove')}
+                          onClick={() => removeNeverSaveOrigin(origin)}
+                          className="p-0.5 rounded text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>

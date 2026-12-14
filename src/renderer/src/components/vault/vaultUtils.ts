@@ -1,4 +1,49 @@
 export const MIN_MASTER_PASSWORD_LENGTH = 10;
+export const NEVER_SAVE_STORAGE_KEY = 'aether.vault.neverSaveOrigins';
+export const NEVER_SAVE_CHANGED_EVENT = 'aether:vault-never-save-changed';
+
+export function loadNeverSaveOrigins(): string[] {
+  try {
+    const raw = localStorage.getItem(NEVER_SAVE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveNeverSaveOrigins(origins: string[]): void {
+  try {
+    localStorage.setItem(NEVER_SAVE_STORAGE_KEY, JSON.stringify(origins.slice(-200)));
+    window.dispatchEvent(new Event(NEVER_SAVE_CHANGED_EVENT));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function addNeverSaveOrigin(origin: string): void {
+  const trimmed = origin.trim();
+  if (!trimmed) return;
+  const list = loadNeverSaveOrigins();
+  if (!list.includes(trimmed)) {
+    saveNeverSaveOrigins([...list, trimmed]);
+  }
+}
+
+export function removeNeverSaveOrigin(origin: string): void {
+  const list = loadNeverSaveOrigins();
+  const next = list.filter((item) => item !== origin);
+  if (next.length !== list.length) {
+    saveNeverSaveOrigins(next);
+  }
+}
+
+export function clearNeverSaveOrigins(): void {
+  saveNeverSaveOrigins([]);
+}
 
 export function normalizeTimestampMs(ts?: number | null): number {
   if (!ts || !Number.isFinite(ts)) return 0;
@@ -6,32 +51,84 @@ export function normalizeTimestampMs(ts?: number | null): number {
   return ts < 1_000_000_000_000 ? ts * 1000 : ts;
 }
 
+function hasSequentialRun(chars: string[]): boolean {
+  if (chars.length < 4) return false;
+  let asc = 1;
+  let desc = 1;
+  for (let i = 1; i < chars.length; i++) {
+    const prev = chars[i - 1]!.codePointAt(0) ?? 0;
+    const curr = chars[i]!.codePointAt(0) ?? 0;
+    if (curr === prev + 1) {
+      asc++;
+      desc = 1;
+    } else if (curr === prev - 1) {
+      desc++;
+      asc = 1;
+    } else {
+      asc = 1;
+      desc = 1;
+    }
+    if (asc >= 4 || desc >= 4) return true;
+  }
+  return false;
+}
+
 export function scorePasswordStrength(pwd: string): {
   level: 0 | 1 | 2 | 3 | 4;
   bits: number;
 } {
   if (!pwd) return { level: 0, bits: 0 };
+  const chars = Array.from(pwd);
+  const len = chars.length;
+  const hasLower = /[a-z]/u.test(pwd) || /\p{Ll}/u.test(pwd);
+  const hasUpper = /[A-Z]/u.test(pwd) || /\p{Lu}/u.test(pwd);
+  const hasDigits = /[0-9]/u.test(pwd) || /\p{Nd}/u.test(pwd);
+  const hasSymbols = /[^\p{L}\p{N}]/u.test(pwd);
+  const hasNonAscii = /[^\x00-\x7F]/u.test(pwd);
+
   let pool = 0;
-  const hasLower = /[a-z]/.test(pwd);
-  const hasUpper = /[A-Z]/.test(pwd);
-  const hasDigits = /[0-9]/.test(pwd);
-  const hasSymbols = /[^A-Za-z0-9]/.test(pwd);
   if (hasLower) pool += 26;
   if (hasUpper) pool += 26;
   if (hasDigits) pool += 10;
-  if (hasSymbols) pool += 24;
-  const bits = pool > 0 ? Math.round(pwd.length * Math.log2(pool)) : 0;
+  if (hasSymbols) pool += 23;
+  if (hasNonAscii && !hasLower && !hasUpper && !hasDigits && !hasSymbols) pool += 32;
+
+  const uniqueCount = new Set(chars).size;
+  const uniqueRatio = len > 0 ? uniqueCount / len : 0;
+  const hasRepeatRun = /(.)\1{2,}/u.test(pwd);
+  const hasSeq = hasSequentialRun(chars);
+
+  let effectiveLen = len;
+  if (uniqueCount <= 1) {
+    effectiveLen = 1;
+  } else if (uniqueRatio < 0.5) {
+    effectiveLen = Math.max(uniqueCount, len * uniqueRatio * 1.4);
+  }
+  if (hasRepeatRun && effectiveLen > 2) {
+    effectiveLen = Math.max(2, effectiveLen * 0.8);
+  }
+
+  const bits = pool > 0 ? Math.round(effectiveLen * Math.log2(pool)) : 0;
 
   let score = 0;
-  if (pwd.length >= MIN_MASTER_PASSWORD_LENGTH) score++;
-  if (pwd.length >= 14) score++;
+  if (len >= MIN_MASTER_PASSWORD_LENGTH) score++;
+  if (len >= 14) score++;
   if (hasLower && hasUpper) score++;
   if (hasDigits && hasSymbols) score++;
-  else if ((hasDigits || hasSymbols) && pwd.length >= MIN_MASTER_PASSWORD_LENGTH) score++;
+  else if ((hasDigits || hasSymbols || hasNonAscii) && len >= MIN_MASTER_PASSWORD_LENGTH) score++;
+
+  const classCount =
+    Number(hasLower) + Number(hasUpper) + Number(hasDigits) + Number(hasSymbols);
+
+  if (uniqueCount <= 2 || uniqueRatio < 0.35) {
+    score = Math.min(score, 1);
+  } else if (uniqueRatio < 0.55 || hasRepeatRun || (hasSeq && classCount < 3)) {
+    score = Math.max(1, score - 1);
+  }
 
   const level = Math.min(4, Math.max(1, score)) as 1 | 2 | 3 | 4;
   return {
-    level: pwd.length < MIN_MASTER_PASSWORD_LENGTH ? (Math.min(level, 1) as 1) : level,
+    level: len < MIN_MASTER_PASSWORD_LENGTH ? (Math.min(level, 1) as 1) : level,
     bits,
   };
 }

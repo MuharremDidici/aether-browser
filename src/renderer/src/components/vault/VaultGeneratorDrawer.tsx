@@ -94,7 +94,7 @@ export const VaultGeneratorDrawer: React.FC<VaultGeneratorDrawerProps> = ({
     if (genLower) pool += 26;
     if (genUpper) pool += 26;
     if (genNumbers) pool += 10;
-    if (genSymbols) pool += 22;
+    if (genSymbols) pool += 23;
     if (pool === 0) pool = 26;
     return Math.round(genLength * Math.log2(pool));
   }, [genLength, genLower, genUpper, genNumbers, genSymbols]);

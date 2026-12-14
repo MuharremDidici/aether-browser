@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Check,
   CheckCircle2,
   Flame,
   Globe,
+  KeyRound,
   Loader2,
   Lock,
   Plus,
@@ -18,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { TOR_EXIT_COUNTRIES } from '@shared/constants';
+import { resolveEffectiveShortcuts } from '@shared/shortcuts';
 import type { FilterListInfo, FilterListsStatus, UserAgentPreset } from '@shared/types';
 import type { ShieldConfig, TunnelMode } from '@shared/security-types';
 import {
@@ -29,7 +31,19 @@ import {
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatDate, formatNumber, isValidCustomProxyUrl } from '../../utils/format';
+import {
+  formatDate,
+  formatNumber,
+  isValidCustomProxyUrl,
+  resolveIntlLocale,
+} from '../../utils/format';
+import {
+  NEVER_SAVE_CHANGED_EVENT,
+  clearNeverSaveOrigins,
+  loadNeverSaveOrigins,
+  normalizeTimestampMs,
+  removeNeverSaveOrigin,
+} from '../vault/vaultUtils';
 import { ToggleSwitch } from '../ToggleSwitch';
 import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
 
@@ -56,11 +70,6 @@ function isValidHttpsUrl(raw: string): boolean {
   } catch {
     return false;
   }
-}
-
-function normalizeTimestampMs(ts?: number): number {
-  if (!ts || !Number.isFinite(ts) || ts <= 0) return 0;
-  return ts < 1_000_000_000_000 ? ts * 1000 : ts;
 }
 
 export const PrivacySecuritySection: React.FC<{
@@ -109,9 +118,23 @@ export const PrivacySecuritySection: React.FC<{
   const [switchingMode, setSwitchingMode] = useState(false);
   const [rotatingCircuit, setRotatingCircuit] = useState(false);
   const [chunkSizeDraft, setChunkSizeDraft] = useState<number>(tunnelConfig.dpiChunkSize ?? 2);
+  const [neverSaveOrigins, setNeverSaveOrigins] = useState<string[]>(() => loadNeverSaveOrigins());
   const chunkTimerRef = useRef<number | null>(null);
   const updateTunnelConfigRef = useRef(updateTunnelConfig);
   updateTunnelConfigRef.current = updateTunnelConfig;
+
+  const clearDataShortcut = useMemo(
+    () => resolveEffectiveShortcuts(settings.shortcutOverrides)['privacy.clear-data'],
+    [settings.shortcutOverrides]
+  );
+
+  const regionNames = useMemo(() => {
+    try {
+      return new Intl.DisplayNames([resolveIntlLocale(lang) ?? lang], { type: 'region' });
+    } catch {
+      return null;
+    }
+  }, [lang]);
 
   useEffect(() => {
     setChunkSizeDraft(tunnelConfig.dpiChunkSize ?? 2);
@@ -136,6 +159,9 @@ export const PrivacySecuritySection: React.FC<{
 
   useEffect(() => {
     let active = true;
+    const syncNeverSave = () => setNeverSaveOrigins(loadNeverSaveOrigins());
+    window.addEventListener(NEVER_SAVE_CHANGED_EVENT, syncNeverSave);
+    window.addEventListener('storage', syncNeverSave);
     api.security
       .getFilterLists()
       .then((res) => {
@@ -148,6 +174,8 @@ export const PrivacySecuritySection: React.FC<{
       });
     return () => {
       active = false;
+      window.removeEventListener(NEVER_SAVE_CHANGED_EVENT, syncNeverSave);
+      window.removeEventListener('storage', syncNeverSave);
       if (chunkTimerRef.current !== null) {
         window.clearTimeout(chunkTimerRef.current);
         chunkTimerRef.current = null;
@@ -169,6 +197,7 @@ export const PrivacySecuritySection: React.FC<{
     setSwitchingMode(true);
     try {
       await setTunnelMode(mode);
+      onSettingSaved?.();
     } catch {
       showToast(t('common.actionFailed'), 'error');
     } finally {
@@ -221,6 +250,7 @@ export const PrivacySecuritySection: React.FC<{
         const fresh = await api.security.getFilterLists();
         setFilterStatus(fresh);
       }
+      onSettingSaved?.();
       showToast(`${fl.name}: ${enabled ? t('common.active') : t('common.disabled')}`, 'shield');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
@@ -258,6 +288,7 @@ export const PrivacySecuritySection: React.FC<{
         const fresh = await api.security.getFilterLists();
         setFilterStatus(fresh);
       }
+      onSettingSaved?.();
       showToast(`${t('filters.title')}: ${trimmed}`, 'shield');
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
@@ -280,6 +311,7 @@ export const PrivacySecuritySection: React.FC<{
         const fresh = await api.security.getFilterLists();
         setFilterStatus(fresh);
       }
+      onSettingSaved?.();
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     } finally {
@@ -395,7 +427,7 @@ export const PrivacySecuritySection: React.FC<{
     if (tunnelStatus.state === 'connected') {
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)] text-[10.5px] font-semibold">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-success-fg)]" />
           {t('tunnel.statusConnected')}
         </span>
       );
@@ -403,7 +435,7 @@ export const PrivacySecuritySection: React.FC<{
     if (tunnelStatus.state === 'connecting') {
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[10.5px] font-semibold">
-          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-warning-fg)] animate-pulse" />
           {t('tunnel.statusConnecting')}
         </span>
       );
@@ -411,7 +443,7 @@ export const PrivacySecuritySection: React.FC<{
     if (tunnelStatus.state === 'error') {
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[10.5px] font-semibold">
-          <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--aether-danger-fg)]" />
           {t('tunnel.statusError')}
         </span>
       );
@@ -453,7 +485,7 @@ export const PrivacySecuritySection: React.FC<{
       id: 'proxy',
       label: t('tunnel.modeProxy'),
       desc: t('tunnel.modeProxyDesc'),
-      icon: <Server className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400" />,
+      icon: <Server className="w-3.5 h-3.5 text-[var(--aether-warning-fg)]" />,
     },
     {
       id: 'tor',
@@ -660,7 +692,9 @@ export const PrivacySecuritySection: React.FC<{
               ariaLabel={t('tunnel.autoConnectOnStart')}
               checked={Boolean(tunnelConfig.autoConnectOnStart)}
               onChange={(v) => {
-                void updateTunnelConfig({ autoConnectOnStart: v });
+                void updateTunnelConfig({ autoConnectOnStart: v })
+                  .then(() => onSettingSaved?.())
+                  .catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
             />
           </SettingRow>
@@ -673,7 +707,9 @@ export const PrivacySecuritySection: React.FC<{
               ariaLabel={t('tunnel.dpiSplitSni')}
               checked={Boolean(tunnelConfig.dpiSplitSni)}
               onChange={(v) => {
-                void updateTunnelConfig({ dpiSplitSni: v });
+                void updateTunnelConfig({ dpiSplitSni: v })
+                  .then(() => onSettingSaved?.())
+                  .catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
             />
           </SettingRow>
@@ -719,16 +755,27 @@ export const PrivacySecuritySection: React.FC<{
               aria-label={t('tunnel.exitCountry')}
               value={tunnelConfig.torExitCountry || ''}
               onChange={(e) => {
-                void updateTunnelConfig({ torExitCountry: e.target.value });
+                void updateTunnelConfig({ torExitCountry: e.target.value })
+                  .then(() => onSettingSaved?.())
+                  .catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
               className="px-2.5 py-1.5 rounded-xl bg-chrome-input border border-chrome text-[12px] text-chrome"
             >
               <option value="">{t('tunnel.exitCountryAuto')}</option>
-              {TOR_EXIT_COUNTRIES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.label}
-                </option>
-              ))}
+              {TOR_EXIT_COUNTRIES.map((c) => {
+                const code = c.code.toUpperCase();
+                let localized: string | undefined;
+                try {
+                  localized = regionNames?.of(code);
+                } catch {
+                  localized = undefined;
+                }
+                return (
+                  <option key={c.code} value={c.code}>
+                    {localized ? `${localized} (${code})` : c.label}
+                  </option>
+                );
+              })}
             </select>
           </SettingRow>
 
@@ -740,7 +787,9 @@ export const PrivacySecuritySection: React.FC<{
               ariaLabel={t('tunnel.blockLanInTor')}
               checked={Boolean(tunnelConfig.blockLanInTor)}
               onChange={(v) => {
-                void updateTunnelConfig({ blockLanInTor: v });
+                void updateTunnelConfig({ blockLanInTor: v })
+                  .then(() => onSettingSaved?.())
+                  .catch(() => showToast(t('common.actionFailed'), 'error'));
               }}
             />
           </SettingRow>
@@ -1037,7 +1086,7 @@ export const PrivacySecuritySection: React.FC<{
       {/* Clear Data & Panic Burn */}
       <SettingCard title={t('settings.clearDataTitle')}>
         <div className="flex items-center justify-between gap-3">
-          <kbd className="aether-kbd">Ctrl+Shift+Delete</kbd>
+          {clearDataShortcut ? <kbd className="aether-kbd">{clearDataShortcut}</kbd> : <span />}
           <button
             type="button"
             onClick={() => setClearDataModalOpen(true)}
@@ -1069,7 +1118,7 @@ export const PrivacySecuritySection: React.FC<{
                 type="button"
                 disabled={burning}
                 onClick={() => void handlePanicBurn()}
-                className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-[12px] font-semibold disabled:opacity-50"
+                className="px-3 py-1.5 rounded-xl bg-[var(--aether-danger-fg)] text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
               >
                 {burning ? t('panic.burning') : t('panic.button')}
               </button>
@@ -1078,7 +1127,7 @@ export const PrivacySecuritySection: React.FC<{
             <button
               type="button"
               onClick={() => setPanicConfirm(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:bg-rose-600/30 text-[12px] font-semibold"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[12px] font-semibold"
             >
               <Flame className="w-3.5 h-3.5" />
               {t('panic.button')}
@@ -1231,9 +1280,11 @@ export const PrivacySecuritySection: React.FC<{
                   type="button"
                   aria-label={`${t('common.delete')} ${domain}`}
                   onClick={() => {
-                    void toggleForgetfulDomain(domain).catch(() => {
-                      showToast(t('common.actionFailed'), 'error');
-                    });
+                    void toggleForgetfulDomain(domain)
+                      .then(() => onSettingSaved?.())
+                      .catch(() => {
+                        showToast(t('common.actionFailed'), 'error');
+                      });
                   }}
                   className="p-0.5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ml-0.5"
                 >
@@ -1287,6 +1338,57 @@ export const PrivacySecuritySection: React.FC<{
                     })
                   }
                   className="p-0.5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)]"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </SettingCard>
+
+      {/* Vault Never-Save Password Origins */}
+      <SettingCard
+        title={t('vault.neverSaveTitle')}
+        description={t('vault.neverSaveDesc')}
+        headerAction={
+          neverSaveOrigins.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                clearNeverSaveOrigins();
+                onSettingSaved?.();
+                showToast(t('common.clear'), 'info');
+              }}
+              className="text-[11px] font-medium text-[var(--aether-danger-fg)] hover:underline"
+            >
+              {t('common.clear')}
+            </button>
+          ) : undefined
+        }
+      >
+        {neverSaveOrigins.length === 0 ? (
+          <p className="text-[11px] text-chrome-muted">{t('vault.neverSaveEmpty')}</p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {neverSaveOrigins.map((originItem) => (
+              <span
+                key={originItem}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-chrome-bg border border-chrome text-[11px] font-mono"
+              >
+                <KeyRound className="w-3 h-3 text-chrome-muted shrink-0" />
+                <span className="truncate max-w-[240px]" title={originItem}>
+                  {originItem}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`${t('vault.neverSaveRemove')}: ${originItem}`}
+                  title={t('vault.neverSaveRemove')}
+                  onClick={() => {
+                    removeNeverSaveOrigin(originItem);
+                    onSettingSaved?.();
+                  }}
+                  className="p-0.5 rounded-md text-chrome-muted hover:text-[var(--aether-danger-fg)] hover:bg-[var(--aether-danger-bg)] ml-0.5"
                 >
                   <X className="w-3 h-3" />
                 </button>

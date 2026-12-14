@@ -128,8 +128,8 @@ export const StartupSection: React.FC<{
       if (!result.canceled && result.path) {
         setDownloadDirInput(result.path);
         setDownloadDirError('');
-        lastSavedDownloadDirRef.current = result.path;
         await api.settings.update({ downloadDirectory: result.path });
+        lastSavedDownloadDirRef.current = result.path;
         onSettingSaved?.();
         showToast(t('settings.savedToast'), 'success');
       }
@@ -148,9 +148,9 @@ export const StartupSection: React.FC<{
     }
     setDownloadDirError('');
     if (trimmed === lastSavedDownloadDirRef.current) return;
-    lastSavedDownloadDirRef.current = trimmed;
     await runSettingUpdate(async () => {
       await api.settings.update({ downloadDirectory: trimmed });
+      lastSavedDownloadDirRef.current = trimmed;
       showToast(t('settings.savedToast'), 'success');
     });
   };
@@ -162,10 +162,15 @@ export const StartupSection: React.FC<{
       setSessionError(t('sessions.namePlaceholder'));
       return;
     }
-    setSessionError('');
     const openList = tabs
       .filter((tb) => !tb.isPrivate)
       .map((tb) => ({ url: tb.url, title: tb.title }));
+    if (openList.length === 0) {
+      setSessionError(t('sessions.empty'));
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
+    setSessionError('');
     try {
       await api.sessions.save(name, openList);
       setSessionName('');
@@ -189,9 +194,9 @@ export const StartupSection: React.FC<{
     setHomepageError('');
     setHomepageInput(validated);
     if (validated === lastSavedHomepageRef.current) return;
-    lastSavedHomepageRef.current = validated;
     await runSettingUpdate(async () => {
       await api.settings.update({ homepageUrl: validated });
+      lastSavedHomepageRef.current = validated;
       showToast(t('settings.savedToast'), 'success');
     });
   };

@@ -24,7 +24,11 @@ import { useI18n } from '../../i18n';
 import { formatMB } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { Checkbox } from '../Checkbox';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
 
 const ECO_PROFILES: {
   mode: EcoMode;
@@ -85,6 +89,7 @@ export const EcoPopover: React.FC = () => {
 
   const isOpen = activePopover === 'eco';
   const anchorRect = usePopoverAnchorRect(isOpen, [
+    popoverTriggerSelector('eco'),
     ariaLabelButtonSelector(t('eco.title')),
     ariaLabelButtonSelector(t('controlCenter.title')),
     ariaLabelButtonSelector(t('toolbar.moreTools')),
@@ -322,7 +327,14 @@ export const EcoPopover: React.FC = () => {
             <div className="flex items-center justify-between text-[11.5px]">
               <Checkbox
                 checked={limiter.cpuLimitEnabled}
-                onChange={(checked) => void updateLimiter({ cpuLimitEnabled: checked })}
+                onChange={(checked) => {
+                  if (cpuTimerRef.current !== null) {
+                    window.clearTimeout(cpuTimerRef.current);
+                    cpuTimerRef.current = null;
+                  }
+                  pendingCpuRef.current = null;
+                  void updateLimiter({ cpuLimitEnabled: checked });
+                }}
                 label={
                   <span className="inline-flex items-center gap-1.5">
                     <Cpu className="w-3.5 h-3.5 text-[var(--aether-info-fg)]" />
@@ -357,7 +369,14 @@ export const EcoPopover: React.FC = () => {
             <div className="flex items-center justify-between text-[11.5px]">
               <Checkbox
                 checked={limiter.ramLimitEnabled}
-                onChange={(checked) => void updateLimiter({ ramLimitEnabled: checked })}
+                onChange={(checked) => {
+                  if (ramTimerRef.current !== null) {
+                    window.clearTimeout(ramTimerRef.current);
+                    ramTimerRef.current = null;
+                  }
+                  pendingRamRef.current = null;
+                  void updateLimiter({ ramLimitEnabled: checked });
+                }}
                 label={
                   <span className="inline-flex items-center gap-1.5">
                     <MemoryStick className="w-3.5 h-3.5 text-[var(--aether-success-fg)]" />
@@ -400,7 +419,8 @@ export const EcoPopover: React.FC = () => {
                     ? !limiter.networkLimitEnabled ||
                       (limiter.networkDownloadKbps === 0 && limiter.networkUploadKbps === 0)
                     : limiter.networkLimitEnabled &&
-                      limiter.networkDownloadKbps === preset.downKbps;
+                      limiter.networkDownloadKbps === preset.downKbps &&
+                      limiter.networkUploadKbps === preset.upKbps;
                 return (
                   <button
                     key={preset.label}

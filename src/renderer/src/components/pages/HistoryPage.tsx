@@ -8,9 +8,10 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatTime, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
+import { formatTime, getHostname, isInternalUrl, isSafeChromeImageSrc, isSafeNavigationUrl } from '../../utils/format';
 import { getGroupColorHex } from '../../utils/theme';
 import { Checkbox } from '../Checkbox';
+import { getLocalizedWorkspaceName } from '../TabItem';
 
 const HISTORY_PAGE_SIZE = 50;
 
@@ -23,6 +24,8 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
 
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedScope, setSelectedScope] = useState<string>(activeWorkspaceId);
   const [queryLimit, setQueryLimit] = useState(HISTORY_PAGE_SIZE);
@@ -61,12 +64,15 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
 
   const load = useCallback(async () => {
     const seq = ++querySeqRef.current;
+    setLoadError(false);
     try {
       const wsParam = effectiveScope === 'all' ? null : effectiveScope;
-      const list = await api.history.query(search.trim() || undefined, queryLimit, wsParam);
+      const list = await api.history.query(search.trim() || undefined, queryLimit + 1, wsParam);
       if (querySeqRef.current !== seq) return;
-      setEntries(list);
-      const validIds = new Set(list.map((item) => item.id));
+      setHasMore(list.length > queryLimit);
+      const trimmed = list.slice(0, queryLimit);
+      setEntries(trimmed);
+      const validIds = new Set(trimmed.map((item) => item.id));
       setSelectedIds((prev) => {
         if (prev.size === 0) return prev;
         const next = new Set<string>();
@@ -78,6 +84,8 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
     } catch {
       if (querySeqRef.current === seq) {
         setEntries([]);
+        setHasMore(false);
+        setLoadError(true);
       }
     } finally {
       if (querySeqRef.current === seq) {
@@ -133,6 +141,10 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   }, [entries, t]);
 
   const openUrl = (url: string, background = false) => {
+    if (!isSafeNavigationUrl(url)) {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
     if (background) {
       void api.tabs.create({ url, activate: false }).catch(() => {
         showToast(t('common.actionFailed'), 'error');
@@ -300,7 +312,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                   className="w-2 h-2 rounded-full"
                   style={{ backgroundColor: getGroupColorHex(activeWorkspace.color) }}
                 />
-                {activeWorkspace.name}
+                {getLocalizedWorkspaceName(activeWorkspace, t)}
               </span>
             )}
           </div>
@@ -324,7 +336,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                     className="w-2 h-2 rounded-full shrink-0"
                     style={{ backgroundColor: getGroupColorHex(ws.color) }}
                   />
-                  <span>{ws.name}</span>
+                  <span>{getLocalizedWorkspaceName(ws, t)}</span>
                 </button>
               );
             })}
@@ -418,6 +430,23 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                 />
               ))}
             </div>
+          ) : loadError ? (
+            <div className="aether-card rounded-2xl text-center py-14 px-6 space-y-3">
+              <div className="w-11 h-11 mx-auto rounded-2xl bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] flex items-center justify-center">
+                <Clock className="w-5 h-5" />
+              </div>
+              <div className="text-[13.5px] font-semibold text-chrome">{t('history.loadError')}</div>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoading(true);
+                  void load();
+                }}
+                className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome"
+              >
+                {t('common.retry')}
+              </button>
+            </div>
           ) : grouped.length === 0 ? (
             <div className="aether-card rounded-2xl text-center py-14 px-6 space-y-2.5">
               <div className="w-11 h-11 mx-auto rounded-2xl bg-accent-soft text-accent flex items-center justify-center">
@@ -491,7 +520,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                                   className="w-1.5 h-1.5 rounded-full shrink-0"
                                   style={{ backgroundColor: getGroupColorHex(ws.color) }}
                                 />
-                                {ws.name}
+                                {getLocalizedWorkspaceName(ws, t)}
                               </span>
                             );
                           })()}
@@ -600,7 +629,7 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                   })}
                 </div>
               ))}
-              {entries.length >= queryLimit && (
+              {hasMore && (
                 <div className="flex justify-center pt-2">
                   <button
                     type="button"

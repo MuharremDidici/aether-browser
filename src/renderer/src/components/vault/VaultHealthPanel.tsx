@@ -5,16 +5,26 @@ import type {
   VaultEntrySummary,
   VaultHealthReport,
 } from '@shared/security-types';
-import { useApi } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 
-export type HealthFilterKind = 'all' | 'weak' | 'short' | 'reused' | 'old' | 'missingTotp';
+export type HealthFilterKind =
+  | 'all'
+  | 'breached'
+  | 'weak'
+  | 'short'
+  | 'reused'
+  | 'old'
+  | 'missingTotp';
 
 export interface VaultHealthPanelProps {
   compact?: boolean;
   entries: VaultEntrySummary[];
   health: VaultHealthReport | null;
   scoreColor: string;
+  breachReport?: VaultBreachReport | null;
+  checkingBreaches?: boolean;
+  breachError?: boolean;
+  onCheckBreaches?: () => void;
   onEditEntry: (entryId: string) => void;
 }
 
@@ -23,32 +33,14 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
   entries,
   health,
   scoreColor,
+  breachReport = null,
+  checkingBreaches = false,
+  breachError = false,
+  onCheckBreaches,
   onEditEntry,
 }) => {
-  const api = useApi();
   const { t } = useI18n();
-
-  const [checkingBreaches, setCheckingBreaches] = useState(false);
-  const [breachReport, setBreachReport] = useState<VaultBreachReport | null>(null);
-  const [breachError, setBreachError] = useState(false);
   const [activeFilter, setActiveFilter] = useState<HealthFilterKind>('all');
-
-  const handleCheckBreaches = async () => {
-    if (checkingBreaches) return;
-    setCheckingBreaches(true);
-    setBreachError(false);
-    try {
-      const report = await api.vault.checkBreaches();
-      setBreachReport(report);
-      if (report.error) {
-        setBreachError(true);
-      }
-    } catch {
-      setBreachError(true);
-    } finally {
-      setCheckingBreaches(false);
-    }
-  };
 
   const breachCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -59,6 +51,10 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
   }, [breachReport]);
 
   const shortIdSet = useMemo(() => {
+    const rawShortIds = (health as (VaultHealthReport & { shortIds?: string[] }) | null)?.shortIds;
+    if (Array.isArray(rawShortIds)) {
+      return new Set<string>(rawShortIds);
+    }
     const set = new Set<string>();
     for (const issue of health?.issues ?? []) {
       if (
@@ -69,7 +65,7 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
       }
     }
     return set;
-  }, [health?.issues]);
+  }, [health]);
 
   const healthIssueItems = useMemo(() => {
     if (!health) return [];
@@ -211,8 +207,8 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
           </div>
           <button
             type="button"
-            disabled={checkingBreaches || entries.length === 0}
-            onClick={() => void handleCheckBreaches()}
+            disabled={checkingBreaches || entries.length === 0 || !onCheckBreaches}
+            onClick={onCheckBreaches}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingBreaches ? 'animate-spin' : ''}`} />
@@ -228,24 +224,40 @@ export const VaultHealthPanel: React.FC<VaultHealthPanelProps> = ({
         ) : (
           breachReport && (
             <div
-              className={`flex items-center gap-2 px-3 py-2 rounded-xl text-[12px] font-medium ${
+              className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12px] font-medium ${
                 breachReport.breachedEntries.length > 0
                   ? 'bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]'
                   : 'bg-[var(--aether-success-bg)] text-[var(--aether-success-fg)]'
               }`}
             >
-              {breachReport.breachedEntries.length > 0 ? (
-                <>
-                  <ShieldAlert className="w-4 h-4 shrink-0" />
-                  <span>
-                    {t('vault.breachFound', { count: breachReport.breachedEntries.length })}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>{t('vault.breachSafe')}</span>
-                </>
+              <div className="flex items-center gap-2 min-w-0">
+                {breachReport.breachedEntries.length > 0 ? (
+                  <>
+                    <ShieldAlert className="w-4 h-4 shrink-0" />
+                    <span>
+                      {t('vault.breachFound', { count: breachReport.breachedEntries.length })}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>{t('vault.breachSafe')}</span>
+                  </>
+                )}
+              </div>
+              {breachReport.breachedEntries.length > 0 && (
+                <button
+                  type="button"
+                  aria-pressed={activeFilter === 'breached'}
+                  onClick={() => toggleFilter('breached')}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold shrink-0 transition-colors ${
+                    activeFilter === 'breached'
+                      ? 'bg-accent text-[var(--aether-accent-fg)] border-accent'
+                      : 'bg-chrome-surface/80 text-chrome border-chrome hover:border-accent'
+                  }`}
+                >
+                  {activeFilter === 'breached' ? t('common.all') : t('vault.healthBreached')}
+                </button>
               )}
             </div>
           )

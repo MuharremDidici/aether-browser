@@ -418,7 +418,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           <button
             type="button"
             onClick={() => void handleRetry()}
-            disabled={!activeTabId}
+            disabled={!resolvedTabId}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[13px] font-semibold hover:opacity-90 disabled:opacity-50 shadow-sm"
           >
             <RotateCw className="w-4 h-4" />
@@ -428,7 +428,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           <button
             type="button"
             onClick={() => void handleGoBack()}
-            disabled={!activeTabId || !activeTab?.canGoBack}
+            disabled={!resolvedTabId || !resolvedTab?.canGoBack}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-chrome-bg border border-chrome hover:bg-chrome-hover text-chrome text-[13px] font-medium disabled:opacity-45 disabled:cursor-not-allowed"
           >
             <ArrowLeft className="w-4 h-4" />
@@ -480,7 +480,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
                 <button
                   type="button"
                   onClick={() => setConfirmCertBypass(true)}
-                  disabled={!activeTabId}
+                  disabled={!resolvedTabId}
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] hover:opacity-90 text-[var(--aether-danger-fg)] text-[13px] font-medium disabled:opacity-50"
                 >
                   <ShieldOff className="w-4 h-4" />

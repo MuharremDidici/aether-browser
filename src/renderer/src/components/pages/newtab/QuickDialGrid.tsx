@@ -259,10 +259,27 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
       let active = false;
       let currentOverId: string | null = dial.id;
       let prevUserSelect = '';
+      let rafId: number | null = null;
+      let lastX = e.clientX;
+      let lastY = e.clientY;
+
+      const updateHitTarget = () => {
+        rafId = null;
+        const hit = document
+          .elementsFromPoint(lastX, lastY)
+          .find((el): el is HTMLElement => el instanceof HTMLElement && Boolean(el.dataset.dialId));
+        const overId = hit?.dataset.dialId ?? null;
+        if (overId && overId !== currentOverId) {
+          currentOverId = overId;
+          setDragOverDialId(overId);
+        }
+      };
 
       const onMove = (ev: PointerEvent) => {
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
+        lastX = ev.clientX;
+        lastY = ev.clientY;
         if (!active) {
           if (Math.hypot(dx, dy) < 6) return;
           active = true;
@@ -273,17 +290,16 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
           setDraggedDialId(dial.id);
           setDragOverDialId(dial.id);
         }
-        const hit = document
-          .elementsFromPoint(ev.clientX, ev.clientY)
-          .find((el): el is HTMLElement => el instanceof HTMLElement && Boolean(el.dataset.dialId));
-        const overId = hit?.dataset.dialId ?? null;
-        if (overId && overId !== currentOverId) {
-          currentOverId = overId;
-          setDragOverDialId(overId);
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(updateHitTarget);
         }
       };
 
       const finish = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
         window.removeEventListener('pointermove', onMove, true);
         window.removeEventListener('pointerup', onUp, true);
         window.removeEventListener('pointercancel', onCancel, true);

@@ -15,13 +15,16 @@ import {
   X,
 } from 'lucide-react';
 import type { Bookmark } from '@shared/types';
+import * as sharedConstants from '@shared/constants';
 import { useApi, useBookmarks, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { isSafeChromeImageSrc } from '../../utils/format';
+import { isSafeChromeImageSrc, isSafeNavigationUrl } from '../../utils/format';
 import { Checkbox } from '../Checkbox';
 import { normalizeQuickDialUrl as validateBookmarkUrl } from './newtab/ntpTypes';
 
-const DEFAULT_BOOKMARK_FOLDER = 'Bookmarks Bar';
+const BOOKMARKS_BAR_FOLDER_ID =
+  (sharedConstants as { BOOKMARKS_BAR_FOLDER_ID?: string }).BOOKMARKS_BAR_FOLDER_ID ??
+  'Bookmarks Bar';
 const CUSTOM_FOLDERS_STORAGE_KEY = 'aether.bookmarks.customFolders';
 const BOOKMARKS_PAGE_SIZE = 50;
 const MAX_IMPORT_HTML_BYTES = 20 * 1024 * 1024;
@@ -37,7 +40,7 @@ function loadCustomFolders(): string[] {
         parsed
           .filter((f): f is string => typeof f === 'string')
           .map((f) => f.trim())
-          .filter((f) => Boolean(f) && f !== DEFAULT_BOOKMARK_FOLDER)
+          .filter((f) => Boolean(f) && f !== BOOKMARKS_BAR_FOLDER_ID)
       )
     );
   } catch {
@@ -68,7 +71,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const [adding, setAdding] = useState(false);
   const [formTitle, setFormTitle] = useState('');
   const [formUrl, setFormUrl] = useState('');
-  const [formFolder, setFormFolder] = useState(DEFAULT_BOOKMARK_FOLDER);
+  const [formFolder, setFormFolder] = useState(BOOKMARKS_BAR_FOLDER_ID);
   const [urlError, setUrlError] = useState('');
   const [titleError, setTitleError] = useState('');
 
@@ -89,18 +92,27 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const getFolderDisplay = (folderName: string) =>
-    folderName === DEFAULT_BOOKMARK_FOLDER ? t('bookmarks.barDefault') : folderName;
+    folderName === BOOKMARKS_BAR_FOLDER_ID ? t('bookmarks.barDefault') : folderName;
+
+  const isProtectedBarFolderName = (name: string) => {
+    const normalized = name.trim().toLowerCase();
+    const localizedDefault = t('bookmarks.barDefault').trim().toLowerCase();
+    return (
+      normalized === BOOKMARKS_BAR_FOLDER_ID.toLowerCase() ||
+      (localizedDefault.length > 0 && normalized === localizedDefault)
+    );
+  };
 
   const folders = useMemo(() => {
-    const set = new Set<string>([DEFAULT_BOOKMARK_FOLDER, ...customFolders]);
-    bookmarks.forEach((b) => set.add(b.folder || DEFAULT_BOOKMARK_FOLDER));
+    const set = new Set<string>([BOOKMARKS_BAR_FOLDER_ID, ...customFolders]);
+    bookmarks.forEach((b) => set.add(b.folder || BOOKMARKS_BAR_FOLDER_ID));
     return Array.from(set);
   }, [bookmarks, customFolders]);
 
   const folderCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const bm of bookmarks) {
-      const f = bm.folder || DEFAULT_BOOKMARK_FOLDER;
+      const f = bm.folder || BOOKMARKS_BAR_FOLDER_ID;
       counts.set(f, (counts.get(f) ?? 0) + 1);
     }
     return counts;
@@ -109,7 +121,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return bookmarks.filter((b) => {
-      if (selectedFolder !== 'ALL' && (b.folder || DEFAULT_BOOKMARK_FOLDER) !== selectedFolder) {
+      if (selectedFolder !== 'ALL' && (b.folder || BOOKMARKS_BAR_FOLDER_ID) !== selectedFolder) {
         return false;
       }
       if (!q) return true;
@@ -138,6 +150,10 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const canDragReorder = !search.trim();
 
   const openBookmark = (url: string, background = false) => {
+    if (!isSafeNavigationUrl(url)) {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
     if (background) {
       void api.tabs.create({ url, activate: false }).catch(() => {
         showToast(t('common.actionFailed'), 'error');
@@ -171,7 +187,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       return;
     }
     setUrlError('');
-    const folderVal = formFolder.trim() || DEFAULT_BOOKMARK_FOLDER;
+    const folderVal = formFolder.trim() || BOOKMARKS_BAR_FOLDER_ID;
     try {
       if (editing) {
         await api.bookmarks.update(editing.id, {
@@ -205,6 +221,11 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       setFolderError(t('bookmarks.folderNamePlaceholder'));
       return;
     }
+    if (isProtectedBarFolderName(name)) {
+      setFolderError(t('bookmarks.barProtected'));
+      showToast(t('bookmarks.barProtected'), 'error');
+      return;
+    }
     setFolderError('');
     if (!folders.includes(name)) {
       setCustomFolders((prev) => {
@@ -225,7 +246,12 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       showToast(t('bookmarks.folderNamePlaceholder'), 'error');
       return;
     }
-    if (nextName === oldName || oldName === DEFAULT_BOOKMARK_FOLDER) {
+    if (oldName === BOOKMARKS_BAR_FOLDER_ID || isProtectedBarFolderName(nextName)) {
+      showToast(t('bookmarks.barProtected'), 'error');
+      setRenamingFolder(null);
+      return;
+    }
+    if (nextName === oldName) {
       setRenamingFolder(null);
       return;
     }
@@ -247,7 +273,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
   };
 
   const handleDeleteFolder = async (name: string) => {
-    if (name === DEFAULT_BOOKMARK_FOLDER) return;
+    if (name === BOOKMARKS_BAR_FOLDER_ID) return;
     try {
       await api.bookmarks.deleteFolder(name);
       setCustomFolders((prev) => {
@@ -290,13 +316,17 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
     try {
-      const results = await Promise.allSettled(ids.map((id) => api.bookmarks.remove(id)));
       const failedIds = new Set<string>();
-      results.forEach((res, idx) => {
-        if (res.status === 'rejected' && ids[idx]) {
-          failedIds.add(ids[idx]);
-        }
-      });
+      const CHUNK_SIZE = 20;
+      for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+        const chunk = ids.slice(i, i + CHUNK_SIZE);
+        const results = await Promise.allSettled(chunk.map((id) => api.bookmarks.remove(id)));
+        results.forEach((res, idx) => {
+          if (res.status === 'rejected' && chunk[idx]) {
+            failedIds.add(chunk[idx]);
+          }
+        });
+      }
       setSelectedIds(failedIds);
       setConfirmBulkDelete(false);
       await refreshBookmarks();
@@ -367,7 +397,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
       setSelectedIds(new Set());
       setConfirmBulkDelete(false);
     } else {
-      setSelectedIds(new Set(visibleBookmarks.map((b) => b.id)));
+      setSelectedIds(new Set(filtered.map((b) => b.id)));
     }
   };
 
@@ -395,7 +425,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 setFormTitle('');
                 setFormUrl('https://');
                 setFormFolder(
-                  selectedFolder === 'ALL' ? DEFAULT_BOOKMARK_FOLDER : selectedFolder
+                  selectedFolder === 'ALL' ? BOOKMARKS_BAR_FOLDER_ID : selectedFolder
                 );
                 setUrlError('');
                 setTitleError('');
@@ -507,7 +537,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
               </button>
 
               {folders.map((f) => {
-                const isDefault = f === DEFAULT_BOOKMARK_FOLDER;
+                const isDefault = f === BOOKMARKS_BAR_FOLDER_ID;
                 const isRenaming = renamingFolder === f;
                 const isDeleting = confirmDeleteFolder === f;
                 const count = folderCounts.get(f) ?? 0;
@@ -797,7 +827,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                         setFormTitle('');
                         setFormUrl('https://');
                         setFormFolder(
-                          selectedFolder === 'ALL' ? DEFAULT_BOOKMARK_FOLDER : selectedFolder
+                          selectedFolder === 'ALL' ? BOOKMARKS_BAR_FOLDER_ID : selectedFolder
                         );
                         setUrlError('');
                         setAdding(true);
@@ -884,7 +914,7 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                         </button>
                         {!compact && (
                           <span className="text-[11px] px-2 py-0.5 rounded bg-chrome-elevated text-chrome-muted shrink-0">
-                            {getFolderDisplay(bm.folder || DEFAULT_BOOKMARK_FOLDER)}
+                            {getFolderDisplay(bm.folder || BOOKMARKS_BAR_FOLDER_ID)}
                           </span>
                         )}
                         <div
@@ -928,8 +958,9 @@ export const BookmarksPage: React.FC<{ compact?: boolean }> = ({ compact = false
                               setAdding(false);
                               setFormTitle(bm.title);
                               setFormUrl(bm.url);
-                              setFormFolder(bm.folder || DEFAULT_BOOKMARK_FOLDER);
+                              setFormFolder(bm.folder || BOOKMARKS_BAR_FOLDER_ID);
                               setUrlError('');
+                              setTitleError('');
                             }}
                             className="p-1 rounded hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
                           >

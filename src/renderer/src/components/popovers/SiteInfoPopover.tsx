@@ -30,7 +30,11 @@ import { useI18n } from '../../i18n';
 import { formatDate, formatNumber, getHostname, isInternalUrl } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
 
 const normalizeCertTimestampMs = (ts: number): number =>
   ts > 1_000_000_000_000 ? ts : ts * 1000;
@@ -53,7 +57,7 @@ export const SiteInfoPopover: React.FC = () => {
   const { showToast } = useToast();
   const { t, lang } = useI18n();
 
-  const [sitePerms, setSitePerms] = useState<SitePermissionRecord[]>([]);
+  const [sitePerms, setSitePerms] = useState<SitePermissionRecord[] | null>(null);
   const [showMorePerms, setShowMorePerms] = useState(false);
   const [togglingForgetful, setTogglingForgetful] = useState(false);
   const [clearingSiteData, setClearingSiteData] = useState(false);
@@ -61,6 +65,7 @@ export const SiteInfoPopover: React.FC = () => {
 
   const isOpen = activePopover === 'site-info' && Boolean(activeTab);
   const anchorRect = usePopoverAnchorRect(isOpen, [
+    popoverTriggerSelector('site-info'),
     ariaLabelButtonSelector(t('omnibox.siteSecurity')),
     '.aether-omnibox',
   ]);
@@ -89,10 +94,12 @@ export const SiteInfoPopover: React.FC = () => {
   useEffect(() => {
     if (!isOpen) {
       setShowMorePerms(false);
+      setSitePerms(null);
       return;
     }
     if (isInternal || !origin) return;
     let alive = true;
+    setSitePerms(null);
     api.security
       .getPermissions(origin)
       .then((list) => {
@@ -126,7 +133,7 @@ export const SiteInfoPopover: React.FC = () => {
   ];
 
   const info = activeSiteSecurity;
-  const mergedPerms = sitePerms.length > 0 ? sitePerms : (info?.permissions ?? []);
+  const mergedPerms = sitePerms !== null ? sitePerms : (info?.permissions ?? []);
 
   const getDecision = (perm: PermissionType): PermissionDecision => {
     const found = mergedPerms.find((p) => p.permission === perm);
@@ -148,7 +155,8 @@ export const SiteInfoPopover: React.FC = () => {
         setSitePerms(updated);
       } else {
         setSitePerms((prev) => {
-          const rest = prev.filter((p) => p.permission !== perm);
+          const base = prev ?? info?.permissions ?? [];
+          const rest = base.filter((p) => p.permission !== perm);
           return [...rest, { origin, permission: perm, decision, updatedAt: Date.now() }];
         });
       }
@@ -175,19 +183,13 @@ export const SiteInfoPopover: React.FC = () => {
 
   const handleClearSiteCookiesAndData = async () => {
     if (isInternal || clearingSiteData) return;
+    if (!api.security.clearSiteData) {
+      showToast(t('common.actionFailed'), 'error');
+      return;
+    }
     setClearingSiteData(true);
     try {
-      if (api.security.clearSiteData) {
-        await api.security.clearSiteData(origin, activeWorkspace?.partition);
-      } else {
-        await api.security.clearBrowsingData({
-          cookies: true,
-          localStorage: true,
-          storage: true,
-          cache: false,
-          partition: activeWorkspace?.partition,
-        });
-      }
+      await api.security.clearSiteData(origin, activeWorkspace?.partition);
       await refreshSiteSecurity();
       showToast(t('siteInfo.siteDataCleared'), 'shield');
     } catch {

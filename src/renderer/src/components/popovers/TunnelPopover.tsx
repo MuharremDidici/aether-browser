@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -27,10 +27,20 @@ import {
   useTunnel,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatBytes, formatNumber, isInternalUrl, isValidCustomProxyUrl } from '../../utils/format';
+import {
+  formatBytes,
+  formatNumber,
+  isInternalUrl,
+  isValidCustomProxyUrl,
+  resolveIntlLocale,
+} from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { ToggleSwitch } from '../ToggleSwitch';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
 
 const DOH_PROVIDERS: Array<{ id: string; labelKey: string }> = [
   { id: 'cloudflare', labelKey: 'doh.cloudflare' },
@@ -87,10 +97,19 @@ export const TunnelPopover: React.FC = () => {
 
   const isOpen = activePopover === 'tunnel';
   const anchorRect = usePopoverAnchorRect(isOpen, [
+    popoverTriggerSelector('tunnel'),
     ariaLabelButtonSelector(t('tunnel.title')),
     ariaLabelButtonSelector(t('controlCenter.title')),
     ariaLabelButtonSelector(t('toolbar.moreTools')),
   ]);
+
+  const regionNames = useMemo(() => {
+    try {
+      return new Intl.DisplayNames([resolveIntlLocale(lang) ?? lang], { type: 'region' });
+    } catch {
+      return null;
+    }
+  }, [lang]);
 
   useEffect(() => {
     setCustomDohDraft(settings.shield.dohCustomUrl || tunnelStatus.dohCustomUrl || '');
@@ -277,8 +296,8 @@ export const TunnelPopover: React.FC = () => {
       mode: 'proxy',
       title: t('tunnel.modeProxy'),
       desc: t('tunnel.modeProxyDesc'),
-      icon: <Server className="w-4 h-4 text-amber-500 dark:text-amber-400" />,
-      activeClass: 'border-amber-500/45 bg-amber-500/10 dark:bg-amber-400/15',
+      icon: <Server className="w-4 h-4 text-[var(--aether-warning-fg)]" />,
+      activeClass: 'border-[var(--aether-warning-border)] bg-[var(--aether-warning-bg)]',
     },
     {
       mode: 'tor',
@@ -299,7 +318,7 @@ export const TunnelPopover: React.FC = () => {
     : isTor
       ? 'bg-[var(--aether-info-bg)] border-[var(--aether-accent-soft-30)] text-[var(--aether-info-fg)]'
       : isProxy
-        ? 'bg-amber-500/10 dark:bg-amber-400/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+        ? 'bg-[var(--aether-warning-bg)] border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
         : isFastDpi
           ? 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
           : isDohMode
@@ -513,20 +532,32 @@ export const TunnelPopover: React.FC = () => {
                 value={tunnelConfig.torExitCountry || ''}
                 onChange={(e) => {
                   const next = e.target.value;
-                  void updateTunnelConfig({ torExitCountry: next }).then((res) => {
-                    if (res && activeTab && !isInternalUrl(activeTab.url)) {
-                      api.tabs.reload(activeTab.id, true).catch(() => {});
-                    }
-                  });
+                  void updateTunnelConfig({ torExitCountry: next })
+                    .then((res) => {
+                      if (res && activeTab && !isInternalUrl(activeTab.url)) {
+                        api.tabs.reload(activeTab.id, true).catch(() => {});
+                      }
+                    })
+                    .catch(() => showToast(t('common.actionFailed'), 'error'));
                 }}
                 className="aether-input w-full px-2.5 py-1.5 text-[11.5px]"
               >
                 <option value="">{t('tunnel.exitCountryAuto')}</option>
-                {TOR_EXIT_COUNTRIES.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.label}
-                  </option>
-                ))}
+                {TOR_EXIT_COUNTRIES.map((c) => {
+                  const code = c.code.toUpperCase();
+                  let localized: string | undefined;
+                  try {
+                    localized = regionNames?.of(code);
+                  } catch {
+                    localized = undefined;
+                  }
+                  const displayLabel = localized ? `${localized} (${code})` : c.label;
+                  return (
+                    <option key={c.code} value={c.code}>
+                      {displayLabel}
+                    </option>
+                  );
+                })}
               </select>
               <p className="text-[10px] text-chrome-muted leading-snug">
                 {t('tunnel.exitCountryHint')}
@@ -540,13 +571,13 @@ export const TunnelPopover: React.FC = () => {
 
         {/* Custom SOCKS5 / HTTP/HTTPS Upstream Proxy Endpoint */}
         {isProxy && (
-          <div className="rounded-xl bg-chrome-bg border border-amber-500/35 p-3 space-y-2">
+          <div className="rounded-xl bg-chrome-bg border border-[var(--aether-warning-border)] p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor="tunnel-custom-proxy-url"
                 className="text-[11.5px] font-semibold text-chrome flex items-center gap-1.5 min-w-0"
               >
-                <Server className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 shrink-0" />
+                <Server className="w-3.5 h-3.5 text-[var(--aether-warning-fg)] shrink-0" />
                 <span className="truncate">{t('tunnel.customProxyLabel')}</span>
               </label>
               {tunnelStatus.customProxyDisplay && (

@@ -35,7 +35,11 @@ import { formatBytes, formatNumber, getHostname, isInternalUrl } from '../../uti
 import { AnchoredPopover } from '../AnchoredPopover';
 import { Checkbox } from '../Checkbox';
 import { ToggleSwitch } from '../ToggleSwitch';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
 
 export const ShieldPopover: React.FC = () => {
   const api = useApi();
@@ -56,6 +60,7 @@ export const ShieldPopover: React.FC = () => {
 
   const isOpen = activePopover === 'shield';
   const anchorRect = usePopoverAnchorRect(isOpen, [
+    popoverTriggerSelector('shield'),
     ariaLabelButtonSelector(t('shield.title')),
     '.aether-omnibox',
   ]);
@@ -84,7 +89,12 @@ export const ShieldPopover: React.FC = () => {
   const shield = settings.shield;
   const isInternal = !activeTab || isInternalUrl(activeTab.url);
   const origin = activeSiteSecurity?.origin || activeTab?.url || '';
-  const host = isInternal ? '' : getHostname(origin || activeTab?.url || '');
+  const host = isInternal
+    ? ''
+    : getHostname(origin || activeTab?.url || '')
+        .trim()
+        .replace(/\.+$/, '')
+        .toLowerCase();
   const isWhitelisted = activeSiteSecurity?.isWhitelisted ?? false;
   const siteActive = shield.enabled && !isWhitelisted;
   const siteOverride: SiteShieldOverride | undefined = host ? shield.siteOverrides?.[host] : undefined;
@@ -187,8 +197,8 @@ export const ShieldPopover: React.FC = () => {
   };
 
   const tabBlocked = activeTab
-    ? recentBlocked.filter((ev) => !ev.tabId || ev.tabId === activeTab.id)
-    : recentBlocked;
+    ? recentBlocked.filter((ev) => ev.tabId === activeTab.id)
+    : [];
 
   const footerContent = !confirmBurn ? (
     <div className="grid grid-cols-2 gap-2">
@@ -223,7 +233,7 @@ export const ShieldPopover: React.FC = () => {
           type="button"
           disabled={burning}
           onClick={() => void handlePanicBurn()}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-red-600 text-white text-[11.5px] font-semibold hover:bg-red-700 disabled:opacity-50"
+          className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-[var(--aether-danger-fg)] text-[var(--aether-accent-fg)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50"
         >
           <Flame className="w-3.5 h-3.5" />
           {burning ? t('panic.burning') : t('panic.button')}
@@ -353,7 +363,7 @@ export const ShieldPopover: React.FC = () => {
             <div className="border-t border-chrome">
               <button
                 type="button"
-                disabled={!shield.enabled}
+                disabled={!siteActive}
                 aria-expanded={showSiteControls}
                 onClick={() => setShowSiteControls((v) => !v)}
                 className="w-full flex items-center justify-between px-3 py-2 text-[11.5px] font-medium text-chrome-secondary hover:text-chrome hover:bg-chrome-hover disabled:opacity-45 transition-colors"
@@ -369,24 +379,24 @@ export const ShieldPopover: React.FC = () => {
               {showSiteControls && (
                 <div
                   className={`px-3 pb-3 pt-2 space-y-2 border-t border-chrome bg-chrome-surface/60 ${
-                    !shield.enabled ? 'opacity-50 pointer-events-none' : ''
+                    !siteActive ? 'opacity-50 pointer-events-none' : ''
                   }`}
                 >
                   <Checkbox
                     checked={effectiveSite.blockAds}
-                    disabled={!shield.enabled}
+                    disabled={!siteActive}
                     onChange={(v) => void updateSiteOverride({ blockAds: v })}
                     label={t('settings.blockAds')}
                   />
                   <Checkbox
                     checked={effectiveSite.blockTrackers}
-                    disabled={!shield.enabled}
+                    disabled={!siteActive}
                     onChange={(v) => void updateSiteOverride({ blockTrackers: v })}
                     label={t('settings.blockTrackers')}
                   />
                   <Checkbox
                     checked={effectiveSite.blockScripts}
-                    disabled={!shield.enabled}
+                    disabled={!siteActive}
                     onChange={(v) => void updateSiteOverride({ blockScripts: v })}
                     label={
                       <span className="inline-flex items-center gap-1.5">
@@ -397,27 +407,28 @@ export const ShieldPopover: React.FC = () => {
                   />
                   <Checkbox
                     checked={effectiveSite.antiFingerprint}
-                    disabled={!shield.enabled}
+                    disabled={!siteActive}
                     onChange={(v) => void updateSiteOverride({ antiFingerprint: v })}
                     label={t('shield.antiFingerprint')}
                   />
                   <Checkbox
                     checked={effectiveSite.blockThirdPartyCookies}
-                    disabled={!shield.enabled}
+                    disabled={!siteActive}
                     onChange={(v) => void updateSiteOverride({ blockThirdPartyCookies: v })}
                     label={t('shield.block3pCookies')}
                   />
                   <Checkbox
                     checked={effectiveSite.httpsOnly}
-                    disabled={!shield.enabled}
+                    disabled={!siteActive}
                     onChange={(v) => void updateSiteOverride({ httpsOnly: v })}
                     label={t('shield.httpsOnly')}
                   />
                   {siteOverride && (
                     <button
                       type="button"
+                      disabled={!siteActive}
                       onClick={() => void handleResetSiteOverride()}
-                      className="aether-btn-secondary w-full py-1.5 text-[11px]"
+                      className="aether-btn-secondary w-full py-1.5 text-[11px] disabled:opacity-50"
                     >
                       <RotateCcw className="w-3 h-3" />
                       {t('shield.siteOverrideReset')}

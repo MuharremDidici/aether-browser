@@ -34,7 +34,11 @@ import {
 } from '../../utils/theme';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { Checkbox } from '../Checkbox';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
 
 const WORKSPACE_ICONS = [
   'globe',
@@ -274,8 +278,8 @@ export const WorkspacePopover: React.FC = () => {
 
   const isOpen = activePopover === 'workspace';
   const anchorRect = usePopoverAnchorRect(isOpen, [
+    popoverTriggerSelector('workspace'),
     ariaLabelButtonSelector(t('workspace.title')),
-    '[data-popover-trigger="workspace"]',
   ]);
 
   useEffect(() => {

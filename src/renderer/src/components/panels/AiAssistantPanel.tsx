@@ -41,14 +41,41 @@ function consumePrivatePendingAiPrompt(): string {
   return val;
 }
 
-function loadSavedMessages(): AiChatMessage[] {
+interface PanelChatMessage extends AiChatMessage {
+  kind?: 'chat' | 'summarize';
+  summarizeTabId?: string;
+  summarizeLang?: string;
+}
+
+function normalizeChatHistoryForApi(history: PanelChatMessage[]): AiChatMessage[] {
+  const out: AiChatMessage[] = [];
+  for (const msg of history) {
+    const clean: AiChatMessage = {
+      role: msg.role,
+      content: msg.content,
+      ...(msg.timestamp !== undefined ? { timestamp: msg.timestamp } : {}),
+    };
+    const prev = out[out.length - 1];
+    if (prev && prev.role === 'user' && clean.role === 'user') {
+      out[out.length - 1] = {
+        ...clean,
+        content: `${prev.content}\n\n${clean.content}`,
+      };
+    } else {
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function loadSavedMessages(): PanelChatMessage[] {
   try {
     const raw = sessionStorage.getItem(AI_CHAT_STORAGE_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .filter((item): item is AiChatMessage => {
+      .filter((item): item is PanelChatMessage => {
         if (!item || typeof item !== 'object') return false;
         const candidate = item as Record<string, unknown>;
         if (candidate.role !== 'user' && candidate.role !== 'assistant') return false;
@@ -79,7 +106,7 @@ export const AiAssistantPanel: React.FC = () => {
   isPrivateModeRef.current = isPrivateMode;
   const prevPrivateModeRef = useRef(isPrivateMode);
 
-  const [messages, setMessages] = useState<AiChatMessage[]>(() =>
+  const [messages, setMessages] = useState<PanelChatMessage[]>(() =>
     isPrivateMode ? [] : loadSavedMessages()
   );
   const [input, setInput] = useState('');
@@ -100,6 +127,7 @@ export const AiAssistantPanel: React.FC = () => {
     prevPrivateModeRef.current = isPrivateMode;
     requestSeqRef.current += 1;
     setLoading(false);
+    setInput('');
     setErrorBanner(null);
     setStoppedNotice(false);
     setConfirmClear(false);
@@ -186,13 +214,13 @@ export const AiAssistantPanel: React.FC = () => {
           : t('ai.providerOllama');
 
   const runChatRequest = useCallback(
-    async (historyToSend: AiChatMessage[]) => {
+    async (historyToSend: PanelChatMessage[]) => {
       const seq = ++requestSeqRef.current;
       setLoading(true);
       setErrorBanner(null);
       setStoppedNotice(false);
       try {
-        const res = await api.ai.chat(historyToSend, {
+        const res = await api.ai.chat(normalizeChatHistoryForApi(historyToSend), {
           tabId: includeContext && isWebPage ? (activeTabId ?? undefined) : undefined,
           includePageContext: includeContext && isWebPage,
         });
@@ -226,7 +254,7 @@ export const AiAssistantPanel: React.FC = () => {
     const text = (overrideText ?? input).trim();
     if (!text || loading || needsKey) return;
 
-    const userMsg: AiChatMessage = {
+    const userMsg: PanelChatMessage = {
       role: 'user',
       content: text,
       timestamp: Date.now(),
@@ -238,42 +266,59 @@ export const AiAssistantPanel: React.FC = () => {
     await runChatRequest(nextHistory);
   };
 
+  const runSummarizeRequest = useCallback(
+    async (targetTabId: string, targetLang: string) => {
+      const seq = ++requestSeqRef.current;
+      setLoading(true);
+      setErrorBanner(null);
+      setStoppedNotice(false);
+      try {
+        const res = await api.ai.summarizeTab(targetTabId, targetLang);
+        if (requestSeqRef.current !== seq) return;
+        if (!res.ok) {
+          const errMsg = res.error || res.message || t('ai.summarizeFailed');
+          setErrorBanner(errMsg);
+          showToast(errMsg, 'error');
+          return;
+        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: 'assistant',
+            content: res.message,
+            timestamp: Date.now(),
+            kind: 'summarize',
+            summarizeTabId: targetTabId,
+            summarizeLang: targetLang,
+          },
+        ]);
+      } catch (err) {
+        if (requestSeqRef.current !== seq) return;
+        const msg = err instanceof Error ? err.message : t('ai.summarizeFailed');
+        setErrorBanner(msg);
+        showToast(msg, 'error');
+      } finally {
+        if (requestSeqRef.current === seq) {
+          setLoading(false);
+        }
+      }
+    },
+    [api, t, showToast]
+  );
+
   const handleSummarize = async () => {
     if (!activeTabId || !isWebPage || loading || needsKey) return;
-    const seq = ++requestSeqRef.current;
-    const promptMsg: AiChatMessage = {
+    const promptMsg: PanelChatMessage = {
       role: 'user',
       content: `${t('ai.summarizePage')}: ${activeTab?.title || activeTab?.url}`,
       timestamp: Date.now(),
+      kind: 'summarize',
+      summarizeTabId: activeTabId,
+      summarizeLang: lang,
     };
     setMessages((prev) => [...prev, promptMsg]);
-    setLoading(true);
-    setErrorBanner(null);
-    setStoppedNotice(false);
     setConfirmClear(false);
-    try {
-      const res = await api.ai.summarizeTab(activeTabId, lang);
-      if (requestSeqRef.current !== seq) return;
-      if (!res.ok) {
-        const errMsg = res.error || res.message || t('ai.summarizeFailed');
-        setErrorBanner(errMsg);
-        showToast(errMsg, 'error');
-        return;
-      }
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', content: res.message, timestamp: Date.now() },
-      ]);
-    } catch (err) {
-      if (requestSeqRef.current !== seq) return;
-      const msg = err instanceof Error ? err.message : t('ai.summarizeFailed');
-      setErrorBanner(msg);
-      showToast(msg, 'error');
-    } finally {
-      if (requestSeqRef.current === seq) {
-        setLoading(false);
-      }
-    }
+    await runSummarizeRequest(activeTabId, lang);
   };
 
   const handleStop = (showNotice = true) => {
@@ -286,13 +331,30 @@ export const AiAssistantPanel: React.FC = () => {
 
   const handleRegenerate = async (assistantIdx: number) => {
     if (loading || needsKey) return;
+    const assistantMsg = messages[assistantIdx];
     let cutIdx = assistantIdx - 1;
     while (cutIdx >= 0 && messages[cutIdx]?.role !== 'user') {
       cutIdx--;
     }
     if (cutIdx < 0) return;
+    const userTrigger = messages[cutIdx];
     const baseHistory = messages.slice(0, cutIdx + 1);
     setMessages(baseHistory);
+    const summarizeTabId =
+      assistantMsg?.kind === 'summarize'
+        ? (assistantMsg.summarizeTabId ?? activeTabId)
+        : userTrigger?.kind === 'summarize'
+          ? (userTrigger.summarizeTabId ?? activeTabId)
+          : undefined;
+    const summarizeLang =
+      assistantMsg?.summarizeLang ?? userTrigger?.summarizeLang ?? lang;
+    if (
+      (assistantMsg?.kind === 'summarize' || userTrigger?.kind === 'summarize') &&
+      summarizeTabId
+    ) {
+      await runSummarizeRequest(summarizeTabId, summarizeLang);
+      return;
+    }
     await runChatRequest(baseHistory);
   };
 

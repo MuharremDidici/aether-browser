@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   ChevronRight,
@@ -19,11 +19,12 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { EcoMode } from '@shared/types';
+import type { EcoMode, ThemeMode } from '@shared/types';
 import {
   useApi,
+  useAutofillOverlay,
   useMetrics,
-  useOverlay,
+  useOverlayCore,
   useSettingsCore,
   useShieldStats,
   useTabsCore,
@@ -38,11 +39,14 @@ import { AnchoredPopover } from '../AnchoredPopover';
 import {
   ariaLabelButtonSelector,
   getControlCenterAnchorSource,
+  popoverTriggerSelector,
   setControlCenterAnchorSource,
   usePopoverAnchorRect,
 } from './usePopoverAnchor';
 
 const ECO_ORDER: EcoMode[] = ['balanced', 'eco', 'ultra-eco', 'performance'];
+const LAST_DARK_THEME_KEY = 'aether.lastDarkTheme';
+const LAST_LIGHT_THEME_KEY = 'aether.lastLightTheme';
 
 export const ControlCenterPopover: React.FC = () => {
   const api = useApi();
@@ -62,11 +66,12 @@ export const ControlCenterPopover: React.FC = () => {
     readerContent,
     zenMode,
     setZenMode,
-    autofillState,
-    passwordPrompt,
-  } = useOverlay();
+  } = useOverlayCore();
+  const { autofillState, passwordPrompt } = useAutofillOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
+
+  const [mediaFaviconFailed, setMediaFaviconFailed] = useState(false);
 
   const isOpen = activePopover === 'control-center';
   const anchorSource = isOpen ? getControlCenterAnchorSource() : null;
@@ -74,6 +79,7 @@ export const ControlCenterPopover: React.FC = () => {
     if (anchorSource === 'vertical') {
       return [
         '[data-control-center-anchor="vertical"]',
+        popoverTriggerSelector('control-center'),
         ariaLabelButtonSelector(t('controlCenter.title')),
         '.aether-omnibox',
       ];
@@ -81,11 +87,13 @@ export const ControlCenterPopover: React.FC = () => {
     if (anchorSource) {
       return [
         `[data-control-center-anchor="${anchorSource}"]`,
+        popoverTriggerSelector('control-center'),
         ariaLabelButtonSelector(t('controlCenter.title')),
         '.aether-omnibox',
       ];
     }
     return [
+      popoverTriggerSelector('control-center'),
       ariaLabelButtonSelector(t('controlCenter.title')),
       '[data-control-center-anchor="vertical"]',
       '.aether-omnibox',
@@ -93,12 +101,23 @@ export const ControlCenterPopover: React.FC = () => {
   }, [anchorSource, t]);
   const anchorRect = usePopoverAnchorRect(isOpen, anchorSelectors);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    return () => {
+      setControlCenterAnchorSource(null);
+    };
+  }, [isOpen]);
+
   const { sessions, loadSessions } = useMediaSessions(isOpen);
 
   const primaryMedia = useMemo(() => {
     if (sessions.length === 0) return null;
     return sessions.find((s) => s.isAudible && !s.isPaused) ?? sessions[0] ?? null;
   }, [sessions]);
+
+  useEffect(() => {
+    setMediaFaviconFailed(false);
+  }, [primaryMedia?.favicon]);
 
   if (!isOpen) return null;
 
@@ -184,10 +203,54 @@ export const ControlCenterPopover: React.FC = () => {
       .catch(() => showToast(t('common.actionFailed'), 'error'));
   };
 
-  const handleSwitchTheme = (theme: 'dark' | 'light') => {
+  const handleSwitchTheme = (targetPolarity: 'dark' | 'light') => {
+    if (
+      settings.theme !== 'system' &&
+      !settings.themeScheduleEnabled &&
+      resolveThemePolarity(settings.theme) === targetPolarity
+    ) {
+      return;
+    }
+    try {
+      if (settings.theme !== 'system') {
+        const currentPolarity = resolveThemePolarity(settings.theme);
+        if (currentPolarity === 'dark') {
+          localStorage.setItem(LAST_DARK_THEME_KEY, settings.theme);
+        } else {
+          localStorage.setItem(LAST_LIGHT_THEME_KEY, settings.theme);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    let nextTheme: ThemeMode = targetPolarity;
+    try {
+      const saved = localStorage.getItem(
+        targetPolarity === 'dark' ? LAST_DARK_THEME_KEY : LAST_LIGHT_THEME_KEY
+      ) as ThemeMode | null;
+      if (saved && saved !== 'system' && resolveThemePolarity(saved) === targetPolarity) {
+        nextTheme = saved;
+      } else if (
+        targetPolarity === 'dark' &&
+        settings.themeScheduleDarkTheme &&
+        resolveThemePolarity(settings.themeScheduleDarkTheme) === 'dark'
+      ) {
+        nextTheme = settings.themeScheduleDarkTheme;
+      } else if (
+        targetPolarity === 'light' &&
+        settings.themeScheduleLightTheme &&
+        resolveThemePolarity(settings.themeScheduleLightTheme) === 'light'
+      ) {
+        nextTheme = settings.themeScheduleLightTheme;
+      }
+    } catch {
+      // fallback to 'dark' | 'light'
+    }
+
     void api.settings
       .update({
-        theme,
+        theme: nextTheme,
         ...(settings.themeScheduleEnabled ? { themeScheduleEnabled: false } : {}),
       })
       .catch(() => showToast(t('common.actionFailed'), 'error'));
@@ -461,10 +524,11 @@ export const ControlCenterPopover: React.FC = () => {
           <div className="surface-specular flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-chrome-bg border border-chrome">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="w-8 h-8 rounded-lg bg-chrome-surface border border-chrome flex items-center justify-center shrink-0">
-                {isSafeChromeImageSrc(primaryMedia.favicon) ? (
+                {isSafeChromeImageSrc(primaryMedia.favicon) && !mediaFaviconFailed ? (
                   <img
                     src={primaryMedia.favicon}
                     alt=""
+                    onError={() => setMediaFaviconFailed(true)}
                     className="w-4 h-4 rounded-sm object-contain"
                   />
                 ) : (
