@@ -13,7 +13,7 @@ Aether v2 eliminates Electron entirely (`electron`, `electron-vite`, `src/main/`
 2. **Smart Delayed `ICoreWebView2_3::TrySuspend()`:** Suspends hidden background tabs at **0.0% CPU / 0.0% GPU** after the Eco profile's configured delay while strictly sparing active, split-view, pinned, audible, internal, and `about:blank` tabs. Resumes in **< 25 ms**.
 3. **Active Opera GX+ Resource Limiters:** Real Win32 Job Object CPU caps, progressive RAM limiters (`EmptyWorkingSet` + `SetMemoryUsageTargetLevel(LOW)` + Hard Limit tab hibernation), and real CDP Network throttling (`Network.emulateNetworkConditions`).
 4. **< 5 ms Warm Adblock Engine Init:** `aether-shield` persists a pre-compiled `adblock-rust` binary snapshot cache on disk so startup avoids re-parsing tens of thousands of text rules.
-5. **Aura Glass + Eco Split-Context Chrome UI:** Granular React contexts (`Settings`, `Telemetry`, `Overlay`, `Tabs`), conditional popover/modal mounting, Aura Glass translucent `backdrop-filter` chrome surfaces on active overlays and rails (`.aether-glass`, `.aether-glass-popover`, `.aether-glass-capsule`, `.aether-rail-card`, `.surface-popover`) with automatic `backdrop-filter: none` fallback under Eco/Ultra-Eco (`.eco-reduced-motion`, `html.aether-eco`), `.high-contrast`, and `prefers-reduced-motion`, plus strictly conditional non-idle status indicators (no continuous decorative pulse animations).
+5. **Aura Glass + Eco 26-Context Chrome UI:** 26 granular React contexts (`SettingsCoreContext`, `MetricsContext`, `ShieldStatsContext`, `OverlayCoreContext`, `TabsCoreContext`, etc. — no monolithic `TelemetryContext`), lazy-mounted popovers/modals, Win32 `SetWindowRgn` cutout region clipping (`window:set-overlay-cutouts`) for 60 FPS live-over-video floating overlays, and Aura Glass translucent `backdrop-filter` chrome surfaces with automatic `backdrop-filter: none` fallback under Eco/Ultra-Eco (`.eco-reduced-motion`, `html.aether-eco`), `.high-contrast`, and `prefers-reduced-motion`.
 
 ---
 
@@ -34,7 +34,7 @@ Orchestrated by `crates/aether-core/src/hibernation.rs`, `crates/aether-app/src/
 ### Tier 2 — Full Tab Hibernation (Complete WebView Destruction)
 - **Trigger:** When a background tab remains idle past `policy.hibernate_after_minutes`, when the **RAM Hard Limit** selects heaviest idle tabs (`select_tabs_for_ram_limit`), or on manual **Hibernate / Hibernate All Inactive (`Ctrl+Shift+E`)**.
 - **Eligibility (`is_tab_eligible_for_hibernation`):** Enforces the same active/split/pinned/audible/internal/`about:blank` guards.
-- **Mechanism:** Destroys the child `ICoreWebView2Controller` completely, terminating its OS renderer process and reclaiming **100%** of its RAM (**0 MB renderer RAM**; only ~2 KB of metadata remains in Rust). Clicking the tab recreates a fresh child WebView2 in its workspace container.
+- **Mechanism:** Destroys the child `ICoreWebView2Controller` completely, terminating its OS renderer process and reclaiming **100%** of its RAM (**0 MB renderer RAM**; only ~2 KB of metadata remains in Rust). Clicking the tab recreates a fresh child WebView2 in its workspace container (`Profiles/<partition>/`).
 
 ---
 
@@ -88,18 +88,18 @@ Every commercial news/social site loads 20–60 third-party ad, analytics, sessi
 - Explicit `flush()` on clean exit guarantees zero data loss and removes the `session.active` crash sentinel.
 
 ### 6.2 Aether-Scoped Background Telemetry (`crates/aether-core/src/telemetry.rs` & `main.rs`)
-- Telemetry runs on a **dedicated background Rust thread** (never blocking the `tao` UI event loop) and pushes snapshots via `window.__aetherEmit(event:metrics-updated)`.
+- Telemetry runs on a **dedicated background Rust thread** (never blocking the `tao` UI event loop) and pushes snapshots via `window.__aetherEmit(event:metrics-updated)` (paused/throttled when Performance telemetry consumers are inactive via `perf:set-telemetry-active`).
 - **Zero Global Process Bleed:** Uses WebView2's `ICoreWebView2Environment8::GetProcessInfos` (`get_webview_process_pids`) + parent-PID-tree fallback to refresh **only** Aether's host PID and its own child WebView2 processes — eliminating both full-OS `sysinfo` scans on startup and false counts from unrelated Microsoft Edge / Teams WebView2 instances.
 - **Honest GPU & Per-Tab Metrics:** Reports real per-process and per-tab CPU/RAM (zero fabricated `mem_kb / 4` or `cpu * 0.2` GPU heuristics; real WebView2 GPU process PID metrics are reported when available).
 
 ---
 
-## 7. Aura Glass + Eco Split-Context Chrome UI (`src/renderer/`)
+## 7. Aura Glass + Eco 26-Context Chrome UI (`src/renderer/`)
 
 Electron and unoptimized glassmorphic web shells frequently burn 5%–15% integrated GPU on unconditional `backdrop-filter: blur(...)`, continuous idle CSS animations, and full-tree React re-renders. Aether v2.6.7 pairs an **Aura Glass** visual craft with strict **Eco + GPU discipline**:
 - **Aura Glass with Automatic Eco / Reduced-Motion Fallback:** Active overlays, popovers, capsules, and rails use translucent `backdrop-filter` chrome surfaces (`.aether-glass`, `.aether-glass-popover`, `.aether-glass-capsule`, `.aether-rail-card`, `.surface-popover`), while static New Tab cards (`.aether-ntp-surface`) avoid offscreen blur render targets. Under `Eco` / `Ultra-Eco` (`html.aether-eco`, `.eco-reduced-motion`), `.high-contrast`, `html.aether-reduced-motion`, or `@media (prefers-reduced-motion: reduce)`, all glass surfaces automatically degrade to `backdrop-filter: none !important` with solid/elevated surface tokens.
 - **Zero Decorative Idle Animations:** Continuous decorative pulse animations are disallowed; status indicators (such as active Tunnel connecting dots in `AuraCaptionBar.tsx`) and `animate-spin` spinners are strictly conditional on non-idle work and suppressed when `Eco` / `Ultra-Eco` reduced-motion is active.
-- **Zero Idle Timers:** Focus Timer, TOTP countdown, Vault lockout countdown, and New Tab Clock intervals run **only** when their respective feature is active/visible and clean up immediately on unmount/lock.
-- **Split Contexts + Conditional Mounting:** High-frequency telemetry (`TelemetryContext`) is isolated from `SettingsContext`, `TabsContext`, and `OverlayContext`, and all 17 popovers/modals in `App.tsx` mount conditionally only when open.
-- **Ref-Counted Overlay Yielding:** `OverlayContext` (`pushModalOverlay`/`popModalOverlay`) calls `window:set-overlay-visible(true)` only while overlays are active so WebView2 hides cleanly behind chrome popovers without flicker or races.
+- **Zero Idle Timers:** Focus Timer, TOTP countdown (`TotpCodeDisplay`), Vault lockout countdown, and New Tab Clock intervals run **only** when their respective feature is active/visible and clean up immediately on unmount/lock.
+- **26 Granular Split React Contexts + Conditional Lazy Mounting:** High-frequency updates (`MetricsContext`, `ShieldStatsContext`, `StatusBarContext`, `FocusTimerContext`, `ToastListContext`, `OmniboxOverlayContext`, `CutoutVersionContext`) are isolated from `SettingsCoreContext`, `TabsCoreContext`, `OverlayCoreContext`, `TunnelContext`, and `AppUpdateContext` (with no monolithic `TelemetryContext`), and all floating popovers/modals in `App.tsx` mount lazily only when open.
+- **Win32 Cutout Region Clipping (`window:set-overlay-cutouts`):** `OverlayCutoutSync` (`App.tsx`) tracks floating UI bounds (`[data-aether-cutout="true"]`) and sends batched region rects to `crates/aether-app/src/webview2_hooks/cutouts.rs` (`SetWindowRgn` with `RGN_DIFF` + signature deduplication), rendering floating popovers/dropdowns/toasts cleanly over live 60 FPS video without hiding child WebViews. Only full-viewport overlays (`ReaderOverlay`, `RegionCaptureOverlay`) toggle `window:set-overlay-visible(true)`.
 - **Pure Vite Code-Splitting (`vite.config.ts`):** Splits `react-vendor`, `icons`, `i18n`, and app chunks cleanly into `out/renderer/` for fast initial Chrome UI paint.

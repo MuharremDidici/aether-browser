@@ -16,8 +16,8 @@ flowchart TB
     subgraph OS["Windows 10 / 11 OS Process Space"]
         subgraph RustHost["Native Rust Host Process (aether-browser.exe — ~27–29 MB)"]
             MAIN["crates/aether-app/src/main.rs<br/>tao Event Loop, Bootstrap, Compositor & Window Manager"]
-            BROWSER["crates/aether-app/src/browser/<br/>Container WebContexts, Tabs, Split View, IPC Router"]
-            HOOKS["crates/aether-app/src/webview2_hooks/<br/>Shield, Certs, Permissions, CDP Throttle/Screenshot, Media, Reader"]
+            BROWSER["crates/aether-app/src/browser/<br/>Container WebContexts, Tabs, Split View, Cutouts, IPC Router"]
+            HOOKS["crates/aether-app/src/webview2_hooks/<br/>Shield, Certs, Permissions, CDP Throttle/Screenshot, Cutouts, Media, Reader"]
             LIMITER["crates/aether-app/src/limiter.rs, installer.rs, updater.rs<br/>Win32 Job CPU Cap, EmptyWorkingSet, MOTW, Installer & Self-Updater"]
             CORE["crates/aether-core<br/>models/, storage/, secrets.rs (DPAPI), Hibernation, Importer, Omnibox, Telemetry"]
             SHIELD["crates/aether-shield<br/>4-Engine adblock-rust, Surrogates, 37+ Scriptlets, Updater, Snapshot Cache"]
@@ -27,14 +27,14 @@ flowchart TB
         end
 
         subgraph ChromeWV["Chrome UI WebView2 (Privileged aether://localhost Origin)"]
-            REACT["React 19 + Tailwind Aura Glass + Eco UI<br/>Split Contexts (Settings/Telemetry/Overlay/Tabs)"]
+            REACT["React 19 + Tailwind Aura Glass + Eco UI<br/>26 Granular Split Contexts + Win32 OverlayCutoutSync"]
             CLIENT["aetherClient.ts<br/>Native WebView2 JSON-RPC Bridge (window.ipc)"]
             REACT <--> CLIENT
         end
 
         subgraph Containers["Isolated Per-Workspace WebView2 Containers (OS AppContainer Sandbox)"]
             C1["Personal (persist:personal)<br/>Active & Split Tabs"]
-            C2["Work / Research (persist:work, persist:research)<br/>Dedicated WebContext Data Dirs"]
+            C2["Work / Research (persist:work, persist:research)<br/>Dedicated WebContext Data Dirs (Profiles/)"]
             C3["Background Suspended Tabs<br/>ICoreWebView2_3::TrySuspend() — 0% CPU/GPU"]
             C4["Private Container (private:ephemeral)<br/>Temp Data Dir + Orphan Sweep on Startup/Exit"]
             C5["Hibernated Tabs<br/>DESTROYED — 0 MB Renderer RAM"]
@@ -50,12 +50,12 @@ flowchart TB
     BROWSER --> VAULT
     BROWSER --> LIMITER
     BROWSER --> HOOKS
-    HOOKS -->|"add_WebResourceRequested (Surrogates / 204)<br/>NavigationStarting, PermissionRequested, CDP"| Containers
+    HOOKS -->|"add_WebResourceRequested (Surrogates / 204)<br/>NavigationStarting, PermissionRequested, SetWindowRgn Cutouts, CDP"| Containers
 ```
 
 ### Key Architectural Pillars
 1. **Zero Bundled Chromium / Zero Node.js:** Windows 10/11 ships with the evergreen Edge WebView2 runtime shared at the OS level, cutting baseline RAM by **60%–75%** and shrinking the Aether binary to **~27–29 MB**.
-2. **Real Per-Workspace Containers:** `crates/aether-app/src/browser/` maintains per-workspace `WebContext` instances keyed by workspace partition (`persist:personal`, `persist:work`, `persist:research`, `private:ephemeral`), isolating cookies, IndexedDB, localStorage, and cache between workspaces. Private containers use ephemeral temp directories cleaned on close and orphan-swept on startup.
+2. **Real Per-Workspace Containers:** `crates/aether-app/src/browser/` maintains per-workspace `WebContext` instances keyed by workspace partition (`persist:personal`, `persist:work`, `persist:research`, `private:ephemeral`), isolating cookies, IndexedDB, localStorage, and cache under `Profiles/<partition>/`. Private containers use ephemeral temp directories cleaned on close and orphan-swept on startup.
 3. **True OS-Level Suspension & Active Resource Limiters:** `ICoreWebView2_3::TrySuspend()` freezes idle background tabs at **0% CPU/GPU** (after the Eco delay, sparing audio/pinned/active tabs), while `limiter.rs` enforces real Windows Job Object CPU caps, `EmptyWorkingSet` trimming, `SetMemoryUsageTargetLevel(LOW)`, and CDP `Network.emulateNetworkConditions` bandwidth caps.
 4. **4-Engine Network + Scriptlet Shield with `< 5 ms` Snapshot Cache:** `aether-shield` runs four isolated `adblock-rust` engines behind a `RwLock` with binary snapshot serialization, full third-party iframe blocking, `$redirect` surrogates, and 37+ all-frame scriptlets.
 5. **Isolated Aether Tunnel (`crates/aether-tunnel`):** Provides a local authenticated HTTP/CONNECT proxy supporting Off, DoH, Fast Access DPI SNI splitting, embedded Arti/Tor, and custom upstream proxy modes with strict SSRF/loopback/cloud-metadata defense.
@@ -68,7 +68,8 @@ flowchart TB
 aether-browser/
 ├── Cargo.toml                                # Rust Cargo workspace root
 ├── vite.config.ts                            # Pure Vite 6 config -> out/renderer/
-├── tsconfig.web.json                         # TypeScript config for src/shared + src/renderer
+├── vitest.config.ts                          # Vitest test runner config
+├── tsconfig.json / tsconfig.web.json / tsconfig.test.json / tsconfig.node.json
 ├── package.json                              # Zero Electron deps (React 19, Vite, Tailwind, Vitest)
 ├── crates/
 │   ├── aether-core/                          # Pure-Rust browser engine logic
@@ -117,19 +118,19 @@ aether-browser/
 │           ├── main.rs                       # Entry point & CLI dispatch
 │           ├── app_runtime.rs                # tao event loop orchestration
 │           ├── assets.rs                     # rust-embed aether://localhost protocol + strict CSP
-│           ├── browser/                      # Modular Container, Tab/Split, IPC routers (ipc_tunnel, ipc_vault, ipc_security, ipc_media_ai, etc.)
-│           ├── compositor.rs                 # Native window composition & overlay layering
+│           ├── browser/                      # Modular Container, Tab/Split, Focus/Cutouts, IPC routers (ipc_tunnel, ipc_vault, ipc_security, ipc_media_ai, etc.)
+│           ├── compositor.rs                 # Native DWM Mica/corner/GDI brush compositor
 │           ├── events.rs                     # Typed UserEvent channel for async callbacks -> main thread
 │           ├── event_dispatch.rs             # Window & tray event dispatcher
 │           ├── installer.rs                  # Native Windows per-user installer, shortcuts & registry registration
-│           ├── instance_bootstrap.rs         # Single-instance mutex & startup CLI handoff
+│           ├── instance_bootstrap.rs         # Single-instance named pipe & startup CLI handoff
 │           ├── limiter.rs                    # Win32 Job Object CPU cap, EmptyWorkingSet, MOTW, ShellExecuteW, wide-string helpers
 │           ├── locale_strings.rs             # Native OS UI localized strings
 │           ├── translator.rs                 # In-place page & snippet translator (with Private-mode guards)
 │           ├── updater.rs                    # Native GitHub Releases checker, FILE_SHARE_READ TOCTOU-safe updater
 │           ├── user_event_dispatch.rs        # Typed UserEvent dispatcher
 │           ├── user_event_ops.rs             # Async UserEvent operation handlers
-│           ├── webview2_hooks/               # Modular WebView2 COM hooks (navigation_gate, resource_filter, security_cert, permissions, cdp, downloads, theme_eco, etc.)
+│           ├── webview2_hooks/               # Modular WebView2 COM hooks (navigation_gate, resource_filter, cutouts, security_cert, permissions, cdp, downloads, theme_eco, etc.)
 │           ├── window_manager.rs             # Multi-window manager
 │           └── window_subclass.rs            # Win32 HWND subclassing (non-client/snap/focus handling)
 ├── src/
@@ -140,16 +141,16 @@ aether-browser/
 │   │   └── constants.ts                      # APP_VERSION 2.6.7, Eco presets, Default settings/engines/apps
 │   └── renderer/
 │       └── src/
-│           ├── App.tsx                       # Split-context shell, shortcuts, mouse gestures, conditional overlays
+│           ├── App.tsx                       # Shell, shortcuts, mouse gestures, OverlayCutoutSync, conditional overlays
 │           ├── index.css                     # Aura Glass + Eco theme tokens, glass surfaces & reduced-motion fallbacks
-│           ├── store/useBrowserStore.tsx     # Granular Settings / Telemetry / Overlay / Tabs contexts
+│           ├── store/                        # 26 granular React contexts (contexts.ts, auxiliaryProviders.tsx, useBrowserStore.tsx, tabIslands.ts)
 │           ├── services/aetherClient.ts      # WebView2 JSON-RPC bridge + dev/test preview fallback
 │           ├── i18n/                         # 5-locale (TR/EN/DE/FR/ES) instant localization
 │           └── components/
 │               ├── pages/                    # NewTab, Performance, Vault, Settings, History, Bookmarks, Downloads, Router
 │               ├── panels/                   # AiAssistantPanel, QuickNotesPanel, ReadingListPanel
-│               ├── popovers/                 # Shield, Eco, SiteInfo, Workspace, MediaHub, Screenshot, BrowserMenu
-│               └── *.tsx                     # Titlebar, Toolbar, Omnibox, Tabs, ReaderOverlay, CommandPalette, Modals
+│               ├── popovers/                 # Shield, Eco, Tunnel, SiteInfo, Workspace, MediaHub, Password, Downloads, Screenshot, ControlCenter, BrowserMenu
+│               └── *.tsx                     # Titlebar, Toolbar, UnifiedIslandBar, AuraCaptionBar, ZenCommandIsland, GlassDrawer, Omnibox, Tabs, ReaderOverlay, CommandPalette, Modals
 ├── tests/                                    # Vitest unit tests (shared contracts, aetherClient, format/theme, i18n)
 └── docs/                                     # PRD, Architecture, Security & Performance documentation
 ```
@@ -173,32 +174,33 @@ aether-browser/
    window.__aetherResolve(id, ok, payload);
    ```
 4. **Push Events (Rust → Renderer):**
-   Live state updates (tabs, groups, workspaces, split view, metrics, shield stats, blocked requests, downloads, find results, shortcuts, status bar, translate state, context menus) push via:
+   Live state updates (tabs, groups, workspaces, split view, window state, settings, metrics, downloads, shield stats, blocked requests, find results, shortcuts, status bar, overlay dismissal, translate state, vault status/prompts/autofill, permission prompts, app updates, tunnel status, tab drop previews) push via:
    ```ts
    window.__aetherEmit(channel, payload);
    ```
-5. **Standalone Preview Fallback:** Outside WebView2 (during `pnpm dev` or Vitest), `aetherClient.ts` transparently provides an in-memory `createPreviewFallbackAPI()`.
+5. **Standalone Preview Fallback:** Outside WebView2 (during `pnpm dev` or Vitest), `aetherClient.ts` lazily provides an in-memory `createPreviewFallbackAPI()`.
 
 ### 3.2 Canonical IPC Channel Domains (`src/shared/ipc.ts`)
-| Namespace | Canonical Channels |
+| Namespace | Canonical `IPC_INVOKE` Channels |
 | :--- | :--- |
-| `app:*` / `window:*` / `updater:*` | `app:get-snapshot`, `app:install-status`, `app:install-windows`, `app:open-default-apps`, `window:new`, `window:start-drag`, `window:minimize`, `window:maximize-toggle`, `window:close`, `window:fullscreen-toggle`, `window:set-insets`, `window:set-overlay-visible`, `window:set-overlay-cutouts`, `updater:get-state`, `updater:check`, `updater:download`, `updater:install-and-restart` |
-| `tab:*` / `tabs:*` | `tab:create`, `tab:close`, `tab:activate`, `tab:reopen-closed`, `tabs:get-closed`, `tab:duplicate`, `tab:pin-toggle`, `tab:mute-toggle`, `tab:reorder`, `tab:navigate`, `tab:go-back`, `tab:go-forward`, `tab:reload`, `tab:stop`, `tab:set-zoom`, `tab:hibernate`, `tab:wake`, `tab:hibernate-inactive`, `tab:find-in-page`, `tab:stop-find`, `tab:toggle-devtools`, `tab:capture-screenshot`, `screenshot:capture`, `tab:print`, `tab:save-pdf`, `tab:get-reader-content`, `tab:set-group`, `tab:move-to-workspace`, `tab:pip`, `tab:translate-in-place`, `tab:translate-restore`, `translate:text`, `tab:context-action`, `tab:apply-boost`, `tab:copy-clean-url`, `tab:view-source` |
-| `group:*` / `workspace:*` / `split:*` | `group:create/update/delete`, `workspace:create/switch/update/delete`, `split:enable/disable/set-ratio/swap/set-active-pane` |
-| `perf:*` | `perf:get-metrics`, `perf:set-eco-mode`, `perf:update-eco-policy`, `perf:update-limiter`, `perf:trim-memory`, `perf:kill-tab` |
-| `security:*` / `shield:*` / `privacy:*` | `security:get-shield-config`, `security:update-shield-config`, `security:set-site-override`, `security:toggle-whitelist`, `security:toggle-forgetful-domain`, `security:get-shield-stats`, `security:reset-shield-stats`, `security:get-site-info`, `security:get-permissions`, `security:set-permission`, `security:clear-permissions`, `security:allow-cert-bypass`, `privacy:clear-browsing-data`, `security:panic-burn`, `security:get-audit`, `shield:get-filter-lists`, `shield:update-filter-lists` |
+| `app:*` / `chrome:*` / `window:*` / `updater:*` | `app:get-snapshot`, `chrome:ready`, `app:install-status`, `app:install-windows`, `app:open-default-apps`, `window:new`, `window:start-drag`, `window:minimize`, `window:maximize-toggle`, `window:close`, `window:fullscreen-toggle`, `window:set-insets`, `window:set-overlay-visible`, `window:set-overlay-cutouts`, `updater:get-state`, `updater:check`, `updater:download`, `updater:install-and-restart` |
+| `tab:*` / `tabs:*` / `zoom:*` / `screenshot:*` / `translate:*` | `tab:create`, `tab:close`, `tabs:close-to-right`, `tabs:close-many`, `tab:activate`, `tab:reopen-closed`, `tabs:get-closed`, `tab:duplicate`, `tab:pin-toggle`, `tab:mute-toggle`, `tab:reorder`, `tabs:reorder`, `tab:detach-to-window`, `tab:drag-hover`, `tab:navigate`, `tab:go-back`, `tab:go-forward`, `tab:get-nav-history`, `tab:reload`, `tab:stop`, `tab:set-zoom`, `zoom:set`, `zoom:get`, `tabs:set-scroll-y`, `tab:hibernate`, `tab:wake`, `tab:hibernate-inactive`, `tab:find-in-page`, `tab:stop-find`, `tab:toggle-devtools`, `tab:capture-screenshot`, `screenshot:capture`, `tab:print`, `tab:print-to-pdf`, `tab:save-pdf`, `tab:get-reader-content`, `tab:set-group`, `tab:move-to-workspace`, `tab:pip`, `tab:translate`, `tab:translate-in-place`, `tab:translate-restore`, `translate:text`, `tab:context-action`, `tab:apply-boost`, `tab:copy-clean-url`, `tab:view-source` |
+| `group:*` / `workspace:*` / `split:*` / `omnibox:*` | `group:create`, `group:update`, `group:delete`, `workspace:create`, `workspace:switch`, `workspace:update`, `workspace:delete`, `split:enable`, `split:disable`, `split:set-ratio`, `split:swap`, `split:set-active-pane`, `omnibox:suggest` |
+| `perf:*` | `perf:get-metrics`, `perf:set-eco-mode`, `perf:update-eco-policy`, `perf:update-limiter`, `perf:trim-memory`, `perf:kill-tab`, `perf:set-telemetry-active` |
+| `security:*` / `shield:*` / `privacy:*` / `shortcuts:*` | `security:get-shield-config`, `security:update-shield-config`, `security:set-site-override`, `security:toggle-whitelist`, `security:toggle-forgetful-domain`, `security:get-shield-stats`, `security:reset-shield-stats`, `security:get-site-info`, `security:get-permissions`, `security:set-permission`, `security:respond-permission-prompt`, `security:clear-permissions`, `security:allow-cert-bypass`, `security:clear-browsing-data`, `security:clear-site-data`, `privacy:clear-browsing-data`, `security:panic-burn`, `security:get-audit`, `shield:get-filter-lists`, `shield:update-filter-lists`, `shield:set-filter-list-enabled`, `shield:add-custom-filter-url`, `shield:remove-custom-filter-url`, `shortcuts:set-recording` |
 | `tunnel:*` | `tunnel:get-status`, `tunnel:set-mode`, `tunnel:update-config`, `tunnel:new-tor-circuit`, `tunnel:test-connection` |
-| `vault:*` / `clipboard:*` | `vault:get-status`, `vault:setup`, `vault:unlock`, `vault:lock`, `vault:set-auto-lock`, `vault:change-master-password`, `vault:list`, `vault:get`, `vault:save`, `vault:delete`, `vault:generate-password`, `vault:totp`, `vault:health`, `vault:check-breaches`, `clipboard:write-sensitive`, `clipboard:clear-if-matches` |
-| `bookmarks:*` / `history:*` / `downloads:*` / `settings:*` | Persistent storage CRUD, Netscape HTML import/export, workspace-scoped `history:delete-domain`, SHA-256 download controls, live `settings:update` |
-| `boosts:*` / `reading-list:*` / `notes:*` / `sessions:*` | Per-site `SiteBoostConfig` persistence, Reading List, Quick Notes, Named Sessions, and `session:restore-crash` |
-| `importer:*` / `media:*` / `ai:*` | `importer:detect`, `importer:run`, `media:list`, `media:control`, `ai:chat`, `ai:summarize-tab` |
+| `vault:*` / `clipboard:*` | `vault:get-status`, `vault:setup`, `vault:unlock`, `vault:lock`, `vault:set-auto-lock`, `vault:change-master-password`, `vault:list`, `vault:get`, `vault:save`, `vault:delete`, `vault:generate-password`, `vault:totp`, `vault:health`, `vault:check-breaches`, `vault:commit-prompt`, `vault:dismiss-prompt`, `vault:fill-tab`, `vault:autofill-state`, `clipboard:write-sensitive`, `clipboard:clear-if-matches` |
+| `bookmarks:*` / `history:*` / `downloads:*` / `shell:*` / `dialog:*` / `settings:*` | `bookmarks:list/add/remove/update/reorder/rename-folder/delete-folder/is-bookmarked/export-html/import-html`, `history:query/delete/delete-domain/delete-batch/clear`, `downloads:list/pause/resume/cancel/delete/open/show-in-folder/clear-completed`, `shell:show-file-in-folder`, `dialog:pick-folder`, `settings:get`, `settings:update` |
+| `boosts:*` / `reading-list:*` / `notes:*` / `sessions:*` / `session:*` | `boosts:list/save/delete`, `reading-list:list/add/toggle-read/delete`, `notes:get`, `notes:save`, `sessions:list/save/restore/delete`, `session:restore-crash` |
+| `importer:*` / `media:*` / `ai:*` | `importer:detect`, `importer:run`, `media:list`, `media:control`, `ai:chat`, `ai:summarize-tab`, `ai:list-models` |
 
-### 3.3 Split React Context Architecture (`useBrowserStore.tsx`)
-To prevent high-frequency telemetry ticks or hover status-bar updates from re-rendering the entire tab strip or settings tree, renderer state is split into four independent React contexts:
-- **`SettingsContext` (`useSettings()`):** Low-frequency `settings`, `accentId`, `boosts`, and `api`.
-- **`TelemetryContext` (`useTelemetry()`):** High-frequency `metrics`, `shieldStats`, `recentBlocked`, `statusBarText`, `focusTimer`, and `toasts`.
-- **`OverlayContext` (`useOverlay()`):** Popover/modal state with a **ref-counted** WebView2 overlay stack (`pushModalOverlay` / `popModalOverlay`) so overlapping modals never prematurely reveal child WebView2 surfaces.
-- **`TabsContext` (`useTabs()`):** `tabs`, `tabGroups`, `workspaces`, `splitView`, `windowState`, `activeSiteSecurity`, `downloads`, `bookmarks`, `findResult`, `translateStates`, and `uncleanShutdown`.
+### 3.3 26 Granular Split React Contexts (`src/renderer/src/store/`)
+To prevent high-frequency telemetry ticks, status-bar hover updates, or omnibox/cutout ticks from re-rendering unrelated UI subtrees, renderer state is split across **26 granular React contexts** (plus `ApiContext`, `I18nContext`, and legacy compatibility `SettingsContext` / `OverlayContext`; there is **no** monolithic `TelemetryContext`):
+
+- **Settings Slice (3):** `SettingsCoreContext`, `BoostsContext`, `SettingsDispatchContext` (composed by `useSettings()`, `useSettingsCore()`, `useBoosts()`, `useSettingsDispatch()`).
+- **Telemetry & Notifications Slice (7):** `MetricsContext`, `ShieldStatsContext`, `ToastActionsContext`, `ToastListContext`, `FocusTimerContext`, `StatusBarContext`, `TelemetryDispatchContext` (composed lazily by `useTelemetry()` or consumed individually via `useMetrics()`, `useShieldStats()`, `useStatusBar()`, etc.).
+- **Overlay & Cutouts Slice (6):** `OmniboxOverlayContext`, `OmniboxOverlayDispatchContext`, `CutoutVersionContext`, `AutofillOverlayContext`, `OverlayCoreContext`, `OverlayDispatchContext`.
+- **Tabs & Auxiliary Slices (10):** `DownloadsContext`, `WindowStateContext`, `SiteSecurityContext`, `BookmarksContext`, `FindResultContext`, `TranslateStatesContext`, `TabsCoreContext`, `PermissionPromptContext`, `AppUpdateContext`, `TunnelContext`.
 
 ---
 
@@ -224,7 +226,7 @@ All persistent state is stored under `%APPDATA%\AetherBrowser\` by `crates/aethe
 | `vault.enc.json` | `aether-vault` | **AES-256-GCM Encrypted (v2)** — Base64 `kdf.salt`, `verifier.{iv,ciphertext}`, per-entry `encrypted.{iv,ciphertext}` with AAD, and whole-vault HMAC-SHA256 `mac` |
 | `vault.lockout.json` | `aether-vault` | Plaintext JSON tracking failed unlock attempts & exponential lockout timestamps across restarts |
 | `filter_lists/` & snapshot cache | `aether-shield` | Downloaded EasyList/EasyPrivacy/uBlock/AdGuard TR/Peter Lowe lists + `< 5 ms` serialized `adblock-rust` binary snapshot cache |
-| `profiles/<partition>/` | `aether-app` | Dedicated WebView2 user-data directories per non-private workspace container |
+| `Profiles/<partition>/` | `aether-app` | Dedicated WebView2 user-data directories per non-private workspace container (capitalized `Profiles/`) |
 
 ---
 
@@ -283,8 +285,10 @@ stateDiagram-v2
     SplitActive --> SinglePane: Disable Split View OR Pane Closed
 ```
 
-#### Deterministic Bounds Calculation (`crates/aether-core/src/layout.rs`)
-The Chrome UI reports content insets `{ top, bottom, left, right }` via `window:set-insets`. When any popover, dropdown, context menu, or modal opens, the ref-counted `OverlayContext` calls `window:set-overlay-visible(true)` to hide child `WebView2` surfaces cleanly behind the Chrome UI overlay layer (except inline `FindBar`, which lives inside top chrome insets so the live webpage stays visible).
+#### Deterministic Bounds & Win32 Cutout Region Clipping (`layout.rs`, `layout_chrome.rs`, `cutouts.rs`)
+- **Viewport Insets (`window:set-insets`):** The Chrome UI reports content insets `{ top, bottom, left, right, cornerRadius, maxButtonRect }` via `window:set-insets`.
+- **Win32 Cutout Region Clipping (`window:set-overlay-cutouts`):** Floating Chrome UI overlays (popovers, omnibox dropdown, context menus, status pill, toasts, Zen command island) remain live over 60 FPS video without hiding child WebViews. `OverlayCutoutSync` (`App.tsx`) tracks `[data-aether-cutout="true"]` rects via `ResizeObserver` / `MutationObserver` and sends them over `window:set-overlay-cutouts`; Rust (`webview2_hooks/cutouts.rs` & `browser/focus_cutouts.rs`) applies GDI `CreateRoundRectRgn` / `CombineRgn(RGN_DIFF)` / `SetWindowRgn` cutouts directly on visible child WebView2 HWNDs (and skips redundant updates via signature caching).
+- **Full-Viewport Overlays (`window:set-overlay-visible`):** Only full-viewport modal overlays (`ReaderOverlay` and `RegionCaptureOverlay`) hide child WebView2 surfaces via `window:set-overlay-visible(true)`.
 - **Single Pane:** Active child `WebView2` receives `{ x, y, width, height }`.
 - **Split View (`divider = 4px`):**
   - `left_w = floor((width - 4) * clamp(ratio, 0.20, 0.80))`

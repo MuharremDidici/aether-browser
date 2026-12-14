@@ -35,7 +35,7 @@ import { AiAssistantPanel } from '../src/renderer/src/components/panels/AiAssist
 import { ShortcutsSection } from '../src/renderer/src/components/settings/ShortcutsSection';
 import { CommandPalette } from '../src/renderer/src/components/CommandPalette';
 
-const ROOT = process.cwd();
+const ROOT = path.resolve(__dirname, '..');
 
 function readComponent(relPath: string): string {
   return fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'src', 'components', relPath), 'utf8');
