@@ -24,6 +24,7 @@ import {
 } from '../../utils/format';
 
 type ReadingFilter = 'all' | 'unread' | 'read';
+const READING_LIST_PAGE_SIZE = 50;
 
 const FaviconBadge: React.FC<{ favicon?: string; url: string }> = ({ favicon, url }) => {
   const [failed, setFailed] = useState(false);
@@ -63,12 +64,16 @@ export const ReadingListPanel: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<ReadingFilter>('all');
+  const [visibleCount, setVisibleCount] = useState(READING_LIST_PAGE_SIZE);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletedUndo, setDeletedUndo] = useState<ReadingListItem | null>(null);
   const mountedRef = useRef(true);
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
   const undoTimerRef = useRef<number | null>(null);
+  const readerInFlightRef = useRef(false);
+  const readerSeqRef = useRef(0);
+  const mutatingIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -101,6 +106,15 @@ export const ReadingListPanel: React.FC = () => {
       );
     });
   }, [items, filter, search]);
+
+  useEffect(() => {
+    setVisibleCount(READING_LIST_PAGE_SIZE);
+  }, [search, filter]);
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(0, visibleCount),
+    [filteredItems, visibleCount]
+  );
 
   const load = useCallback(async () => {
     try {
@@ -172,50 +186,63 @@ export const ReadingListPanel: React.FC = () => {
       showToast(t('reader.unavailable'), 'error');
       return;
     }
+    if (readerInFlightRef.current) return;
+    readerInFlightRef.current = true;
+    const seq = ++readerSeqRef.current;
     try {
       if (activeTab && activeTab.url === url) {
         await toggleReaderMode();
         return;
       }
       const created = await api.tabs.create({ url, activate: true });
-      if (!created?.id) return;
+      if (!created?.id || !mountedRef.current || readerSeqRef.current !== seq) return;
       let sawTargetActive = activeTabIdRef.current === created.id;
       for (let attempt = 0; attempt < 8; attempt++) {
         await new Promise((resolve) => window.setTimeout(resolve, 450));
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || readerSeqRef.current !== seq) return;
         if (activeTabIdRef.current === created.id) {
           sawTargetActive = true;
         } else if (sawTargetActive) {
           return;
         }
         const content = await api.tabs.getReaderContent(created.id).catch(() => null);
-        if (!mountedRef.current) return;
-        if (activeTabIdRef.current !== created.id) return;
+        if (!mountedRef.current || readerSeqRef.current !== seq) return;
+        if (sawTargetActive && activeTabIdRef.current !== created.id) return;
         if (content) {
           setReaderContent(content);
           return;
         }
       }
-      if (mountedRef.current && activeTabIdRef.current === created.id) {
+      if (mountedRef.current && readerSeqRef.current === seq) {
         showToast(t('reader.unavailable'), 'info');
       }
     } catch {
-      if (mountedRef.current) {
+      if (mountedRef.current && readerSeqRef.current === seq) {
         showToast(t('reader.unavailable'), 'error');
+      }
+    } finally {
+      if (readerSeqRef.current === seq) {
+        readerInFlightRef.current = false;
       }
     }
   };
 
   const handleToggleRead = async (id: string) => {
+    if (mutatingIdsRef.current.has(id)) return;
+    mutatingIdsRef.current.add(id);
     try {
       await api.readingList.toggleRead(id);
       await load();
     } catch {
       showToast(t('common.actionFailed'), 'error');
+    } finally {
+      mutatingIdsRef.current.delete(id);
     }
   };
 
   const handleDelete = async (item: ReadingListItem) => {
+    if (mutatingIdsRef.current.has(item.id)) return;
+    mutatingIdsRef.current.add(item.id);
     try {
       await api.readingList.delete(item.id);
       if (!mountedRef.current) return;
@@ -233,6 +260,8 @@ export const ReadingListPanel: React.FC = () => {
       if (mountedRef.current) {
         showToast(t('common.actionFailed'), 'error');
       }
+    } finally {
+      mutatingIdsRef.current.delete(item.id);
     }
   };
 
@@ -383,95 +412,108 @@ export const ReadingListPanel: React.FC = () => {
               {t('readingList.noMatches')}
             </div>
           ) : (
-            filteredItems.map((item) => (
-              <div
-                key={item.id}
-                className={`group flex items-start gap-2.5 p-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-chrome-strong transition-colors ${
-                  item.isRead ? 'opacity-65' : ''
-                }`}
-              >
-                <button
-                  type="button"
-                  aria-label={item.isRead ? t('readingList.read') : t('readingList.unread')}
-                  title={item.isRead ? t('readingList.read') : t('readingList.unread')}
-                  onClick={() => void handleToggleRead(item.id)}
-                  className="mt-0.5 text-chrome-muted hover:text-[var(--aether-success-fg)] shrink-0 transition-colors"
+            <>
+              {visibleItems.map((item) => (
+                <div
+                  key={item.id}
+                  className={`group flex items-start gap-2.5 p-2.5 rounded-xl bg-chrome-surface border border-chrome hover:border-chrome-strong transition-colors ${
+                    item.isRead ? 'opacity-65' : ''
+                  }`}
                 >
-                  {item.isRead ? (
-                    <CheckCircle2 className="w-4 h-4 text-[var(--aether-success-fg)]" />
-                  ) : (
-                    <Circle className="w-4 h-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void openUrl(item.url)}
-                  className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
-                >
-                  <FaviconBadge favicon={item.favicon} url={item.url} />
-                  <div className="flex-1 min-w-0">
-                    <div
-                      className={`text-[12px] font-semibold truncate text-chrome ${
-                        item.isRead ? 'line-through font-normal' : ''
-                      }`}
-                    >
-                      {item.title}
+                  <button
+                    type="button"
+                    aria-label={item.isRead ? t('readingList.read') : t('readingList.unread')}
+                    title={item.isRead ? t('readingList.read') : t('readingList.unread')}
+                    onClick={() => void handleToggleRead(item.id)}
+                    className="mt-0.5 text-chrome-muted hover:text-[var(--aether-success-fg)] shrink-0 transition-colors"
+                  >
+                    {item.isRead ? (
+                      <CheckCircle2 className="w-4 h-4 text-[var(--aether-success-fg)]" />
+                    ) : (
+                      <Circle className="w-4 h-4" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openUrl(item.url)}
+                    className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--aether-accent-ring)]"
+                  >
+                    <FaviconBadge favicon={item.favicon} url={item.url} />
+                    <div className="flex-1 min-w-0">
+                      <div
+                        className={`text-[12px] font-semibold truncate text-chrome ${
+                          item.isRead ? 'line-through font-normal' : ''
+                        }`}
+                      >
+                        {item.title}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] text-chrome-muted">
+                        <span className="truncate min-w-0 font-mono">
+                          {getHostname(item.url) || item.url}
+                        </span>
+                        <span className="shrink-0 tabular-nums">{formatDate(item.addedAt, lang)}</span>
+                      </div>
                     </div>
-                    <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] text-chrome-muted">
-                      <span className="truncate min-w-0 font-mono">
-                        {getHostname(item.url) || item.url}
-                      </span>
-                      <span className="shrink-0 tabular-nums">{formatDate(item.addedAt, lang)}</span>
-                    </div>
+                  </button>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {confirmDeleteId === item.id ? (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={t('common.delete')}
+                          title={t('common.delete')}
+                          onClick={() => void handleDelete(item)}
+                          className="btn-ghost w-7 h-7 bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('common.cancel')}
+                          title={t('common.cancel')}
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="btn-ghost w-7 h-7 text-chrome-muted hover:text-chrome"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          aria-label={t('reader.title')}
+                          title={t('reader.title')}
+                          onClick={() => void openInReaderView(item.url)}
+                          className="btn-ghost w-7 h-7 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-accent"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t('common.delete')}
+                          title={t('common.delete')}
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          className="btn-ghost w-7 h-7 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
                   </div>
-                </button>
-                <div className="flex items-center gap-0.5 shrink-0">
-                  {confirmDeleteId === item.id ? (
-                    <>
-                      <button
-                        type="button"
-                        aria-label={t('common.delete')}
-                        title={t('common.delete')}
-                        onClick={() => void handleDelete(item)}
-                        className="btn-ghost w-7 h-7 bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={t('common.cancel')}
-                        title={t('common.cancel')}
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="btn-ghost w-7 h-7 text-chrome-muted hover:text-chrome"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        aria-label={t('reader.title')}
-                        title={t('reader.title')}
-                        onClick={() => void openInReaderView(item.url)}
-                        className="btn-ghost w-7 h-7 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:text-accent"
-                      >
-                        <BookOpen className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={t('common.delete')}
-                        title={t('common.delete')}
-                        onClick={() => setConfirmDeleteId(item.id)}
-                        className="btn-ghost w-7 h-7 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 hover:bg-[var(--aether-danger-bg)] hover:text-[var(--aether-danger-fg)]"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  )}
                 </div>
-              </div>
-            ))
+              ))}
+              {filteredItems.length > visibleItems.length && (
+                <div className="flex justify-center pt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount((c) => c + READING_LIST_PAGE_SIZE)}
+                    className="aether-btn-secondary py-1.5 px-3 text-[11.5px]"
+                  >
+                    {t('common.loadMore')} ({filteredItems.length - visibleItems.length})
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

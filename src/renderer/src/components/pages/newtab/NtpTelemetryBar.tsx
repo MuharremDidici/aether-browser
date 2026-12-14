@@ -37,11 +37,11 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
 
   const tunnelDotClass =
     tunnelStatus.state === 'connected'
-      ? 'bg-emerald-500'
+      ? 'bg-[var(--aether-success-fg)]'
       : tunnelStatus.state === 'connecting'
-        ? 'bg-amber-400 animate-pulse'
+        ? 'bg-[var(--aether-warning-fg)] animate-pulse'
         : tunnelStatus.state === 'error'
-          ? 'bg-rose-500'
+          ? 'bg-[var(--aether-danger-fg)]'
           : 'bg-chrome-muted/50';
 
   const tunnelLabel =
@@ -57,7 +57,9 @@ export const NtpTelemetryBar: React.FC<NtpTelemetryBarProps> = React.memo(({
           ? t('tunnel.fastDpiShort')
           : tunnelStatus.mode === 'doh'
             ? t('tunnel.dohShort')
-            : t('tunnel.offShort');
+            : tunnelStatus.mode === 'proxy'
+              ? t('tunnel.proxyShort')
+              : t('tunnel.offShort');
 
   const tunnelToneClass =
     tunnelStatus.state === 'connected'

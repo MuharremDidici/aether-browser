@@ -82,6 +82,7 @@ import {
   BACKDROP_KEY,
   BACKDROPS,
   IMPORT_CTA_DISMISSED_KEY,
+  QUICK_DIALS_KEY,
   isDirectUrlOrBang,
   loadBackdrop,
   loadQuickDials,
@@ -94,10 +95,10 @@ import {
 
 export { validateCustomWallpaperUrl } from './newtab/ntpTypes';
 
-type NexusMode = 'search' | 'ai' | 'commands' | 'tabs';
+type NexusMode = 'search' | 'ai' | 'tabs';
 const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
 
-export const NewTabPage: React.FC = () => {
+export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const { showToast } = useToast();
@@ -115,7 +116,12 @@ export const NewTabPage: React.FC = () => {
   const { bookmarks } = useBookmarks();
   const { t, lang } = useI18n();
 
-  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+  const resolvedTabId = tabId ?? activeTabId;
+  const resolvedTab = useMemo(
+    () => (resolvedTabId ? tabs.find((tab) => tab.id === resolvedTabId) : undefined) ?? activeTab,
+    [tabs, resolvedTabId, activeTab]
+  );
+  const isPrivateMode = Boolean(resolvedTab?.isPrivate || activeWorkspace?.isPrivate);
   const widgets: NtpWidgetConfig = useMemo(
     () => ({
       ...DEFAULT_NTP_WIDGETS,
@@ -181,7 +187,11 @@ export const NewTabPage: React.FC = () => {
   });
 
   const [notesState, setNotesState] = useState<NotesStateV2>(() => parseNotesPayload(''));
+  const [notesLoaded, setNotesLoaded] = useState(false);
+  const notesLoadedRef = useRef(false);
+  notesLoadedRef.current = notesLoaded;
   const [noteSaved, setNoteSaved] = useState(false);
+  const [failedFavicons, setFailedFavicons] = useState<Record<string, boolean>>({});
 
   const apiRef = useRef(api);
   apiRef.current = api;
@@ -209,29 +219,48 @@ export const NewTabPage: React.FC = () => {
   );
 
   useEffect(() => {
-    if (!widgets.showNotes || isPrivateMode) return;
+    if (!widgets.showNotes || isPrivateMode) {
+      notesLoadedRef.current = false;
+      setNotesLoaded(false);
+      return;
+    }
     let active = true;
+    notesLoadedRef.current = false;
+    setNotesLoaded(false);
     api.notes
       .get()
       .then((txt) => {
         if (active) {
+          notesSaverRef.current.cancel();
           setNotesState(parseNotesPayload(txt ?? ''));
+          notesLoadedRef.current = true;
+          setNotesLoaded(true);
         }
       })
-      .catch(() => showToast(t('common.actionFailed'), 'error'));
+      .catch(() => {
+        if (active) {
+          showToastRef.current(tRef.current('common.actionFailed'), 'error');
+        }
+      });
 
     const onNotesUpdated = (e: Event) => {
       const detail = (e as CustomEvent<{ sourceId?: string; serialized?: string }>).detail;
       if (!detail || detail.sourceId === instanceIdRef.current) return;
+      notesSaverRef.current.cancel();
       if (typeof detail.serialized === 'string') {
         setNotesState(parseNotesPayload(detail.serialized));
+        notesLoadedRef.current = true;
+        setNotesLoaded(true);
         return;
       }
       apiRef.current.notes
         .get()
         .then((txt) => {
           if (active) {
+            notesSaverRef.current.cancel();
             setNotesState(parseNotesPayload(txt ?? ''));
+            notesLoadedRef.current = true;
+            setNotesLoaded(true);
           }
         })
         .catch(() => {});
@@ -242,7 +271,7 @@ export const NewTabPage: React.FC = () => {
       active = false;
       window.removeEventListener('aether:notes-updated', onNotesUpdated);
     };
-  }, [api, widgets.showNotes, isPrivateMode, showToast, t]);
+  }, [api, widgets.showNotes, isPrivateMode]);
 
   useEffect(() => {
     if (isPrivateMode) return;
@@ -273,7 +302,11 @@ export const NewTabPage: React.FC = () => {
 
   useEffect(() => {
     return () => {
-      void notesSaverRef.current.flush();
+      if (notesLoadedRef.current) {
+        void notesSaverRef.current.flush();
+      } else {
+        notesSaverRef.current.cancel();
+      }
       if (searchBlurTimerRef.current !== null) {
         window.clearTimeout(searchBlurTimerRef.current);
       }
@@ -319,7 +352,7 @@ export const NewTabPage: React.FC = () => {
       query,
       bookmarks,
       tabs,
-      activeTabId,
+      activeTabId: resolvedTabId,
       activeWorkspaceId,
       activeWorkspace,
       workspaceMap,
@@ -332,7 +365,7 @@ export const NewTabPage: React.FC = () => {
     query,
     bookmarks,
     tabs,
-    activeTabId,
+    resolvedTabId,
     activeWorkspaceId,
     activeWorkspace,
     workspaceMap,
@@ -344,7 +377,7 @@ export const NewTabPage: React.FC = () => {
   const matchingTabs = useMemo(() => {
     if (nexusMode !== 'tabs') return [];
     const q = query.trim();
-    const candidates = tabs.filter((tab) => tab.id !== activeTabId);
+    const candidates = tabs.filter((tab) => tab.id !== resolvedTabId);
     if (!q) return candidates.slice(0, 6);
     return candidates
       .map((tab) => ({
@@ -393,15 +426,26 @@ export const NewTabPage: React.FC = () => {
         setBackdrop(detail);
       }
     };
+    const onDialsChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ sourceId?: string; dials?: QuickDial[] }>).detail;
+      if (!detail || detail.sourceId === instanceIdRef.current) return;
+      if (Array.isArray(detail.dials)) {
+        setDials(detail.dials);
+      }
+    };
     const onStorage = (e: StorageEvent) => {
       if (e.key === BACKDROP_KEY) {
         setBackdrop(loadBackdrop());
+      } else if (e.key === QUICK_DIALS_KEY) {
+        setDials(loadQuickDials());
       }
     };
     window.addEventListener('aether:ntp-backdrop-changed', onBackdropChanged);
+    window.addEventListener('aether:quick-dials-changed', onDialsChanged);
     window.addEventListener('storage', onStorage);
     return () => {
       window.removeEventListener('aether:ntp-backdrop-changed', onBackdropChanged);
+      window.removeEventListener('aether:quick-dials-changed', onDialsChanged);
       window.removeEventListener('storage', onStorage);
     };
   }, []);
@@ -439,6 +483,7 @@ export const NewTabPage: React.FC = () => {
   );
 
   const handleNoteChange = (nextText: string) => {
+    if (!notesLoadedRef.current) return;
     const updated = updateActiveNoteContent(notesState, nextText);
     setNotesState({ notes: updated.notes, activeId: updated.activeId });
     setNoteSaved(false);
@@ -446,6 +491,7 @@ export const NewTabPage: React.FC = () => {
   };
 
   const handleSelectNote = (noteId: string) => {
+    if (!notesLoadedRef.current) return;
     void notesSaverRef.current.flush();
     const nextState: NotesStateV2 = { ...notesState, activeId: noteId };
     setNotesState(nextState);
@@ -472,12 +518,12 @@ export const NewTabPage: React.FC = () => {
 
   const openUrl = useCallback(
     (url: string) => {
-      const op = activeTabId
-        ? apiRef.current.tabs.navigate(activeTabId, url)
+      const op = resolvedTabId
+        ? apiRef.current.tabs.navigate(resolvedTabId, url)
         : apiRef.current.tabs.create({ url, activate: true });
       void op.catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
     },
-    [activeTabId]
+    [resolvedTabId]
   );
 
   const executeNtpSuggestion = async (item: OmniboxSuggestion) => {
@@ -530,11 +576,6 @@ export const NewTabPage: React.FC = () => {
       return;
     }
 
-    if (nexusMode === 'commands') {
-      setCommandPaletteOpen(true);
-      return;
-    }
-
     if (nexusMode === 'tabs') {
       const target = matchingTabs[safeSelectedIndex] ?? matchingTabs[0];
       if (target) {
@@ -565,7 +606,7 @@ export const NewTabPage: React.FC = () => {
           query,
           bookmarks,
           tabs,
-          activeTabId,
+          activeTabId: resolvedTabId,
           activeWorkspaceId,
           activeWorkspace,
           workspaceMap,
@@ -617,6 +658,13 @@ export const NewTabPage: React.FC = () => {
   const handleChangeDials = useCallback((next: QuickDial[]) => {
     setDials(next);
     saveQuickDials(next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('aether:quick-dials-changed', {
+          detail: { sourceId: instanceIdRef.current, dials: next },
+        })
+      );
+    }
   }, []);
 
   const dismissImportCta = () => {
@@ -693,11 +741,9 @@ export const NewTabPage: React.FC = () => {
   const nexusPlaceholder =
     nexusMode === 'ai'
       ? t('newtab.aiPromptPlaceholder')
-      : nexusMode === 'commands'
-        ? t('newtab.commandsPlaceholder')
-        : nexusMode === 'tabs'
-          ? t('newtab.tabsPlaceholder')
-          : t('newtab.searchPlaceholder', { engine: activeEngine.name });
+      : nexusMode === 'tabs'
+        ? t('newtab.tabsPlaceholder')
+        : t('newtab.searchPlaceholder', { engine: activeEngine.name });
 
   const showTelemetryCard = widgets.showShieldStats || widgets.showEcoStats;
 
@@ -764,6 +810,7 @@ export const NewTabPage: React.FC = () => {
               {(
                 [
                   { id: 'island', label: t('controlCenter.layoutTopGlass') },
+                  { id: 'classic', label: t('shell.classic') },
                   { id: 'spatial', label: t('controlCenter.layoutVertical') },
                 ] as const
               ).map((mode) => {
@@ -853,12 +900,12 @@ export const NewTabPage: React.FC = () => {
                   },
                 ] as const
               ).map((m) => {
-                const active = nexusMode === m.id;
+                const active = m.id !== 'commands' && nexusMode === m.id;
                 return (
                   <button
                     key={m.id}
                     type="button"
-                    aria-pressed={active}
+                    aria-pressed={m.id === 'commands' ? undefined : active}
                     onClick={() => {
                       if (m.id === 'commands') {
                         setCommandPaletteOpen(true);
@@ -915,13 +962,9 @@ export const NewTabPage: React.FC = () => {
                   <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
                     <Sparkles className="w-4 h-4" />
                   </span>
-                ) : nexusMode === 'tabs' ? (
-                  <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
-                    <Layers className="w-4 h-4" />
-                  </span>
                 ) : (
                   <span className="flex items-center justify-center w-8 h-8 rounded-xl bg-accent-soft text-accent shrink-0">
-                    <Command className="w-4 h-4" />
+                    <Layers className="w-4 h-4" />
                   </span>
                 )}
 
@@ -1063,10 +1106,13 @@ export const NewTabPage: React.FC = () => {
                             selected ? 'bg-accent-soft text-chrome' : 'hover:bg-chrome-hover'
                           }`}
                         >
-                          {isSafeChromeImageSrc(tab.favicon) ? (
+                          {isSafeChromeImageSrc(tab.favicon) && !failedFavicons[`tab-${tab.id}`] ? (
                             <img
                               src={tab.favicon}
                               alt=""
+                              onError={() =>
+                                setFailedFavicons((prev) => ({ ...prev, [`tab-${tab.id}`]: true }))
+                              }
                               className="w-4 h-4 rounded-sm shrink-0 object-contain"
                             />
                           ) : (
@@ -1102,7 +1148,7 @@ export const NewTabPage: React.FC = () => {
             <div className="max-w-3xl mx-auto space-y-4">
               {/* 2-Column Private Browsing Transparency Card */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 backdrop-blur-md p-5 space-y-3.5">
+                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 p-5 space-y-3.5">
                   <div className="flex items-center gap-2 text-[13px] font-semibold text-violet-100">
                     <ShieldCheck className="w-4 h-4 text-violet-300 shrink-0" />
                     <span>{t('private.wontSaveTitle')}</span>
@@ -1127,7 +1173,7 @@ export const NewTabPage: React.FC = () => {
                   </ul>
                 </section>
 
-                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 backdrop-blur-md p-5 flex flex-col justify-between gap-3.5">
+                <section className="rounded-2xl border border-violet-400/25 bg-violet-950/35 p-5 flex flex-col justify-between gap-3.5">
                   <div className="space-y-3.5">
                     <div className="flex items-center gap-2 text-[13px] font-semibold text-violet-100">
                       <Eye className="w-4 h-4 text-amber-300 shrink-0" />
@@ -1166,7 +1212,7 @@ export const NewTabPage: React.FC = () => {
               </div>
 
               {/* Integrated Ephemeral Session & Active Shield Bar */}
-              <div className="rounded-2xl border border-violet-400/20 bg-violet-950/25 backdrop-blur-md px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="rounded-2xl border border-violet-400/20 bg-violet-950/25 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-[13px] font-bold text-white">
@@ -1251,10 +1297,16 @@ export const NewTabPage: React.FC = () => {
                         onClick={() => openUrl(entry.url)}
                         className="surface-specular flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-chrome-surface/70 hover:bg-chrome-hover hover:border-chrome-strong border border-chrome text-left transition-[background-color,border-color,transform] active:scale-[0.985]"
                       >
-                        {isSafeChromeImageSrc(entry.favicon) ? (
+                        {isSafeChromeImageSrc(entry.favicon) && !failedFavicons[`hist-${entry.id}`] ? (
                           <img
                             src={entry.favicon}
                             alt=""
+                            onError={() =>
+                              setFailedFavicons((prev) => ({
+                                ...prev,
+                                [`hist-${entry.id}`]: true,
+                              }))
+                            }
                             className="w-4 h-4 rounded-sm shrink-0 object-contain"
                           />
                         ) : (
@@ -1310,9 +1362,14 @@ export const NewTabPage: React.FC = () => {
                   <textarea
                     rows={3}
                     aria-label={t('notes.title')}
+                    readOnly={!notesLoaded}
                     value={activeNote.content}
                     onChange={(e) => handleNoteChange(e.target.value)}
-                    onBlur={() => void notesSaverRef.current.flush()}
+                    onBlur={() => {
+                      if (notesLoadedRef.current) {
+                        void notesSaverRef.current.flush();
+                      }
+                    }}
                     placeholder={t('notes.placeholder')}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-chrome-surface/65 border border-chrome text-[12.5px] leading-relaxed outline-none focus:border-accent focus:bg-chrome-surface/85 focus:ring-2 focus:ring-[var(--aether-accent-ring)] transition-[border-color,background-color,box-shadow] resize-y"
                   />
@@ -1323,7 +1380,10 @@ export const NewTabPage: React.FC = () => {
         </div>
 
         {/* Unified Bottom Dock: Quick Pages + Telemetry + Customizer */}
-        <div className="relative z-10 max-w-4xl w-full mx-auto pt-4 pb-1 flex flex-wrap items-center justify-center gap-2">
+        <div
+          data-ntp-dock="true"
+          className="relative z-10 max-w-4xl w-full mx-auto pt-4 pb-1 flex flex-wrap items-center justify-center gap-2"
+        >
           {!isPrivateMode && (
             <div className="aether-ntp-surface inline-flex items-center gap-0.5 px-1.5 h-8 rounded-full border border-chrome">
               {(

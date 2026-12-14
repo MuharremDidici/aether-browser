@@ -15,6 +15,13 @@ export function ariaLabelButtonSelector(label: string): string {
   return `button[aria-label="${escapeCssAttrValue(label)}"]`;
 }
 
+/**
+ * Builds a dedicated `[data-popover-trigger="..."]` selector for chrome popover triggers.
+ */
+export function popoverTriggerSelector(trigger: string): string {
+  return `[data-popover-trigger="${escapeCssAttrValue(trigger)}"]`;
+}
+
 export type ControlCenterAnchorSource = 'vertical' | 'caption' | 'toolbar' | 'island' | 'zen' | null;
 
 let lastControlCenterAnchorSource: ControlCenterAnchorSource = null;
@@ -29,7 +36,8 @@ export function getControlCenterAnchorSource(): ControlCenterAnchorSource {
 
 /**
  * Resolves a live viewport bounding rect for the first visible element matching `selectors`.
- * Falls back to `null` in SSR or when no matching trigger is mounted (AnchoredPopover uses its fallback coordinates).
+ * Attaches a ResizeObserver to the matched element and skips NTP dock triggers so chrome
+ * popovers never anchor to New Tab bottom dock buttons on aria-label collisions.
  */
 export function usePopoverAnchorRect(
   isOpen: boolean,
@@ -44,14 +52,36 @@ export function usePopoverAnchorRect(
       return;
     }
 
+    let observedEl: HTMLElement | null = null;
+    let resizeObserver: ResizeObserver | null = null;
+
+    const detachObserver = () => {
+      if (resizeObserver) {
+        resizeObserver.disconnect();
+        resizeObserver = null;
+      }
+      observedEl = null;
+    };
+
     const resolve = () => {
       for (const selector of selectors) {
         if (!selector) continue;
         try {
           const matches = document.querySelectorAll<HTMLElement>(selector);
           for (const el of Array.from(matches)) {
+            if (el.closest('[data-ntp-dock="true"]')) continue;
             const box = el.getBoundingClientRect();
             if (box.width > 0 && box.height > 0) {
+              if (observedEl !== el) {
+                detachObserver();
+                observedEl = el;
+                if (typeof ResizeObserver !== 'undefined') {
+                  resizeObserver = new ResizeObserver(() => {
+                    resolve();
+                  });
+                  resizeObserver.observe(el);
+                }
+              }
               setRect((prev) => {
                 if (
                   prev &&
@@ -80,6 +110,7 @@ export function usePopoverAnchorRect(
           // Ignore invalid selector edge cases
         }
       }
+      detachObserver();
       setRect(null);
     };
 
@@ -87,6 +118,7 @@ export function usePopoverAnchorRect(
     window.addEventListener('resize', resolve);
     window.addEventListener('scroll', resolve, true);
     return () => {
+      detachObserver();
       window.removeEventListener('resize', resolve);
       window.removeEventListener('scroll', resolve, true);
     };

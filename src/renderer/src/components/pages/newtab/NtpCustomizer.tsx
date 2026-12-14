@@ -42,6 +42,24 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
   const [uploadError, setUploadError] = useState('');
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const activeFileReaderRef = useRef<FileReader | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeFileReaderRef.current?.abort();
+      activeFileReaderRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open && activeFileReaderRef.current) {
+      activeFileReaderRef.current.abort();
+      activeFileReaderRef.current = null;
+    }
+  }, [open]);
 
   useFocusTrap(open, dialogRef, {
     onEscape: () => onOpenChange(false),
@@ -88,8 +106,14 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
       setUploadError(t('newtab.fileTooLarge'));
       return;
     }
+    activeFileReaderRef.current?.abort();
     const reader = new FileReader();
+    activeFileReaderRef.current = reader;
     reader.onload = () => {
+      if (activeFileReaderRef.current === reader) {
+        activeFileReaderRef.current = null;
+      }
+      if (!mountedRef.current) return;
       const result = typeof reader.result === 'string' ? reader.result : '';
       const valid = validateCustomWallpaperUrl(result);
       if (!valid) {
@@ -101,7 +125,16 @@ export const NtpCustomizer: React.FC<NtpCustomizerProps> = ({
       onApplyWallpaper(valid);
     };
     reader.onerror = () => {
+      if (activeFileReaderRef.current === reader) {
+        activeFileReaderRef.current = null;
+      }
+      if (!mountedRef.current) return;
       setUploadError(t('common.actionFailed'));
+    };
+    reader.onabort = () => {
+      if (activeFileReaderRef.current === reader) {
+        activeFileReaderRef.current = null;
+      }
     };
     reader.readAsDataURL(file);
   };

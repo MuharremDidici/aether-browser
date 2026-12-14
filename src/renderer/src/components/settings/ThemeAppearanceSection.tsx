@@ -44,7 +44,7 @@ import {
 import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { getLocalizedWorkspaceName } from '../TabItem';
 import { ToggleSwitch } from '../ToggleSwitch';
-import { SectionTitle } from './SettingsPrimitives';
+import { SectionTitle, SettingCard, SettingRow } from './SettingsPrimitives';
 
 export const ThemeAppearanceSection: React.FC<{
   compact?: boolean;
@@ -53,7 +53,7 @@ export const ThemeAppearanceSection: React.FC<{
   onSettingSaved?: () => void;
 }> = ({ compact = false, ntpWidgets, onUpdateNtpWidgets, onSettingSaved }) => {
   const api = useApi();
-  const { settings, accentId } = useSettingsCore();
+  const { settings, accentId, setAccentId, setCustomAccentHex } = useSettingsCore();
   const { activeWorkspace } = useTabsCore();
   const { showToast } = useToast();
   const { t, lang, setLang, languages } = useI18n();
@@ -71,7 +71,8 @@ export const ThemeAppearanceSection: React.FC<{
       ? ''
       : effectiveCustomHex;
   const activeAccent = resolveActiveAccent(effectivePreviewAccentId, effectivePreviewCustomHex);
-  const [hexInput, setHexInput] = useState(activeAccent.hex);
+  const globalAccent = resolveActiveAccent(accentId, effectiveCustomHex);
+  const [hexInput, setHexInput] = useState(globalAccent.hex);
   const [hexError, setHexError] = useState('');
   const [wallpaperInput, setWallpaperInput] = useState(ntpWidgets.customWallpaperUrl ?? '');
   const [wallpaperInvalidAttempt, setWallpaperInvalidAttempt] = useState(false);
@@ -80,11 +81,13 @@ export const ThemeAppearanceSection: React.FC<{
   const colorPickerTimerRef = useRef<number | null>(null);
   const colorPickerRafRef = useRef<number | null>(null);
   const wallpaperFileRef = useRef<HTMLInputElement>(null);
+  const activeFileReaderRef = useRef<FileReader | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    setHexInput(activeAccent.hex);
+    setHexInput(globalAccent.hex);
     setHexError('');
-  }, [activeAccent.hex]);
+  }, [globalAccent.hex]);
 
   useEffect(() => {
     setWallpaperInput(ntpWidgets.customWallpaperUrl ?? '');
@@ -92,7 +95,13 @@ export const ThemeAppearanceSection: React.FC<{
   }, [ntpWidgets.customWallpaperUrl]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      if (activeFileReaderRef.current) {
+        activeFileReaderRef.current.abort();
+        activeFileReaderRef.current = null;
+      }
       if (colorPickerTimerRef.current !== null) {
         window.clearTimeout(colorPickerTimerRef.current);
       }
@@ -206,6 +215,8 @@ export const ThemeAppearanceSection: React.FC<{
     setHexError('');
     saveAccentId(id);
     saveCustomAccentHex('');
+    setAccentId(id);
+    setCustomAccentHex('');
     if (!wsAccentOverride) {
       applyThemeToDocument(displayedTheme, id, ecoReduced, '', highContrast);
     }
@@ -221,8 +232,10 @@ export const ThemeAppearanceSection: React.FC<{
     setHexError('');
     saveAccentId('custom');
     saveCustomAccentHex(normalized);
+    setAccentId('custom');
+    setCustomAccentHex(normalized);
+    setHexInput(normalized);
     if (!wsAccentOverride) {
-      setHexInput(normalized);
       if (immediate) {
         if (colorPickerRafRef.current !== null) {
           window.cancelAnimationFrame(colorPickerRafRef.current);
@@ -270,6 +283,8 @@ export const ThemeAppearanceSection: React.FC<{
         newTabPage: settings.newTabPage === 'custom' ? 'aether' : settings.newTabPage,
         ntpWidgets: { ...ntpWidgets, customWallpaperUrl: '' },
       });
+    } else {
+      onSettingSaved?.();
     }
   };
 
@@ -437,10 +452,7 @@ export const ThemeAppearanceSection: React.FC<{
       </div>
 
       {/* Browser Language */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
-          {t('settings.languageTitle')}
-        </div>
+      <SettingCard title={t('settings.languageTitle')}>
         <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-5'}`}>
           {languages.map((l) => (
             <button
@@ -449,6 +461,7 @@ export const ThemeAppearanceSection: React.FC<{
               aria-pressed={lang === l.code}
               onClick={() => {
                 setLang(l.code);
+                onSettingSaved?.();
                 showToast(`${t('common.language')}: ${l.nativeName}`, 'success');
               }}
               className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border text-[12px] font-medium transition-colors ${
@@ -462,18 +475,16 @@ export const ThemeAppearanceSection: React.FC<{
             </button>
           ))}
         </div>
-      </div>
+      </SettingCard>
 
       {/* 8 Curated Zero-GPU Theme Cards */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
-            {t('settings.theme')}
-          </div>
+      <SettingCard
+        title={t('settings.theme')}
+        headerAction={
           <div className="flex items-center gap-1.5 flex-wrap">
             {wsThemeOverride && activeWorkspace && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-accent-soft text-accent text-[11px] font-medium">
-                {activeWorkspace.name} · {t('workspace.customThemeBadge')}
+                {activeWsDisplayName} · {t('workspace.customThemeBadge')}
               </span>
             )}
             {!wsThemeOverride && settings.themeScheduleEnabled && (
@@ -483,7 +494,8 @@ export const ThemeAppearanceSection: React.FC<{
               </span>
             )}
           </div>
-        </div>
+        }
+      >
         <div className={`grid gap-3 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
           {THEME_DEFINITIONS.map((th) => {
             const active = settings.theme === th.id;
@@ -578,7 +590,7 @@ export const ThemeAppearanceSection: React.FC<{
             );
           })}
         </div>
-      </div>
+      </SettingCard>
 
       {/* High-Contrast AAA Mode & Automatic Day/Night Schedule */}
       <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
@@ -698,17 +710,13 @@ export const ThemeAppearanceSection: React.FC<{
       </div>
 
       {/* Accent Color Presets + Custom Hex Picker */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
-            {t('settings.accentColor')}
-          </span>
-          <span className="text-[11px] font-mono text-chrome-muted">{activeAccent.hex}</span>
-        </div>
-
+      <SettingCard
+        title={t('settings.accentColor')}
+        headerAction={<span className="text-[11px] font-mono text-chrome-muted">{globalAccent.hex}</span>}
+      >
         <div className="flex items-center gap-3 flex-wrap">
           {ACCENT_PRESETS.map((p) => {
-            const active = !activeAccent.isCustom && activeAccent.id === p.id;
+            const active = !globalAccent.isCustom && globalAccent.id === p.id;
             const checkFg = getContrastTextColor(p.hex);
             const accentLabelKey = `settings.accent${p.id.charAt(0).toUpperCase()}${p.id.slice(1)}`;
             const translatedLabel = t(accentLabelKey);
@@ -756,7 +764,7 @@ export const ThemeAppearanceSection: React.FC<{
               <input
                 type="color"
                 aria-label={t('settings.customAccent')}
-                value={activeAccent.hex}
+                value={globalAccent.hex}
                 onChange={(e) => handleApplyCustomHex(e.target.value, false)}
                 className="absolute inset-0 w-12 h-12 -translate-x-2 -translate-y-2 cursor-pointer border-0 p-0"
               />
@@ -774,7 +782,7 @@ export const ThemeAppearanceSection: React.FC<{
                   handleApplyCustomHex(hexInput, true);
                 } else {
                   setHexError(t('workspace.invalidHex'));
-                  setHexInput(activeAccent.hex);
+                  setHexInput(globalAccent.hex);
                 }
               }}
               onKeyDown={(e) => {
@@ -799,7 +807,7 @@ export const ThemeAppearanceSection: React.FC<{
             >
               {t('common.save')}
             </button>
-            {activeAccent.isCustom && (
+            {globalAccent.isCustom && (
               <button
                 type="button"
                 aria-label={t('settings.customAccentReset')}
@@ -815,17 +823,11 @@ export const ThemeAppearanceSection: React.FC<{
         {hexError && (
           <p className="text-[11px] text-[var(--aether-danger-fg)] text-right">{hexError}</p>
         )}
-      </div>
+      </SettingCard>
 
       {/* Shell Architecture (One-Bar Island / Spatial Rail / Floating Deck) + Framed Stage */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
-            {t('shell.title')}
-          </div>
-          <p className="text-[11.5px] text-chrome-muted mt-0.5">{t('shell.desc')}</p>
-          <p className="text-[11px] text-chrome-muted mt-1">{t('settings.shellArchitectureHint')}</p>
-        </div>
+      <SettingCard title={t('shell.title')} description={t('shell.desc')}>
+        <p className="text-[11px] text-chrome-muted -mt-2">{t('settings.shellArchitectureHint')}</p>
 
         <div className={`grid gap-2.5 ${compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3'}`}>
           {(
@@ -892,31 +894,25 @@ export const ThemeAppearanceSection: React.FC<{
             onChange={(v) => updateSetting({ framedCanvas: v })}
           />
         </div>
-      </div>
+      </SettingCard>
 
       {/* Chrome Layout & Density */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
-          {t('settings.layout')}
-        </div>
-        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-          <span>{t('settings.showBookmarksBar')}</span>
+      <SettingCard title={t('settings.layout')}>
+        <SettingRow label={t('settings.showBookmarksBar')}>
           <ToggleSwitch
             ariaLabel={t('settings.showBookmarksBar')}
             checked={settings.showBookmarksBar}
             onChange={(v) => updateSetting({ showBookmarksBar: v })}
           />
-        </div>
-        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-          <span>{t('settings.compactMode')}</span>
+        </SettingRow>
+        <SettingRow label={t('settings.compactMode')}>
           <ToggleSwitch
             ariaLabel={t('settings.compactMode')}
             checked={settings.compactMode}
             onChange={(v) => updateSetting({ compactMode: v })}
           />
-        </div>
-        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-          <span>{t('settings.defaultZoom')}</span>
+        </SettingRow>
+        <SettingRow label={t('settings.defaultZoom')}>
           <select
             aria-label={t('settings.defaultZoom')}
             value={Number((settings.defaultZoomFactor ?? 1).toFixed(2))}
@@ -929,14 +925,11 @@ export const ThemeAppearanceSection: React.FC<{
               </option>
             ))}
           </select>
-        </div>
-      </div>
+        </SettingRow>
+      </SettingCard>
 
       {/* New Tab Page & Ambient Backdrop */}
-      <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome p-4 space-y-3">
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted">
-          {t('tabs.newTab')}
-        </div>
+      <SettingCard title={t('tabs.newTab')}>
 
         <div className="space-y-2 pb-2 border-b border-chrome">
           <div className="text-[12px] font-medium text-chrome-muted">
@@ -969,46 +962,41 @@ export const ThemeAppearanceSection: React.FC<{
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-          <span>{t('newtab.quickDials')}</span>
+        <SettingRow label={t('newtab.quickDials')}>
           <ToggleSwitch
             ariaLabel={t('newtab.quickDials')}
             checked={ntpWidgets.showSpeedDial}
             onChange={(v) => void onUpdateNtpWidgets({ showSpeedDial: v })}
           />
-        </div>
-        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-          <span>{t('newtab.showClock')}</span>
+        </SettingRow>
+        <SettingRow label={t('newtab.showClock')}>
           <ToggleSwitch
             ariaLabel={t('newtab.showClock')}
             checked={ntpWidgets.showClock}
             onChange={(v) => void onUpdateNtpWidgets({ showClock: v })}
           />
-        </div>
-        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-          <span>{t('newtab.activeEco')}</span>
+        </SettingRow>
+        <SettingRow label={t('newtab.activeEco')}>
           <ToggleSwitch
             ariaLabel={t('newtab.activeEco')}
             checked={ntpWidgets.showEcoStats}
             onChange={(v) => void onUpdateNtpWidgets({ showEcoStats: v })}
           />
-        </div>
-        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-          <span>{t('newtab.adsBlocked')}</span>
+        </SettingRow>
+        <SettingRow label={t('newtab.adsBlocked')}>
           <ToggleSwitch
             ariaLabel={t('newtab.adsBlocked')}
             checked={ntpWidgets.showShieldStats}
             onChange={(v) => void onUpdateNtpWidgets({ showShieldStats: v })}
           />
-        </div>
-        <div className="flex items-center justify-between gap-4 py-1 text-[13px]">
-          <span>{t('notes.title')}</span>
+        </SettingRow>
+        <SettingRow label={t('notes.title')}>
           <ToggleSwitch
             ariaLabel={t('notes.title')}
             checked={ntpWidgets.showNotes}
             onChange={(v) => void onUpdateNtpWidgets({ showNotes: v })}
           />
-        </div>
+        </SettingRow>
 
         {/* Custom Wallpaper URL */}
         {(() => {
@@ -1050,8 +1038,14 @@ export const ThemeAppearanceSection: React.FC<{
               setWallpaperUploadError(t('newtab.fileTooLarge'));
               return;
             }
+            if (activeFileReaderRef.current) {
+              activeFileReaderRef.current.abort();
+            }
             const reader = new FileReader();
+            activeFileReaderRef.current = reader;
             reader.onload = () => {
+              if (!mountedRef.current || activeFileReaderRef.current !== reader) return;
+              activeFileReaderRef.current = null;
               const result = typeof reader.result === 'string' ? reader.result : '';
               const valid = validateCustomWallpaperUrl(result);
               if (!valid) {
@@ -1066,7 +1060,14 @@ export const ThemeAppearanceSection: React.FC<{
               });
             };
             reader.onerror = () => {
+              if (!mountedRef.current || activeFileReaderRef.current !== reader) return;
+              activeFileReaderRef.current = null;
               setWallpaperUploadError(t('common.actionFailed'));
+            };
+            reader.onabort = () => {
+              if (activeFileReaderRef.current === reader) {
+                activeFileReaderRef.current = null;
+              }
             };
             reader.readAsDataURL(file);
           };
@@ -1171,7 +1172,7 @@ export const ThemeAppearanceSection: React.FC<{
             </form>
           );
         })()}
-      </div>
+      </SettingCard>
     </>
   );
 };

@@ -20,7 +20,11 @@ import { useI18n } from '../../i18n';
 import { useMediaSessions } from '../../hooks/useMediaSessions';
 import { getHostname, isSafeChromeImageSrc } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
 
 const MediaFavicon: React.FC<{ favicon?: string }> = ({ favicon }) => {
   const [failed, setFailed] = useState(false);
@@ -51,6 +55,7 @@ export const MediaHubPopover: React.FC = () => {
 
   const isOpen = activePopover === 'media';
   const anchorRect = usePopoverAnchorRect(isOpen, [
+    popoverTriggerSelector('media'),
     ariaLabelButtonSelector(t('media.title')),
     ariaLabelButtonSelector(t('controlCenter.title')),
   ]);
@@ -98,7 +103,13 @@ export const MediaHubPopover: React.FC = () => {
     const results = await Promise.allSettled(
       sessions.map((s) => api.media.control(s.tabId, 'pause'))
     );
-    if (results.some((r) => r.status === 'rejected')) {
+    if (
+      results.some(
+        (r) =>
+          r.status === 'rejected' ||
+          (r.status === 'fulfilled' && (r.value as { ok?: boolean } | undefined)?.ok === false)
+      )
+    ) {
       showToast(t('common.actionFailed'), 'error');
     }
     await loadSessions();
@@ -108,7 +119,13 @@ export const MediaHubPopover: React.FC = () => {
     const results = await Promise.allSettled(
       sessions.map((s) => api.media.control(s.tabId, 'mute'))
     );
-    if (results.some((r) => r.status === 'rejected')) {
+    if (
+      results.some(
+        (r) =>
+          r.status === 'rejected' ||
+          (r.status === 'fulfilled' && (r.value as { ok?: boolean } | undefined)?.ok === false)
+      )
+    ) {
       showToast(t('common.actionFailed'), 'error');
     }
     await loadSessions();

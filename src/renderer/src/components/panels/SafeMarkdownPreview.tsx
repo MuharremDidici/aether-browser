@@ -22,15 +22,54 @@ export function isSafeHttpUrl(rawUrl: string): boolean {
   }
 }
 
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
+
+function findClosingDelimiter(text: string, fromIdx: number, delim: string): number {
+  const isUnderscore = delim[0] === '_';
+  let idx = text.indexOf(delim, fromIdx);
+  while (idx !== -1) {
+    const inner = text.slice(fromIdx, idx);
+    if (inner.includes('\n')) return -1;
+    if (isUnderscore) {
+      const nextChar = text[idx + delim.length] ?? '';
+      if (nextChar && WORD_CHAR_RE.test(nextChar)) {
+        idx = text.indexOf(delim, idx + 1);
+        continue;
+      }
+    }
+    return idx;
+  }
+  return -1;
+}
+
 function parseMarkdownLinkAt(
   text: string,
   startIdx: number
 ): { label: string; url: string; end: number } | null {
   if (text[startIdx] !== '[') return null;
-  const closeBracket = text.indexOf(']', startIdx + 1);
+  let bracketDepth = 1;
+  let closeBracket = -1;
+  let k = startIdx + 1;
+  while (k < text.length) {
+    const ch = text[k];
+    if (ch === '\n') return null;
+    if (ch === '\\' && k + 1 < text.length) {
+      k += 2;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+    } else if (ch === ']') {
+      bracketDepth -= 1;
+      if (bracketDepth === 0) {
+        closeBracket = k;
+        break;
+      }
+    }
+    k += 1;
+  }
   if (closeBracket === -1 || closeBracket === startIdx + 1) return null;
   const label = text.slice(startIdx + 1, closeBracket);
-  if (label.includes('\n')) return null;
   if (text[closeBracket + 1] !== '(') return null;
 
   let depth = 1;
@@ -109,7 +148,7 @@ export function renderInlineMarkdown(
               }}
               className="text-accent underline underline-offset-2 hover:opacity-85 break-all"
             >
-              {link.label}
+              {depth < 4 ? renderInlineMarkdown(link.label, undefined, depth + 1) : link.label}
             </a>
           );
         } else {
@@ -123,11 +162,11 @@ export function renderInlineMarkdown(
 
     if (
       (ch === '*' && text[i + 1] === '*') ||
-      (ch === '_' && text[i + 1] === '_')
+      (ch === '_' && text[i + 1] === '_' && (i === 0 || !WORD_CHAR_RE.test(text[i - 1] ?? '')))
     ) {
       const delim = ch + ch;
-      const closeIdx = text.indexOf(delim, i + 2);
-      if (closeIdx > i + 2 && !text.slice(i + 2, closeIdx).includes('\n')) {
+      const closeIdx = findClosingDelimiter(text, i + 2, delim);
+      if (closeIdx > i + 2) {
         flushPlain(i);
         const inner = text.slice(i + 2, closeIdx);
         nodes.push(
@@ -157,9 +196,9 @@ export function renderInlineMarkdown(
       }
     }
 
-    if (ch === '*' || ch === '_') {
-      const closeIdx = text.indexOf(ch, i + 1);
-      if (closeIdx > i + 1 && !text.slice(i + 1, closeIdx).includes('\n')) {
+    if (ch === '*' || (ch === '_' && (i === 0 || !WORD_CHAR_RE.test(text[i - 1] ?? '')))) {
+      const closeIdx = findClosingDelimiter(text, i + 1, ch);
+      if (closeIdx > i + 1) {
         flushPlain(i);
         const inner = text.slice(i + 1, closeIdx);
         nodes.push(
@@ -368,10 +407,10 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
       }
 
       // Safe Markdown Task List (- [ ] / - [x])
-      if (/^[-*+]\s+\[([ xX])\]\s+/.test(trimmed)) {
+      if (/^[-*+]\s+\[([ xX])\](?:\s+|$)/.test(trimmed)) {
         const tasks: Array<{ checked: boolean; text: string }> = [];
         while (i < lines.length) {
-          const m = /^[-*+]\s+\[([ xX])\]\s+(.*)$/.exec((lines[i] ?? '').trim());
+          const m = /^[-*+]\s+\[([ xX])\](?:\s+(.*))?$/.exec((lines[i] ?? '').trim());
           if (!m) break;
           tasks.push({ checked: m[1]?.toLowerCase() === 'x', text: m[2] ?? '' });
           i++;
@@ -397,7 +436,11 @@ export const SafeMarkdownPreview: React.FC<SafeMarkdownPreviewProps> = ({
 
       if (/^[-*+]\s+/.test(trimmed)) {
         const items: string[] = [];
-        while (i < lines.length && /^[-*+]\s+/.test((lines[i] ?? '').trim())) {
+        while (
+          i < lines.length &&
+          /^[-*+]\s+/.test((lines[i] ?? '').trim()) &&
+          !/^[-*+]\s+\[([ xX])\](?:\s+|$)/.test((lines[i] ?? '').trim())
+        ) {
           items.push((lines[i] ?? '').trim().replace(/^[-*+]\s+/, ''));
           i++;
         }

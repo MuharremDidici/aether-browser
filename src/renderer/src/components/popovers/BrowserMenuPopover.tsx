@@ -42,7 +42,11 @@ import { useApi, useOverlayCore, useSettingsCore, useTabsCore, useToast } from '
 import { useI18n } from '../../i18n';
 import { isInternalUrl } from '../../utils/format';
 import { AnchoredPopover } from '../AnchoredPopover';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
 
 export const BrowserMenuPopover: React.FC = () => {
   const api = useApi();
@@ -67,7 +71,10 @@ export const BrowserMenuPopover: React.FC = () => {
 
   const isOpen = activePopover === 'menu';
   const menuLabel = t('toolbar.menu');
-  const anchorRect = usePopoverAnchorRect(isOpen, [ariaLabelButtonSelector(menuLabel)]);
+  const anchorRect = usePopoverAnchorRect(isOpen, [
+    popoverTriggerSelector('menu'),
+    ariaLabelButtonSelector(menuLabel),
+  ]);
 
   useEffect(() => {
     if (!isOpen) setMoreToolsOpen(false);
@@ -172,7 +179,7 @@ export const BrowserMenuPopover: React.FC = () => {
             }}
           />
           <QuickTile
-            icon={<VenetianMask className="w-4 h-4 text-violet-300" />}
+            icon={<VenetianMask className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
             label={t('private.badge')}
             title={`${t('private.newWindow')} (${shortcuts['privacy.privateTab']})`}
             onClick={async () => {
@@ -238,6 +245,7 @@ export const BrowserMenuPopover: React.FC = () => {
             <button
               type="button"
               disabled={!isWebPage || !activeTabId}
+              aria-label={`${t('menu.zoom')} ${Math.round(zoom * 100)}% - ${t('common.reset')}`}
               title={`${t('common.reset')} (${shortcuts['view.zoomReset']})`}
               onClick={() => void resetZoom()}
               className="min-w-[52px] px-2 py-0.5 rounded-lg bg-chrome-surface border border-chrome font-mono text-[11px] font-semibold text-chrome hover:border-accent disabled:opacity-40 tabular-nums text-center"
@@ -273,7 +281,7 @@ export const BrowserMenuPopover: React.FC = () => {
             }}
           />
           <MenuBtn
-            icon={<VenetianMask className="w-4 h-4 text-violet-300" />}
+            icon={<VenetianMask className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
             label={t('private.newWindow')}
             shortcut={shortcuts['privacy.privateTab']}
             onClick={async () => {
@@ -286,7 +294,7 @@ export const BrowserMenuPopover: React.FC = () => {
             }}
           />
           <MenuBtn
-            icon={<EyeOff className="w-4 h-4 text-violet-300" />}
+            icon={<EyeOff className="w-4 h-4 text-[var(--aether-private-fg,var(--aether-accent-text))]" />}
             label={t('private.newPrivateTab')}
             onClick={async () => {
               close();
@@ -547,6 +555,8 @@ export const BrowserMenuPopover: React.FC = () => {
                     <button
                       key={l.code}
                       type="button"
+                      aria-label={l.nativeName}
+                      aria-pressed={lang === l.code}
                       onClick={() => setLang(l.code)}
                       className={`py-1 rounded-lg text-[11px] font-semibold transition-colors ${
                         lang === l.code

@@ -13,26 +13,42 @@ import {
 } from 'lucide-react';
 import {
   useApi,
+  useAutofillOverlay,
   useDownloads,
-  useOverlay,
+  useOverlayCore,
   useTabsCore,
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { AnchoredPopover } from '../AnchoredPopover';
-import { ariaLabelButtonSelector, usePopoverAnchorRect } from './usePopoverAnchor';
+import {
+  ariaLabelButtonSelector,
+  popoverTriggerSelector,
+  usePopoverAnchorRect,
+} from './usePopoverAnchor';
+
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  const match = /^data:([^;,]+)?(?:;base64)?,(.*)$/i.exec(dataUrl);
+  if (!match) return null;
+  const mime = match[1] || 'image/png';
+  const payload = match[2] ?? '';
+  if (/;base64,/i.test(dataUrl)) {
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  }
+  return new Blob([decodeURIComponent(payload)], { type: mime });
+}
 
 export const ScreenshotPopover: React.FC = () => {
   const api = useApi();
   const { downloads } = useDownloads();
   const { showToast } = useToast();
-  const {
-    activePopover,
-    setActivePopover,
-    setRegionCaptureOpen,
-    lastScreenshot,
-    setLastScreenshot,
-  } = useOverlay();
+  const { activePopover, setActivePopover, setRegionCaptureOpen } = useOverlayCore();
+  const { lastScreenshot, setLastScreenshot } = useAutofillOverlay();
   const { activeTabId } = useTabsCore();
   const { t } = useI18n();
 
@@ -43,6 +59,7 @@ export const ScreenshotPopover: React.FC = () => {
 
   const isOpen = activePopover === 'screenshot';
   const anchorRect = usePopoverAnchorRect(isOpen, [
+    popoverTriggerSelector('screenshot'),
     ariaLabelButtonSelector(t('screenshot.title')),
     ariaLabelButtonSelector(t('toolbar.moreTools')),
     ariaLabelButtonSelector(t('toolbar.menu')),
@@ -99,8 +116,8 @@ export const ScreenshotPopover: React.FC = () => {
     if (!result?.dataUrl && !result?.savedPath) return;
     try {
       if (result.dataUrl && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-        const resp = await fetch(result.dataUrl);
-        const blob = await resp.blob();
+        const blob =
+          dataUrlToBlob(result.dataUrl) ?? (await (await fetch(result.dataUrl)).blob());
         await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })]);
       } else if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(result.savedPath || result.dataUrl);
@@ -133,9 +150,9 @@ export const ScreenshotPopover: React.FC = () => {
       const matched = downloads.find((d) => d.savePath === result.savedPath);
       const ok = matched
         ? await api.downloads.showInFolder(matched.id)
-        : await (api.shell?.showFileInFolder
-            ? api.shell.showFileInFolder(result.savedPath)
-            : api.downloads.showInFolder(result.savedPath));
+        : api.shell?.showFileInFolder
+          ? await api.shell.showFileInFolder(result.savedPath)
+          : false;
       if (!ok) {
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(result.savedPath);

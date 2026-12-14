@@ -22,6 +22,27 @@ interface ShortcutGroupMeta {
   items: ShortcutItemMeta[];
 }
 
+function splitShortcutCombo(combo: string): string[] {
+  if (!combo) return [];
+  const parts: string[] = [];
+  let current = '';
+  for (let i = 0; i < combo.length; i++) {
+    const ch = combo[i]!;
+    if (ch === '+') {
+      if (current === '') {
+        current = '+';
+      } else {
+        parts.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current !== '') parts.push(current);
+  return parts;
+}
+
 export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
   onSettingSaved,
 }) => {
@@ -180,6 +201,14 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
   };
 
   const handleResetAction = async (actionId: ShortcutActionId) => {
+    const defaultCombo = DEFAULT_SHORTCUT_BINDINGS[actionId];
+    const conflictActionId = findShortcutConflict(defaultCombo, actionId, activeBindingsForConflict);
+    if (conflictActionId) {
+      setDisallowedHintId(null);
+      if (recordingId === actionId) setRecordingId(null);
+      setConflictInfo({ actionId, combo: defaultCombo, conflictActionId });
+      return;
+    }
     const nextOverrides = { ...overrides };
     delete nextOverrides[actionId];
     setConflictInfo(null);
@@ -368,7 +397,7 @@ export const ShortcutsSection: React.FC<{ onSettingSaved?: () => void }> = ({
                             <span>{currentCombo}</span>
                           ) : (
                             <span className="inline-flex items-center gap-1">
-                              {currentCombo.split('+').map((part, idx) => (
+                              {splitShortcutCombo(currentCombo).map((part, idx) => (
                                 <React.Fragment key={`${part}-${idx}`}>
                                   {idx > 0 && (
                                     <span className="text-[10px] text-chrome-muted">+</span>

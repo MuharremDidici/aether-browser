@@ -43,6 +43,7 @@ export const QuickNotesPanel: React.FC = () => {
 
   const [notes, setNotes] = useState<QuickNoteItem[]>(() => [createEmptyNote('note-1')]);
   const [activeId, setActiveId] = useState<string>('note-1');
+  const [notesLoaded, setNotesLoaded] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
   const [savedIndicator, setSavedIndicator] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -55,6 +56,12 @@ export const QuickNotesPanel: React.FC = () => {
   showToastRef.current = showToast;
   const tRef = useRef(t);
   tRef.current = t;
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const notesLoadedRef = useRef(notesLoaded);
+  notesLoadedRef.current = notesLoaded;
   const undoTimerRef = useRef<number | null>(null);
   const instanceIdRef = useRef(`panel-${Math.random().toString(36).slice(2)}`);
 
@@ -85,18 +92,21 @@ export const QuickNotesPanel: React.FC = () => {
         const parsed = parseNotesPayload(raw);
         setNotes(parsed.notes);
         setActiveId(parsed.activeId);
+        setNotesLoaded(true);
       })
       .catch(() => {
-        if (active) showToast(t('common.actionFailed'), 'error');
+        if (active) showToastRef.current(tRef.current('common.actionFailed'), 'error');
       });
 
     const onNotesUpdated = (e: Event) => {
       const detail = (e as CustomEvent<{ sourceId?: string; serialized?: string }>).detail;
       if (!detail || detail.sourceId === instanceIdRef.current) return;
+      controller.cancel();
       if (typeof detail.serialized === 'string') {
         const parsed = parseNotesPayload(detail.serialized);
         setNotes(parsed.notes);
         setActiveId(parsed.activeId);
+        setNotesLoaded(true);
         return;
       }
       apiRef.current.notes
@@ -106,6 +116,7 @@ export const QuickNotesPanel: React.FC = () => {
           const parsed = parseNotesPayload(raw);
           setNotes(parsed.notes);
           setActiveId(parsed.activeId);
+          setNotesLoaded(true);
         })
         .catch(() => {});
     };
@@ -117,11 +128,16 @@ export const QuickNotesPanel: React.FC = () => {
       if (undoTimerRef.current !== null) {
         window.clearTimeout(undoTimerRef.current);
       }
-      void controller.flush();
+      if (notesLoadedRef.current) {
+        void controller.flush();
+      } else {
+        controller.cancel();
+      }
     };
-  }, [api, showToast, t]);
+  }, [api]);
 
   const scheduleSave = useCallback((nextNotes: QuickNoteItem[], nextActiveId: string) => {
+    if (!notesLoadedRef.current) return;
     setSavedIndicator(false);
     saveControllerRef.current.schedule(serializeNotesPayload(nextNotes, nextActiveId), 300);
   }, []);
@@ -150,8 +166,8 @@ export const QuickNotesPanel: React.FC = () => {
   );
 
   const handleUpdateActive = (patch: Partial<Pick<QuickNoteItem, 'title' | 'content'>>) => {
-    if (!activeNote) return;
-    const nextNotes = notes.map((n) =>
+    if (!notesLoaded || !activeNote) return;
+    const nextNotes = notesRef.current.map((n) =>
       n.id === activeNote.id ? { ...n, ...patch, updatedAt: Date.now() } : n
     );
     setNotes(nextNotes);
@@ -159,14 +175,16 @@ export const QuickNotesPanel: React.FC = () => {
   };
 
   const handleSelectNote = (id: string) => {
+    if (!notesLoaded) return;
     setActiveId(id);
     setConfirmDeleteId(null);
-    scheduleSave(notes, id);
+    scheduleSave(notesRef.current, id);
   };
 
   const handleNewNote = () => {
+    if (!notesLoaded) return;
     const created = createEmptyNote();
-    const nextNotes = [created, ...notes];
+    const nextNotes = [created, ...notesRef.current];
     setNotes(nextNotes);
     setActiveId(created.id);
     setSearchQuery('');
@@ -176,12 +194,15 @@ export const QuickNotesPanel: React.FC = () => {
   };
 
   const handleDeleteNote = (id: string) => {
-    const idx = notes.findIndex((n) => n.id === id);
-    const removed = idx >= 0 ? notes[idx] : undefined;
-    const remaining = notes.filter((n) => n.id !== id);
+    if (!notesLoaded) return;
+    const currentNotes = notesRef.current;
+    const idx = currentNotes.findIndex((n) => n.id === id);
+    const removed = idx >= 0 ? currentNotes[idx] : undefined;
+    const remaining = currentNotes.filter((n) => n.id !== id);
     const nextNotes = remaining.length > 0 ? remaining : [createEmptyNote()];
-    const nextActiveId = nextNotes.some((n) => n.id === activeId)
-      ? activeId
+    const currentActiveId = activeIdRef.current;
+    const nextActiveId = nextNotes.some((n) => n.id === currentActiveId)
+      ? currentActiveId
       : (nextNotes[0]?.id ?? 'note-1');
     setNotes(nextNotes);
     setActiveId(nextActiveId);
@@ -232,9 +253,10 @@ export const QuickNotesPanel: React.FC = () => {
       : activeNote.content;
     const safeFile =
       title
-        .toLowerCase()
-        .replace(/[^a-z0-9-_]+/gi, '-')
-        .replace(/^-+|-+$/g, '') || 'quick-note';
+        .normalize('NFC')
+        .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 80) || 'quick-note';
     const blob = new Blob([mdBody], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -263,20 +285,22 @@ export const QuickNotesPanel: React.FC = () => {
           )}
           <button
             type="button"
+            disabled={!notesLoaded}
             aria-label={t('notes.newNote')}
             title={t('notes.newNote')}
             onClick={handleNewNote}
-            className="btn-ghost w-7 h-7"
+            className="btn-ghost w-7 h-7 disabled:opacity-45"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
           {canInsertPageLink && (
             <button
               type="button"
+              disabled={!notesLoaded}
               aria-label={t('notes.insertPageLink')}
               title={`${t('notes.insertPageLink')}: ${activeTab?.title || activeTab?.url || ''}`}
               onClick={handleInsertCurrentPageLink}
-              className="btn-ghost w-7 h-7"
+              className="btn-ghost w-7 h-7 disabled:opacity-45"
             >
               <Link2 className="w-3.5 h-3.5" />
             </button>
@@ -417,6 +441,7 @@ export const QuickNotesPanel: React.FC = () => {
           <div className="flex items-center gap-1.5 shrink-0">
             <input
               type="text"
+              readOnly={!notesLoaded}
               value={activeNote.title}
               onChange={(e) => handleUpdateActive({ title: e.target.value })}
               placeholder={t('notes.untitled')}
@@ -475,9 +500,14 @@ export const QuickNotesPanel: React.FC = () => {
         ) : (
           <textarea
             aria-label={t('notes.title')}
+            readOnly={!notesLoaded}
             value={activeNote?.content ?? ''}
             onChange={(e) => handleUpdateActive({ content: e.target.value })}
-            onBlur={() => void saveControllerRef.current.flush()}
+            onBlur={() => {
+              if (notesLoadedRef.current) {
+                void saveControllerRef.current.flush();
+              }
+            }}
             placeholder={t('notes.placeholder')}
             className="flex-1 w-full resize-none rounded-xl bg-chrome-surface border border-chrome p-3 text-[12.5px] leading-relaxed text-chrome outline-none focus:border-accent placeholder:text-chrome-muted select-text"
           />

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -26,6 +26,287 @@ import { ModalShell } from '../ModalShell';
 
 type DownloadFilter = 'all' | 'in-progress' | 'completed' | 'failed';
 const DOWNLOADS_PAGE_SIZE = 50;
+
+interface DownloadRowProps {
+  dl: DownloadItem;
+  compact: boolean;
+  isCopiedSha: boolean;
+  isConfirmingDelete: boolean;
+  onPause: (id: string) => void;
+  onResume: (id: string) => void;
+  onCancel: (id: string) => void;
+  onRetry: (id: string, url: string) => void;
+  onOpen: (dl: DownloadItem) => void;
+  onShowInFolder: (id: string) => void;
+  onRequestDelete: (id: string) => void;
+  onCancelDelete: () => void;
+  onConfirmDelete: (id: string) => void;
+  onCopySha: (id: string, sha: string) => void;
+}
+
+const DownloadRow: React.FC<DownloadRowProps> = React.memo(
+  ({
+    dl,
+    compact,
+    isCopiedSha,
+    isConfirmingDelete,
+    onPause,
+    onResume,
+    onCancel,
+    onRetry,
+    onOpen,
+    onShowInFolder,
+    onRequestDelete,
+    onCancelDelete,
+    onConfirmDelete,
+    onCopySha,
+  }) => {
+    const { t } = useI18n();
+    const { hasKnownTotal, percent: pct } = computeItemDownloadProgress(dl);
+    const isFailed = dl.state === 'cancelled' || dl.state === 'interrupted';
+
+    return (
+      <div
+        className={`surface-specular p-3.5 rounded-2xl bg-chrome-surface border space-y-2 ${
+          dl.isDangerous
+            ? 'border-[var(--aether-warning-border)]'
+            : isFailed
+              ? 'border-[var(--aether-danger-border)]'
+              : 'border-chrome'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 flex items-start gap-2.5">
+            <div className="mt-0.5">{renderDownloadFileIcon(dl.filename, dl.mimeType, 'badge')}</div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[13px] font-semibold truncate">{dl.filename}</span>
+                {dl.isDangerous && (
+                  <span
+                    title={dl.dangerReason || t('downloads.execRisk')}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-semibold shrink-0"
+                  >
+                    <AlertTriangle className="w-3 h-3" />
+                    {t('downloads.execRisk')}
+                  </span>
+                )}
+                {dl.state === 'completed' && !dl.isDangerous && (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
+                )}
+                {isFailed && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold shrink-0">
+                    <ShieldAlert className="w-3 h-3" />
+                    {t('downloads.failed')}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-chrome-muted truncate">{dl.url}</div>
+              {dl.isDangerous && dl.dangerReason && (
+                <div className="mt-1 text-[11px] text-[var(--aether-warning-fg)]">
+                  {dl.dangerReason}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {dl.state === 'progressing' && (
+              <>
+                <button
+                  type="button"
+                  aria-label={t('downloads.pause')}
+                  title={t('downloads.pause')}
+                  onClick={() => onPause(dl.id)}
+                  className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('common.cancel')}
+                  title={t('common.cancel')}
+                  onClick={() => onCancel(dl.id)}
+                  className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+            {dl.state === 'paused' && (
+              <>
+                <button
+                  type="button"
+                  aria-label={t('downloads.resume')}
+                  title={t('downloads.resume')}
+                  onClick={() => onResume(dl.id)}
+                  className="p-1.5 rounded-lg hover:bg-chrome-hover text-[var(--aether-success-fg)]"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('common.cancel')}
+                  title={t('common.cancel')}
+                  onClick={() => onCancel(dl.id)}
+                  className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+            {isFailed && (
+              <button
+                type="button"
+                title={t('downloads.retry')}
+                onClick={() => onRetry(dl.id, dl.url)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-accent-soft text-accent hover:opacity-90 text-[11px] font-medium"
+              >
+                <RotateCw className="w-3 h-3" />
+                {t('downloads.retry')}
+              </button>
+            )}
+            {dl.state === 'completed' && (
+              <>
+                <button
+                  type="button"
+                  aria-label={t('downloads.openFile')}
+                  title={t('downloads.openFile')}
+                  onClick={() => onOpen(dl)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome text-[11px]"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  {!compact && <span>{t('common.open')}</span>}
+                </button>
+                <button
+                  type="button"
+                  aria-label={t('downloads.showInFolder')}
+                  title={t('downloads.showInFolder')}
+                  onClick={() => onShowInFolder(dl.id)}
+                  className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              aria-label={`${t('common.delete')} ${dl.filename}`}
+              title={t('common.delete')}
+              onClick={() => onRequestDelete(dl.id)}
+              className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {isConfirmingDelete && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[11.5px]">
+            <span className="text-[var(--aether-danger-fg)] font-medium">
+              {t('downloads.confirmRemove')}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onConfirmDelete(dl.id)}
+                className="px-2.5 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90"
+              >
+                {t('common.confirm')}
+              </button>
+              <button
+                type="button"
+                onClick={onCancelDelete}
+                className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px]"
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(dl.state === 'progressing' || dl.state === 'paused') && (
+          <div className="space-y-1">
+            <div
+              role="progressbar"
+              aria-label={dl.filename}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={hasKnownTotal ? pct : undefined}
+              className="h-1.5 rounded-full bg-chrome-bg overflow-hidden"
+            >
+              {hasKnownTotal ? (
+                <div
+                  className={`h-full transition-[width] duration-200 ${
+                    dl.state === 'paused' ? 'bg-chrome-muted' : 'bg-accent'
+                  }`}
+                  style={{ width: `${pct}%` }}
+                />
+              ) : dl.state === 'paused' ? (
+                <div className="h-full w-1/3 bg-chrome-muted opacity-60" />
+              ) : (
+                <div className="h-full bg-accent aether-loading-bar" />
+              )}
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
+              <span>
+                {hasKnownTotal
+                  ? `${formatBytes(dl.receivedBytes)} / ${formatBytes(dl.totalBytes)} (${pct}%)`
+                  : `${formatBytes(dl.receivedBytes)} · ${
+                      dl.state === 'paused'
+                        ? t('downloads.paused')
+                        : t('downloads.indeterminate')
+                    }`}
+              </span>
+              <span>
+                {dl.state === 'paused'
+                  ? t('downloads.paused')
+                  : (() => {
+                      const speed = formatSpeed(dl.speedBytesPerSec);
+                      const eta = hasKnownTotal
+                        ? formatEtaSeconds(
+                            Math.max(0, dl.totalBytes - dl.receivedBytes),
+                            dl.speedBytesPerSec,
+                            {
+                              sec: t('common.unitSecShort'),
+                              min: t('common.unitMinShort'),
+                              hour: t('common.unitHourShort'),
+                            }
+                          )
+                        : null;
+                      return eta ? `${speed} · ~${eta}` : speed;
+                    })()}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {dl.state === 'completed' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-chrome-muted pt-1.5 border-t border-chrome">
+            <span className="tabular-nums">{formatBytes(dl.totalBytes || dl.receivedBytes)}</span>
+            {dl.sha256 ? (
+              <button
+                type="button"
+                onClick={() => onCopySha(dl.id, dl.sha256!)}
+                title={`${t('common.copy')} SHA-256: ${dl.sha256}`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] hover:border-accent font-mono text-[11px] text-[var(--aether-success-fg)]"
+              >
+                <ShieldCheck className="w-3 h-3 text-[var(--aether-success-fg)]" />
+                <span>SHA-256: {dl.sha256.slice(0, 14)}…</span>
+                {isCopiedSha ? <Check className="w-3 h-3" /> : <Copy className="w-2.5 h-2.5 opacity-80" />}
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 text-[11px] text-chrome-muted">
+                <ShieldCheck className="w-3 h-3 opacity-60" />
+                SHA-256 —
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+);
+DownloadRow.displayName = 'DownloadRow';
 
 function formatEtaSeconds(
   remainingBytes: number,
@@ -147,60 +428,104 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     { id: 'failed', label: t('downloads.failed'), count: counts.failed },
   ];
 
-  const runAction = (action: () => Promise<unknown>) => {
-    action().catch(() => showToast(t('common.actionFailed'), 'error'));
-  };
+  const runAction = useCallback(
+    (action: () => Promise<unknown>) => {
+      action().catch(() => showToast(t('common.actionFailed'), 'error'));
+    },
+    [showToast, t]
+  );
 
-  const handleOpenDownload = (dl: DownloadItem) => {
-    if (dl.isDangerous) {
-      setConfirmDangerousItem(dl);
-      return;
-    }
-    runAction(() => api.downloads.open(dl.id));
-  };
+  const handleOpenDownload = useCallback(
+    (dl: DownloadItem) => {
+      if (dl.isDangerous) {
+        setConfirmDangerousItem(dl);
+        return;
+      }
+      runAction(() => api.downloads.open(dl.id));
+    },
+    [api, runAction]
+  );
 
-  const handleDelete = async (id: string) => {
-    try {
-      const ok = await api.downloads.delete(id);
-      if (ok) {
-        showToast(t('downloads.deletedToast'), 'info');
-      } else {
+  const handleDelete = useCallback(
+    async (id: string) => {
+      try {
+        const ok = await api.downloads.delete(id);
+        if (ok) {
+          showToast(t('downloads.deletedToast'), 'info');
+        } else {
+          showToast(t('common.actionFailed'), 'error');
+        }
+      } catch {
         showToast(t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
+    },
+    [api, showToast, t]
+  );
 
-  const copySha = async (id: string, sha: string) => {
-    try {
-      await navigator.clipboard.writeText(sha);
-      setCopiedShaId(id);
-      if (shaTimerRef.current !== null) window.clearTimeout(shaTimerRef.current);
-      shaTimerRef.current = window.setTimeout(() => {
-        setCopiedShaId(null);
-        shaTimerRef.current = null;
-      }, 1600);
-      showToast(`SHA-256 · ${t('common.copy')}`, 'success');
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
-
-  const handleRetry = async (id: string, url: string) => {
-    try {
-      const resumed = await api.downloads.resume(id).catch(() => false);
-      if (!resumed && url) {
-        if (!isSafeNavigationUrl(url)) {
-          showToast(t('common.actionFailed'), 'error');
-          return;
-        }
-        await api.tabs.create({ url, activate: false });
+  const copySha = useCallback(
+    async (id: string, sha: string) => {
+      try {
+        await navigator.clipboard.writeText(sha);
+        setCopiedShaId(id);
+        if (shaTimerRef.current !== null) window.clearTimeout(shaTimerRef.current);
+        shaTimerRef.current = window.setTimeout(() => {
+          setCopiedShaId(null);
+          shaTimerRef.current = null;
+        }, 1600);
+        showToast(`SHA-256 · ${t('common.copy')}`, 'success');
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
       }
-    } catch {
-      showToast(t('common.actionFailed'), 'error');
-    }
-  };
+    },
+    [showToast, t]
+  );
+
+  const handleRetry = useCallback(
+    async (id: string, url: string) => {
+      try {
+        const resumed = await api.downloads.resume(id).catch(() => false);
+        if (!resumed && url) {
+          if (!isSafeNavigationUrl(url)) {
+            showToast(t('common.actionFailed'), 'error');
+            return;
+          }
+          await api.tabs.create({ url, activate: false });
+        }
+      } catch {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    },
+    [api, showToast, t]
+  );
+
+  const handlePause = useCallback((id: string) => runAction(() => api.downloads.pause(id)), [api, runAction]);
+  const handleResume = useCallback((id: string) => runAction(() => api.downloads.resume(id)), [api, runAction]);
+  const handleCancel = useCallback((id: string) => runAction(() => api.downloads.cancel(id)), [api, runAction]);
+  const handleShowInFolder = useCallback(
+    (id: string) => runAction(() => api.downloads.showInFolder(id)),
+    [api, runAction]
+  );
+  const handleRequestDelete = useCallback((id: string) => setConfirmDeleteId(id), []);
+  const handleCancelDelete = useCallback(() => setConfirmDeleteId(null), []);
+  const handleConfirmDelete = useCallback(
+    (id: string) => {
+      setConfirmDeleteId(null);
+      void handleDelete(id);
+    },
+    [handleDelete]
+  );
+  const handleRetryRow = useCallback(
+    (id: string, url: string) => {
+      void handleRetry(id, url);
+    },
+    [handleRetry]
+  );
+  const handleCopyShaRow = useCallback(
+    (id: string, sha: string) => {
+      void copySha(id, sha);
+    },
+    [copySha]
+  );
 
   return (
     <div className={`h-full flex flex-col bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-6 sm:p-8'}`}>
@@ -321,266 +646,25 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted px-1">
                   {group.label}
                 </div>
-                {group.items.map((dl) => {
-                  const { hasKnownTotal, percent: pct } = computeItemDownloadProgress(dl);
-                  const isFailed = dl.state === 'cancelled' || dl.state === 'interrupted';
-
-                  return (
-                    <div
-                      key={dl.id}
-                      className={`surface-specular p-3.5 rounded-2xl bg-chrome-surface border space-y-2 ${
-                        dl.isDangerous
-                          ? 'border-[var(--aether-warning-border)]'
-                          : isFailed
-                            ? 'border-[var(--aether-danger-border)]'
-                            : 'border-chrome'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1 flex items-start gap-2.5">
-                          <div className="mt-0.5">
-                            {renderDownloadFileIcon(dl.filename, dl.mimeType, 'badge')}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-[13px] font-semibold truncate">
-                                {dl.filename}
-                              </span>
-                              {dl.isDangerous && (
-                                <span
-                                  title={dl.dangerReason || t('downloads.execRisk')}
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-warning-bg)] text-[var(--aether-warning-fg)] text-[11px] font-semibold shrink-0"
-                                >
-                                  <AlertTriangle className="w-3 h-3" />
-                                  {t('downloads.execRisk')}
-                                </span>
-                              )}
-                              {dl.state === 'completed' && !dl.isDangerous && (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--aether-success-fg)] shrink-0" />
-                              )}
-                              {isFailed && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)] text-[11px] font-semibold shrink-0">
-                                  <ShieldAlert className="w-3 h-3" />
-                                  {t('downloads.failed')}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[11px] text-chrome-muted truncate">{dl.url}</div>
-                            {dl.isDangerous && dl.dangerReason && (
-                              <div className="mt-1 text-[11px] text-[var(--aether-warning-fg)]">
-                                {dl.dangerReason}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          {dl.state === 'progressing' && (
-                            <>
-                              <button
-                                type="button"
-                                aria-label={t('downloads.pause')}
-                                title={t('downloads.pause')}
-                                onClick={() => runAction(() => api.downloads.pause(dl.id))}
-                                className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                              >
-                                <Pause className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={t('common.cancel')}
-                                title={t('common.cancel')}
-                                onClick={() => runAction(() => api.downloads.cancel(dl.id))}
-                                className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          )}
-                          {dl.state === 'paused' && (
-                            <>
-                              <button
-                                type="button"
-                                aria-label={t('downloads.resume')}
-                                title={t('downloads.resume')}
-                                onClick={() => runAction(() => api.downloads.resume(dl.id))}
-                                className="p-1.5 rounded-lg hover:bg-chrome-hover text-[var(--aether-success-fg)]"
-                              >
-                                <Play className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={t('common.cancel')}
-                                title={t('common.cancel')}
-                                onClick={() => runAction(() => api.downloads.cancel(dl.id))}
-                                className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          )}
-                          {isFailed && (
-                            <button
-                              type="button"
-                              title={t('downloads.retry')}
-                              onClick={() => void handleRetry(dl.id, dl.url)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-accent-soft text-accent hover:opacity-90 text-[11px] font-medium"
-                            >
-                              <RotateCw className="w-3 h-3" />
-                              {t('downloads.retry')}
-                            </button>
-                          )}
-                          {dl.state === 'completed' && (
-                            <>
-                              <button
-                                type="button"
-                                aria-label={t('downloads.openFile')}
-                                title={t('downloads.openFile')}
-                                onClick={() => handleOpenDownload(dl)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome text-[11px]"
-                              >
-                                <ExternalLink className="w-3.5 h-3.5" />
-                                {!compact && <span>{t('common.open')}</span>}
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={t('downloads.showInFolder')}
-                                title={t('downloads.showInFolder')}
-                                onClick={() => runAction(() => api.downloads.showInFolder(dl.id))}
-                                className="p-1.5 rounded-lg hover:bg-chrome-hover text-chrome-muted hover:text-chrome"
-                              >
-                                <FolderOpen className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            aria-label={`${t('common.delete')} ${dl.filename}`}
-                            title={t('common.delete')}
-                            onClick={() => setConfirmDeleteId(dl.id)}
-                            className="p-1.5 rounded-lg hover:bg-[var(--aether-danger-bg)] text-chrome-muted hover:text-[var(--aether-danger-fg)]"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-
-                      {confirmDeleteId === dl.id && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[11.5px]">
-                          <span className="text-[var(--aether-danger-fg)] font-medium">
-                            {t('downloads.confirmRemove')}
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setConfirmDeleteId(null);
-                                void handleDelete(dl.id);
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] text-[11px] font-semibold hover:opacity-90"
-                            >
-                              {t('common.confirm')}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome hover:bg-chrome-hover text-[11px]"
-                            >
-                              {t('common.cancel')}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Progress bar */}
-                      {(dl.state === 'progressing' || dl.state === 'paused') && (
-                        <div className="space-y-1">
-                          <div
-                            role="progressbar"
-                            aria-label={dl.filename}
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={hasKnownTotal ? pct : undefined}
-                            className="h-1.5 rounded-full bg-chrome-bg overflow-hidden"
-                          >
-                            {hasKnownTotal ? (
-                              <div
-                                className={`h-full transition-[width] duration-200 ${
-                                  dl.state === 'paused' ? 'bg-chrome-muted' : 'bg-accent'
-                                }`}
-                                style={{ width: `${pct}%` }}
-                              />
-                            ) : dl.state === 'paused' ? (
-                              <div className="h-full w-1/3 bg-chrome-muted opacity-60" />
-                            ) : (
-                              <div className="h-full bg-accent aether-loading-bar" />
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between text-[11px] text-chrome-muted tabular-nums">
-                            <span>
-                              {hasKnownTotal
-                                ? `${formatBytes(dl.receivedBytes)} / ${formatBytes(dl.totalBytes)} (${pct}%)`
-                                : `${formatBytes(dl.receivedBytes)} · ${
-                                    dl.state === 'paused'
-                                      ? t('downloads.paused')
-                                      : t('downloads.indeterminate')
-                                  }`}
-                            </span>
-                            <span>
-                              {dl.state === 'paused'
-                                ? t('downloads.paused')
-                                : (() => {
-                                    const speed = formatSpeed(dl.speedBytesPerSec);
-                                    const eta = hasKnownTotal
-                                      ? formatEtaSeconds(
-                                          Math.max(0, dl.totalBytes - dl.receivedBytes),
-                                          dl.speedBytesPerSec,
-                                          {
-                                            sec: t('common.unitSecShort'),
-                                            min: t('common.unitMinShort'),
-                                            hour: t('common.unitHourShort'),
-                                          }
-                                        )
-                                      : null;
-                                    return eta ? `${speed} · ~${eta}` : speed;
-                                  })()}
-                            </span>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Completed metadata + SHA-256 verification status */}
-                      {dl.state === 'completed' && (
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-chrome-muted pt-1.5 border-t border-chrome">
-                          <span className="tabular-nums">
-                            {formatBytes(dl.totalBytes || dl.receivedBytes)}
-                          </span>
-                          {dl.sha256 ? (
-                            <button
-                              type="button"
-                              onClick={() => void copySha(dl.id, dl.sha256!)}
-                              title={`${t('common.copy')} SHA-256: ${dl.sha256}`}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] hover:border-accent font-mono text-[11px] text-[var(--aether-success-fg)]"
-                            >
-                              <ShieldCheck className="w-3 h-3 text-[var(--aether-success-fg)]" />
-                              <span>SHA-256: {dl.sha256.slice(0, 14)}…</span>
-                              {copiedShaId === dl.id ? (
-                                <Check className="w-3 h-3" />
-                              ) : (
-                                <Copy className="w-2.5 h-2.5 opacity-80" />
-                              )}
-                            </button>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-chrome-muted">
-                              <ShieldCheck className="w-3 h-3 opacity-60" />
-                              SHA-256 —
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                {group.items.map((dl) => (
+                  <DownloadRow
+                    key={dl.id}
+                    dl={dl}
+                    compact={compact}
+                    isCopiedSha={copiedShaId === dl.id}
+                    isConfirmingDelete={confirmDeleteId === dl.id}
+                    onPause={handlePause}
+                    onResume={handleResume}
+                    onCancel={handleCancel}
+                    onRetry={handleRetryRow}
+                    onOpen={handleOpenDownload}
+                    onShowInFolder={handleShowInFolder}
+                    onRequestDelete={handleRequestDelete}
+                    onCancelDelete={handleCancelDelete}
+                    onConfirmDelete={handleConfirmDelete}
+                    onCopySha={handleCopyShaRow}
+                  />
+                ))}
               </div>
             ))
           )}

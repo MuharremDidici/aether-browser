@@ -99,7 +99,8 @@ const VALID_SETTINGS_SECTIONS = new Set<SettingsSection>([
 export const SettingsPage: React.FC<{
   compact?: boolean;
   initialSection?: SettingsSection;
-}> = ({ compact = false, initialSection }) => {
+  url?: string;
+}> = ({ compact = false, initialSection, url: propUrl }) => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const { showToast } = useToast();
@@ -118,6 +119,8 @@ export const SettingsPage: React.FC<{
   const [confirmDeleteEngineId, setConfirmDeleteEngineId] = useState<string | null>(null);
   const [justSaved, setJustSaved] = useState(false);
   const savedTimerRef = useRef<number | null>(null);
+  const lastHandledUrlRef = useRef<string | null>(null);
+  const contentScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     return () => {
@@ -126,6 +129,10 @@ export const SettingsPage: React.FC<{
       }
     };
   }, []);
+
+  useEffect(() => {
+    contentScrollRef.current?.scrollTo({ top: 0 });
+  }, [section]);
 
   const flashSaved = () => {
     setJustSaved(true);
@@ -144,19 +151,21 @@ export const SettingsPage: React.FC<{
     }
   }, [initialSection]);
 
-  // Also react if the active tab navigates to aether://settings?section=...
+  // Also react if the active tab or routed URL navigates to aether://settings?section=...
   useEffect(() => {
-    if (compact || !activeTab?.url) return;
-    const url = activeTab.url;
-    if (!url.toLowerCase().startsWith('aether://settings')) return;
-    const qIdx = url.indexOf('?');
+    const rawUrl = propUrl ?? (!compact ? activeTab?.url : undefined);
+    if (!rawUrl) return;
+    if (lastHandledUrlRef.current === rawUrl) return;
+    if (!rawUrl.toLowerCase().startsWith('aether://settings')) return;
+    lastHandledUrlRef.current = rawUrl;
+    const qIdx = rawUrl.indexOf('?');
     if (qIdx === -1) return;
-    const params = new URLSearchParams(url.slice(qIdx + 1).split('#')[0]);
+    const params = new URLSearchParams(rawUrl.slice(qIdx + 1).split('#')[0]);
     const sec = params.get('section') as SettingsSection | null;
     if (sec && VALID_SETTINGS_SECTIONS.has(sec)) {
       setSection(sec);
     }
-  }, [activeTab?.url, compact]);
+  }, [propUrl, activeTab?.url, compact]);
 
   const runSettingUpdate = async (action: () => Promise<unknown>) => {
     try {
@@ -534,7 +543,10 @@ export const SettingsPage: React.FC<{
       </nav>
 
       {/* Main Content (centered on wide viewports for balanced Opera/Brave ergonomics) */}
-      <div className={`flex-1 overflow-y-auto ${compact ? 'p-3' : 'px-5 py-6 sm:px-8 sm:py-8'}`}>
+      <div
+        ref={contentScrollRef}
+        className={`flex-1 overflow-y-auto ${compact ? 'p-3' : 'px-5 py-6 sm:px-8 sm:py-8'}`}
+      >
         <div className="max-w-3xl mx-auto space-y-6 pb-8">
           {section === 'appearance' && (
             <ThemeAppearanceSection

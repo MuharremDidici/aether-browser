@@ -35,6 +35,20 @@ const AI_PROVIDER_DEFAULTS: Record<string, { endpoint: string; model: string }> 
   custom: { endpoint: '', model: '' },
 };
 
+function isValidAiEndpoint(raw: string, provider: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return provider !== 'custom';
+  }
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export const AiAssistantSection: React.FC<{
   compact?: boolean;
   onSettingSaved?: () => void;
@@ -59,6 +73,7 @@ export const AiAssistantSection: React.FC<{
   const [aiApiKey, setAiApiKey] = useState(settings.aiApiKey || '');
   const [aiKeyDirty, setAiKeyDirty] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
+  const [aiEndpointError, setAiEndpointError] = useState('');
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionResult, setConnectionResult] = useState<{ ok: boolean; msg: string } | null>(
     null
@@ -77,6 +92,7 @@ export const AiAssistantSection: React.FC<{
     const def = AI_PROVIDER_DEFAULTS[prov];
     setAiProvider(prov);
     setAiEndpoint(settings.aiEndpoint || def?.endpoint || '');
+    setAiEndpointError('');
     setAiModel(settings.aiModel || def?.model || '');
     setAiApiKey(settings.aiApiKey || '');
     setAiKeyDirty(false);
@@ -162,8 +178,17 @@ export const AiAssistantSection: React.FC<{
 
   const handleSaveAiConfig = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isValidAiEndpoint(aiEndpoint, aiProvider)) {
+      const msg = t('ai.invalidEndpoint');
+      setAiEndpointError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    setAiEndpointError('');
     try {
       await api.settings.update(buildAiUpdatePatch());
+      setAiApiKey('');
+      setShowApiKey(false);
       setAiKeyDirty(false);
       onSettingSaved?.();
       showToast(`${t('ai.title')} — ${t('common.save')}`, 'success');
@@ -172,8 +197,28 @@ export const AiAssistantSection: React.FC<{
     }
   };
 
+  const handleClearApiKey = async () => {
+    try {
+      await api.settings.update({ aiApiKey: '' });
+      setAiApiKey('');
+      setAiKeyDirty(false);
+      setShowApiKey(false);
+      onSettingSaved?.();
+      showToast(t('ai.keyCleared'), 'info');
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
   const handleTestConnection = async () => {
     if (testingConnection) return;
+    if (!isValidAiEndpoint(aiEndpoint, aiProvider)) {
+      const msg = t('ai.invalidEndpoint');
+      setAiEndpointError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    setAiEndpointError('');
     setTestingConnection(true);
     setConnectionResult(null);
     try {
@@ -299,15 +344,25 @@ export const AiAssistantSection: React.FC<{
               <input
                 aria-label={t('ai.endpoint')}
                 value={aiEndpoint}
-                onChange={(e) => setAiEndpoint(e.target.value)}
+                onChange={(e) => {
+                  setAiEndpoint(e.target.value);
+                  if (aiEndpointError) setAiEndpointError('');
+                }}
                 onBlur={() => {
-                  if (aiProvider === 'ollama') {
+                  if (aiProvider === 'ollama' && isValidAiEndpoint(aiEndpoint, aiProvider)) {
                     void fetchOllamaModels(aiEndpoint);
                   }
                 }}
                 placeholder="http://127.0.0.1:11434"
-                className="w-full px-3 py-1.5 rounded-lg bg-chrome-bg border border-chrome text-[12px] font-mono outline-none focus:border-accent"
+                className={`w-full px-3 py-1.5 rounded-lg bg-chrome-bg border text-[12px] font-mono outline-none focus:border-accent ${
+                  aiEndpointError ? 'border-[var(--aether-danger-border)]' : 'border-chrome'
+                }`}
               />
+              {aiEndpointError && (
+                <span className="block text-[11px] text-[var(--aether-danger-fg)]">
+                  {aiEndpointError}
+                </span>
+              )}
             </label>
             <div className="space-y-1">
               <label htmlFor="aether-ai-model-input" className="block space-y-1">
@@ -407,6 +462,18 @@ export const AiAssistantSection: React.FC<{
                     <Eye className="w-3.5 h-3.5" />
                   )}
                 </button>
+                {(settings.aiApiKeyConfigured || aiApiKey.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearApiKey()}
+                    aria-label={t('ai.clearKey')}
+                    title={t('ai.clearKey')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--aether-danger-bg)] border border-[var(--aether-danger-border)] text-[var(--aether-danger-fg)] hover:opacity-90 text-[11px] font-medium shrink-0"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{t('ai.clearKey')}</span>
+                  </button>
+                )}
               </div>
               <span className="block text-[11px] text-chrome-muted pt-0.5">
                 {t('ai.apiKeySecurityNote')}
@@ -576,7 +643,13 @@ export const BrowserImporterSection: React.FC = () => {
   useEffect(() => {
     void detectBrowsers();
     void refreshVaultStatus();
-  }, [detectBrowsers, refreshVaultStatus]);
+    const unsub = api.on.vaultStatus((nextStatus) => {
+      setVaultStatus(nextStatus);
+    });
+    return () => {
+      unsub();
+    };
+  }, [api, detectBrowsers, refreshVaultStatus]);
 
   useEffect(() => {
     if (!importPasswordsCsv) return;
@@ -587,6 +660,8 @@ export const BrowserImporterSection: React.FC = () => {
   }, [importPasswordsCsv, refreshVaultStatus]);
 
   const vaultLockedForCsv =
+    importPasswordsCsv && (vaultStatus === null || !vaultStatus.initialized || !vaultStatus.unlocked);
+  const showVaultLockedHint =
     importPasswordsCsv && vaultStatus !== null && (!vaultStatus.initialized || !vaultStatus.unlocked);
 
   useEffect(() => {
@@ -637,14 +712,18 @@ export const BrowserImporterSection: React.FC = () => {
         setPasswordsCsvName('');
       }
       await refreshBookmarks();
-      showToast(
-        t('importer.summaryResult', {
-          bookmarks: res.bookmarksImported,
-          history: res.historyImported ?? 0,
-          passwords: res.passwordsImported ?? 0,
-        }),
-        'success'
-      );
+      if (res.errors && res.errors.length > 0) {
+        showToast(t('importer.partialError', { error: res.errors[0] ?? '' }), 'error');
+      } else {
+        showToast(
+          t('importer.summaryResult', {
+            bookmarks: res.bookmarksImported,
+            history: res.historyImported ?? 0,
+            passwords: res.passwordsImported ?? 0,
+          }),
+          'success'
+        );
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     } finally {
@@ -689,7 +768,7 @@ export const BrowserImporterSection: React.FC = () => {
               <div className="p-3 rounded-xl bg-chrome-bg border border-chrome space-y-2">
                 <p className="text-[11px] text-chrome-muted">{t('importer.passwordsCsvHint')}</p>
 
-                {vaultLockedForCsv && (
+                {showVaultLockedHint && (
                   <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)] text-[11px] font-medium">
                     <div className="flex items-center gap-2 min-w-0">
                       <Lock className="w-3.5 h-3.5 shrink-0" />
@@ -763,7 +842,13 @@ export const BrowserImporterSection: React.FC = () => {
         </div>
 
         {lastImportResult && (
-          <div className="p-3 rounded-xl bg-[var(--aether-success-bg)] border border-[var(--aether-success-border)] text-[var(--aether-success-fg)] text-[12px] space-y-1">
+          <div
+            className={`p-3 rounded-xl border text-[12px] space-y-1 ${
+              lastImportResult.errors && lastImportResult.errors.length > 0
+                ? 'bg-[var(--aether-warning-bg)] border-[var(--aether-warning-border)] text-[var(--aether-warning-fg)]'
+                : 'bg-[var(--aether-success-bg)] border-[var(--aether-success-border)] text-[var(--aether-success-fg)]'
+            }`}
+          >
             <div>
               {t('importer.summaryResult', {
                 bookmarks: lastImportResult.bookmarksImported,
@@ -771,9 +856,15 @@ export const BrowserImporterSection: React.FC = () => {
                 passwords: lastImportResult.passwordsImported ?? 0,
               })}
             </div>
+            {(lastImportResult as ImportResult & { passwordsRequireCsv?: boolean })
+              .passwordsRequireCsv && (
+              <div className="text-[11px] text-chrome-secondary">
+                {t('importer.passwordsNeedCsv')}
+              </div>
+            )}
             {lastImportResult.errors && lastImportResult.errors.length > 0 && (
-              <div className="text-[11px] text-[var(--aether-warning-fg)]">
-                {lastImportResult.errors.join(' · ')}
+              <div className="text-[11px] font-medium">
+                {t('importer.partialError', { error: lastImportResult.errors.join(' · ') })}
               </div>
             )}
           </div>

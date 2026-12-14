@@ -53,7 +53,7 @@ export const InternalPageRouter: React.FC<{ url: string; tabId?: string | null }
     switch (host) {
       case 'newtab':
       case '':
-        content = <NewTabPage />;
+        content = <NewTabPage tabId={tabId} />;
         break;
       case 'performance':
         content = <PerformancePage />;
@@ -71,13 +71,13 @@ export const InternalPageRouter: React.FC<{ url: string; tabId?: string | null }
         content = <VaultPage />;
         break;
       case 'settings':
-        content = <SettingsPage initialSection={parseSettingsSection(url)} />;
+        content = <SettingsPage url={url} initialSection={parseSettingsSection(url)} />;
         break;
       case 'error':
         content = <ErrorPage url={url} tabId={tabId} />;
         break;
       default:
-        content = <NewTabPage />;
+        content = <NewTabPage tabId={tabId} />;
         break;
     }
 
