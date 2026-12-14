@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
@@ -318,22 +318,27 @@ pub fn ensure_rustls_ring_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-/// Builds a strict `rustls` TLS connector using `ring` and Mozilla `webpki-roots`.
+/// Returns a cached strict `rustls` TLS connector using `ring` and Mozilla `webpki-roots`.
 /// Certificate and SNI hostname verification are ALWAYS enabled.
 pub fn build_strict_tls_connector() -> TlsConnector {
-    ensure_rustls_ring_provider();
-    let mut root_store = rustls::RootCertStore::empty();
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    static CONNECTOR: OnceLock<TlsConnector> = OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            ensure_rustls_ring_provider();
+            let mut root_store = rustls::RootCertStore::empty();
+            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("rustls default protocol versions must be valid")
-    .with_root_certificates(root_store)
-    .with_no_client_auth();
+            let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("rustls default protocol versions must be valid")
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
 
-    TlsConnector::from(Arc::new(config))
+            TlsConnector::from(Arc::new(config))
+        })
+        .clone()
 }
 
 type InFlightOutcome = Option<Result<Vec<IpAddr>, DohError>>;
@@ -433,7 +438,11 @@ impl DohResolver {
         DohStatsSnapshot {
             queries_total: self.queries_total.load(Ordering::Relaxed),
             cache_hits: self.cache_hits.load(Ordering::Relaxed),
-            last_latency_ms: if raw_ms == u64::MAX { None } else { Some(raw_ms) },
+            last_latency_ms: if raw_ms == u64::MAX {
+                None
+            } else {
+                Some(raw_ms)
+            },
             cache_entries: self.cache.len(),
         }
     }
@@ -456,10 +465,7 @@ impl DohResolver {
 
     /// Resolves `host` to IP addresses via Bootstrapped DoH (bypassing DoH for IP literals & localhost).
     pub async fn resolve_host(&self, host: &str) -> Result<Vec<IpAddr>, DohError> {
-        let trimmed = host
-            .trim()
-            .trim_start_matches('[')
-            .trim_end_matches(']');
+        let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
 
         if let Ok(ip) = trimmed.parse::<IpAddr>() {
             return Ok(vec![ip]);
@@ -713,7 +719,13 @@ impl DohResolver {
         if endpoint.bootstrap_ips.len() == 1 {
             let ip = endpoint.bootstrap_ips[0];
             let wire_resp = self
-                .send_doh_with_fallback(ip, endpoint.port, &endpoint.hostname, &endpoint.path, &wire_query)
+                .send_doh_with_fallback(
+                    ip,
+                    endpoint.port,
+                    &endpoint.hostname,
+                    &endpoint.path,
+                    &wire_query,
+                )
                 .await?;
             return decode_dns_response_doh(&wire_resp, tx_id, host);
         }
@@ -736,7 +748,8 @@ impl DohResolver {
                 let q = wire_query.clone();
                 let host_owned = host.to_string();
                 set.spawn(async move {
-                    let wire_resp = send_doh_with_fallback_inner(&tls, ip, port, &sni, &path, &q).await?;
+                    let wire_resp =
+                        send_doh_with_fallback_inner(&tls, ip, port, &sni, &path, &q).await?;
                     decode_dns_response_doh(&wire_resp, tx_id, &host_owned)
                 });
             }
@@ -877,6 +890,7 @@ async fn send_doh_http_request(
     let mut raw = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
     let mut parsed_meta: Option<(usize, HttpBodyFraming)> = None;
+    let mut chunked_tracker = IncrementalChunkedTracker::new(MAX_DOH_RESPONSE_BYTES);
 
     tokio::time::timeout(DOH_IO_TIMEOUT, async {
         loop {
@@ -904,7 +918,14 @@ async fn send_doh_http_request(
                 let body_slice = &raw[header_end + 4..];
                 match framing {
                     HttpBodyFraming::ContentLength(len) if body_slice.len() >= len => break,
-                    HttpBodyFraming::Chunked if decode_chunked_body(body_slice).is_ok() => break,
+                    HttpBodyFraming::Chunked => {
+                        let complete = chunked_tracker.advance(body_slice).map_err(|e| {
+                            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
+                        })?;
+                        if complete {
+                            break;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -941,11 +962,15 @@ fn inspect_http_framing(header_bytes: &[u8]) -> Result<HttpBodyFraming, DohError
                     .parse::<usize>()
                     .map_err(|_| DohError::Transport("invalid DoH Content-Length".into()))?;
                 if len > MAX_DOH_RESPONSE_BYTES {
-                    return Err(DohError::Transport("DoH Content-Length exceeds 64 KiB cap".into()));
+                    return Err(DohError::Transport(
+                        "DoH Content-Length exceeds 64 KiB cap".into(),
+                    ));
                 }
                 if let Some(prev) = content_length {
                     if prev != len {
-                        return Err(DohError::Transport("conflicting DoH Content-Length headers".into()));
+                        return Err(DohError::Transport(
+                            "conflicting DoH Content-Length headers".into(),
+                        ));
                     }
                 }
                 content_length = Some(len);
@@ -953,7 +978,9 @@ fn inspect_http_framing(header_bytes: &[u8]) -> Result<HttpBodyFraming, DohError
         }
     }
     if is_chunked && content_length.is_some() {
-        return Err(DohError::Transport("conflicting DoH framing headers".into()));
+        return Err(DohError::Transport(
+            "conflicting DoH framing headers".into(),
+        ));
     }
     if is_chunked {
         Ok(HttpBodyFraming::Chunked)
@@ -1001,7 +1028,102 @@ fn parse_http_doh_response(raw: &[u8]) -> Result<Vec<u8>, DohError> {
     }
 }
 
-pub(crate) fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChunkPhase {
+    ExpectSize,
+    ExpectData(usize),
+    ExpectTrailers,
+    Done,
+}
+
+/// Stateful O(N) incremental chunked-transfer-encoding completion tracker.
+/// Avoids O(N^2) re-decoding on every TCP read while validating chunk CRLFs and trailers.
+pub(crate) struct IncrementalChunkedTracker {
+    pos: usize,
+    decoded_len: usize,
+    max_bytes: usize,
+    phase: ChunkPhase,
+}
+
+impl IncrementalChunkedTracker {
+    pub(crate) fn new(max_bytes: usize) -> Self {
+        Self {
+            pos: 0,
+            decoded_len: 0,
+            max_bytes,
+            phase: ChunkPhase::ExpectSize,
+        }
+    }
+
+    pub(crate) fn advance(&mut self, body: &[u8]) -> Result<bool, DohError> {
+        loop {
+            match self.phase {
+                ChunkPhase::Done => return Ok(true),
+                ChunkPhase::ExpectSize => {
+                    let Some(rel_crlf) = body[self.pos..].windows(2).position(|w| w == b"\r\n")
+                    else {
+                        return Ok(false);
+                    };
+                    let size_line = std::str::from_utf8(&body[self.pos..self.pos + rel_crlf])
+                        .map_err(|_| DohError::Transport("invalid chunk size encoding".into()))?;
+                    let size_hex = size_line.split(';').next().unwrap_or("").trim();
+                    let size = usize::from_str_radix(size_hex, 16)
+                        .map_err(|_| DohError::Transport("invalid hex chunk size".into()))?;
+                    if self.decoded_len.saturating_add(size) > self.max_bytes {
+                        return Err(DohError::Transport("chunked response exceeds cap".into()));
+                    }
+                    self.pos += rel_crlf + 2;
+                    self.phase = if size == 0 {
+                        ChunkPhase::ExpectTrailers
+                    } else {
+                        ChunkPhase::ExpectData(size)
+                    };
+                }
+                ChunkPhase::ExpectData(size) => {
+                    let Some(end) = self.pos.checked_add(size).and_then(|v| v.checked_add(2))
+                    else {
+                        return Err(DohError::Transport("chunked size overflow".into()));
+                    };
+                    if body.len() < end {
+                        return Ok(false);
+                    }
+                    if &body[self.pos + size..end] != b"\r\n" {
+                        return Err(DohError::Transport(
+                            "missing CRLF after chunk payload".into(),
+                        ));
+                    }
+                    self.decoded_len += size;
+                    self.pos = end;
+                    self.phase = ChunkPhase::ExpectSize;
+                }
+                ChunkPhase::ExpectTrailers => {
+                    let rem = &body[self.pos..];
+                    if rem.starts_with(b"\r\n") {
+                        self.pos += 2;
+                        self.phase = ChunkPhase::Done;
+                        return Ok(true);
+                    }
+                    let Some(rel_crlf) = rem.windows(2).position(|w| w == b"\r\n") else {
+                        return Ok(false);
+                    };
+                    let trailer_line = std::str::from_utf8(&rem[..rel_crlf])
+                        .map_err(|_| DohError::Transport("invalid chunked HTTP trailer".into()))?;
+                    let Some((name, _)) = trailer_line.split_once(':') else {
+                        return Err(DohError::Transport("malformed chunked HTTP trailer".into()));
+                    };
+                    if name.trim().is_empty() {
+                        return Err(DohError::Transport(
+                            "empty chunked HTTP trailer name".into(),
+                        ));
+                    }
+                    self.pos += rel_crlf + 2;
+                }
+            }
+        }
+    }
+}
+
+pub fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> {
     let mut out = Vec::new();
     loop {
         let crlf = data
@@ -1015,16 +1137,39 @@ pub(crate) fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> 
             .map_err(|_| DohError::Transport("invalid hex chunk size".into()))?;
         data = &data[crlf + 2..];
         if size == 0 {
-            if !data.starts_with(b"\r\n") {
-                return Err(DohError::Transport("incomplete chunked DoH terminator".into()));
+            loop {
+                if data.starts_with(b"\r\n") {
+                    break;
+                }
+                let trailer_crlf = data.windows(2).position(|w| w == b"\r\n").ok_or_else(|| {
+                    DohError::Transport("incomplete chunked DoH terminator".into())
+                })?;
+                let trailer_line = std::str::from_utf8(&data[..trailer_crlf])
+                    .map_err(|_| DohError::Transport("invalid chunked HTTP trailer".into()))?;
+                let Some((name, _)) = trailer_line.split_once(':') else {
+                    return Err(DohError::Transport("malformed chunked HTTP trailer".into()));
+                };
+                if name.trim().is_empty() {
+                    return Err(DohError::Transport(
+                        "empty chunked HTTP trailer name".into(),
+                    ));
+                }
+                data = &data[trailer_crlf + 2..];
             }
             break;
         }
         if out.len().saturating_add(size) > MAX_DOH_RESPONSE_BYTES {
-            return Err(DohError::Transport("chunked DoH response exceeds cap".into()));
+            return Err(DohError::Transport(
+                "chunked DoH response exceeds cap".into(),
+            ));
         }
         if data.len() < size + 2 {
             return Err(DohError::Transport("truncated chunked DoH body".into()));
+        }
+        if &data[size..size + 2] != b"\r\n" {
+            return Err(DohError::Transport(
+                "missing CRLF after chunk payload".into(),
+            ));
         }
         out.extend_from_slice(&data[..size]);
         data = &data[size + 2..];
@@ -1079,7 +1224,9 @@ fn decode_dns_response_doh(
 pub fn encode_dns_query(host: &str, record_type: u16, tx_id: u16) -> Result<Vec<u8>, DohError> {
     let trimmed = host.trim().trim_end_matches('.');
     if !is_valid_hostname(trimmed) {
-        return Err(DohError::InvalidHost("invalid hostname for DNS query".into()));
+        return Err(DohError::InvalidHost(
+            "invalid hostname for DNS query".into(),
+        ));
     }
 
     let mut buf = Vec::with_capacity(32 + trimmed.len());
@@ -1131,7 +1278,9 @@ fn decode_dns_response_for_host(
     expected_host: Option<&str>,
 ) -> Result<(Vec<IpAddr>, u32), DohError> {
     if packet.len() < 12 {
-        return Err(DohError::WireFormat("DNS response shorter than 12 bytes".into()));
+        return Err(DohError::WireFormat(
+            "DNS response shorter than 12 bytes".into(),
+        ));
     }
 
     let tx_id = u16::from_be_bytes([packet[0], packet[1]]);
@@ -1163,7 +1312,9 @@ fn decode_dns_response_for_host(
     if let Some(ref exp) = expected_norm {
         allowed_names.insert(exp.clone());
     } else if qdcount == 0 {
-        return Err(DohError::WireFormat("DNS response missing question section".into()));
+        return Err(DohError::WireFormat(
+            "DNS response missing question section".into(),
+        ));
     }
 
     let mut pos = 12usize;
@@ -1210,7 +1361,9 @@ fn decode_dns_response_for_host(
         let cname_target = if rclass == DNS_CLASS_IN && rtype == DNS_RECORD_TYPE_CNAME {
             let (target, end_pos) = read_dns_name(packet, rdata_start)?;
             if end_pos > rdata_start + rdlength {
-                return Err(DohError::WireFormat("DNS CNAME RDATA overflows record length".into()));
+                return Err(DohError::WireFormat(
+                    "DNS CNAME RDATA overflows record length".into(),
+                ));
             }
             Some(target)
         } else {
@@ -1300,11 +1453,15 @@ fn read_dns_name(packet: &[u8], mut pos: usize) -> Result<(String, usize), DohEr
         let len = packet[pos];
         if (len & 0xC0) == 0xC0 {
             if pos + 1 >= packet.len() {
-                return Err(DohError::WireFormat("truncated DNS compression pointer".into()));
+                return Err(DohError::WireFormat(
+                    "truncated DNS compression pointer".into(),
+                ));
             }
             let ptr = (((len & 0x3F) as usize) << 8) | (packet[pos + 1] as usize);
             if ptr >= packet.len() {
-                return Err(DohError::WireFormat("DNS compression pointer out of bounds".into()));
+                return Err(DohError::WireFormat(
+                    "DNS compression pointer out of bounds".into(),
+                ));
             }
             if end_pos.is_none() {
                 end_pos = Some(pos + 2);
@@ -1329,7 +1486,8 @@ fn read_dns_name(packet: &[u8], mut pos: usize) -> Result<(String, usize), DohEr
             let label_str = std::str::from_utf8(&packet[start..next])
                 .map_err(|_| DohError::WireFormat("non-UTF8 DNS label".into()))?
                 .to_ascii_lowercase();
-            let total_len: usize = labels.iter().map(|s| s.len() + 1).sum::<usize>() + label_str.len();
+            let total_len: usize =
+                labels.iter().map(|s| s.len() + 1).sum::<usize>() + label_str.len();
             if total_len > 255 {
                 return Err(DohError::WireFormat("DNS name exceeds 255 bytes".into()));
             }
@@ -1349,19 +1507,25 @@ mod tests {
         assert_eq!(cf.hostname, "cloudflare-dns.com");
         assert!(cf.bootstrap_ips.contains(&"1.1.1.1".parse().unwrap()));
         assert!(cf.bootstrap_ips.contains(&"1.0.0.1".parse().unwrap()));
-        assert!(cf.bootstrap_ips.contains(&"2606:4700:4700::1111".parse().unwrap()));
+        assert!(cf
+            .bootstrap_ips
+            .contains(&"2606:4700:4700::1111".parse().unwrap()));
 
         let q9 = DohEndpoint::from_config("quad9", "").unwrap();
         assert_eq!(q9.hostname, "dns.quad9.net");
         assert!(q9.bootstrap_ips.contains(&"9.9.9.9".parse().unwrap()));
-        assert!(q9.bootstrap_ips.contains(&"149.112.112.112".parse().unwrap()));
+        assert!(q9
+            .bootstrap_ips
+            .contains(&"149.112.112.112".parse().unwrap()));
 
         let gg = DohEndpoint::from_config("google", "").unwrap();
         assert_eq!(gg.provider_id, "google");
         assert_eq!(gg.hostname, "dns.google");
         assert!(gg.bootstrap_ips.contains(&"8.8.8.8".parse().unwrap()));
         assert!(gg.bootstrap_ips.contains(&"8.8.4.4".parse().unwrap()));
-        assert!(gg.bootstrap_ips.contains(&"2001:4860:4860::8888".parse().unwrap()));
+        assert!(gg
+            .bootstrap_ips
+            .contains(&"2001:4860:4860::8888".parse().unwrap()));
 
         let mv = DohEndpoint::from_config("mullvad", "").unwrap();
         assert!(mv.bootstrap_ips.contains(&"194.242.2.2".parse().unwrap()));
@@ -1387,7 +1551,7 @@ mod tests {
         let query = encode_dns_query("example.com", DNS_RECORD_TYPE_A, 0x1234).unwrap();
         assert_eq!(&query[0..2], &[0x12, 0x34]);
         assert_eq!(&query[2..4], &[0x01, 0x00]); // RD=1
-        // Question: 7example3com0 + QTYPE(1) + QCLASS(1)
+                                                 // Question: 7example3com0 + QTYPE(1) + QCLASS(1)
         assert_eq!(&query[12..], b"\x07example\x03com\x00\x00\x01\x00\x01");
 
         // RFC 4648 base64url no-padding vector
@@ -1424,10 +1588,7 @@ mod tests {
         assert_eq!(min_ttl, 60);
         assert_eq!(
             ips,
-            vec![
-                IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)),
-                IpAddr::V6(v6),
-            ]
+            vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), IpAddr::V6(v6),]
         );
 
         // RFC 8484 ID=0 normalization works via decode_dns_response_doh
@@ -1445,9 +1606,18 @@ mod tests {
         let ip = vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))];
         cache.insert_exact_at("Example.COM.", ip.clone(), Duration::from_secs(10), t0);
 
-        assert_eq!(cache.get_at("example.com", t0 + Duration::from_secs(5)), Some(ip));
-        assert_eq!(cache.get_at("example.com", t0 + Duration::from_secs(10)), None);
-        assert_eq!(cache.get_at("example.com", t0 + Duration::from_secs(15)), None);
+        assert_eq!(
+            cache.get_at("example.com", t0 + Duration::from_secs(5)),
+            Some(ip)
+        );
+        assert_eq!(
+            cache.get_at("example.com", t0 + Duration::from_secs(10)),
+            None
+        );
+        assert_eq!(
+            cache.get_at("example.com", t0 + Duration::from_secs(15)),
+            None
+        );
 
         let resolver = DohResolver::new("cloudflare", "");
         resolver
@@ -1479,7 +1649,8 @@ mod tests {
     #[tokio::test]
     async fn custom_doh_bootstrap_ips_use_dns_cache_and_filter_blocked_ips() {
         let resolver = DohResolver::new("custom", "https://doh.example.org/dns-query");
-        let endpoint = DohEndpoint::from_config("custom", "https://doh.example.org/dns-query").unwrap();
+        let endpoint =
+            DohEndpoint::from_config("custom", "https://doh.example.org/dns-query").unwrap();
         assert!(endpoint.bootstrap_ips.is_empty());
 
         let expected_ip: IpAddr = "93.184.216.34".parse().unwrap();
@@ -1526,7 +1697,8 @@ mod tests {
         };
 
         // 1. Valid CNAME chain: www.example.com -> edge.cdn.example -> A 93.184.216.34
-        let mut cname_resp = encode_dns_query("www.example.com", DNS_RECORD_TYPE_A, 0x4242).unwrap();
+        let mut cname_resp =
+            encode_dns_query("www.example.com", DNS_RECORD_TYPE_A, 0x4242).unwrap();
         cname_resp[2] = 0x81;
         cname_resp[3] = 0x80;
         cname_resp[6..8].copy_from_slice(&2u16.to_be_bytes());
@@ -1580,11 +1752,28 @@ mod tests {
 
     #[test]
     fn chunked_decoder_requires_crlf_terminator_and_rejects_conflicting_framing() {
-        assert_eq!(decode_chunked_body(b"3\r\nabc\r\n0\r\n\r\n").unwrap(), b"abc");
+        assert_eq!(
+            decode_chunked_body(b"3\r\nabc\r\n0\r\n\r\n").unwrap(),
+            b"abc"
+        );
+        assert_eq!(
+            decode_chunked_body(b"3\r\nabc\r\n0\r\nX-Trailer: 1\r\nX-Two: 2\r\n\r\n").unwrap(),
+            b"abc"
+        );
+        assert!(decode_chunked_body(b"3\r\nabcXX0\r\n\r\n").is_err());
         assert!(decode_chunked_body(b"3\r\nabc\r\n0\r\nXX").is_err());
+        assert!(decode_chunked_body(b"3\r\nabc\r\n0\r\nInvalidTrailer\r\n\r\n").is_err());
         assert!(inspect_http_framing(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 3"
         )
         .is_err());
+
+        // Incremental tracker validates partial chunks in O(N) without full re-decode
+        let full = b"3\r\nabc\r\n2\r\nde\r\n0\r\nX-End: ok\r\n\r\n";
+        let mut tracker = IncrementalChunkedTracker::new(MAX_DOH_RESPONSE_BYTES);
+        for end in 1..full.len() {
+            assert!(!tracker.advance(&full[..end]).unwrap());
+        }
+        assert!(tracker.advance(full).unwrap());
     }
 }

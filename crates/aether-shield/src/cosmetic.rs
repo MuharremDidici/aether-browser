@@ -91,7 +91,11 @@ impl ShieldEngine {
                 _ => prev_comma_or_start = false,
             }
         }
-        quote.is_none() && !escaped && paren_depth == 0 && bracket_depth == 0 && !prev_comma_or_start
+        quote.is_none()
+            && !escaped
+            && paren_depth == 0
+            && bracket_depth == 0
+            && !prev_comma_or_start
     }
 
     fn build_cosmetic_style_js(
@@ -115,8 +119,8 @@ impl ShieldEngine {
         }
         let css_rule = css_chunks.join("\n");
         let css_json = serde_json::to_string(&css_rule).unwrap_or_else(|_| "\"\"".into());
-        let id_json =
-            serde_json::to_string(element_id).unwrap_or_else(|_| "\"aether-cosmetic-shield\"".into());
+        let id_json = serde_json::to_string(element_id)
+            .unwrap_or_else(|_| "\"aether-cosmetic-shield\"".into());
         format!(
             r#"(function(){{
   try {{
@@ -151,7 +155,13 @@ impl ShieldEngine {
         &self,
         url: &str,
         policy: EffectivePolicy,
-    ) -> (Vec<String>, HashSet<String>, bool, HashSet<String>, Vec<String>) {
+    ) -> (
+        Vec<String>,
+        HashSet<String>,
+        bool,
+        HashSet<String>,
+        Vec<String>,
+    ) {
         let mut selectors: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let mut generichide = false;
@@ -209,7 +219,8 @@ impl ShieldEngine {
             return String::new();
         }
 
-        let (selectors, _, _, _, scriptlet_blocks) = self.collect_site_cosmetic_resources(url, policy);
+        let (selectors, _, _, _, scriptlet_blocks) =
+            self.collect_site_cosmetic_resources(url, policy);
         if selectors.is_empty() && scriptlet_blocks.is_empty() {
             return String::new();
         }
@@ -265,7 +276,6 @@ impl ShieldEngine {
 
         let mut parts: Vec<String> = Vec::new();
 
-        // 1. Cosmetic CSS & uBO ##+js(...) Scriptlets
         if policy.block_ads || policy.block_annoyances || policy.block_cookie_banners {
             let (mut selectors, mut seen, generichide, exceptions, scriptlet_blocks) =
                 self.collect_site_cosmetic_resources(url, policy);
@@ -274,45 +284,82 @@ impl ShieldEngine {
             if !scriptlet_blocks.is_empty() {
                 let joined = scriptlet_blocks.join("\n");
                 parts.push(format!(
-                    "(function(){{\n  try {{\n    if (document.contentType && !document.contentType.includes('html')) return;\n{joined}\n  }} catch (_) {{}}\n}})();"
-                ));
+                        "(function(){{\n  try {{\n    if (document.contentType && !document.contentType.includes('html')) return;\n{joined}\n  }} catch (_) {{}}\n}})();"
+                    ));
             }
 
-            if !generichide {
-                if policy.block_ads {
+            if is_wildcard {
+                let ad_excluded_json = serde_json::to_string(&self.cosmetic_excluded_hosts())
+                    .unwrap_or_else(|_| "[]".into());
+                let annoyance_excluded_json =
+                    serde_json::to_string(&self.annoyance_cosmetic_excluded_hosts())
+                        .unwrap_or_else(|_| "[]".into());
+
+                if !generichide && policy.block_ads {
                     for sel in &self.generic_ad_selectors {
                         if !exceptions.contains(sel) && seen.insert(sel.clone()) {
                             selectors.push(sel.clone());
                         }
                     }
                 }
-                if policy.block_cookie_banners || policy.block_annoyances {
+
+                if !selectors.is_empty() {
+                    // Runs in BOTH main frame AND subframes (removes `window !== window.top` bypass!)
+                    parts.push(Self::build_cosmetic_style_js(
+                        "aether-cosmetic-shield",
+                        &selectors,
+                        &ad_excluded_json,
+                    ));
+                }
+
+                if !generichide && (policy.block_cookie_banners || policy.block_annoyances) {
+                    let mut annoyance_selectors = Vec::new();
                     for sel in &self.generic_annoyance_selectors {
                         if !exceptions.contains(sel) && seen.insert(sel.clone()) {
-                            selectors.push(sel.clone());
+                            annoyance_selectors.push(sel.clone());
+                        }
+                    }
+                    if !annoyance_selectors.is_empty() {
+                        parts.push(Self::build_cosmetic_style_js(
+                            "aether-cosmetic-shield-annoyances",
+                            &annoyance_selectors,
+                            &annoyance_excluded_json,
+                        ));
+                    }
+                }
+
+                if policy.block_ads {
+                    parts.push(Self::build_video_ad_skipper_js(&ad_excluded_json));
+                }
+            } else {
+                if !generichide {
+                    if policy.block_ads {
+                        for sel in &self.generic_ad_selectors {
+                            if !exceptions.contains(sel) && seen.insert(sel.clone()) {
+                                selectors.push(sel.clone());
+                            }
+                        }
+                    }
+                    if policy.block_cookie_banners || policy.block_annoyances {
+                        for sel in &self.generic_annoyance_selectors {
+                            if !exceptions.contains(sel) && seen.insert(sel.clone()) {
+                                selectors.push(sel.clone());
+                            }
                         }
                     }
                 }
-            }
 
-            let excluded_cosmetic_json = if is_wildcard {
-                let excluded = self.cosmetic_excluded_hosts();
-                serde_json::to_string(&excluded).unwrap_or_else(|_| "[]".into())
-            } else {
-                "[]".to_string()
-            };
+                if !selectors.is_empty() {
+                    parts.push(Self::build_cosmetic_style_js(
+                        "aether-cosmetic-shield",
+                        &selectors,
+                        "[]",
+                    ));
+                }
 
-            if !selectors.is_empty() {
-                // Runs in BOTH main frame AND subframes (removes `window !== window.top` bypass!)
-                parts.push(Self::build_cosmetic_style_js(
-                    "aether-cosmetic-shield",
-                    &selectors,
-                    &excluded_cosmetic_json,
-                ));
-            }
-
-            if policy.block_ads {
-                parts.push(Self::build_video_ad_skipper_js(&excluded_cosmetic_json));
+                if policy.block_ads {
+                    parts.push(Self::build_video_ad_skipper_js("[]"));
+                }
             }
         }
 
@@ -340,6 +387,18 @@ impl ShieldEngine {
         let mut set: HashSet<String> = self.whitelist.iter().cloned().collect();
         for (host, ov) in &self.site_overrides {
             if !ov.enabled || !ov.block_ads {
+                set.insert(host.clone());
+            }
+        }
+        let mut out: Vec<String> = set.into_iter().collect();
+        out.sort();
+        out
+    }
+
+    fn annoyance_cosmetic_excluded_hosts(&self) -> Vec<String> {
+        let mut set: HashSet<String> = self.whitelist.iter().cloned().collect();
+        for (host, ov) in &self.site_overrides {
+            if !ov.enabled {
                 set.insert(host.clone());
             }
         }
@@ -551,6 +610,28 @@ mod tests {
         let per_url = shield.cosmetic_script("https://no-ads.example/watch");
         assert!(!per_url.contains("__aetherVideoAdSkipper"));
         assert!(!per_url.contains(".ad-banner"));
+        // Generic cookie/annoyance exclusions remain separate from ad-only overrides
+        assert!(!shield
+            .annoyance_cosmetic_excluded_hosts()
+            .contains(&"no-ads.example".to_string()));
+        let ann_idx = wildcard
+            .find("aether-cosmetic-shield-annoyances")
+            .expect("wildcard includes separate annoyance cosmetic block");
+        let ann_section = &wildcard[ann_idx.saturating_sub(300)..ann_idx];
+        assert!(
+            !ann_section.contains("no-ads.example"),
+            "annoyance cosmetic block must NOT exclude ad-only override host"
+        );
+
+        let mut fully_disabled = SiteShieldOverride::for_host("all-off.example");
+        fully_disabled.enabled = false;
+        shield.set_site_override(fully_disabled);
+        assert!(shield
+            .cosmetic_excluded_hosts()
+            .contains(&"all-off.example".to_string()));
+        assert!(shield
+            .annoyance_cosmetic_excluded_hosts()
+            .contains(&"all-off.example".to_string()));
     }
 
     #[test]
@@ -562,11 +643,13 @@ mod tests {
                     id: "easylist".to_string(),
                     category: FilterCategory::Ad,
                     content: "example.org##.ad-box\nexample.org##.keep-me\n".to_string(),
+                    is_trusted: true,
                 },
                 CategorizedRuleList {
                     id: "ublock-annoyances".to_string(),
                     category: FilterCategory::Annoyance,
                     content: "example.org#@#.ad-box\n@@||example.org^$generichide\n".to_string(),
+                    is_trusted: true,
                 },
             ],
             vec![

@@ -48,9 +48,8 @@ pub fn find_tls_client_hello_sni_range(buf: &[u8]) -> Option<TlsSniSpan> {
     if buf[pos] != 0x01 {
         return None;
     }
-    let hs_len = ((buf[pos + 1] as usize) << 16)
-        | ((buf[pos + 2] as usize) << 8)
-        | (buf[pos + 3] as usize);
+    let hs_len =
+        ((buf[pos + 1] as usize) << 16) | ((buf[pos + 2] as usize) << 8) | (buf[pos + 3] as usize);
     pos += 4;
 
     if hs_len < 38 || pos + hs_len > record_end {
@@ -422,13 +421,29 @@ fn find_http_host_value_midpoint(req: &[u8]) -> Option<usize> {
     let val = &rest[..line_end];
     let leading_ws = val.len() - val.trim_start().len();
     let trimmed = val.trim();
-    if trimmed.len() < 2
-        || trimmed.eq_ignore_ascii_case("localhost")
-        || trimmed.parse::<IpAddr>().is_ok()
+    let host_only = if let Some(rest_v6) = trimmed.strip_prefix('[') {
+        rest_v6.split(']').next().unwrap_or(trimmed)
+    } else if let Some((h, port_part)) = trimmed.rsplit_once(':') {
+        if !h.contains(':')
+            && !port_part.is_empty()
+            && port_part.bytes().all(|b| b.is_ascii_digit())
+        {
+            h
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    let host_clean = host_only.trim_end_matches('.');
+    if host_clean.len() < 2
+        || host_clean.eq_ignore_ascii_case("localhost")
+        || host_clean.ends_with(".localhost")
+        || host_clean.parse::<IpAddr>().is_ok()
     {
         return None;
     }
-    Some(val_start_raw + leading_ws + (trimmed.len() / 2))
+    Some(val_start_raw + leading_ws + (host_only.len() / 2))
 }
 
 #[cfg(test)]
@@ -534,6 +549,18 @@ mod tests {
             .unwrap();
         assert_eq!(got, b"OK");
         assert!(started.elapsed() < Duration::from_secs(1));
+
+        // Plain HTTP Host split skips localhost:port and IP:port while splitting domain:port cleanly
+        let localhost_port = b"GET / HTTP/1.1\r\nHost: localhost:8080\r\nConnection: close\r\n\r\n";
+        assert!(find_http_host_value_midpoint(localhost_port).is_none());
+        let ip_port = b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nConnection: close\r\n\r\n";
+        assert!(find_http_host_value_midpoint(ip_port).is_none());
+        let ipv6_port = b"GET / HTTP/1.1\r\nHost: [::1]:8080\r\nConnection: close\r\n\r\n";
+        assert!(find_http_host_value_midpoint(ipv6_port).is_none());
+        let domain_port = b"GET / HTTP/1.1\r\nHost: blocked.example.com:8443\r\n\r\n";
+        let mid = find_http_host_value_midpoint(domain_port).unwrap();
+        let split_prefix = std::str::from_utf8(&domain_port[..mid]).unwrap();
+        assert!(split_prefix.ends_with("Host: blocked.e"));
 
         // Plain HTTP Host split preserves exact wire bytes
         let req = b"GET / HTTP/1.1\r\nHost: blocked.example.com\r\nConnection: close\r\n\r\n";

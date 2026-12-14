@@ -129,10 +129,13 @@ impl ShieldEngine {
                     .map(|s| s.id.clone())
                     .unwrap_or_else(|| format!("extra-{idx}"));
                 let category = category_for_list_id(&id);
+                let is_trusted =
+                    !id.starts_with("custom-") && COMMUNITY_FILTER_LISTS.iter().any(|s| s.id == id);
                 CategorizedRuleList {
                     id,
                     category,
                     content,
+                    is_trusted,
                 }
             })
             .collect();
@@ -263,8 +266,7 @@ impl ShieldEngine {
 
     /// Loads a binary engine snapshot from `path`.
     pub fn load_snapshot_from_disk(&mut self, path: &Path) -> Result<(), String> {
-        let bytes =
-            std::fs::read(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
+        let bytes = std::fs::read(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
         self.load_engine_snapshot(&bytes)?;
         if let Some(parent) = path.parent() {
             self.cache_dir = Some(parent.to_path_buf());
@@ -337,15 +339,16 @@ pub(crate) fn compile_categorized_engines(
     collect_exception_rules(ANNOYANCES_COOKIES, &mut annoyance_exceptions);
 
     // Downloaded / Cached Lists routed by category:
-    // ONLY official built-in community lists receive `trusted_opts`; custom URLs & unknown lists
-    // are parsed with `untrusted_opts` (`PermissionMask::default()`).
+    // ONLY lists with explicit `is_trusted == true` AND matching an official community list ID
+    // receive `trusted_opts`; custom URLs & untrusted lists get `untrusted_opts` (`PermissionMask::default()`).
     for list in extra_lists {
         if list.content.trim().is_empty()
             || config.disabled_filter_lists.iter().any(|id| id == &list.id)
         {
             continue;
         }
-        let is_official_community = !list.id.starts_with("custom-")
+        let is_official_community = list.is_trusted
+            && !list.id.starts_with("custom-")
             && COMMUNITY_FILTER_LISTS.iter().any(|s| s.id == list.id);
         let list_opts = if is_official_community {
             trusted_opts
@@ -405,7 +408,11 @@ pub(crate) fn compile_categorized_engines(
     // Propagate cross-category `@@` exception rules across ad/tracker/annoyance engines.
     // Never propagate ad/tracker/annoyance exceptions into `malware_set` so EasyList allowlists
     // cannot accidentally bypass Safe Browsing malware rules.
-    for exc in [&tracker_exceptions, &malware_exceptions, &annoyance_exceptions] {
+    for exc in [
+        &tracker_exceptions,
+        &malware_exceptions,
+        &annoyance_exceptions,
+    ] {
         if !exc.is_empty() {
             ad_set.add_filter_list(exc.to_string(), untrusted_opts);
         }
@@ -457,7 +464,7 @@ fn count_embedded_rules(config: &ShieldConfig) -> usize {
             .count()
 }
 
-fn category_for_list_id(id: &str) -> FilterCategory {
+pub(crate) fn category_for_list_id(id: &str) -> FilterCategory {
     if let Some(spec) = COMMUNITY_FILTER_LISTS.iter().find(|s| s.id == id) {
         return spec.category;
     }
@@ -492,15 +499,41 @@ fn custom_blocklist_fingerprint(
     hasher.finalize()
 }
 
+fn embedded_filters_fingerprint() -> &'static [u8; 32] {
+    static DIGEST: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    DIGEST.get_or_init(|| {
+        let mut hasher = Sha256::new();
+        hasher.update(b"aether-shield:embedded-filters:v1");
+        let pkg_ver = env!("CARGO_PKG_VERSION").as_bytes();
+        hasher.update(&(pkg_ver.len() as u64).to_le_bytes());
+        hasher.update(pkg_ver);
+        for embedded in [
+            EASYLIST_ADS,
+            EASYPRIVACY_TRACKERS,
+            TURKISH_REGIONAL_ADS,
+            COSMETIC_RULES,
+            MALWARE_PHISHING,
+            ANNOYANCES_COOKIES,
+        ] {
+            let bytes = embedded.as_bytes();
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        hasher.finalize()
+    })
+}
+
 pub(crate) fn compute_snapshot_trailer(
     payload: &[u8],
     custom_blocklist: &[String],
     disabled_filter_lists: &[String],
 ) -> [u8; 32] {
     let config_fp = custom_blocklist_fingerprint(custom_blocklist, disabled_filter_lists);
+    let embedded_fp = embedded_filters_fingerprint();
     let mut hasher = Sha256::new();
     hasher.update(payload);
     hasher.update(&config_fp);
+    hasher.update(embedded_fp);
     hasher.finalize()
 }
 
@@ -516,8 +549,8 @@ impl Sha256 {
     fn new() -> Self {
         Self {
             state: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
             ],
             buf: [0u8; 64],
             buf_len: 0,
@@ -655,18 +688,23 @@ mod tests {
                 "example.com##+js(trusted-replace-xhr-response, foo, bar)\n",
             )
             .to_string(),
+            is_trusted: false,
         }];
         let untrusted_compiled = compile_categorized_engines(&cfg, &untrusted_lists);
         let res_custom = untrusted_compiled
             .ad_engine
             .url_cosmetic_resources("https://example.com/page");
         assert!(
-            !res_custom.injected_script.contains("aetherReplaceFetchResponse"),
+            !res_custom
+                .injected_script
+                .contains("aetherReplaceFetchResponse"),
             "custom list must NOT inject trusted-replace-fetch-response: {}",
             res_custom.injected_script
         );
         assert!(
-            !res_custom.injected_script.contains("aetherReplaceXhrResponse"),
+            !res_custom
+                .injected_script
+                .contains("aetherReplaceXhrResponse"),
             "custom list must NOT inject trusted-replace-xhr-response: {}",
             res_custom.injected_script
         );
@@ -674,11 +712,15 @@ mod tests {
             .ad_engine
             .url_cosmetic_resources("https://example.org/page");
         assert!(
-            !res_blocklist.injected_script.contains("aetherReplaceFetchResponse"),
+            !res_blocklist
+                .injected_script
+                .contains("aetherReplaceFetchResponse"),
             "custom_blocklist must NOT inject trusted-replace-fetch-response"
         );
         assert!(
-            !res_blocklist.injected_script.contains("aetherReplaceXhrResponse"),
+            !res_blocklist
+                .injected_script
+                .contains("aetherReplaceXhrResponse"),
             "custom_blocklist must NOT inject trusted-replace-xhr-response"
         );
 
@@ -687,28 +729,60 @@ mod tests {
             id: "ublock-filters".to_string(),
             category: FilterCategory::Ad,
             content: "example.com##+js(trusted-replace-fetch-response, foo, bar)\nexample.com##+js(trusted-replace-xhr-response, baz, qux)\n".to_string(),
+            is_trusted: true,
         }];
-        let trusted_compiled = compile_categorized_engines(&ShieldConfig::default(), &trusted_lists);
+        let trusted_compiled =
+            compile_categorized_engines(&ShieldConfig::default(), &trusted_lists);
         let res_trusted = trusted_compiled
             .ad_engine
             .url_cosmetic_resources("https://example.com/page");
         assert!(
-            res_trusted.injected_script.contains("aetherReplaceFetchResponse"),
+            res_trusted
+                .injected_script
+                .contains("aetherReplaceFetchResponse"),
             "official community list should inject trusted-replace-fetch-response: {}",
             res_trusted.injected_script
         );
         assert!(
-            res_trusted.injected_script.contains("aetherReplaceXhrResponse"),
+            res_trusted
+                .injected_script
+                .contains("aetherReplaceXhrResponse"),
             "official community list should inject trusted-replace-xhr-response: {}",
             res_trusted.injected_script
         );
+
+        // 3. Even if `id` matches an official list, `is_trusted: false` denies trusted scriptlets
+        let spoofed_id_list = vec![CategorizedRuleList {
+            id: "ublock-filters".to_string(),
+            category: FilterCategory::Ad,
+            content: "example.com##+js(trusted-replace-fetch-response, foo, bar)\n".to_string(),
+            is_trusted: false,
+        }];
+        let spoofed_compiled =
+            compile_categorized_engines(&ShieldConfig::default(), &spoofed_id_list);
+        assert!(!spoofed_compiled
+            .ad_engine
+            .url_cosmetic_resources("https://example.com/page")
+            .injected_script
+            .contains("aetherReplaceFetchResponse"));
+    }
+
+    #[test]
+    fn snapshot_trailer_binds_embedded_filter_digest_and_pkg_version() {
+        let payload = b"AETHSH04sample";
+        let trailer = compute_snapshot_trailer(payload, &[], &[]);
+        // Without embedded_filters_fingerprint, a plain payload+config digest would differ
+        let config_fp = custom_blocklist_fingerprint(&[], &[]);
+        let mut legacy = Sha256::new();
+        legacy.update(payload);
+        legacy.update(&config_fp);
+        assert_ne!(trailer, legacy.finalize());
     }
 
     #[test]
     fn rsec21_sha256_matches_nist_test_vectors() {
-        let to_hex = |bytes: [u8; 32]| -> String {
-            bytes.iter().map(|b| format!("{b:02x}")).collect()
-        };
+        let to_hex =
+            |bytes: [u8; 32]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
         let mut empty = Sha256::new();
         empty.update(b"");
         assert_eq!(
@@ -736,7 +810,9 @@ mod tests {
 
         // 2. Truncated snapshot rejected
         let mut target = ShieldEngine::new_empty(ShieldConfig::default());
-        assert!(target.load_engine_snapshot(&snapshot[..snapshot.len() - 1]).is_err());
+        assert!(target
+            .load_engine_snapshot(&snapshot[..snapshot.len() - 1])
+            .is_err());
         assert!(target.load_engine_snapshot(&snapshot[..16]).is_err());
 
         // 3. Corrupted payload byte rejected
