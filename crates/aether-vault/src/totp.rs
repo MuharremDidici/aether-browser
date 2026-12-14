@@ -4,8 +4,10 @@ use std::collections::HashMap;
 
 use rand::rngs::OsRng;
 use rand::RngCore;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 use zeroize::Zeroize;
+
+use crate::crypto::{hmac_sha256, sha1};
 
 use aether_core::models::{TotpCode, VaultEntry, VaultHealthIssue, VaultHealthReport};
 
@@ -58,8 +60,7 @@ fn parse_totp_input(secret_or_uri: &str) -> Result<ParsedTotpParams, String> {
         .map(|p| p.eq_ignore_ascii_case("otpauth://"))
         .unwrap_or(false)
     {
-        let parsed =
-            url::Url::parse(trimmed).map_err(|e| format!("Invalid otpauth URI: {e}"))?;
+        let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid otpauth URI: {e}"))?;
         let kind = parsed.host_str().unwrap_or("");
         if !kind.eq_ignore_ascii_case("totp") {
             return Err("Only otpauth://totp/ URIs are supported".to_string());
@@ -92,8 +93,10 @@ fn parse_totp_input(secret_or_uri: &str) -> Result<ParsedTotpParams, String> {
                         .trim()
                         .parse::<u32>()
                         .map_err(|_| "Invalid TOTP digits parameter".to_string())?;
-                    if d != 6 && d != 8 {
-                        return Err(format!("Unsupported TOTP digits: {d} (expected 6 or 8)"));
+                    if !(6..=8).contains(&d) {
+                        return Err(format!(
+                            "Unsupported TOTP digits: {d} (expected 6, 7, or 8)"
+                        ));
                     }
                     digits = d;
                 }
@@ -286,6 +289,7 @@ pub(crate) fn analyze_health_at(
     }
 
     let mut weak_ids = Vec::new();
+    let mut short_ids = Vec::new();
     let mut reused_ids = Vec::new();
     let mut old_ids = Vec::new();
     let mut issues = Vec::new();
@@ -297,6 +301,7 @@ pub(crate) fn analyze_health_at(
         let is_short = len < 12;
         if is_short {
             short_count += 1;
+            short_ids.push(entry.id.clone());
         }
         let is_weak = is_weak_password(&entry.password, &entry.username, &entry.origin);
         if is_weak {
@@ -366,6 +371,7 @@ pub(crate) fn analyze_health_at(
     }
 
     weak_ids.sort();
+    short_ids.sort();
     reused_ids.sort();
     old_ids.sort();
     issues.sort_by(|a, b| a.entry_id.cmp(&b.entry_id).then(a.issue.cmp(&b.issue)));
@@ -392,6 +398,7 @@ pub(crate) fn analyze_health_at(
         old_count,
         missing_totp_count,
         weak_ids,
+        short_ids,
         reused_ids,
         old_ids,
         totp_enabled_count,
@@ -427,7 +434,9 @@ fn is_weak_password(password: &str, username: &str, origin: &str) -> bool {
     if let Some(parsed) = crate::parse_origin_strict(origin) {
         let host = parsed.host.as_str();
         let meaningful_prefix = if let Some(ps) = crate::public_suffix_for_host(host) {
-            host.strip_suffix(&format!(".{ps}")).unwrap_or(host)
+            host.strip_suffix(ps)
+                .and_then(|s| s.strip_suffix('.'))
+                .unwrap_or(host)
         } else if let Some((prefix, _tld)) = host.rsplit_once('.') {
             prefix
         } else {
@@ -519,19 +528,21 @@ fn has_sequential_run(lower: &str, min_run: usize) -> bool {
 fn decode_base32(input: &str) -> Result<Vec<u8>, String> {
     let mut cleaned: String = input
         .chars()
-        .filter(|c| !c.is_ascii_whitespace() && *c != '-' && *c != '=')
+        .filter(|c| !c.is_ascii_whitespace() && *c != '-')
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    if cleaned.is_empty() {
+    let trimmed_len = cleaned.trim_end_matches('=').len();
+    if trimmed_len == 0 {
+        cleaned.zeroize();
         return Err("Invalid empty Base32 secret".to_string());
     }
 
-    let mut out = Vec::with_capacity((cleaned.len() * 5) / 8);
+    let mut out = Vec::with_capacity((trimmed_len * 5) / 8);
     let mut buffer: u32 = 0;
     let mut bits_left: u32 = 0;
 
     let mut bad_char: Option<char> = None;
-    for ch in cleaned.chars() {
+    for ch in cleaned[..trimmed_len].chars() {
         let val = match ch {
             'A'..='Z' => (ch as u32) - ('A' as u32),
             '2'..='7' => (ch as u32) - ('2' as u32) + 26,
@@ -554,8 +565,6 @@ fn decode_base32(input: &str) -> Result<Vec<u8>, String> {
     }
     Ok(out)
 }
-
-use crate::crypto::sha1;
 
 fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     const BLOCK_LEN: usize = 64;
@@ -591,41 +600,6 @@ fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     inner_buf.zeroize();
     inner_hash.zeroize();
     outer_buf.zeroize();
-    out
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK_LEN: usize = 64;
-    let mut key_block = [0u8; BLOCK_LEN];
-    if key.len() > BLOCK_LEN {
-        let mut digest: [u8; 32] = Sha256::digest(key).into();
-        key_block[..32].copy_from_slice(&digest);
-        digest.zeroize();
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut ipad = [0x36u8; BLOCK_LEN];
-    let mut opad = [0x5cu8; BLOCK_LEN];
-    for i in 0..BLOCK_LEN {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let mut inner_hash: [u8; 32] = inner.finalize().into();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    let out: [u8; 32] = outer.finalize().into();
-
-    key_block.zeroize();
-    ipad.zeroize();
-    opad.zeroize();
-    inner_hash.zeroize();
     out
 }
 
@@ -675,8 +649,7 @@ mod tests {
     fn totp_matches_rfc6238_vector_and_health_analyzer_scores_accurately() {
         // RFC 6238 test secret "12345678901234567890" -> Base32: GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
         // At T = 59s, RFC 6238 8-digit value is 94287082 -> 6-digit value is 287082.
-        let totp =
-            PasswordVault::generate_totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59).unwrap();
+        let totp = PasswordVault::generate_totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59).unwrap();
         assert_eq!(totp.code, "287082");
         assert_eq!(totp.remaining_secs, 1);
         assert_eq!(totp.period, 30);
@@ -704,6 +677,7 @@ mod tests {
         assert_eq!(report.weak_count, 2);
         assert_eq!(report.reused_count, 2);
         assert_eq!(report.short_count, 2);
+        assert_eq!(report.short_ids.len(), 2);
         assert_eq!(report.old_count, 1);
         assert_eq!(report.missing_totp_count, 2);
         assert_eq!(report.totp_enabled_count, 1);
@@ -744,10 +718,34 @@ mod tests {
         assert_eq!(t512_60.period, 60);
         assert_eq!(t512_60.remaining_secs, 60);
 
-        // Reject invalid otpauth URIs
-        assert!(PasswordVault::generate_totp("otpauth://hotp/Test?secret=JBSWY3DPEHPK3PXP", 59).is_err());
-        assert!(PasswordVault::generate_totp("otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&digits=7", 59).is_err());
-        assert!(PasswordVault::generate_totp("otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&period=0", 59).is_err());
+        // 7-digit RFC 6238 TOTP supported
+        let t7 = PasswordVault::generate_totp(
+            "otpauth://totp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=7",
+            59,
+        )
+        .unwrap();
+        assert_eq!(t7.code, "4287082");
+
+        // Reject invalid otpauth URIs and unsupported digit counts
+        assert!(
+            PasswordVault::generate_totp("otpauth://hotp/Test?secret=JBSWY3DPEHPK3PXP", 59)
+                .is_err()
+        );
+        assert!(PasswordVault::generate_totp(
+            "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&digits=5",
+            59
+        )
+        .is_err());
+        assert!(PasswordVault::generate_totp(
+            "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&digits=9",
+            59
+        )
+        .is_err());
+        assert!(PasswordVault::generate_totp(
+            "otpauth://totp/Test?secret=JBSWY3DPEHPK3PXP&period=0",
+            59
+        )
+        .is_err());
 
         // Weak password check inspects all meaningful domain labels (skipping www)
         assert!(is_weak_password(
@@ -766,8 +764,16 @@ mod tests {
             "https://www.github.com"
         ));
         // Repeated-character runs and keyboard walks are flagged weak
-        assert!(is_weak_password("aaaaaa999999!!", "alice", "https://example.org"));
-        assert!(is_weak_password("Qwerty123456!@", "alice", "https://example.org"));
+        assert!(is_weak_password(
+            "aaaaaa999999!!",
+            "alice",
+            "https://example.org"
+        ));
+        assert!(is_weak_password(
+            "Qwerty123456!@",
+            "alice",
+            "https://example.org"
+        ));
     }
 
     #[test]
@@ -793,7 +799,9 @@ mod tests {
             let p_unamb = vault.generate_password_with_options(64, true, true, true, false, true);
             assert_eq!(p_unamb.len(), 64);
             assert!(
-                !p_unamb.chars().any(|c| matches!(c, '0' | 'O' | '1' | 'l' | 'I')),
+                !p_unamb
+                    .chars()
+                    .any(|c| matches!(c, '0' | 'O' | '1' | 'l' | 'I')),
                 "Ambiguous char found in {p_unamb}"
             );
         }
@@ -804,7 +812,14 @@ mod tests {
     #[test]
     fn decode_base32_formats_non_ascii_utf8_characters_accurately() {
         let err = PasswordVault::generate_totp("JBSWé3DP", 59).unwrap_err();
-        assert!(err.contains("'É'") || err.contains("'é'"), "unexpected error: {err}");
+        assert!(
+            err.contains("'É'") || err.contains("'é'"),
+            "unexpected error: {err}"
+        );
         assert!(!err.contains('Ã'), "must not cast raw UTF-8 byte: {err}");
+
+        // Trailing padding '=' is stripped, while interior '=' is rejected
+        assert_eq!(decode_base32("MZXW6===").unwrap(), b"foo");
+        assert!(decode_base32("MZX=W6==").is_err());
     }
 }

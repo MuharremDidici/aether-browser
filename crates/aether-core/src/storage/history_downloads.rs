@@ -1,5 +1,6 @@
 use crate::models::{now_millis, DownloadItem, HistoryEntry, INTERNAL_PROTOCOL};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::StorageManager;
@@ -98,8 +99,7 @@ fn check_transient_parts(host: &str, path: &str, query: &str) -> bool {
     {
         return true;
     }
-    if host.eq_ignore_ascii_case("appleid.apple.com")
-        && contains_ascii_ci(path, "/auth/authorize")
+    if host.eq_ignore_ascii_case("appleid.apple.com") && contains_ascii_ci(path, "/auth/authorize")
     {
         return true;
     }
@@ -159,11 +159,12 @@ impl StorageManager {
         }
         let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
         let now = now_millis();
-        if let Some(pos) = self.history.iter().position(|h| {
+        let history = Arc::make_mut(&mut self.history);
+        if let Some(pos) = history.iter().position(|h| {
             h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
         }) {
             // O(1) amortized / single move-to-front instead of O(N log N) full sort
-            let mut existing = self.history.remove(pos);
+            let mut existing = history.remove(pos);
             if !title.is_empty() {
                 existing.title = title.to_string();
             }
@@ -175,9 +176,9 @@ impl StorageManager {
             if existing.workspace_id.is_none() {
                 existing.workspace_id = Some(normalized_ws);
             }
-            self.history.insert(0, existing);
+            history.insert(0, existing);
         } else {
-            self.history.insert(
+            history.insert(
                 0,
                 HistoryEntry {
                     id: Uuid::new_v4().to_string(),
@@ -193,12 +194,15 @@ impl StorageManager {
                     workspace_id: Some(normalized_ws),
                 },
             );
-            if self.history.len() > MAX_HISTORY_ENTRIES {
-                self.history.truncate(MAX_HISTORY_ENTRIES);
+            if history.len() > MAX_HISTORY_ENTRIES {
+                history.truncate(MAX_HISTORY_ENTRIES);
             }
         }
-        self.writer
-            .schedule(self.data_dir.join("history.json"), &self.history, false);
+        self.writer.schedule_arc(
+            self.data_dir.join("history.json"),
+            Arc::clone(&self.history),
+            false,
+        );
     }
 
     /// Batch-inserts imported history entries in a single write, merging duplicates by URL
@@ -214,16 +218,19 @@ impl StorageManager {
             }
         }
 
+        let history = Arc::make_mut(&mut self.history);
         let mut imported = 0usize;
         let mut changed = false;
         for mut item in items {
-            if !(item.url.starts_with("http://") || item.url.starts_with("https://"))
-                || is_transient_auth_or_redirect_url(&item.url)
+            let trimmed_url = item.url.trim().to_string();
+            if !is_allowed_history_url(&trimmed_url)
+                || is_transient_auth_or_redirect_url(&trimmed_url)
             {
                 continue;
             }
+            item.url = trimmed_url;
             if let Some(&idx) = by_url.get(&item.url) {
-                let existing = &mut self.history[idx];
+                let existing = &mut history[idx];
                 existing.visit_count = existing.visit_count.saturating_add(item.visit_count.max(1));
                 if item.last_visited_at > existing.last_visited_at {
                     existing.last_visited_at = item.last_visited_at;
@@ -246,20 +253,22 @@ impl StorageManager {
             if item.workspace_id.is_none() {
                 item.workspace_id = Some("ws-default".to_string());
             }
-            by_url.insert(item.url.clone(), self.history.len());
-            self.history.push(item);
+            by_url.insert(item.url.clone(), history.len());
+            history.push(item);
             imported += 1;
             changed = true;
         }
 
         if changed {
-            self.history
-                .sort_by_key(|a| std::cmp::Reverse(a.last_visited_at));
-            if self.history.len() > MAX_HISTORY_ENTRIES {
-                self.history.truncate(MAX_HISTORY_ENTRIES);
+            history.sort_by_key(|a| std::cmp::Reverse(a.last_visited_at));
+            if history.len() > MAX_HISTORY_ENTRIES {
+                history.truncate(MAX_HISTORY_ENTRIES);
             }
-            self.writer
-                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            self.writer.schedule_arc(
+                self.data_dir.join("history.json"),
+                Arc::clone(&self.history),
+                false,
+            );
         }
         imported
     }
@@ -284,22 +293,35 @@ impl StorageManager {
         let normalized_ws = workspace_id.unwrap_or_else(|| "ws-default".to_string());
         let norm_favicon = favicon.filter(|s| !s.is_empty());
 
-        if let Some(existing) = self.history.iter_mut().find(|h| {
-            h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
-        }) {
-            let title_changed = !title.is_empty() && existing.title != title;
-            let favicon_changed = norm_favicon.is_some() && existing.favicon != norm_favicon;
+        let found_state = self
+            .history
+            .iter()
+            .position(|h| {
+                h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
+            })
+            .map(|pos| {
+                let existing = &self.history[pos];
+                let title_changed = !title.is_empty() && existing.title != title;
+                let favicon_changed = norm_favicon.is_some() && existing.favicon != norm_favicon;
+                (pos, title_changed, favicon_changed)
+            });
+
+        if let Some((pos, title_changed, favicon_changed)) = found_state {
             if !title_changed && !favicon_changed {
                 return false;
             }
+            let existing = &mut Arc::make_mut(&mut self.history)[pos];
             if title_changed {
                 existing.title = title.to_string();
             }
             if favicon_changed {
                 existing.favicon = norm_favicon;
             }
-            self.writer
-                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            self.writer.schedule_arc(
+                self.data_dir.join("history.json"),
+                Arc::clone(&self.history),
+                false,
+            );
             return true;
         }
 
@@ -353,11 +375,15 @@ impl StorageManager {
     }
 
     pub fn delete_history(&mut self, id: &str) -> bool {
-        let before = self.history.len();
-        self.history.retain(|h| h.id != id);
-        if self.history.len() != before {
-            self.writer
-                .schedule(self.data_dir.join("history.json"), &self.history, false);
+        let history = Arc::make_mut(&mut self.history);
+        let before = history.len();
+        history.retain(|h| h.id != id);
+        if history.len() != before {
+            self.writer.schedule_arc(
+                self.data_dir.join("history.json"),
+                Arc::clone(&self.history),
+                false,
+            );
             true
         } else {
             false
@@ -375,18 +401,22 @@ impl StorageManager {
         if target_host.is_empty() {
             return 0;
         }
-        let before = self.history.len();
-        self.history.retain(|h| {
+        let history = Arc::make_mut(&mut self.history);
+        let before = history.len();
+        history.retain(|h| {
             let in_target_ws = match workspace_id {
                 Some(target_ws) => Self::matches_workspace(h.workspace_id.as_deref(), target_ws),
                 None => true,
             };
             !(in_target_ws && normalize_host(&h.url) == target_host)
         });
-        let removed = before - self.history.len();
+        let removed = before - history.len();
         if removed > 0 {
-            self.writer
-                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            self.writer.schedule_arc(
+                self.data_dir.join("history.json"),
+                Arc::clone(&self.history),
+                false,
+            );
         }
         removed
     }
@@ -404,15 +434,19 @@ impl StorageManager {
             return 0;
         }
         let suffix = format!(".{target_host}");
-        let before = self.history.len();
-        self.history.retain(|h| {
+        let history = Arc::make_mut(&mut self.history);
+        let before = history.len();
+        history.retain(|h| {
             let host = normalize_host(&h.url);
             host != target_host && !host.ends_with(&suffix)
         });
-        let removed = before - self.history.len();
+        let removed = before - history.len();
         if removed > 0 {
-            self.writer
-                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            self.writer.schedule_arc(
+                self.data_dir.join("history.json"),
+                Arc::clone(&self.history),
+                false,
+            );
         }
         removed
     }
@@ -423,12 +457,16 @@ impl StorageManager {
             return 0;
         }
         let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
-        let before = self.history.len();
-        self.history.retain(|h| !id_set.contains(h.id.as_str()));
-        let removed = before - self.history.len();
+        let history = Arc::make_mut(&mut self.history);
+        let before = history.len();
+        history.retain(|h| !id_set.contains(h.id.as_str()));
+        let removed = before - history.len();
         if removed > 0 {
-            self.writer
-                .schedule(self.data_dir.join("history.json"), &self.history, false);
+            self.writer.schedule_arc(
+                self.data_dir.join("history.json"),
+                Arc::clone(&self.history),
+                false,
+            );
         }
         removed
     }
@@ -443,7 +481,8 @@ impl StorageManager {
         workspace_id: Option<&str>,
     ) {
         let cutoff = range_ms.map(|ms| now_millis().saturating_sub(ms));
-        self.history.retain(|h| {
+        let history = Arc::make_mut(&mut self.history);
+        history.retain(|h| {
             let in_target_ws = match workspace_id {
                 Some(target_ws) => Self::matches_workspace(h.workspace_id.as_deref(), target_ws),
                 None => true,
@@ -456,8 +495,11 @@ impl StorageManager {
                 Some(ts) => h.last_visited_at < ts,
             }
         });
-        self.writer
-            .schedule(self.data_dir.join("history.json"), &self.history, false);
+        self.writer.schedule_arc(
+            self.data_dir.join("history.json"),
+            Arc::clone(&self.history),
+            false,
+        );
     }
 
     pub fn clear_history(&mut self, range: &str) {
@@ -477,19 +519,20 @@ impl StorageManager {
 
     // --- Downloads Persistence ---
     pub fn list_downloads(&self) -> Vec<DownloadItem> {
-        self.downloads.clone()
+        (*self.downloads).clone()
     }
 
     pub fn upsert_download(&mut self, item: DownloadItem) {
         let mut state_changed = true;
         let is_terminal_or_paused = item.state != "progressing";
-        if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == item.id) {
+        let downloads = Arc::make_mut(&mut self.downloads);
+        if let Some(existing) = downloads.iter_mut().find(|d| d.id == item.id) {
             state_changed = existing.state != item.state;
             *existing = item;
         } else {
-            self.downloads.insert(0, item);
-            if self.downloads.len() > MAX_DOWNLOAD_ENTRIES {
-                self.downloads.truncate(MAX_DOWNLOAD_ENTRIES);
+            downloads.insert(0, item);
+            if downloads.len() > MAX_DOWNLOAD_ENTRIES {
+                downloads.truncate(MAX_DOWNLOAD_ENTRIES);
             }
         }
 
@@ -500,8 +543,11 @@ impl StorageManager {
         if state_changed || is_terminal_or_paused || interval_elapsed {
             self.last_download_persist_at = Some(std::time::Instant::now());
             self.downloads_dirty = false;
-            self.writer
-                .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+            self.writer.schedule_arc(
+                self.data_dir.join("downloads.json"),
+                Arc::clone(&self.downloads),
+                false,
+            );
         } else {
             self.downloads_dirty = true;
         }
@@ -511,25 +557,35 @@ impl StorageManager {
         if items.len() > MAX_DOWNLOAD_ENTRIES {
             items.truncate(MAX_DOWNLOAD_ENTRIES);
         }
-        self.downloads = items;
-        self.writer
-            .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+        self.downloads = Arc::new(items);
+        self.writer.schedule_arc(
+            self.data_dir.join("downloads.json"),
+            Arc::clone(&self.downloads),
+            false,
+        );
     }
 
     pub fn clear_completed_downloads(&mut self) {
-        self.downloads
+        Arc::make_mut(&mut self.downloads)
             .retain(|d| d.state == "progressing" || d.state == "paused");
-        self.writer
-            .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+        self.writer.schedule_arc(
+            self.data_dir.join("downloads.json"),
+            Arc::clone(&self.downloads),
+            false,
+        );
     }
 
     /// Removes a download item by ID and persists the updated list.
     pub fn delete_download(&mut self, id: &str) -> bool {
-        let before = self.downloads.len();
-        self.downloads.retain(|d| d.id != id);
-        if self.downloads.len() != before {
-            self.writer
-                .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+        let downloads = Arc::make_mut(&mut self.downloads);
+        let before = downloads.len();
+        downloads.retain(|d| d.id != id);
+        if downloads.len() != before {
+            self.writer.schedule_arc(
+                self.data_dir.join("downloads.json"),
+                Arc::clone(&self.downloads),
+                false,
+            );
             true
         } else {
             false
@@ -625,7 +681,9 @@ mod tests {
         excluded.insert("ws-isolated".to_string());
         let visible_all = store.query_history_for_workspace("", 10, None, &excluded);
         assert_eq!(visible_all.len(), 2);
-        assert!(!visible_all.iter().any(|h| h.url == "https://vault.internal/"));
+        assert!(!visible_all
+            .iter()
+            .any(|h| h.url == "https://vault.internal/"));
 
         store.clear_history_for_workspace("all", Some("ws-work"));
         assert!(store
@@ -667,12 +725,7 @@ mod tests {
         assert_eq!(hist[1].title, "First Updated");
         assert_eq!(hist[1].visit_count, 1);
 
-        assert!(!store.record_history_title_update(
-            "https://second.example",
-            "Second",
-            None,
-            None
-        ));
+        assert!(!store.record_history_title_update("https://second.example", "Second", None, None));
         assert_eq!(store.all_history()[0].visit_count, 1);
 
         assert!(store.record_history_title_update(
@@ -833,7 +886,12 @@ mod tests {
         let mut store = StorageManager::new(dir.clone());
 
         store.record_history("https://instagram.com/", "IG Root", None, None);
-        store.record_history("https://www.instagram.com/accounts/login/", "IG Login", None, None);
+        store.record_history(
+            "https://www.instagram.com/accounts/login/",
+            "IG Login",
+            None,
+            None,
+        );
         store.record_history("https://l.instagram.com/?u=x", "IG Link", None, None);
         store.record_history("https://notinstagram.com/", "Other", None, None);
         store.record_history("https://rust-lang.org/", "Rust", None, None);
@@ -859,7 +917,12 @@ mod tests {
         let mut store = StorageManager::new(dir.clone());
 
         store.record_history("javascript:alert(1)", "XSS", None, None);
-        store.record_history("data:text/html,<script>alert(1)</script>", "Data", None, None);
+        store.record_history(
+            "data:text/html,<script>alert(1)</script>",
+            "Data",
+            None,
+            None,
+        );
         store.record_history("file:///C:/Windows/win.ini", "File", None, None);
         store.record_history("https://evil.example/\r\nX-Injected: 1", "Ctrl", None, None);
         store.record_history("https://safe.example/", "Safe", None, None);
@@ -899,8 +962,7 @@ mod tests {
             store.delete_history_by_domain_in_workspace("https://example.com", Some("ws-work"));
         assert_eq!(removed_work, 1);
 
-        let work_left =
-            store.query_history_for_workspace("", 10, Some("ws-work"), &HashSet::new());
+        let work_left = store.query_history_for_workspace("", 10, Some("ws-work"), &HashSet::new());
         assert_eq!(work_left.len(), 1);
         assert_eq!(work_left[0].url, "https://other.org/w2");
 
@@ -966,6 +1028,44 @@ mod tests {
         assert_eq!(reloaded.list_downloads()[0].received_bytes, 1000);
         assert_eq!(reloaded.list_downloads()[0].state, "completed");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_history_batch_accepts_case_insensitive_http_and_rejects_control_chars() {
+        let dir = std::env::temp_dir().join(format!("aether-imp-hist-ci-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+        let count = store.import_history_batch(vec![
+            HistoryEntry {
+                id: String::new(),
+                url: "HTTP://example.com/1".into(),
+                title: "Upper".into(),
+                favicon: None,
+                visit_count: 1,
+                last_visited_at: 100,
+                workspace_id: None,
+            },
+            HistoryEntry {
+                id: String::new(),
+                url: "  HtTpS://example.org/2  ".into(),
+                title: "Mixed".into(),
+                favicon: None,
+                visit_count: 1,
+                last_visited_at: 200,
+                workspace_id: None,
+            },
+            HistoryEntry {
+                id: String::new(),
+                url: "https://evil.example/\r\nX-Hdr: 1".into(),
+                title: "Ctrl".into(),
+                favicon: None,
+                visit_count: 1,
+                last_visited_at: 300,
+                workspace_id: None,
+            },
+        ]);
+        assert_eq!(count, 2);
+        assert_eq!(store.all_history().len(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 }

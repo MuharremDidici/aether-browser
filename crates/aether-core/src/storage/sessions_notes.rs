@@ -1,7 +1,36 @@
 use crate::models::{now_millis, ReadingListItem, SavedTab, SessionData, SessionSnapshot};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::StorageManager;
+
+const MAX_READING_LIST_ITEMS: usize = 2000;
+const MAX_SESSION_SNAPSHOTS: usize = 200;
+const MAX_QUICK_NOTES_BYTES: usize = 1024 * 1024;
+
+fn is_valid_reading_list_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && !trimmed.chars().any(char::is_control)
+        && (trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || trimmed
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://")))
+}
+
+fn truncate_utf8_bytes(mut s: String, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s
+}
 
 impl StorageManager {
     // --- Session ---
@@ -19,7 +48,7 @@ impl StorageManager {
 
     // --- Reading List ---
     pub fn list_reading_list(&self) -> Vec<ReadingListItem> {
-        self.reading_list.clone()
+        (*self.reading_list).clone()
     }
 
     pub fn add_reading_list_item(
@@ -28,57 +57,79 @@ impl StorageManager {
         title: String,
         favicon: Option<String>,
     ) -> ReadingListItem {
-        if let Some(existing) = self.reading_list.iter_mut().find(|i| i.url == url) {
-            if !title.is_empty() {
-                existing.title = title;
+        let clean_url = url.trim().to_string();
+        if !is_valid_reading_list_url(&clean_url) {
+            return ReadingListItem {
+                id: String::new(),
+                title,
+                url: String::new(),
+                favicon: None,
+                added_at: 0,
+                is_read: false,
+            };
+        }
+        let clean_title: String = title.chars().filter(|c| !c.is_control()).collect();
+        let list = Arc::make_mut(&mut self.reading_list);
+        if let Some(existing) = list.iter_mut().find(|i| i.url == clean_url) {
+            if !clean_title.is_empty() {
+                existing.title = clean_title;
             }
             if favicon.is_some() {
                 existing.favicon = favicon;
             }
             let clone = existing.clone();
-            self.writer.schedule(
+            self.writer.schedule_arc(
                 self.data_dir.join("reading-list.json"),
-                &self.reading_list,
+                Arc::clone(&self.reading_list),
                 true,
             );
             return clone;
         }
         let item = ReadingListItem {
             id: Uuid::new_v4().to_string(),
-            title: if title.is_empty() { url.clone() } else { title },
-            url,
+            title: if clean_title.is_empty() {
+                clean_url.clone()
+            } else {
+                clean_title
+            },
+            url: clean_url,
             favicon,
             added_at: now_millis(),
             is_read: false,
         };
-        self.reading_list.insert(0, item.clone());
-        self.writer.schedule(
+        list.insert(0, item.clone());
+        if list.len() > MAX_READING_LIST_ITEMS {
+            list.truncate(MAX_READING_LIST_ITEMS);
+        }
+        self.writer.schedule_arc(
             self.data_dir.join("reading-list.json"),
-            &self.reading_list,
+            Arc::clone(&self.reading_list),
             true,
         );
         item
     }
 
     pub fn toggle_reading_list_item(&mut self, id: &str) -> Option<ReadingListItem> {
-        let item = self.reading_list.iter_mut().find(|i| i.id == id)?;
+        let list = Arc::make_mut(&mut self.reading_list);
+        let item = list.iter_mut().find(|i| i.id == id)?;
         item.is_read = !item.is_read;
         let clone = item.clone();
-        self.writer.schedule(
+        self.writer.schedule_arc(
             self.data_dir.join("reading-list.json"),
-            &self.reading_list,
+            Arc::clone(&self.reading_list),
             true,
         );
         Some(clone)
     }
 
     pub fn delete_reading_list_item(&mut self, id: &str) -> bool {
-        let before = self.reading_list.len();
-        self.reading_list.retain(|i| i.id != id);
-        if self.reading_list.len() != before {
-            self.writer.schedule(
+        let list = Arc::make_mut(&mut self.reading_list);
+        let before = list.len();
+        list.retain(|i| i.id != id);
+        if list.len() != before {
+            self.writer.schedule_arc(
                 self.data_dir.join("reading-list.json"),
-                &self.reading_list,
+                Arc::clone(&self.reading_list),
                 true,
             );
             true
@@ -93,14 +144,14 @@ impl StorageManager {
     }
 
     pub fn save_notes(&mut self, text: String) {
-        self.quick_notes = text;
+        self.quick_notes = truncate_utf8_bytes(text, MAX_QUICK_NOTES_BYTES);
         self.writer
             .schedule(self.data_dir.join("notes.json"), &self.quick_notes, false);
     }
 
     // --- Named Session Snapshots ---
     pub fn list_session_snapshots(&self) -> Vec<SessionSnapshot> {
-        self.session_snapshots.clone()
+        (*self.session_snapshots).clone()
     }
 
     pub fn save_session_snapshot(&mut self, name: String, tabs: Vec<SavedTab>) -> SessionSnapshot {
@@ -114,10 +165,14 @@ impl StorageManager {
             created_at: now_millis(),
             tabs,
         };
-        self.session_snapshots.insert(0, snap.clone());
-        self.writer.schedule(
+        let snaps = Arc::make_mut(&mut self.session_snapshots);
+        snaps.insert(0, snap.clone());
+        if snaps.len() > MAX_SESSION_SNAPSHOTS {
+            snaps.truncate(MAX_SESSION_SNAPSHOTS);
+        }
+        self.writer.schedule_arc(
             self.data_dir.join("session-snapshots.json"),
-            &self.session_snapshots,
+            Arc::clone(&self.session_snapshots),
             true,
         );
         snap
@@ -128,12 +183,13 @@ impl StorageManager {
     }
 
     pub fn delete_session_snapshot(&mut self, id: &str) -> bool {
-        let before = self.session_snapshots.len();
-        self.session_snapshots.retain(|s| s.id != id);
-        if self.session_snapshots.len() != before {
-            self.writer.schedule(
+        let snaps = Arc::make_mut(&mut self.session_snapshots);
+        let before = snaps.len();
+        snaps.retain(|s| s.id != id);
+        if snaps.len() != before {
+            self.writer.schedule_arc(
                 self.data_dir.join("session-snapshots.json"),
-                &self.session_snapshots,
+                Arc::clone(&self.session_snapshots),
                 true,
             );
             true
@@ -163,6 +219,56 @@ mod tests {
         reloaded.mark_session_clean_exit();
         let clean_reload = StorageManager::new(dir.clone());
         assert!(!clean_reload.was_unclean_shutdown());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reading_list_validates_urls_and_storage_enforces_caps() {
+        let dir = std::env::temp_dir().join(format!("aether-sess-caps-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+
+        // Rejects dangerous schemes & control chars
+        let bad_js = store.add_reading_list_item("javascript:alert(1)".into(), "XSS".into(), None);
+        assert!(bad_js.id.is_empty());
+        let bad_ctrl = store.add_reading_list_item(
+            "https://example.com/\r\nInject".into(),
+            "Ctrl".into(),
+            None,
+        );
+        assert!(bad_ctrl.id.is_empty());
+        assert!(store.list_reading_list().is_empty());
+
+        // Accepts case-insensitive http/https
+        let good = store.add_reading_list_item(
+            "HTTPS://example.com/article".into(),
+            "Article".into(),
+            None,
+        );
+        assert!(!good.id.is_empty());
+        assert_eq!(store.list_reading_list().len(), 1);
+
+        // Caps session snapshots
+        for i in 0..(MAX_SESSION_SNAPSHOTS + 10) {
+            store.save_session_snapshot(format!("Snap {i}"), vec![]);
+        }
+        assert_eq!(store.list_session_snapshots().len(), MAX_SESSION_SNAPSHOTS);
+
+        // Caps quick notes at UTF-8 boundary
+        let mut big_notes = "a".repeat(MAX_QUICK_NOTES_BYTES - 1);
+        big_notes.push('ğ'); // 2-byte UTF-8 char straddling the limit
+        store.save_notes(big_notes);
+        assert_eq!(store.get_notes().len(), MAX_QUICK_NOTES_BYTES - 1);
+
+        // Caps reading list
+        for i in 0..(MAX_READING_LIST_ITEMS + 5) {
+            store.add_reading_list_item(
+                format!("https://read-{i}.example.com/"),
+                format!("Item {i}"),
+                None,
+            );
+        }
+        assert_eq!(store.list_reading_list().len(), MAX_READING_LIST_ITEMS);
 
         let _ = fs::remove_dir_all(&dir);
     }

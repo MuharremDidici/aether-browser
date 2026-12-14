@@ -322,7 +322,13 @@ pub(crate) fn encrypt_bytes_with_aad(
     OsRng.fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ciphertext = cipher
-        .encrypt(nonce, Payload { msg: plaintext, aad })
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .map_err(|e| format!("AES-256-GCM encryption failed: {e}"))?;
 
     Ok(EncryptedBlob {
@@ -404,7 +410,7 @@ pub(crate) fn compute_vault_mac(
     encoded
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     const BLOCK_LEN: usize = 64;
     let mut key_block = [0u8; BLOCK_LEN];
     if key.len() > BLOCK_LEN {
@@ -445,9 +451,9 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     }
     let mut diff = 0u8;
     for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+        diff |= std::hint::black_box(x) ^ std::hint::black_box(y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 /// Pure-Rust RFC 3174 / FIPS 180-4 SHA-1 digest, zeroizing intermediate padding and schedule buffers.
@@ -542,9 +548,9 @@ pub(crate) fn sha1_upper_hex(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use crate::tests::{sample_entry, temp_dir};
     use crate::PasswordVault;
+    use std::fs;
 
     #[test]
     fn detects_ciphertext_aad_entry_deletion_and_kdf_tampering() {
@@ -660,6 +666,10 @@ mod tests {
         .unwrap();
         let mut reloaded = PasswordVault::new(dir.clone());
         assert!(!reloaded.unlock("MasterKey#9999").unwrap());
+
+        assert!(constant_time_eq(b"aether-secret", b"aether-secret"));
+        assert!(!constant_time_eq(b"aether-secret", b"aether-secreX"));
+        assert!(!constant_time_eq(b"short", b"longer"));
 
         let _ = fs::remove_dir_all(&dir);
     }

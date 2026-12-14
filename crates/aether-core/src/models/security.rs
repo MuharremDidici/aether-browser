@@ -53,7 +53,9 @@ impl TunnelConfig {
     pub fn sanitized(mut self) -> Self {
         let normalized = self.mode.trim().to_ascii_lowercase();
         self.mode = match normalized.as_str() {
-            "off" | "doh" | "fast-dpi" | "tor" | "proxy" => normalized,
+            "off" | "doh" | "tor" => normalized,
+            "fast-dpi" | "fastdpi" => "fast-dpi".to_string(),
+            "proxy" | "custom-proxy" | "socks5" => "proxy".to_string(),
             _ => default_tunnel_mode(),
         };
         self.dpi_chunk_size = self.dpi_chunk_size.clamp(1, 32);
@@ -66,9 +68,9 @@ impl TunnelConfig {
         let raw_proxy = self.custom_proxy_url.trim();
         let valid_proxy = !raw_proxy.is_empty()
             && raw_proxy.len() <= 512
-            && !raw_proxy
-                .chars()
-                .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control() || c.is_whitespace())
+            && !raw_proxy.chars().any(|c| {
+                c == '\r' || c == '\n' || c == '\0' || c.is_control() || c.is_whitespace()
+            })
             && url::Url::parse(raw_proxy)
                 .map(|u| {
                     matches!(u.scheme(), "socks5" | "socks5h" | "http" | "https")
@@ -258,14 +260,14 @@ impl ClearBrowsingDataOptions {
 
     pub fn effective_range_ms(&self) -> Option<u64> {
         self.range_ms.or_else(|| {
-            self.range.as_deref().and_then(|r| {
-                match r.trim().to_ascii_lowercase().as_str() {
+            self.range
+                .as_deref()
+                .and_then(|r| match r.trim().to_ascii_lowercase().as_str() {
                     "hour" => Some(3_600_000),
                     "day" => Some(86_400_000),
                     "week" => Some(7 * 86_400_000),
                     _ => None,
-                }
-            })
+                })
         })
     }
 }
@@ -378,6 +380,31 @@ pub struct VaultEntry {
     pub password_updated_at: u64,
 }
 
+impl Drop for VaultEntry {
+    fn drop(&mut self) {
+        fn zeroize_str(s: &mut String) {
+            if !s.is_empty() {
+                // SAFETY: writing zero bytes keeps valid UTF-8 before `clear()`.
+                unsafe {
+                    crate::secrets::zeroize_bytes(s.as_bytes_mut());
+                }
+                s.clear();
+            }
+        }
+        zeroize_str(&mut self.id);
+        zeroize_str(&mut self.title);
+        zeroize_str(&mut self.origin);
+        zeroize_str(&mut self.username);
+        zeroize_str(&mut self.password);
+        if let Some(ref mut notes) = self.notes {
+            zeroize_str(notes);
+        }
+        if let Some(ref mut totp) = self.totp_secret {
+            zeroize_str(totp);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultEntrySummary {
@@ -463,6 +490,8 @@ pub struct VaultHealthReport {
     pub old_count: usize,
     pub missing_totp_count: usize,
     pub weak_ids: Vec<String>,
+    #[serde(default, rename = "shortIds")]
+    pub short_ids: Vec<String>,
     pub reused_ids: Vec<String>,
     pub old_ids: Vec<String>,
     #[serde(default)]
@@ -617,6 +646,46 @@ mod tests {
         assert_eq!(invalid.dpi_chunk_size, 1);
         assert_eq!(invalid.tor_exit_country, "");
         assert_eq!(invalid.custom_proxy_url, "");
+
+        let fastdpi_alias = serde_json::from_str::<TunnelConfig>(r#"{"mode":"fastdpi"}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(fastdpi_alias.mode, "fast-dpi");
+
+        let custom_proxy_alias = serde_json::from_str::<TunnelConfig>(r#"{"mode":"custom-proxy"}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(custom_proxy_alias.mode, "proxy");
+
+        let socks5_alias = serde_json::from_str::<TunnelConfig>(r#"{"mode":"SOCKS5"}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(socks5_alias.mode, "proxy");
+    }
+
+    #[test]
+    fn vault_health_report_serde_handles_short_ids_backward_compatibly() {
+        let legacy = r#"{
+            "score": 80,
+            "totalEntries": 2,
+            "weakCount": 1,
+            "shortCount": 1,
+            "reusedCount": 0,
+            "oldCount": 0,
+            "missingTotpCount": 2,
+            "weakIds": ["a"],
+            "reusedIds": [],
+            "oldIds": []
+        }"#;
+        let parsed: VaultHealthReport = serde_json::from_str(legacy).unwrap();
+        assert!(parsed.short_ids.is_empty());
+
+        let with_short = VaultHealthReport {
+            short_ids: vec!["a".into()],
+            ..VaultHealthReport::default()
+        };
+        let serialized = serde_json::to_string(&with_short).unwrap();
+        assert!(serialized.contains("\"shortIds\":[\"a\"]"));
     }
 
     #[test]

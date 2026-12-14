@@ -20,13 +20,18 @@ const WEBKIT_TO_UNIX_EPOCH_MS: i64 = 11_644_473_600_000;
 
 fn is_safe_import_http_url(url: &str) -> bool {
     !url.chars().any(char::is_control)
-        && (url.get(..7).map(|p| p.eq_ignore_ascii_case("http://")).unwrap_or(false)
-            || url.get(..8).map(|p| p.eq_ignore_ascii_case("https://")).unwrap_or(false))
+        && (url
+            .get(..7)
+            .map(|p| p.eq_ignore_ascii_case("http://"))
+            .unwrap_or(false)
+            || url
+                .get(..8)
+                .map(|p| p.eq_ignore_ascii_case("https://"))
+                .unwrap_or(false))
 }
 
 fn read_bounded_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
-    let meta = fs::metadata(path)
-        .map_err(|e| format!("Could not stat {}: {e}", path.display()))?;
+    let meta = fs::metadata(path).map_err(|e| format!("Could not stat {}: {e}", path.display()))?;
     if meta.len() > max_bytes {
         return Err(format!(
             "File {} exceeds maximum allowed import size ({max_bytes} bytes)",
@@ -38,8 +43,7 @@ fn read_bounded_file_bytes(path: &Path, max_bytes: u64) -> Result<Vec<u8>, Strin
 
 fn read_bounded_file_string(path: &Path, max_bytes: u64) -> Result<String, String> {
     let bytes = read_bounded_file_bytes(path, max_bytes)?;
-    String::from_utf8(bytes)
-        .map_err(|e| format!("File {} is not valid UTF-8: {e}", path.display()))
+    String::from_utf8(bytes).map_err(|e| format!("File {} is not valid UTF-8: {e}", path.display()))
 }
 
 fn zeroize_string_in_place(s: &mut String) {
@@ -62,8 +66,14 @@ fn is_safe_password_origin(origin: &str) -> bool {
         return false;
     }
     if let Some((before_colon, after_colon)) = trimmed.split_once(':') {
+        let scheme = before_colon.trim().to_ascii_lowercase();
+        if matches!(
+            scheme.as_str(),
+            "javascript" | "vbscript" | "data" | "file" | "about" | "blob" | "mailto" | "tel"
+        ) {
+            return false;
+        }
         if after_colon.starts_with("//") {
-            let scheme = before_colon.to_ascii_lowercase();
             return matches!(scheme.as_str(), "http" | "https" | "android");
         }
         return !after_colon.is_empty()
@@ -305,10 +315,7 @@ pub fn import_history_from_browser_in_roots(
 }
 
 /// Runs a unified import honoring `ImportOptions` (`bookmarks`, `history`, `passwords`, `passwordsCsv`).
-pub fn import_from_browser(
-    browser_id: &str,
-    options: &ImportOptions,
-) -> ImportedBrowserData {
+pub fn import_from_browser(browser_id: &str, options: &ImportOptions) -> ImportedBrowserData {
     let local = default_local_app_data();
     let roaming = default_roaming_app_data();
     import_from_browser_in_roots(browser_id, options, local.as_deref(), roaming.as_deref())
@@ -346,8 +353,11 @@ pub fn import_from_browser_in_roots(
         }
     } else {
         if options.bookmarks && !browser_id.trim().is_empty() {
-            match import_bookmarks_from_browser_in_roots(browser_id, local_app_data, roaming_app_data)
-            {
+            match import_bookmarks_from_browser_in_roots(
+                browser_id,
+                local_app_data,
+                roaming_app_data,
+            ) {
                 Ok(bms) => out.bookmarks = bms,
                 Err(err) => out.errors.push(err),
             }
@@ -569,6 +579,7 @@ fn import_firefox_bookmarks_from_profile(profile_dir: &Path) -> Result<Vec<Bookm
 
 const MOZLZ4_MAGIC: &[u8; 8] = b"mozLz40\0";
 const MAX_MOZLZ4_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_MOZLZ4_INITIAL_ALLOC: usize = 1024 * 1024;
 
 /// Pure-Rust Mozilla `mozLz40\0` block decompressor for Firefox `bookmarkbackups/*.jsonlz4`.
 pub fn decompress_mozlz4(data: &[u8]) -> Result<Vec<u8>, String> {
@@ -580,7 +591,10 @@ pub fn decompress_mozlz4(data: &[u8]) -> Result<Vec<u8>, String> {
         return Err("mozLz40 uncompressed size exceeds 64 MiB limit".into());
     }
     let src = &data[12..];
-    let mut out = Vec::with_capacity(expected_len);
+    let initial_cap = expected_len
+        .min(src.len().saturating_mul(4))
+        .min(MAX_MOZLZ4_INITIAL_ALLOC);
+    let mut out = Vec::with_capacity(initial_cap);
     let mut pos = 0usize;
 
     while pos < src.len() {
@@ -614,7 +628,9 @@ pub fn decompress_mozlz4(data: &[u8]) -> Result<Vec<u8>, String> {
             break;
         }
 
-        let off_bytes = src.get(pos..pos + 2).ok_or("Truncated mozLz40 match offset")?;
+        let off_bytes = src
+            .get(pos..pos + 2)
+            .ok_or("Truncated mozLz40 match offset")?;
         pos += 2;
         let offset = u16::from_le_bytes([off_bytes[0], off_bytes[1]]) as usize;
         if offset == 0 || offset > out.len() {
@@ -719,21 +735,34 @@ fn sidecar_path(base: &Path, suffix: &str) -> PathBuf {
 
 fn copy_file_shared(source: &Path, dest: &Path) -> std::io::Result<u64> {
     #[cfg(windows)]
-    {
+    let mut src = {
         use std::os::windows::fs::OpenOptionsExt;
         // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE avoids ERROR_SHARING_VIOLATION
         // when Chromium or Firefox holds the SQLite database open.
         const FILE_SHARE_ALL: u32 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004;
-        let mut src = fs::OpenOptions::new()
+        fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_ALL)
-            .open(source)?;
-        let mut dst = fs::File::create(dest)?;
-        std::io::copy(&mut src, &mut dst)
-    }
+            .open(source)?
+    };
     #[cfg(not(windows))]
+    let mut src = fs::File::open(source)?;
+
+    let mut dst_opts = fs::OpenOptions::new();
+    dst_opts.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        fs::copy(source, dest)
+        use std::os::unix::fs::OpenOptionsExt;
+        dst_opts.mode(0o600);
+    }
+    let mut dst = dst_opts.open(dest)?;
+    match std::io::copy(&mut src, &mut dst) {
+        Ok(n) => Ok(n),
+        Err(err) => {
+            drop(dst);
+            let _ = fs::remove_file(dest);
+            Err(err)
+        }
     }
 }
 
@@ -743,9 +772,8 @@ impl TempDbCopy {
     }
 
     fn copy_from_bounded(source: &Path, max_bytes: u64) -> Result<Self, String> {
-        let meta = fs::metadata(source).map_err(|e| {
-            format!("Could not stat SQLite database {}: {e}", source.display())
-        })?;
+        let meta = fs::metadata(source)
+            .map_err(|e| format!("Could not stat SQLite database {}: {e}", source.display()))?;
         if meta.len() > max_bytes {
             return Err(format!(
                 "SQLite database {} exceeds maximum allowed import size ({max_bytes} bytes)",
@@ -753,16 +781,10 @@ impl TempDbCopy {
             ));
         }
 
-        let temp_path = std::env::temp_dir().join(format!(
-            "aether-sqlite-import-{}.db",
-            Uuid::new_v4()
-        ));
-        copy_file_shared(source, &temp_path).map_err(|e| {
-            format!(
-                "Could not copy SQLite database {}: {e}",
-                source.display()
-            )
-        })?;
+        let temp_path =
+            std::env::temp_dir().join(format!("aether-sqlite-import-{}.db", Uuid::new_v4()));
+        copy_file_shared(source, &temp_path)
+            .map_err(|e| format!("Could not copy SQLite database {}: {e}", source.display()))?;
 
         let src_wal = sidecar_path(source, "-wal");
         let wal_path = if src_wal.is_file() {
@@ -771,7 +793,13 @@ impl TempDbCopy {
                 .unwrap_or(false);
             if wal_ok {
                 let dst_wal = sidecar_path(&temp_path, "-wal");
-                copy_file_shared(&src_wal, &dst_wal).ok().map(|_| dst_wal)
+                match copy_file_shared(&src_wal, &dst_wal) {
+                    Ok(_) => Some(dst_wal),
+                    Err(_) => {
+                        let _ = fs::remove_file(&dst_wal);
+                        None
+                    }
+                }
             } else {
                 None
             }
@@ -786,7 +814,13 @@ impl TempDbCopy {
                 .unwrap_or(false);
             if shm_ok {
                 let dst_shm = sidecar_path(&temp_path, "-shm");
-                copy_file_shared(&src_shm, &dst_shm).ok().map(|_| dst_shm)
+                match copy_file_shared(&src_shm, &dst_shm) {
+                    Ok(_) => Some(dst_shm),
+                    Err(_) => {
+                        let _ = fs::remove_file(&dst_shm);
+                        None
+                    }
+                }
             } else {
                 None
             }
@@ -963,7 +997,9 @@ impl<'a> SqliteReader<'a> {
         if page_num == 0 {
             return None;
         }
-        let start = (page_num as usize).checked_sub(1)?.checked_mul(self.page_size)?;
+        let start = (page_num as usize)
+            .checked_sub(1)?
+            .checked_mul(self.page_size)?;
         let end = start.checked_add(self.page_size)?;
         self.data.get(start..end)
     }
@@ -1117,7 +1153,8 @@ impl<'a> SqliteReader<'a> {
             hops += 1;
             let ovf_page = self.page(next_page)?;
             let next_bytes = ovf_page.get(..4)?;
-            next_page = u32::from_be_bytes([next_bytes[0], next_bytes[1], next_bytes[2], next_bytes[3]]);
+            next_page =
+                u32::from_be_bytes([next_bytes[0], next_bytes[1], next_bytes[2], next_bytes[3]]);
             let remaining = payload_len - out.len();
             let chunk_len = remaining.min(denom);
             let chunk = ovf_page.get(4..4 + chunk_len)?;
@@ -1308,6 +1345,35 @@ fn strip_sql_comments(sql: &str) -> String {
     out
 }
 
+fn starts_with_sql_constraint(upper: &str) -> bool {
+    let has_word_boundary = |rest: &str| {
+        !rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    for kw in ["UNIQUE", "CHECK", "CONSTRAINT"] {
+        if let Some(rest) = upper.strip_prefix(kw) {
+            if has_word_boundary(rest) {
+                return true;
+            }
+        }
+    }
+    for first_kw in ["PRIMARY", "FOREIGN"] {
+        if let Some(after_first) = upper.strip_prefix(first_kw) {
+            let trimmed = after_first.trim_start();
+            if trimmed.len() < after_first.len() {
+                if let Some(after_key) = trimmed.strip_prefix("KEY") {
+                    if has_word_boundary(after_key) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 fn parse_create_table_columns(sql: &str) -> Vec<String> {
     let cleaned_sql = strip_sql_comments(sql);
     let Some(open_idx) = cleaned_sql.find('(') else {
@@ -1352,12 +1418,7 @@ fn parse_create_table_columns(sql: &str) -> Vec<String> {
             continue;
         }
         let upper = def.to_ascii_uppercase();
-        if upper.starts_with("PRIMARY KEY")
-            || upper.starts_with("UNIQUE")
-            || upper.starts_with("CHECK")
-            || upper.starts_with("FOREIGN KEY")
-            || upper.starts_with("CONSTRAINT")
-        {
+        if starts_with_sql_constraint(&upper) {
             continue;
         }
         let token = if let Some(rest) = def.strip_prefix('"') {
@@ -1440,7 +1501,11 @@ fn read_sqlite_history(
     let fallback_now = now_millis();
 
     reader.scan_table_records(root_page, |row| {
-        let raw_url = row.get(url_idx).and_then(SqlValue::as_str).unwrap_or("").trim();
+        let raw_url = row
+            .get(url_idx)
+            .and_then(SqlValue::as_str)
+            .unwrap_or("")
+            .trim();
         if !is_safe_import_http_url(raw_url) || is_transient_auth_or_redirect_url(raw_url) {
             return true;
         }
@@ -1467,10 +1532,18 @@ fn read_sqlite_history(
             .unwrap_or(0);
         let last_visited_at = if is_webkit_time {
             let converted = webkit_us_to_unix_ms(raw_time);
-            if converted > 0 { converted } else { fallback_now }
+            if converted > 0 {
+                converted
+            } else {
+                fallback_now
+            }
         } else {
             let converted = prtime_us_to_unix_ms(raw_time);
-            if converted > 0 { converted } else { fallback_now }
+            if converted > 0 {
+                converted
+            } else {
+                fallback_now
+            }
         };
 
         entries.push(HistoryEntry {
@@ -1760,11 +1833,7 @@ mod tests {
         out
     }
 
-    fn write_leaf_table_page(
-        page: &mut [u8],
-        is_page_one: bool,
-        rows: &[(u64, Vec<u8>)],
-    ) {
+    fn write_leaf_table_page(page: &mut [u8], is_page_one: bool, rows: &[(u64, Vec<u8>)]) {
         let hdr_off = if is_page_one { 100 } else { 0 };
         page[hdr_off] = 0x0d; // leaf table B-tree
         page[hdr_off + 3..hdr_off + 5].copy_from_slice(&(rows.len() as u16).to_be_bytes());
@@ -1956,7 +2025,8 @@ mod tests {
             history: true,
             passwords: true,
             passwords_csv: Some(
-                "name,url,username,password,note\nGitHub,https://github.com,alice,s3cr3t,work".into(),
+                "name,url,username,password,note\nGitHub,https://github.com,alice,s3cr3t,work"
+                    .into(),
             ),
         };
         let bundle = import_from_browser_in_roots("chrome", &opts, Some(&local), Some(&roaming));
@@ -2014,7 +2084,10 @@ mod tests {
         // Invalid CSV cases return clean Err instead of panicking
         assert!(parse_passwords_csv("").is_err());
         assert!(parse_passwords_csv("url,username\nhttps://a.com,u\n").is_err());
-        assert!(parse_passwords_csv("name,url,username,password\n\"unterminated,https://a.com,u,p").is_err());
+        assert!(parse_passwords_csv(
+            "name,url,username,password\n\"unterminated,https://a.com,u,p"
+        )
+        .is_err());
     }
 
     fn encode_mozlz4_uncompressed_block(plain: &[u8]) -> Vec<u8> {
@@ -2062,7 +2135,11 @@ mod tests {
         fs::create_dir_all(&ff_backups).unwrap();
         let ff_json = r#"{"title":"","children":[{"title":"Menu","children":[{"title":"Mozilla","uri":"https://www.mozilla.org"}]}]}"#;
         let lz4_bytes = encode_mozlz4_uncompressed_block(ff_json.as_bytes());
-        fs::write(ff_backups.join("bookmarks-2026-12-06_1_abc.jsonlz4"), lz4_bytes).unwrap();
+        fs::write(
+            ff_backups.join("bookmarks-2026-12-06_1_abc.jsonlz4"),
+            lz4_bytes,
+        )
+        .unwrap();
 
         let bms = import_bookmarks_from_browser_in_roots("firefox", None, Some(&roaming)).unwrap();
         assert_eq!(bms.len(), 1);
@@ -2112,7 +2189,10 @@ mod tests {
                 .unwrap()
         };
         #[cfg(not(windows))]
-        let _open_handle = fs::OpenOptions::new().read(true).open(&history_path).unwrap();
+        let _open_handle = fs::OpenOptions::new()
+            .read(true)
+            .open(&history_path)
+            .unwrap();
 
         let hist = import_history_from_browser_in_roots("chrome", Some(&local), None).unwrap();
         assert_eq!(hist.len(), 1);
@@ -2136,7 +2216,8 @@ mod tests {
 
     #[test]
     fn deeply_nested_bookmarks_and_unsafe_urls_are_handled_safely() {
-        let mut nested = r#"{"type":"url","name":"Deep","url":"https://deep.example/"}"#.to_string();
+        let mut nested =
+            r#"{"type":"url","name":"Deep","url":"https://deep.example/"}"#.to_string();
         for _ in 0..50 {
             nested = format!(r#"{{"type":"folder","name":"F","children":[{nested}]}}"#);
         }
@@ -2148,7 +2229,8 @@ mod tests {
         assert_eq!(bms[0].url, "https://good.example/");
 
         // Extreme nesting (> serde_json 128 limit) returns Err cleanly instead of panicking
-        let mut extreme = r#"{"type":"url","name":"Deep","url":"https://deep.example/"}"#.to_string();
+        let mut extreme =
+            r#"{"type":"url","name":"Deep","url":"https://deep.example/"}"#.to_string();
         for _ in 0..160 {
             extreme = format!(r#"{{"type":"folder","name":"F","children":[{extreme}]}}"#);
         }
@@ -2187,11 +2269,59 @@ mod tests {
         let dangerous_csv = "name,url,username,password\n\
             BadJS,javascript:alert(1),u,p1\n\
             BadJSSlash,javascript://example.com/%0aalert(1),u,p2\n\
+            BadJSNum,javascript:123,u,p2b\n\
+            BadVb,vbscript:123,u,p2c\n\
             BadData,data:text/html,u,p3\n\
+            BadDataNum,data:123/abc,u,p3b\n\
             BadFile,file:///etc/passwd,u,p4\n\
-            Good,https://good.example,u,p5\n";
+            BadAbout,about:123,u,p4b\n\
+            BadBlob,blob:123,u,p4c\n\
+            BadMailto,mailto:123,u,p4d\n\
+            BadTel,tel:123456,u,p4e\n\
+            Good,https://good.example,u,p5\n\
+            GoodPort,localhost:3000/login,u,p6\n";
         let safe_parsed = parse_passwords_csv(dangerous_csv).unwrap();
-        assert_eq!(safe_parsed.len(), 1);
+        assert_eq!(safe_parsed.len(), 2);
         assert_eq!(safe_parsed[0].origin, "https://good.example");
+        assert_eq!(safe_parsed[1].origin, "localhost:3000/login");
+
+        // Word-boundary constraint check: columns named unique_id, check_flag, constraint_ver
+        // must NOT be skipped, while table constraints UNIQUE/CHECK/CONSTRAINT/PRIMARY KEY/FOREIGN KEY ARE skipped.
+        let boundary_sql = "CREATE TABLE logins(\n\
+            id INTEGER PRIMARY KEY,\n\
+            unique_id TEXT,\n\
+            check_flag INTEGER,\n\
+            constraint_ver INTEGER,\n\
+            primary_key_name TEXT,\n\
+            UNIQUE(unique_id),\n\
+            CHECK(check_flag >= 0),\n\
+            CONSTRAINT pk_id PRIMARY KEY (id),\n\
+            FOREIGN KEY(id) REFERENCES other(id)\n\
+        )";
+        assert_eq!(
+            parse_create_table_columns(boundary_sql),
+            vec![
+                "id",
+                "unique_id",
+                "check_flag",
+                "constraint_ver",
+                "primary_key_name"
+            ]
+        );
+
+        // Crafted mozLz4 header claiming 64 MiB uncompressed with empty body errors cleanly without OOM
+        let mut crafted_lz4 = Vec::new();
+        crafted_lz4.extend_from_slice(MOZLZ4_MAGIC);
+        crafted_lz4.extend_from_slice(&(64 * 1024 * 1024u32).to_le_bytes());
+        assert!(decompress_mozlz4(&crafted_lz4).is_err());
+
+        // copy_file_shared removes partial destination file if source is missing/fails
+        let partial_dir =
+            std::env::temp_dir().join(format!("aether-partial-copy-{}", Uuid::new_v4()));
+        fs::create_dir_all(&partial_dir).unwrap();
+        let dst = partial_dir.join("dest.db");
+        assert!(copy_file_shared(&partial_dir.join("nonexistent.db"), &dst).is_err());
+        assert!(!dst.exists());
+        let _ = fs::remove_dir_all(&partial_dir);
     }
 }
