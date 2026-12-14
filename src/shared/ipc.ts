@@ -101,7 +101,6 @@ export const IPC_INVOKE = {
   TAB_PIN_TOGGLE: 'tab:pin-toggle',
   TAB_MUTE_TOGGLE: 'tab:mute-toggle',
   TAB_REORDER: 'tab:reorder',
-  TABS_REORDER: 'tabs:reorder',
   TAB_DETACH_TO_WINDOW: 'tab:detach-to-window',
   TAB_DRAG_HOVER: 'tab:drag-hover',
   TAB_NAVIGATE: 'tab:navigate',
@@ -123,7 +122,6 @@ export const IPC_INVOKE = {
   TAB_CAPTURE_SCREENSHOT: 'tab:capture-screenshot',
   SCREENSHOT_CAPTURE: 'screenshot:capture',
   TAB_PRINT: 'tab:print',
-  TAB_PRINT_TO_PDF: 'tab:print-to-pdf',
   TAB_SAVE_PDF: 'tab:save-pdf',
   TAB_GET_READER_CONTENT: 'tab:get-reader-content',
   TAB_SET_GROUP: 'tab:set-group',
@@ -215,7 +213,6 @@ export const IPC_INVOKE = {
   SECURITY_RESPOND_PERMISSION_PROMPT: 'security:respond-permission-prompt',
   SECURITY_CLEAR_PERMISSIONS: 'security:clear-permissions',
   SECURITY_ALLOW_CERT_BYPASS: 'security:allow-cert-bypass',
-  SECURITY_CLEAR_BROWSING_DATA: 'security:clear-browsing-data',
   SECURITY_CLEAR_SITE_DATA: 'security:clear-site-data',
   PRIVACY_CLEAR_BROWSING_DATA: 'privacy:clear-browsing-data',
   SECURITY_PANIC_BURN: 'security:panic-burn',
@@ -275,6 +272,7 @@ export const IPC_INVOKE = {
   AI_CHAT: 'ai:chat',
   AI_SUMMARIZE_TAB: 'ai:summarize-tab',
   AI_LIST_MODELS: 'ai:list-models',
+  AI_CANCEL: 'ai:cancel',
 
   // Auto-Updater (GitHub Releases)
   UPDATER_GET_STATE: 'updater:get-state',
@@ -527,9 +525,6 @@ export interface AetherAPI {
     killTab(tabId: string): Promise<boolean>;
     setTelemetryActive(active: boolean): Promise<boolean>;
   };
-  perf: {
-    setTelemetryActive(active: boolean): Promise<boolean>;
-  };
   security: {
     getShieldConfig(): Promise<ShieldConfig>;
     updateShieldConfig(patch: Partial<ShieldConfig>): Promise<ShieldConfig>;
@@ -629,11 +624,17 @@ export interface AetherAPI {
   ai: {
     chat(
       messages: AiChatMessage[],
-      options?: { tabId?: string; includePageContext?: boolean; draftConfig?: AiDraftConfig },
+      options?: {
+        tabId?: string;
+        includePageContext?: boolean;
+        draftConfig?: AiDraftConfig;
+        requestId?: string;
+      },
       draftConfig?: AiDraftConfig
     ): Promise<AiChatResponse>;
     summarizeTab(tabId: string, language?: string): Promise<AiChatResponse>;
     listModels(endpoint?: string): Promise<AiModelsResponse>;
+    cancel(requestId?: string): Promise<boolean>;
   };
   updater: {
     getState(): Promise<AppUpdateState>;
@@ -647,7 +648,6 @@ export interface AetherAPI {
     updateConfig(patch: Partial<TunnelConfig>): Promise<TunnelStatus>;
     newTorCircuit(): Promise<{ ok: boolean }>;
     testConnection(): Promise<TunnelTestResult>;
-    onStatusChanged(cb: (status: TunnelStatus) => void): () => void;
   };
   shortcuts?: {
     setRecording(recording: boolean): Promise<void>;

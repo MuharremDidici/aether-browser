@@ -15,6 +15,7 @@ import type { AetherAPI } from '@shared/ipc';
 import type {
   AppUpdateContextValue,
   AutofillOverlayContextValue,
+  BookmarksActionsContextValue,
   BookmarksContextValue,
   BoostsContextValue,
   BrowserContextValue,
@@ -160,6 +161,7 @@ export const DownloadsContext = createContext<DownloadsContextValue | null>(null
 export const WindowStateContext = createContext<WindowStateContextValue | null>(null);
 export const SiteSecurityContext = createContext<SiteSecurityContextValue | null>(null);
 export const BookmarksContext = createContext<BookmarksContextValue | null>(null);
+export const BookmarksActionsContext = createContext<BookmarksActionsContextValue | null>(null);
 export const FindResultContext = createContext<FindResultContextValue | null>(null);
 export const TranslateStatesContext = createContext<TranslateStatesContextValue | null>(null);
 export const TabsCoreContext = createContext<TabsCoreContextValue | null>(null);
@@ -382,6 +384,12 @@ export function useBookmarks(): BookmarksContextValue {
   return ctx;
 }
 
+export function useBookmarksActions(): BookmarksActionsContextValue {
+  const ctx = useContext(BookmarksActionsContext);
+  if (!ctx) throw new Error('useBookmarksActions must be used inside BrowserProvider');
+  return ctx;
+}
+
 export function useFindResult(): FindResultContextValue {
   const ctx = useContext(FindResultContext);
   if (!ctx) throw new Error('useFindResult must be used inside BrowserProvider');
@@ -397,6 +405,12 @@ export function useTranslateStates(): TranslateStatesContextValue {
 export function useTabsCore(): TabsCoreContextValue {
   const ctx = useContext(TabsCoreContext);
   if (!ctx) throw new Error('useTabsCore must be used inside BrowserProvider');
+  return ctx;
+}
+
+export function useTabsRef(): React.RefObject<Tab[]> {
+  const ctx = useContext(TabsRefContext);
+  if (!ctx) throw new Error('useTabsRef must be used inside BrowserProvider');
   return ctx;
 }
 

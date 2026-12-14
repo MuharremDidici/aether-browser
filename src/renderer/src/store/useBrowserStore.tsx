@@ -45,6 +45,7 @@ import {
 } from './auxiliaryProviders';
 import {
   ApiContext,
+  BookmarksActionsContext,
   BookmarksContext,
   BoostsContext,
   DEFAULT_SHIELD_STATS,
@@ -69,6 +70,7 @@ import {
   useApi,
 } from './contexts';
 import type {
+  BookmarksActionsContextValue,
   BookmarksContextValue,
   BoostsContextValue,
   DownloadsContextValue,
@@ -155,6 +157,13 @@ function getSavedLangSafe(): string | null {
   }
 }
 
+export function normalizeShellSettings(raw: BrowserSettings): BrowserSettings {
+  if (raw.tabLayout === 'horizontal' && raw.chromeStyle === 'spatial') {
+    return { ...raw, chromeStyle: 'island' };
+  }
+  return raw;
+}
+
 const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } & ErrorNotifierProps> = ({
   api: apiProp,
   onError,
@@ -164,7 +173,9 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   const api = apiProp ?? ctxApi;
   const [settings, setSettings] = useState<BrowserSettings>(() => {
     const savedTheme = getSavedGlobalTheme();
-    return savedTheme ? { ...DEFAULT_SETTINGS, theme: savedTheme } : DEFAULT_SETTINGS;
+    return normalizeShellSettings(
+      savedTheme ? { ...DEFAULT_SETTINGS, theme: savedTheme } : DEFAULT_SETTINGS
+    );
   });
   const [settingsHydrated, setSettingsHydrated] = useState(false);
   const [accentId, setAccentIdState] = useState<string>(() => getSavedAccentId());
@@ -190,6 +201,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
     accentOverride?: string;
     workspaceColor?: TabGroupColor;
   }>({});
+  const [privateModeOverride, setPrivateModeOverrideState] = useState(false);
   const [scheduleTick, setScheduleTick] = useState(0);
   const langRef = useRef<LanguageCode>(normalizeLang(getSavedLangSafe() ?? settings.language));
   const onErrorRef = useRef(onError);
@@ -214,6 +226,10 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
     },
     []
   );
+
+  const setPrivateModeOverride = useCallback((isPrivate: boolean) => {
+    setPrivateModeOverrideState((prev) => (prev === isPrivate ? prev : isPrivate));
+  }, []);
 
   const syncAccentFromSettings = useCallback((next: BrowserSettings) => {
     if (next.accentId) {
@@ -279,7 +295,8 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   );
 
   useEffect(() => {
-    return api.on.settingsUpdated((next) => {
+    return api.on.settingsUpdated((rawNext) => {
+      const next = normalizeShellSettings(rawNext);
       settingsPushedSeqRef.current += 1;
       langRef.current = normalizeLang(next.language);
       setSettingsHydrated(true);
@@ -339,7 +356,8 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       ecoReduced,
       effectiveCustomHex,
       highContrast,
-      workspaceTintHex
+      workspaceTintHex,
+      privateModeOverride
     );
 
     try {
@@ -367,7 +385,8 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
         ecoReduced,
         effectiveCustomHex,
         highContrast,
-        workspaceTintHex
+        workspaceTintHex,
+        privateModeOverride
       );
     };
     if (typeof mql.addEventListener === 'function') {
@@ -389,6 +408,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
     accentId,
     customAccentHex,
     workspaceThemeOverride,
+    privateModeOverride,
     scheduleTick,
   ]);
 
@@ -466,12 +486,13 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       setBoosts,
       syncAccentFromSettings,
       setWorkspaceThemeOverride,
+      setPrivateModeOverride,
       markSettingsHydrated,
       langRef,
       settingsPushedSeqRef,
       boostsEpochRef,
     }),
-    [syncAccentFromSettings, setWorkspaceThemeOverride, markSettingsHydrated]
+    [syncAccentFromSettings, setWorkspaceThemeOverride, setPrivateModeOverride, markSettingsHydrated]
   );
 
   const coreValue = useMemo<SettingsCoreContextValue>(
@@ -764,6 +785,34 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
 
   const tabsRef = useRef<Tab[]>(tabs);
   tabsRef.current = tabs;
+  const workspacesRef = useRef<Workspace[]>(workspaces);
+  workspacesRef.current = workspaces;
+  const activeWorkspaceIdRef = useRef<string>(activeWorkspaceId);
+  activeWorkspaceIdRef.current = activeWorkspaceId;
+  const activeTabIdRef = useRef<string | null>(activeTabId);
+  activeTabIdRef.current = activeTabId;
+
+  const syncWorkspaceAndPrivateTheme = useCallback(
+    (
+      nextTabs: Tab[],
+      nextActiveTabId: string | null,
+      nextWorkspaces: Workspace[],
+      nextActiveWorkspaceId: string
+    ) => {
+      const ws = nextWorkspaces.find((w) => w.id === nextActiveWorkspaceId) ?? null;
+      const tab =
+        nextTabs.find(
+          (t) => t.id === nextActiveTabId && t.workspaceId === nextActiveWorkspaceId
+        ) ?? null;
+      settingsDispatch.setWorkspaceThemeOverride(
+        ws?.themeOverride,
+        ws?.accentOverride,
+        ws?.color
+      );
+      settingsDispatch.setPrivateModeOverride?.(Boolean(tab?.isPrivate || ws?.isPrivate));
+    },
+    [settingsDispatch]
+  );
 
   const dismissCrashBanner = useCallback(() => setUncleanShutdown(false), []);
   const clearUnreadDownload = useCallback(() => setHasUnreadDownload(false), []);
@@ -911,6 +960,7 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
         setBootstrapError(null);
         if (tabsEpochRef.current === startTabsEpoch) {
           tabsRef.current = snapshot.tabs;
+          activeTabIdRef.current = snapshot.activeTabId;
           setTabs(snapshot.tabs);
           setActiveTabId(snapshot.activeTabId);
           setTranslateStates((prev) => {
@@ -933,11 +983,19 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
           setTabGroups(snapshot.tabGroups);
         }
         if (workspacesListEpochRef.current === startWorkspacesListEpoch) {
+          workspacesRef.current = snapshot.workspaces;
           setWorkspaces(snapshot.workspaces);
         }
         if (activeWorkspaceEpochRef.current === startActiveWorkspaceEpoch) {
+          activeWorkspaceIdRef.current = snapshot.activeWorkspaceId;
           setActiveWorkspaceId(snapshot.activeWorkspaceId);
         }
+        syncWorkspaceAndPrivateTheme(
+          tabsRef.current,
+          activeTabIdRef.current,
+          workspacesRef.current,
+          activeWorkspaceIdRef.current
+        );
         if (splitViewEpochRef.current === startSplitEpoch) {
           setSplitView(snapshot.splitView);
         }
@@ -971,10 +1029,11 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
           setDownloads(dls);
         }
         if (!settingsSeqRef || settingsSeqRef.current === startSettingsEpoch) {
-          langRef.current = normalizeLang(snapshot.settings.language);
+          const normalizedSettings = normalizeShellSettings(snapshot.settings);
+          langRef.current = normalizeLang(normalizedSettings.language);
           settingsDispatch.markSettingsHydrated?.();
-          settingsDispatch.setSettings(snapshot.settings);
-          settingsDispatch.syncAccentFromSettings(snapshot.settings);
+          settingsDispatch.setSettings(normalizedSettings);
+          settingsDispatch.syncAccentFromSettings(normalizedSettings);
         }
         if (!shieldStatsSeqRef || shieldStatsSeqRef.current === startShieldEpoch) {
           telemetryDispatch.setShieldStats(snapshot.shieldStats);
@@ -1012,12 +1071,20 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       api.on.tabsUpdated((payload) => {
         tabsEpochRef.current += 1;
         tabsRef.current = payload.tabs;
+        activeTabIdRef.current = payload.activeTabId;
         setTabs(payload.tabs);
         setActiveTabId(payload.activeTabId);
         if (payload.activeWorkspaceId) {
           activeWorkspaceEpochRef.current += 1;
+          activeWorkspaceIdRef.current = payload.activeWorkspaceId;
           setActiveWorkspaceId(payload.activeWorkspaceId);
         }
+        syncWorkspaceAndPrivateTheme(
+          payload.tabs,
+          payload.activeTabId,
+          workspacesRef.current,
+          activeWorkspaceIdRef.current
+        );
         setTranslateStates((prev) => {
           const keys = Object.keys(prev);
           if (keys.length === 0) return prev;
@@ -1041,22 +1108,29 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       api.on.workspacesUpdated((payload) => {
         workspacesListEpochRef.current += 1;
         activeWorkspaceEpochRef.current += 1;
+        workspacesRef.current = payload.workspaces;
+        activeWorkspaceIdRef.current = payload.activeWorkspaceId;
         setWorkspaces(payload.workspaces);
         setActiveWorkspaceId(payload.activeWorkspaceId);
         // Keep activeTabId consistent with the newly active workspace (null when empty)
-        setActiveTabId((prevActiveId) => {
-          const currentTabs = tabsRef.current;
-          const prevStillInWs =
-            prevActiveId &&
-            currentTabs.some(
-              (t) => t.id === prevActiveId && t.workspaceId === payload.activeWorkspaceId
-            );
-          if (prevStillInWs) return prevActiveId;
-          const firstInWs = currentTabs.find(
-            (t) => t.workspaceId === payload.activeWorkspaceId
+        const currentTabs = tabsRef.current;
+        const prevActiveId = activeTabIdRef.current;
+        const prevStillInWs =
+          prevActiveId &&
+          currentTabs.some(
+            (t) => t.id === prevActiveId && t.workspaceId === payload.activeWorkspaceId
           );
-          return firstInWs?.id ?? null;
-        });
+        const nextActiveId = prevStillInWs
+          ? prevActiveId
+          : (currentTabs.find((t) => t.workspaceId === payload.activeWorkspaceId)?.id ?? null);
+        activeTabIdRef.current = nextActiveId;
+        setActiveTabId(nextActiveId);
+        syncWorkspaceAndPrivateTheme(
+          currentTabs,
+          nextActiveId,
+          payload.workspaces,
+          payload.activeWorkspaceId
+        );
       }),
       api.on.splitViewUpdated((state) => {
         splitViewEpochRef.current += 1;
@@ -1132,7 +1206,7 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       }
       unsubs.forEach((u) => u());
     };
-  }, [api, settingsDispatch, telemetryDispatch, bootstrapAttempt]);
+  }, [api, settingsDispatch, telemetryDispatch, syncWorkspaceAndPrivateTheme, bootstrapAttempt]);
 
   // Clear stale hover status bar text when activeTabId changes or navigates to aether://
   useEffect(() => {
@@ -1144,20 +1218,6 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       telemetryDispatch.setStatusBarText('');
     }
   }, [activeTabUrlForSec, telemetryDispatch]);
-
-  // Sync per-workspace theme, accent & atmospheric tint into SettingsProvider
-  useEffect(() => {
-    settingsDispatch.setWorkspaceThemeOverride(
-      activeWorkspace?.themeOverride,
-      activeWorkspace?.accentOverride,
-      activeWorkspace?.color
-    );
-  }, [
-    settingsDispatch,
-    activeWorkspace?.themeOverride,
-    activeWorkspace?.accentOverride,
-    activeWorkspace?.color,
-  ]);
 
   // Refresh site security info, clear stale reader overlay, and update autofill state when active tab ID or URL changes
   useEffect(() => {
@@ -1281,6 +1341,10 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
     () => ({ bookmarks, refreshBookmarks }),
     [bookmarks, refreshBookmarks]
   );
+  const bookmarksActionsValue = useMemo<BookmarksActionsContextValue>(
+    () => ({ refreshBookmarks }),
+    [refreshBookmarks]
+  );
   const findResultValue = useMemo<FindResultContextValue>(() => ({ findResult }), [findResult]);
   const translateStatesValue = useMemo<TranslateStatesContextValue>(
     () => ({ translateStates }),
@@ -1332,15 +1396,17 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
     <DownloadsContext.Provider value={downloadsValue}>
       <WindowStateContext.Provider value={windowStateValue}>
         <SiteSecurityContext.Provider value={siteSecurityValue}>
-          <BookmarksContext.Provider value={bookmarksValue}>
-            <FindResultContext.Provider value={findResultValue}>
-              <TranslateStatesContext.Provider value={translateStatesValue}>
-                <TabsRefContext.Provider value={tabsRef}>
-                  <TabsCoreContext.Provider value={coreValue}>{children}</TabsCoreContext.Provider>
-                </TabsRefContext.Provider>
-              </TranslateStatesContext.Provider>
-            </FindResultContext.Provider>
-          </BookmarksContext.Provider>
+          <BookmarksActionsContext.Provider value={bookmarksActionsValue}>
+            <BookmarksContext.Provider value={bookmarksValue}>
+              <FindResultContext.Provider value={findResultValue}>
+                <TranslateStatesContext.Provider value={translateStatesValue}>
+                  <TabsRefContext.Provider value={tabsRef}>
+                    <TabsCoreContext.Provider value={coreValue}>{children}</TabsCoreContext.Provider>
+                  </TabsRefContext.Provider>
+                </TranslateStatesContext.Provider>
+              </FindResultContext.Provider>
+            </BookmarksContext.Provider>
+          </BookmarksActionsContext.Provider>
         </SiteSecurityContext.Provider>
       </WindowStateContext.Provider>
     </DownloadsContext.Provider>

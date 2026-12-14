@@ -34,7 +34,9 @@ export type SidebarPanel =
   | 'bookmarks'
   | 'history'
   | 'downloads'
-  | 'shield'
+  | 'reading-list'
+  | 'notes'
+  | 'ai'
   | 'performance'
   | 'vault'
   | 'settings';
@@ -330,11 +332,25 @@ export interface ReadingListItem {
   isRead: boolean;
 }
 
+export interface SavedTab {
+  id: string;
+  url: string;
+  title: string;
+  favicon: string;
+  isPinned: boolean;
+  isMuted: boolean;
+  groupId: string | null;
+  workspaceId: string;
+  zoomFactor: number;
+  scrollY?: number;
+  islandId?: string | null;
+}
+
 export interface SessionSnapshot {
   id: string;
   name: string;
   createdAt: number;
-  tabs: Array<{ url: string; title: string }>;
+  tabs: SavedTab[];
 }
 
 export interface TranslateStatePayload {
@@ -539,18 +555,7 @@ export interface SessionData {
   splitView: SplitViewState;
   workspaces: Workspace[];
   tabGroups: TabGroup[];
-  tabs: Array<{
-    id: string;
-    url: string;
-    title: string;
-    favicon: string;
-    isPinned: boolean;
-    isMuted: boolean;
-    groupId: string | null;
-    workspaceId: string;
-    zoomFactor: number;
-    scrollY?: number;
-  }>;
+  tabs: SavedTab[];
   closedTabs?: Tab[];
   uncleanShutdown?: boolean;
 }

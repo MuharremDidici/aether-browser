@@ -1419,13 +1419,6 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return true;
       },
     },
-    perf: {
-      async setTelemetryActive(active: boolean) {
-        telemetryActive = Boolean(active);
-        void telemetryActive;
-        return true;
-      },
-    },
     security: {
       async getShieldConfig() {
         return { ...shieldConfig };
@@ -2067,15 +2060,38 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return [...sessions];
       },
       async save(name, fallbackTabs) {
+        const savedTabs = fallbackTabs
+          ? fallbackTabs.map((t, idx) => ({
+              id: nextId(`saved-${idx}`),
+              url: t.url,
+              title: t.title,
+              favicon: '',
+              isPinned: false,
+              isMuted: false,
+              groupId: null,
+              workspaceId: activeWorkspaceId,
+              zoomFactor: 1,
+            }))
+          : tabs
+              .filter((t) => !t.isPrivate)
+              .map((t) => ({
+                id: t.id,
+                url: t.url,
+                title: t.title,
+                favicon: t.favicon,
+                isPinned: t.isPinned,
+                isMuted: t.isMuted,
+                groupId: t.groupId,
+                workspaceId: t.workspaceId,
+                zoomFactor: t.zoomFactor,
+                ...(t.scrollY !== undefined ? { scrollY: t.scrollY } : {}),
+                ...(t.islandId !== undefined ? { islandId: t.islandId } : {}),
+              }));
         const created: SessionSnapshot = {
           id: nextId('sess'),
           name,
           createdAt: Date.now(),
-          tabs:
-            fallbackTabs ??
-            tabs
-              .filter((t) => !t.isPrivate)
-              .map((t) => ({ url: t.url, title: t.title })),
+          tabs: savedTabs,
         };
         sessions = [created, ...sessions];
         writeStorageJson(SESSIONS_STORAGE_KEY, sessions);
@@ -2092,21 +2108,23 @@ export function createPreviewFallbackAPI(): AetherAPI {
               id: nextId('tab'),
               url: safeUrl,
               title: t.title,
-              favicon: '',
+              favicon: t.favicon ?? '',
               isLoading: false,
               canGoBack: false,
               canGoForward: false,
-              isPinned: false,
-              isMuted: false,
+              isPinned: Boolean(t.isPinned),
+              isMuted: Boolean(t.isMuted),
               isAudible: false,
               isHibernated: false,
-              groupId: null,
-              workspaceId: activeWorkspaceId,
+              groupId: t.groupId ?? null,
+              workspaceId: t.workspaceId || activeWorkspaceId,
               memoryKB: 24000,
               cpuPercent: 0.1,
               lastActiveAt: Date.now(),
               isPrivate: false,
-              zoomFactor: 1,
+              zoomFactor: typeof t.zoomFactor === 'number' && t.zoomFactor > 0 ? t.zoomFactor : 1,
+              ...(t.scrollY !== undefined ? { scrollY: t.scrollY } : {}),
+              ...(t.islandId !== undefined ? { islandId: t.islandId } : {}),
               blockedCount: 0,
             },
           ];
@@ -2282,6 +2300,9 @@ export function createPreviewFallbackAPI(): AetherAPI {
       async listModels() {
         return { ok: true, models: ['llama3.2', 'qwen3.5:9b'] };
       },
+      async cancel() {
+        return true;
+      },
     },
     updater: {
       async getState(): Promise<AppUpdateState> {
@@ -2408,10 +2429,6 @@ export function createPreviewFallbackAPI(): AetherAPI {
               ? 'Direct connection OK (preview)'
               : `${tunnelStatus.mode} tunnel connection OK (preview)`,
         };
-      },
-      onStatusChanged(cb: (status: TunnelStatus) => void) {
-        listeners.tunnelStatus.add(cb);
-        return () => listeners.tunnelStatus.delete(cb);
       },
     },
     shortcuts: {

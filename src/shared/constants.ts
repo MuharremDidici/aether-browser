@@ -264,15 +264,18 @@ export const BANG_DEFINITIONS: BangDefinition[] = [
   { bang: '!a', name: 'Amazon', urlTemplate: 'https://www.amazon.com/s?k={query}' },
 ];
 
-export const TAB_GROUP_COLORS: Record<TabGroupColor, { hex: string; label: string }> = {
-  indigo: { hex: '#6366f1', label: 'Indigo' },
-  emerald: { hex: '#10b981', label: 'Emerald' },
-  amber: { hex: '#f59e0b', label: 'Amber' },
-  rose: { hex: '#f43f5e', label: 'Rose' },
-  cyan: { hex: '#06b6d4', label: 'Cyan' },
-  violet: { hex: '#8b5cf6', label: 'Violet' },
-  orange: { hex: '#f97316', label: 'Orange' },
-  slate: { hex: '#64748b', label: 'Slate' },
+export const TAB_GROUP_COLORS: Record<
+  TabGroupColor,
+  { hex: string; label: string; labelKey: string }
+> = {
+  indigo: { hex: '#6366f1', label: 'Indigo', labelKey: 'groups.colorIndigo' },
+  emerald: { hex: '#10b981', label: 'Emerald', labelKey: 'groups.colorEmerald' },
+  amber: { hex: '#f59e0b', label: 'Amber', labelKey: 'groups.colorAmber' },
+  rose: { hex: '#f43f5e', label: 'Rose', labelKey: 'groups.colorRose' },
+  cyan: { hex: '#06b6d4', label: 'Cyan', labelKey: 'groups.colorCyan' },
+  violet: { hex: '#8b5cf6', label: 'Violet', labelKey: 'groups.colorViolet' },
+  orange: { hex: '#f97316', label: 'Orange', labelKey: 'groups.colorOrange' },
+  slate: { hex: '#64748b', label: 'Slate', labelKey: 'groups.colorSlate' },
 };
 
 export const KEYBOARD_SHORTCUTS: KeyboardShortcut[] = [

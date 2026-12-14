@@ -94,6 +94,13 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [hasLoadedSettings, settingsLang, settingsDispatch]);
 
+  // Keep <html lang="..."> synchronized with the active locale
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.lang = lang;
+    }
+  }, [lang]);
+
   // Dynamically load active locale on demand and cache it (with en fallback)
   useEffect(() => {
     if (getCachedLocale(lang)) return;

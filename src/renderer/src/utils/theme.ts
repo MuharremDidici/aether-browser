@@ -405,21 +405,34 @@ export function applyThemeToDocument(
   ecoReducedMotion: boolean,
   customAccentHex?: string,
   highContrast = false,
-  workspaceTintHex?: string
+  workspaceTintHex?: string,
+  isPrivateMode?: boolean
 ): void {
   if (typeof document === 'undefined' || !document.documentElement) return;
   const root = document.documentElement;
+  const effectivePrivate =
+    isPrivateMode !== undefined
+      ? isPrivateMode
+      : root.classList.contains('aether-private-mode');
+  if (isPrivateMode !== undefined) {
+    root.classList.toggle('aether-private-mode', isPrivateMode);
+    if (isPrivateMode) {
+      root.setAttribute('data-private-mode', 'true');
+    } else {
+      root.removeAttribute('data-private-mode');
+    }
+  }
   const polarity = resolveThemePolarity(theme);
   const effective: Exclude<ThemeMode, 'system'> =
     theme === 'system' ? polarity : theme;
-  const darkPolarity = polarity === 'dark';
+  const darkPolarity = effectivePrivate || polarity === 'dark';
 
   // Remove only theme palette classes so independent flags like `aether-private-mode` are preserved.
   root.classList.remove(...THEME_CLASS_LIST);
   if (darkPolarity) {
     root.classList.add('dark');
   }
-  if (effective !== 'dark' && effective !== 'light') {
+  if (!effectivePrivate && effective !== 'dark' && effective !== 'light') {
     root.classList.add(`theme-${effective}`);
   }
   if (highContrast) {

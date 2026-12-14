@@ -83,12 +83,14 @@ export function getChannelTimeoutMs(channel: string): number {
     return 0;
   }
   if (
-    channel.startsWith('ai:') ||
+    (channel.startsWith('ai:') && channel !== IPC_INVOKE.AI_CANCEL) ||
     channel === IPC_INVOKE.VAULT_CHECK_BREACHES ||
     channel === IPC_INVOKE.SHIELD_UPDATE_FILTER_LISTS ||
     channel === IPC_INVOKE.IMPORTER_RUN ||
     channel === IPC_INVOKE.TAB_TRANSLATE ||
     channel === IPC_INVOKE.TAB_TRANSLATE_IN_PLACE ||
+    channel === IPC_INVOKE.TRANSLATE_TEXT ||
+    channel === IPC_INVOKE.PRIVACY_CLEAR_BROWSING_DATA ||
     channel === IPC_INVOKE.TUNNEL_TEST_CONNECTION
   ) {
     return RPC_TIMEOUT_LONG_MS;
@@ -948,12 +950,6 @@ export function createNativeRustAPI(
         return Boolean(raw);
       },
     },
-    perf: {
-      setTelemetryActive: async (active: boolean) => {
-        const raw = await invoke<unknown>(IPC_INVOKE.PERF_SET_TELEMETRY_ACTIVE, active);
-        return Boolean(raw);
-      },
-    },
     security: {
       getShieldConfig: () => invoke<ShieldConfig>(IPC_INVOKE.SECURITY_GET_SHIELD_CONFIG),
       updateShieldConfig: (patch: Partial<ShieldConfig>) =>
@@ -1201,7 +1197,12 @@ export function createNativeRustAPI(
     ai: {
       chat: (
         messages: AiChatMessage[],
-        options?: { tabId?: string; includePageContext?: boolean; draftConfig?: AiDraftConfig },
+        options?: {
+          tabId?: string;
+          includePageContext?: boolean;
+          draftConfig?: AiDraftConfig;
+          requestId?: string;
+        },
         draftConfig?: AiDraftConfig
       ) => {
         const resolvedDraft = draftConfig ?? options?.draftConfig;
@@ -1215,6 +1216,14 @@ export function createNativeRustAPI(
         invoke<AiChatResponse>(IPC_INVOKE.AI_SUMMARIZE_TAB, { tabId, language }),
       listModels: (endpoint?: string) =>
         invoke<AiModelsResponse>(IPC_INVOKE.AI_LIST_MODELS, { endpoint }),
+      cancel: async (requestId?: string) => {
+        const raw = await invoke<unknown>(
+          IPC_INVOKE.AI_CANCEL,
+          requestId !== undefined ? { requestId } : {}
+        );
+        if (typeof raw === 'boolean') return raw;
+        return normalizeOkResult(raw).ok;
+      },
     },
     updater: {
       getState: () => invoke<AppUpdateState>(IPC_INVOKE.UPDATER_GET_STATE),
@@ -1231,7 +1240,6 @@ export function createNativeRustAPI(
       newTorCircuit: async () =>
         normalizeOkResult(await invoke<unknown>(IPC_INVOKE.TUNNEL_NEW_TOR_CIRCUIT)),
       testConnection: () => invoke<TunnelTestResult>(IPC_INVOKE.TUNNEL_TEST_CONNECTION),
-      onStatusChanged: (cb) => subscribe<TunnelStatus>(IPC_EVENTS.TUNNEL_STATUS_CHANGED, cb),
     },
     shortcuts: {
       setRecording: async (recording: boolean) => {

@@ -345,6 +345,7 @@ export function useTabDrag({
       let lastDetaching = false;
       let baselineCandidates: TabCandidateRect[] | null = null;
       let baselineScrollOffset = initialScrollOffset;
+      let baselineTabCount = totalCountRef.current;
 
       const getElementTransformOffset = (el: HTMLElement): { tx: number; ty: number } => {
         if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
@@ -400,23 +401,37 @@ export function useTabDrag({
       };
 
       const getAdjustedCandidates = (scrollDelta: number): TabCandidateRect[] => {
-        const base = baselineCandidates ?? collectCandidates();
-        if (scrollDelta === 0) return base;
+        if (baselineCandidates !== null && totalCountRef.current !== baselineTabCount) {
+          baselineCandidates = null;
+        }
+        let effectiveScrollDelta = scrollDelta;
+        if (!baselineCandidates) {
+          baselineTabCount = totalCountRef.current;
+          baselineScrollOffset = stripRef.current
+            ? orientation === 'horizontal'
+              ? stripRef.current.scrollLeft
+              : stripRef.current.scrollTop
+            : 0;
+          baselineCandidates = collectCandidates();
+          effectiveScrollDelta = 0;
+        }
+        const base = baselineCandidates;
+        if (effectiveScrollDelta === 0) return base;
         return base.map((c) =>
           orientation === 'horizontal'
             ? {
                 ...c,
-                start: c.start - scrollDelta,
-                end: c.end - scrollDelta,
-                left: typeof c.left === 'number' ? c.left - scrollDelta : c.left,
-                right: typeof c.right === 'number' ? c.right - scrollDelta : c.right,
+                start: c.start - effectiveScrollDelta,
+                end: c.end - effectiveScrollDelta,
+                left: typeof c.left === 'number' ? c.left - effectiveScrollDelta : c.left,
+                right: typeof c.right === 'number' ? c.right - effectiveScrollDelta : c.right,
               }
             : {
                 ...c,
-                start: c.start - scrollDelta,
-                end: c.end - scrollDelta,
-                top: typeof c.top === 'number' ? c.top - scrollDelta : c.top,
-                bottom: typeof c.bottom === 'number' ? c.bottom - scrollDelta : c.bottom,
+                start: c.start - effectiveScrollDelta,
+                end: c.end - effectiveScrollDelta,
+                top: typeof c.top === 'number' ? c.top - effectiveScrollDelta : c.top,
+                bottom: typeof c.bottom === 'number' ? c.bottom - effectiveScrollDelta : c.bottom,
               }
         );
       };
@@ -654,6 +669,7 @@ export function useTabDrag({
               ? stripRef.current.scrollLeft
               : stripRef.current.scrollTop
             : 0;
+          baselineTabCount = totalCountRef.current;
           baselineCandidates = collectCandidates();
           try {
             sourceEl.setPointerCapture?.(pointerId);
