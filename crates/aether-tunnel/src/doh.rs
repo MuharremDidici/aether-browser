@@ -495,42 +495,47 @@ impl DohResolver {
         let gen_before = self.provider_generation.load(Ordering::Acquire);
         let in_flight_key = (gen_before, normalized.clone());
 
-        // Coalesce concurrent DoH lookups for the same `(provider_generation, hostname)` with cancel-safe RAII cleanup.
-        let mut maybe_waiter = None;
-        let mut owner_guard = None;
-        {
-            if let Ok(mut map) = self.in_flight.lock() {
-                if let Some(rx) = map.get(&in_flight_key) {
-                    maybe_waiter = Some(rx.clone());
-                } else {
-                    let (tx, rx) = watch::channel(None);
-                    map.insert(in_flight_key.clone(), rx);
-                    owner_guard = Some(InFlightGuard {
-                        map: &self.in_flight,
-                        key: in_flight_key,
-                        tx: Some(tx),
-                    });
+        // Coalesce concurrent DoH lookups for the same `(provider_generation, hostname)` with
+        // cancel-safe RAII cleanup and owner re-election if the active owner is cancelled.
+        let owner_guard = loop {
+            let mut maybe_waiter = None;
+            let mut candidate_owner = None;
+            {
+                if let Ok(mut map) = self.in_flight.lock() {
+                    if let Some(rx) = map.get(&in_flight_key) {
+                        maybe_waiter = Some(rx.clone());
+                    } else {
+                        let (tx, rx) = watch::channel(None);
+                        map.insert(in_flight_key.clone(), rx);
+                        candidate_owner = Some(InFlightGuard {
+                            map: &self.in_flight,
+                            key: in_flight_key.clone(),
+                            tx: Some(tx),
+                        });
+                    }
                 }
             }
-        }
-        if let Some(mut rx) = maybe_waiter {
-            while rx.borrow().is_none() {
-                if rx.changed().await.is_err() {
-                    break;
+            if let Some(mut rx) = maybe_waiter {
+                while rx.borrow().is_none() {
+                    if rx.changed().await.is_err() {
+                        break;
+                    }
                 }
-            }
-            if let Some(res) = rx.borrow().clone() {
-                if res.is_ok() {
+                if let Some(res) = rx.borrow().clone() {
+                    if res.is_ok() {
+                        self.cache_hits.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return res;
+                }
+                // Previous owner was cancelled before finishing; check cache before re-electing one owner.
+                if let Some(cached) = self.cache.get(&normalized) {
                     self.cache_hits.fetch_add(1, Ordering::Relaxed);
+                    return Ok(cached);
                 }
-                return res;
+                continue;
             }
-            // Previous owner was cancelled before finishing; check cache or fall through cleanly.
-            if let Some(cached) = self.cache.get(&normalized) {
-                self.cache_hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(cached);
-            }
-        }
+            break candidate_owner;
+        };
 
         let endpoint = self
             .endpoint
@@ -1178,31 +1183,14 @@ pub fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, DohError> {
 }
 
 fn base64url_encode_no_pad(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
-    let mut i = 0usize;
-    while i < input.len() {
-        let b0 = input[i];
-        let b1 = if i + 1 < input.len() { input[i + 1] } else { 0 };
-        let b2 = if i + 2 < input.len() { input[i + 2] } else { 0 };
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if i + 1 < input.len() {
-            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        }
-        if i + 2 < input.len() {
-            out.push(TABLE[(b2 & 0x3f) as usize] as char);
-        }
-        i += 3;
-    }
-    out
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(input)
 }
 
-/// Filters private/loopback/metadata IPs from answers returned by custom DoH endpoints.
-fn filter_endpoint_ips(provider_id: &str, ips: &mut Vec<IpAddr>) {
-    if provider_id == "custom" {
-        ips.retain(|ip| !is_blocked_ip(*ip));
-    }
+/// Filters private/loopback/link-local/CGNAT/metadata IPs from answers returned by ALL DoH
+/// endpoints (both built-in and custom providers) so public hostnames cannot rebind to local/LAN IPs.
+fn filter_endpoint_ips(_provider_id: &str, ips: &mut Vec<IpAddr>) {
+    ips.retain(|ip| !is_blocked_ip(*ip));
 }
 
 /// Decodes a DoH wire response accepting either the echoed `tx_id` or `0` (RFC 8484 §4.1),
@@ -1740,14 +1728,18 @@ mod tests {
             Err(DohError::WireFormat(_))
         ));
 
-        // 3. Custom DoH endpoint filters blocked IPs from answer set
-        let mut custom_ips = vec![
-            "127.0.0.1".parse().unwrap(),
-            "169.254.169.254".parse().unwrap(),
-            "93.184.216.34".parse().unwrap(),
-        ];
-        filter_endpoint_ips("custom", &mut custom_ips);
-        assert_eq!(custom_ips, vec!["93.184.216.34".parse::<IpAddr>().unwrap()]);
+        // 3. Built-in AND custom DoH endpoints filter blocked IPs from answer set
+        for provider in ["cloudflare", "quad9", "google", "custom"] {
+            let mut ips = vec![
+                "127.0.0.1".parse().unwrap(),
+                "10.0.0.1".parse().unwrap(),
+                "100.64.0.1".parse().unwrap(),
+                "169.254.169.254".parse().unwrap(),
+                "93.184.216.34".parse().unwrap(),
+            ];
+            filter_endpoint_ips(provider, &mut ips);
+            assert_eq!(ips, vec!["93.184.216.34".parse::<IpAddr>().unwrap()]);
+        }
     }
 
     #[test]

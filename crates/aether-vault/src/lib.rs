@@ -29,11 +29,15 @@ use zeroize::{Zeroize, Zeroizing};
 use aether_core::models::{
     now_millis, TotpCode, VaultEntry, VaultEntrySummary, VaultHealthReport, VaultStatus,
 };
+use aether_core::net::{host_matches_suffix, registrable_domain};
+#[cfg(test)]
+use aether_core::net::PUBLIC_SUFFIXES;
 
 use crypto::{
-    build_persisted_vault, decrypt_persisted_entries, derive_key, persist_vault_atomic,
-    random_salt, sha1_upper_hex, verify_persisted_password, zeroize_entries_map, zeroize_entry,
-    KdfMeta, PersistedVaultFile, KEY_LEN, SCRYPT_LOG_N, SCRYPT_P, SCRYPT_R, VAULT_VERSION,
+    build_persisted_vault, compute_lockout_mac, constant_time_eq, decrypt_persisted_entries,
+    derive_key, persist_vault_atomic, random_salt, sha1_upper_hex, verify_persisted_password,
+    zeroize_entries_map, zeroize_entry, KdfMeta, PersistedVaultFile, KEY_LEN, SCRYPT_LOG_N,
+    SCRYPT_P, SCRYPT_R, VAULT_VERSION,
 };
 
 const MIN_MASTER_PASSWORD_LEN: usize = 10;
@@ -43,315 +47,15 @@ const BASE_LOCKOUT_MS: u64 = 30_000;
 const MAX_LOCKOUT_MS: u64 = 3_600_000;
 const TOUCH_LAST_USED_THROTTLE_MS: u64 = 60_000;
 
-/// Multi-tenant & multi-level public suffixes sorted strictly longest-suffix-first
-/// (e.g. `s3.amazonaws.com` before `amazonaws.com`) so subdomains belong to separate entities.
-const PUBLIC_SUFFIXES: &[&str] = &[
-    // 25 chars
-    "execute-api.amazonaws.com",
-    // 24 chars
-    "s3-website.amazonaws.com",
-    // 22 chars
-    "digitaloceanspaces.com",
-    // 21 chars
-    "blob.core.windows.net",
-    "compute.amazonaws.com",
-    "githubusercontent.com",
-    // 19 chars
-    "azurestaticapps.net",
-    // 18 chars
-    "cloudapp.azure.com",
-    "cloudfunctions.net",
-    "ondigitalocean.app",
-    "pythonanywhere.com",
-    "trafficmanager.net",
-    // 17 chars
-    "azurewebsites.net",
-    "elb.amazonaws.com",
-    "trycloudflare.com",
-    // 16 chars
-    "s3.amazonaws.com",
-    // 15 chars
-    "backblazeb2.com",
-    "firebaseapp.com",
-    "squarespace.com",
-    // 14 chars
-    "cloudfront.net",
-    "ngrok-free.app",
-    "up.railway.app",
-    // 13 chars
-    "akamaized.net",
-    "amazonaws.com",
-    "azureedge.net",
-    "herokudns.com",
-    "herokuapp.com",
-    "myshopify.com",
-    "wordpress.com",
-    // 12 chars
-    "bitbucket.io",
-    "blogspot.com",
-    "onrender.com",
-    "substack.com",
-    // 11 chars
-    "appspot.com",
-    "duckdns.org",
-    "edgeapp.net",
-    "netlify.app",
-    "netlify.com",
-    "notion.site",
-    "railway.app",
-    "supabase.co",
-    "supabase.in",
-    "windows.net",
-    "wixsite.com",
-    "workers.dev",
-    // 10 chars
-    "fastly.net",
-    "medium.com",
-    "replit.app",
-    "tumblr.com",
-    "vercel.app",
-    "webflow.io",
-    "weebly.com",
-    // 9 chars
-    "b-cdn.net",
-    "dynv6.net",
-    "github.io",
-    "gitlab.io",
-    "glitch.me",
-    "koyeb.app",
-    "no-ip.org",
-    "pages.dev",
-    "police.uk",
-    "school.nz",
-    // 8 chars
-    "carrd.co",
-    "ddns.net",
-    "deno.dev",
-    "hf.space",
-    "maori.nz",
-    "ngrok.io",
-    "surge.sh",
-    // 7 chars
-    "asso.fr",
-    "firm.in",
-    "fly.dev",
-    "from.hr",
-    "geek.nz",
-    "govt.nz",
-    "info.hu",
-    "info.tr",
-    "jpn.com",
-    "kiev.ua",
-    "name.tr",
-    "repl.co",
-    "run.app",
-    "web.app",
-    // 6 chars
-    "asn.au",
-    "bbs.tr",
-    "bel.tr",
-    "biz.tr",
-    "com.ar",
-    "com.au",
-    "com.bd",
-    "com.br",
-    "com.cn",
-    "com.co",
-    "com.cy",
-    "com.eg",
-    "com.es",
-    "com.hk",
-    "com.hr",
-    "com.mx",
-    "com.my",
-    "com.ng",
-    "com.pe",
-    "com.ph",
-    "com.pk",
-    "com.pl",
-    "com.pt",
-    "com.ru",
-    "com.sa",
-    "com.sg",
-    "com.tr",
-    "com.tw",
-    "com.ua",
-    "com.ve",
-    "com.vn",
-    "de.com",
-    "edu.au",
-    "edu.eg",
-    "edu.es",
-    "edu.hk",
-    "edu.in",
-    "edu.my",
-    "edu.pk",
-    "edu.sg",
-    "edu.tr",
-    "edu.tw",
-    "eu.com",
-    "eu.org",
-    "gen.in",
-    "gen.nz",
-    "gen.tr",
-    "gob.cl",
-    "gob.es",
-    "gob.mx",
-    "gob.pe",
-    "gov.ae",
-    "gov.ar",
-    "gov.au",
-    "gov.br",
-    "gov.cn",
-    "gov.eg",
-    "gov.hk",
-    "gov.ie",
-    "gov.il",
-    "gov.in",
-    "gov.my",
-    "gov.ng",
-    "gov.ph",
-    "gov.pk",
-    "gov.sa",
-    "gov.sc",
-    "gov.sg",
-    "gov.tr",
-    "gov.tw",
-    "gov.ua",
-    "gov.uk",
-    "gov.za",
-    "ind.in",
-    "k12.tr",
-    "ltd.uk",
-    "net.ae",
-    "net.ar",
-    "net.au",
-    "net.bd",
-    "net.br",
-    "net.cn",
-    "net.co",
-    "net.in",
-    "net.ma",
-    "net.my",
-    "net.nz",
-    "net.ph",
-    "net.pk",
-    "net.pl",
-    "net.ru",
-    "net.sa",
-    "net.tr",
-    "net.ua",
-    "net.uk",
-    "net.za",
-    "nhs.uk",
-    "nom.es",
-    "nom.fr",
-    "now.sh",
-    "org.ae",
-    "org.ar",
-    "org.au",
-    "org.bd",
-    "org.br",
-    "org.cn",
-    "org.co",
-    "org.es",
-    "org.hk",
-    "org.il",
-    "org.in",
-    "org.ma",
-    "org.mx",
-    "org.my",
-    "org.ng",
-    "org.nz",
-    "org.pe",
-    "org.ph",
-    "org.pk",
-    "org.pl",
-    "org.pt",
-    "org.rs",
-    "org.ru",
-    "org.sa",
-    "org.sg",
-    "org.tr",
-    "org.tw",
-    "org.ua",
-    "org.uk",
-    "org.vn",
-    "org.za",
-    "plc.uk",
-    "pol.tr",
-    "r2.dev",
-    "res.in",
-    "sa.com",
-    "sch.id",
-    "sch.uk",
-    "tel.tr",
-    "tsk.tr",
-    "uk.com",
-    "uk.net",
-    "us.com",
-    "web.id",
-    "web.tr",
-    "za.com",
-    // 5 chars
-    "ac.id",
-    "ac.il",
-    "ac.in",
-    "ac.jp",
-    "ac.th",
-    "ac.uk",
-    "ac.za",
-    "ad.jp",
-    "av.tr",
-    "co.ae",
-    "co.at",
-    "co.cc",
-    "co.hu",
-    "co.id",
-    "co.il",
-    "co.in",
-    "co.jp",
-    "co.ke",
-    "co.kr",
-    "co.ma",
-    "co.nz",
-    "co.rs",
-    "co.th",
-    "co.uk",
-    "co.za",
-    "dr.tr",
-    "ed.jp",
-    "go.id",
-    "go.jp",
-    "go.ke",
-    "go.kr",
-    "go.th",
-    "gr.jp",
-    "id.au",
-    "in.th",
-    "lg.jp",
-    "me.uk",
-    "my.id",
-    "ne.jp",
-    "ne.kr",
-    "or.at",
-    "or.id",
-    "or.jp",
-    "or.ke",
-    "or.kr",
-    "or.th",
-    "pe.kr",
-    "pp.ru",
-    "re.kr",
-    "tm.fr",
-    "tv.tr",
-];
-
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedLockoutState {
     failed_attempts: u32,
     locked_until_ms: Option<u64>,
+    #[serde(default)]
+    last_attempt_ms: Option<u64>,
+    #[serde(default)]
+    mac: Option<String>,
 }
 
 struct VaultSession {
@@ -404,6 +108,9 @@ pub struct PasswordVault {
     session: Mutex<VaultSession>,
     failed_attempts: u32,
     locked_until_ms: Option<u64>,
+    last_attempt_ms: Option<u64>,
+    lockout_recorded_mono: Option<Instant>,
+    lockout_backoff_ms: u64,
 }
 
 impl Drop for PasswordVault {
@@ -442,6 +149,9 @@ impl PasswordVault {
             }),
             failed_attempts: 0,
             locked_until_ms: None,
+            last_attempt_ms: None,
+            lockout_recorded_mono: None,
+            lockout_backoff_ms: 0,
         };
         vault.load_persisted_header();
         vault.load_lockout_state();
@@ -489,7 +199,8 @@ impl PasswordVault {
         !session.check_unlocked(self.auto_lock_minutes)
     }
 
-    /// Checks whether the idle auto-lock timeout has elapsed; if so, locks & zeroizes memory.
+    /// Checks whether the idle auto-lock timeout has elapsed using BOTH monotonic `Instant`
+    /// and explicit `now_ms`; if so, locks & zeroizes memory.
     /// Returns `true` if the vault was automatically locked by this call.
     pub fn check_auto_lock(&mut self, now_ms: u64) -> bool {
         let mut session = self.session_lock();
@@ -497,7 +208,12 @@ impl PasswordVault {
             return false;
         }
         let timeout_ms = (self.auto_lock_minutes as u64).saturating_mul(60_000);
-        if now_ms.saturating_sub(session.last_activity_ms) >= timeout_ms {
+        let timeout_dur = Duration::from_millis(timeout_ms);
+        let mono_expired = session
+            .last_activity_mono
+            .is_some_and(|last| last.elapsed() >= timeout_dur);
+        let wall_expired = now_ms.saturating_sub(session.last_activity_ms) >= timeout_ms;
+        if mono_expired || wall_expired {
             session.lock_and_zeroize();
             true
         } else {
@@ -528,8 +244,13 @@ impl PasswordVault {
         }
     }
 
+    fn has_valid_master_password_length(master_password: &str) -> bool {
+        master_password.chars().count() >= MIN_MASTER_PASSWORD_LEN
+    }
+
     /// Initializes a brand-new encrypted vault with a master password (min 10 chars).
-    /// Refuses to overwrite an already-initialized vault (use `reset_vault()` explicitly).
+    /// Returns `Ok(false)` if the master password does not meet the minimum length policy,
+    /// and `Err(...)` if the vault is already initialized or persistence fails.
     pub fn setup(&mut self, master_password: &str) -> Result<bool, String> {
         if self.initialized || self.vault_file_path.exists() {
             return Err(
@@ -537,23 +258,30 @@ impl PasswordVault {
                     .to_string(),
             );
         }
+        if !Self::has_valid_master_password_length(master_password) {
+            return Ok(false);
+        }
         self.initialize_fresh_vault(master_password)
     }
 
     /// Explicitly wipes and re-initializes the vault with a new master password (min 10 chars).
+    /// Returns `Ok(false)` if the new master password does not meet the minimum length policy.
     pub fn reset_vault(&mut self, new_master_password: &str) -> Result<bool, String> {
-        if new_master_password.chars().count() < MIN_MASTER_PASSWORD_LEN {
+        if !Self::has_valid_master_password_length(new_master_password) {
             return Ok(false);
         }
         self.lock();
         self.failed_attempts = 0;
         self.locked_until_ms = None;
+        self.last_attempt_ms = None;
+        self.lockout_recorded_mono = None;
+        self.lockout_backoff_ms = 0;
         self.clear_lockout_state();
         self.initialize_fresh_vault(new_master_password)
     }
 
     fn initialize_fresh_vault(&mut self, master_password: &str) -> Result<bool, String> {
-        if master_password.chars().count() < MIN_MASTER_PASSWORD_LEN {
+        if !Self::has_valid_master_password_length(master_password) {
             return Ok(false);
         }
 
@@ -576,20 +304,32 @@ impl PasswordVault {
         self.load_error = None;
         self.failed_attempts = 0;
         self.locked_until_ms = None;
+        self.last_attempt_ms = None;
+        self.lockout_recorded_mono = None;
+        self.lockout_backoff_ms = 0;
         self.clear_lockout_state();
         self.persisted = Some(persisted);
         Ok(true)
     }
 
-    /// Unlocks an existing vault using the current wall-clock timestamp.
+    /// Unlocks an existing vault using the current wall-clock and monotonic elapsed checks.
     pub fn unlock(&mut self, master_password: &str) -> Result<bool, String> {
-        self.unlock_at(master_password, now_millis())
+        self.unlock_internal(master_password, now_millis(), true)
     }
 
     /// Unlocks an existing vault at explicit timestamp `now_ms` (enforces brute-force lockout,
     /// KDF parameter validation, GCM AAD, and whole-vault HMAC-SHA256 integrity verification).
     pub fn unlock_at(&mut self, master_password: &str, now_ms: u64) -> Result<bool, String> {
-        self.check_lockout(now_ms)?;
+        self.unlock_internal(master_password, now_ms, false)
+    }
+
+    fn unlock_internal(
+        &mut self,
+        master_password: &str,
+        now_ms: u64,
+        enforce_monotonic: bool,
+    ) -> Result<bool, String> {
+        self.check_lockout(now_ms, enforce_monotonic)?;
 
         if self.persisted.is_none() {
             self.load_persisted_header();
@@ -615,12 +355,24 @@ impl PasswordVault {
 
         let decrypted_entries = decrypt_persisted_entries(&persisted, &candidate_key, is_v2)?;
 
+        let mut active_key = candidate_key;
         let mut migrated_persisted = None;
         if !is_v2 {
+            // Re-derive key with current hardened scrypt parameters (`SCRYPT_LOG_N`/`R`/`P`) and fresh salt.
+            let new_salt = random_salt();
+            let upgraded_key =
+                match derive_key(master_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P) {
+                    Ok(k) => k,
+                    Err(err) => {
+                        let mut to_zero = decrypted_entries;
+                        zeroize_entries_map(&mut to_zero);
+                        return Err(err);
+                    }
+                };
             let upgraded = match build_persisted_vault(
                 &decrypted_entries,
-                &candidate_key,
-                persisted.kdf.clone(),
+                &upgraded_key,
+                KdfMeta::new_scrypt(&new_salt),
             ) {
                 Ok(p) => p,
                 Err(err) => {
@@ -634,6 +386,7 @@ impl PasswordVault {
                 zeroize_entries_map(&mut to_zero);
                 return Err(err);
             }
+            active_key = upgraded_key;
             migrated_persisted = Some(upgraded);
         }
 
@@ -643,7 +396,7 @@ impl PasswordVault {
         }
         {
             let mut session = self.session_lock();
-            session.derived_key = Some(candidate_key);
+            session.derived_key = Some(active_key);
             session.entries = decrypted_entries;
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
@@ -653,6 +406,9 @@ impl PasswordVault {
         self.load_error = None;
         self.failed_attempts = 0;
         self.locked_until_ms = None;
+        self.last_attempt_ms = None;
+        self.lockout_recorded_mono = None;
+        self.lockout_backoff_ms = 0;
         self.clear_lockout_state();
         Ok(true)
     }
@@ -664,7 +420,7 @@ impl PasswordVault {
         current_password: &str,
         new_password: &str,
     ) -> Result<(), String> {
-        self.change_master_password_at(current_password, new_password, now_millis())
+        self.change_master_password_internal(current_password, new_password, now_millis(), true)
     }
 
     /// Deterministic timestamp variant of `change_master_password` (for lockout tests).
@@ -674,7 +430,17 @@ impl PasswordVault {
         new_password: &str,
         now_ms: u64,
     ) -> Result<(), String> {
-        self.check_lockout(now_ms)?;
+        self.change_master_password_internal(current_password, new_password, now_ms, false)
+    }
+
+    fn change_master_password_internal(
+        &mut self,
+        current_password: &str,
+        new_password: &str,
+        now_ms: u64,
+        enforce_monotonic: bool,
+    ) -> Result<(), String> {
+        self.check_lockout(now_ms, enforce_monotonic)?;
 
         if self.persisted.is_none() {
             self.load_persisted_header();
@@ -700,6 +466,9 @@ impl PasswordVault {
         // Current password verified: clear failed attempt counters.
         self.failed_attempts = 0;
         self.locked_until_ms = None;
+        self.last_attempt_ms = None;
+        self.lockout_recorded_mono = None;
+        self.lockout_backoff_ms = 0;
         self.clear_lockout_state();
 
         if new_password.chars().count() < MIN_MASTER_PASSWORD_LEN {
@@ -850,8 +619,10 @@ impl PasswordVault {
                 }
             } else if let Some(existing) = session.entries.get(&entry.id) {
                 entry.created_at = existing.created_at;
-                if existing.password != entry.password || entry.password_updated_at == 0 {
+                if existing.password != entry.password {
                     entry.password_updated_at = now;
+                } else if entry.password_updated_at == 0 {
+                    entry.password_updated_at = existing.password_updated_at;
                 }
             } else {
                 if entry.created_at == 0 {
@@ -1114,7 +885,33 @@ impl PasswordVault {
         &self.vault_file_path
     }
 
-    fn check_lockout(&self, now_ms: u64) -> Result<(), String> {
+    fn lockout_mac_context(&self) -> String {
+        self.persisted
+            .as_ref()
+            .map(|p| p.kdf.salt.clone())
+            .unwrap_or_else(|| self.vault_file_path.to_string_lossy().into_owned())
+    }
+
+    fn check_lockout(&self, now_ms: u64, enforce_monotonic: bool) -> Result<(), String> {
+        if enforce_monotonic {
+            if let Some(started) = self.lockout_recorded_mono {
+                let elapsed_ms = started.elapsed().as_millis() as u64;
+                if elapsed_ms < self.lockout_backoff_ms {
+                    let remaining_secs = (self.lockout_backoff_ms - elapsed_ms).div_ceil(1000);
+                    return Err(format!(
+                        "Vault temporarily locked after repeated failed attempts. Try again in {remaining_secs}s."
+                    ));
+                }
+            }
+            if let (Some(until), Some(last)) = (self.locked_until_ms, self.last_attempt_ms) {
+                if now_ms < last && now_ms < until {
+                    let remaining_secs = (until - now_ms).div_ceil(1000);
+                    return Err(format!(
+                        "Vault temporarily locked after repeated failed attempts. Try again in {remaining_secs}s."
+                    ));
+                }
+            }
+        }
         if let Some(until) = self.locked_until_ms {
             if now_ms < until {
                 let remaining_secs = (until - now_ms).div_ceil(1000);
@@ -1134,18 +931,60 @@ impl PasswordVault {
     }
 
     fn load_lockout_state(&mut self) {
-        if let Ok(raw) = fs::read_to_string(self.lockout_file_path()) {
-            if let Ok(state) = serde_json::from_str::<PersistedLockoutState>(&raw) {
-                self.failed_attempts = state.failed_attempts;
-                self.locked_until_ms = state.locked_until_ms;
+        let Ok(raw) = fs::read_to_string(self.lockout_file_path()) else {
+            return;
+        };
+        let salt_ctx = self.lockout_mac_context();
+        let valid_state = serde_json::from_str::<PersistedLockoutState>(&raw)
+            .ok()
+            .filter(|state| {
+                let Some(ref mac) = state.mac else {
+                    return false;
+                };
+                let expected = compute_lockout_mac(
+                    &salt_ctx,
+                    state.failed_attempts,
+                    state.locked_until_ms,
+                    state.last_attempt_ms,
+                );
+                constant_time_eq(mac.as_bytes(), expected.as_bytes())
+            });
+
+        if let Some(state) = valid_state {
+            self.failed_attempts = state.failed_attempts;
+            self.locked_until_ms = state.locked_until_ms;
+            self.last_attempt_ms = state.last_attempt_ms;
+            if let Some(until) = state.locked_until_ms {
+                let rem = until.saturating_sub(now_millis()).min(MAX_LOCKOUT_MS);
+                if rem > 0 {
+                    self.lockout_recorded_mono = Some(Instant::now());
+                    self.lockout_backoff_ms = rem;
+                }
             }
+        } else {
+            // Tampered or unauthenticated lockout file: fail safe into temporary lockout.
+            let now = now_millis();
+            self.failed_attempts = LOCKOUT_THRESHOLD;
+            self.locked_until_ms = Some(now.saturating_add(BASE_LOCKOUT_MS));
+            self.last_attempt_ms = Some(now);
+            self.lockout_recorded_mono = Some(Instant::now());
+            self.lockout_backoff_ms = BASE_LOCKOUT_MS;
         }
     }
 
     fn persist_lockout_state(&self) {
+        let salt_ctx = self.lockout_mac_context();
+        let mac = compute_lockout_mac(
+            &salt_ctx,
+            self.failed_attempts,
+            self.locked_until_ms,
+            self.last_attempt_ms,
+        );
         let state = PersistedLockoutState {
             failed_attempts: self.failed_attempts,
             locked_until_ms: self.locked_until_ms,
+            last_attempt_ms: self.last_attempt_ms,
+            mac: Some(mac),
         };
         if let Ok(bytes) = serde_json::to_vec(&state) {
             let _ = aether_core::storage::write_bytes_atomic(&self.lockout_file_path(), &bytes);
@@ -1156,9 +995,13 @@ impl PasswordVault {
         let path = self.lockout_file_path();
         if let Err(err) = fs::remove_file(&path) {
             if err.kind() != std::io::ErrorKind::NotFound {
+                let salt_ctx = self.lockout_mac_context();
+                let mac = compute_lockout_mac(&salt_ctx, 0, None, None);
                 let zeroed = PersistedLockoutState {
                     failed_attempts: 0,
                     locked_until_ms: None,
+                    last_attempt_ms: None,
+                    mac: Some(mac),
                 };
                 if let Ok(bytes) = serde_json::to_vec(&zeroed) {
                     let _ = aether_core::storage::write_bytes_atomic(&path, &bytes);
@@ -1169,12 +1012,15 @@ impl PasswordVault {
 
     fn record_failed_attempt(&mut self, now_ms: u64) {
         self.failed_attempts = self.failed_attempts.saturating_add(1);
+        self.last_attempt_ms = Some(now_ms);
         if self.failed_attempts >= LOCKOUT_THRESHOLD {
             let exponent = (self.failed_attempts - LOCKOUT_THRESHOLD).min(10);
             let backoff = BASE_LOCKOUT_MS
                 .saturating_mul(1u64 << exponent)
                 .min(MAX_LOCKOUT_MS);
             self.locked_until_ms = Some(now_ms.saturating_add(backoff));
+            self.lockout_recorded_mono = Some(Instant::now());
+            self.lockout_backoff_ms = backoff;
         }
         self.persist_lockout_state();
     }
@@ -1305,15 +1151,6 @@ pub(crate) fn parse_origin_strict(input: &str) -> Option<ParsedOrigin> {
     })
 }
 
-fn host_matches_suffix(host: &str, suffix: &str) -> bool {
-    if host == suffix {
-        return true;
-    }
-    host.len() > suffix.len()
-        && host.ends_with(suffix)
-        && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
-}
-
 #[derive(PartialEq, Eq, Hash)]
 struct ZeroizingSecret(String);
 
@@ -1343,43 +1180,6 @@ fn batch_dedupe_key(entry: &VaultEntry) -> (String, String, ZeroizingSecret) {
         entry.username.to_ascii_lowercase(),
         ZeroizingSecret(entry.password.clone()),
     )
-}
-
-pub(crate) fn public_suffix_for_host(host: &str) -> Option<&'static str> {
-    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') {
-        return None;
-    }
-    PUBLIC_SUFFIXES
-        .iter()
-        .copied()
-        .find(|&ps| host_matches_suffix(host, ps))
-}
-
-pub(crate) fn registrable_domain(host: &str) -> Option<String> {
-    if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') {
-        return Some(host.to_string());
-    }
-    if let Some(ps) = public_suffix_for_host(host) {
-        if host == ps {
-            return None;
-        }
-        if let Some(prefix) = host.strip_suffix(ps).and_then(|s| s.strip_suffix('.')) {
-            let label = prefix.rsplit('.').next()?;
-            if !label.is_empty() {
-                return Some(format!("{label}.{ps}"));
-            }
-        }
-    }
-    let parts: Vec<&str> = host.split('.').collect();
-    if parts.len() >= 2 {
-        Some(format!(
-            "{}.{}",
-            parts[parts.len() - 2],
-            parts[parts.len() - 1]
-        ))
-    } else {
-        Some(host.to_string())
-    }
 }
 
 /// Exact origin match (`scheme`, `host`, and `port` must all match identically).
@@ -2174,6 +1974,115 @@ pub(crate) mod tests {
         ));
         assert!(!origins_match("https://a.com.es", "https://b.com.es"));
         assert!(!origins_match("https://a.co.th", "https://b.co.th"));
+        assert!(!origins_match(
+            "https://alice.blogspot.co.uk",
+            "https://bob.blogspot.co.uk"
+        ));
+        assert!(!origins_match(
+            "https://bucket1.s3.eu-west-1.amazonaws.com",
+            "https://bucket2.s3.eu-west-1.amazonaws.com"
+        ));
+        assert!(!origins_match(
+            "https://bucket1.s3-us-west-2.amazonaws.com",
+            "https://bucket2.s3-us-west-2.amazonaws.com"
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_preserves_password_updated_at_when_password_unchanged_and_zero() {
+        let dir = temp_dir("pw-updated-at");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("MasterKey#2026").unwrap();
+
+        let mut e = sample_entry("Site", "https://site.example", "alice", "SecretPass#1");
+        e.id = "entry-1".into();
+        e.password_updated_at = 42_000;
+        vault.save(e).unwrap();
+
+        // Updating title/username with unchanged password and password_updated_at=0 preserves 42_000
+        let mut unchanged = sample_entry("Site Renamed", "https://site.example", "alice2", "SecretPass#1");
+        unchanged.id = "entry-1".into();
+        unchanged.password_updated_at = 0;
+        let s1 = vault.save(unchanged).unwrap();
+        assert_eq!(s1.password_updated_at, 42_000);
+
+        // Changing password updates password_updated_at to now (> 42_000)
+        let mut changed = sample_entry("Site Renamed", "https://site.example", "alice2", "SecretPass#2");
+        changed.id = "entry-1".into();
+        changed.password_updated_at = 0;
+        let s2 = vault.save(changed).unwrap();
+        assert!(s2.password_updated_at > 42_000);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v1_to_v2_migration_rederives_kdf_and_lockout_mac_detects_tampering() {
+        let dir = temp_dir("v1-upgrade-and-lockout-mac");
+        // Build a synthetic legacy v1 vault with non-current salt/key and version=1
+        let legacy_salt = random_salt();
+        let legacy_key = derive_key("MasterUpgrade#2026", &legacy_salt, 12, 4, 1).unwrap();
+        let mut legacy_kdf = KdfMeta::new_scrypt(&legacy_salt);
+        legacy_kdf.r = 4;
+        let mut entries = HashMap::new();
+        let mut sample = sample_entry("Legacy", "https://legacy.example", "bob", "LegacyPass#1");
+        sample.id = "leg-1".into();
+        entries.insert(sample.id.clone(), sample);
+        let entry_json = serde_json::to_vec(&entries["leg-1"]).unwrap();
+        let v1 = PersistedVaultFile {
+            version: 1,
+            kdf: legacy_kdf.clone(),
+            verifier: crypto::encrypt_bytes_with_aad(
+                b"aether-vault-v2-verified",
+                &legacy_key,
+                b"",
+            )
+            .unwrap(),
+            entries: vec![crypto::PersistedVaultEntry {
+                id: "leg-1".into(),
+                encrypted: crypto::encrypt_bytes_with_aad(&entry_json, &legacy_key, b"").unwrap(),
+            }],
+            updated_at: 1000,
+            integrity_mac: None,
+        };
+        persist_vault_atomic(&dir.join("vault.enc.json"), &v1).unwrap();
+
+        let mut vault = PasswordVault::new(dir.clone());
+        assert!(vault.unlock("MasterUpgrade#2026").unwrap());
+        assert_eq!(vault.get("leg-1").unwrap().password, "LegacyPass#1");
+        vault.lock();
+
+        let upgraded: PersistedVaultFile =
+            serde_json::from_str(&fs::read_to_string(dir.join("vault.enc.json")).unwrap()).unwrap();
+        assert_eq!(upgraded.version, VAULT_VERSION);
+        assert_ne!(upgraded.kdf.salt, legacy_kdf.salt);
+        assert_eq!(upgraded.kdf.log_n, SCRYPT_LOG_N);
+        assert_eq!(upgraded.kdf.r, SCRYPT_R);
+        assert_eq!(upgraded.kdf.p, SCRYPT_P);
+
+        // Tampering with vault.lockout.json MAC triggers fail-safe lockout
+        fs::write(
+            dir.join("vault.lockout.json"),
+            r#"{"failedAttempts":0,"lockedUntilMs":null,"mac":"forged"}"#,
+        )
+        .unwrap();
+        let mut tampered = PasswordVault::new(dir.clone());
+        assert!(tampered.unlock("MasterUpgrade#2026").is_err());
+
+        // check_auto_lock checks monotonic Instant alongside wall-clock
+        let mut auto_vault = PasswordVault::new(temp_dir("check-autolock-mono"));
+        auto_vault.setup("MasterMonoLock#2026").unwrap();
+        auto_vault.set_auto_lock_minutes(1);
+        {
+            let mut session = auto_vault.session_lock();
+            session.last_activity_ms = u64::MAX; // future wall clock
+            session.last_activity_mono = Instant::now().checked_sub(Duration::from_secs(61));
+        }
+        assert!(auto_vault.check_auto_lock(1_000));
+        assert!(!auto_vault.is_unlocked());
+        let _ = fs::remove_dir_all(auto_vault.vault_file_path().parent().unwrap());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -266,10 +266,16 @@ impl ShieldEngine {
         if blocklist_changed {
             if self.cached_lists.is_empty() || disabled_changed {
                 if let Some(cache_dir) = self.cache_dir.clone() {
+                    if disabled_changed {
+                        let _ = updater::sync_disabled_filter_lists(
+                            &cache_dir,
+                            &config.disabled_filter_lists,
+                        );
+                    }
                     let (categorized, statuses) =
                         self.load_filtered_cached_lists(&cache_dir, &config.disabled_filter_lists);
                     self.cached_lists = categorized;
-                    self.filter_statuses = statuses;
+                    self.filter_statuses = Self::combine_filter_statuses(&config, statuses);
                 }
             }
             let compiled = compile_categorized_engines(&config, &self.cached_lists);
@@ -853,9 +859,22 @@ fn ascii_lowercase_cow(s: &str) -> Cow<'_, str> {
     }
 }
 
+/// Returns `true` if `host` looks like an obfuscated numeric IPv4 (octal, integer,
+/// shorthand, or hex) that standard `Ipv4Addr::from_str` rejects and requires `Url::parse`.
+fn is_obfuscated_numeric_host(host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    let is_all_digits_dots = host.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let has_hex_label = host
+        .split('.')
+        .any(|lbl| lbl.starts_with("0x") || lbl.starts_with("0X"));
+    (is_all_digits_dots || has_hex_label) && host.parse::<std::net::Ipv4Addr>().is_err()
+}
+
 /// Fast, zero-`Url::parse` host extractor for ASCII `http(s)://` and `ws(s)://` URLs.
 /// Borrows directly when already lowercase ASCII and falls back to `None` when userinfo (`@`),
-/// IPv6 brackets, or non-ASCII IDNA are present.
+/// IPv6 brackets, obfuscated numeric IPv4 authorities, or non-ASCII IDNA are present.
 pub(crate) fn extract_host_fast_cow<'a>(raw_url: &'a str) -> Option<Cow<'a, str>> {
     let trimmed = raw_url.trim();
     if !trimmed.is_ascii() {
@@ -876,7 +895,7 @@ pub(crate) fn extract_host_fast_cow<'a>(raw_url: &'a str) -> Option<Cow<'a, str>
         .next()
         .unwrap_or("")
         .trim_end_matches('.');
-    if host.is_empty() {
+    if host.is_empty() || is_obfuscated_numeric_host(host) {
         return None;
     }
     Some(ascii_lowercase_cow(host))
@@ -914,7 +933,7 @@ pub(crate) fn parse_url_parts<'a>(raw_url: &'a str) -> Option<ParsedUrlParts<'a>
                     .next()
                     .unwrap_or("")
                     .trim_end_matches('.');
-                if !host.is_empty() {
+                if !host.is_empty() && !is_obfuscated_numeric_host(host) {
                     let after_auth = &rest[auth_end..];
                     let path_end = after_auth.find(['?', '#']).unwrap_or(after_auth.len());
                     let raw_path = &after_auth[..path_end];
@@ -1046,93 +1065,24 @@ pub(crate) fn is_local_host(host: &str) -> bool {
     if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
         return is_private_or_local_ip(ip);
     }
+    if is_obfuscated_numeric_host(bare) {
+        if let Ok(parsed) = url::Url::parse(&format!("http://{bare}")) {
+            if let Some(norm) = parsed.host_str() {
+                if let Ok(ip) = norm.parse::<std::net::IpAddr>() {
+                    return is_private_or_local_ip(ip);
+                }
+            }
+        }
+    }
     false
 }
 
 pub fn is_private_or_local_ipv4(v4: std::net::Ipv4Addr) -> bool {
-    let o = v4.octets();
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || v4.is_unspecified()
-        || v4.is_broadcast()
-        || v4.is_multicast()
-        || v4.is_documentation()
-        // 0.0.0.0/8 ("this" network)
-        || o[0] == 0
-        // 100.64.0.0/10 (Carrier-Grade NAT RFC 6598)
-        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
-        // 100.100.100.200 (Alibaba Cloud metadata service)
-        || o == [100, 100, 100, 200]
-        // 192.0.0.0/24 (IETF protocol assignments)
-        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
-        // 192.0.2.0/24 (TEST-NET-1 documentation)
-        || (o[0] == 192 && o[1] == 0 && o[2] == 2)
-        // 198.18.0.0/15 (Benchmarking)
-        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
-        // 198.51.100.0/24 (TEST-NET-2 documentation)
-        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
-        // 203.0.113.0/24 (TEST-NET-3 documentation)
-        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
-        // 240.0.0.0/4 (Reserved for future use)
-        || o[0] >= 240
+    aether_core::net::is_blocked_ipv4(v4)
 }
 
 pub fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
-        std::net::IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_private_or_local_ipv4(mapped);
-            }
-            let segs = v6.segments();
-            // IPv4-compatible IPv6 (::a.b.c.d, also covers :: and ::1)
-            let is_ipv4_compat = segs[0] == 0
-                && segs[1] == 0
-                && segs[2] == 0
-                && segs[3] == 0
-                && segs[4] == 0
-                && segs[5] == 0;
-            // IPv4-translated (::ffff:0:a.b.c.d)
-            let is_ipv4_translated = segs[0] == 0
-                && segs[1] == 0
-                && segs[2] == 0
-                && segs[3] == 0
-                && segs[4] == 0xffff
-                && segs[5] == 0;
-            // NAT64 well-known prefix (64:ff9b::/96)
-            let is_nat64 = segs[0] == 0x0064
-                && segs[1] == 0xff9b
-                && segs[2] == 0
-                && segs[3] == 0
-                && segs[4] == 0
-                && segs[5] == 0;
-            // 6to4 (2002::/16)
-            let is_6to4 = segs[0] == 0x2002;
-            // Teredo (2001:0000::/32)
-            let is_teredo = segs[0] == 0x2001 && segs[1] == 0x0000;
-            // Documentation (2001:db8::/32)
-            let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
-            // Deprecated site-local (fec0::/10)
-            let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
-            // Discard-only (100::/64)
-            let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
-
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || v6.is_unicast_link_local()
-                || v6.is_unique_local()
-                || is_ipv4_compat
-                || is_ipv4_translated
-                || is_nat64
-                || is_6to4
-                || is_teredo
-                || is_doc
-                || is_site_local
-                || is_discard
-        }
-    }
+    aether_core::net::is_ssrf_blocked_ip(ip)
 }
 
 pub(crate) fn matches_domain_set(hostname: &str, set: &HashSet<String>) -> bool {
@@ -1929,12 +1879,18 @@ mod tests {
     #[test]
     fn malware_blocks_well_known_and_cross_engine_exceptions_apply() {
         let cfg = ShieldConfig {
-            custom_blocklist: vec!["@@||cross-exempt.example/ok.js^".to_string()],
+            custom_blocklist: vec!["@@||custom-untrusted-exempt.example/ok.js^".to_string()],
             ..Default::default()
         };
         let mut shield = ShieldEngine::new(cfg);
         shield.apply_categorized_rules(
             vec![
+                updater::CategorizedRuleList {
+                    id: "easylist".to_string(),
+                    category: updater::FilterCategory::Ad,
+                    content: "@@||cross-exempt.example/ok.js^".to_string(),
+                    is_trusted: true,
+                },
                 updater::CategorizedRuleList {
                     id: "urlhaus-malware".to_string(),
                     category: updater::FilterCategory::Malware,
@@ -1944,11 +1900,21 @@ mod tests {
                 updater::CategorizedRuleList {
                     id: "easyprivacy".to_string(),
                     category: updater::FilterCategory::Tracker,
-                    content: "||cross-exempt.example^".to_string(),
+                    content: "||cross-exempt.example^\n||custom-untrusted-exempt.example^"
+                        .to_string(),
                     is_trusted: true,
                 },
             ],
             vec![
+                FilterListStatus {
+                    id: "easylist".to_string(),
+                    name: "EasyList".to_string(),
+                    rule_count: 1,
+                    last_updated: 0,
+                    enabled: true,
+                    etag: None,
+                    last_modified: None,
+                },
                 FilterListStatus {
                     id: "urlhaus-malware".to_string(),
                     name: "URLHaus Malware Domains".to_string(),
@@ -1961,7 +1927,7 @@ mod tests {
                 FilterListStatus {
                     id: "easyprivacy".to_string(),
                     name: "EasyPrivacy".to_string(),
-                    rule_count: 1,
+                    rule_count: 2,
                     last_updated: 0,
                     enabled: true,
                     etag: None,
@@ -1982,7 +1948,7 @@ mod tests {
         assert_eq!(wk_res.category.as_deref(), Some("malware"));
 
         // Non-exempt script under cross-exempt tracker domain is blocked;
-        // `@@` rule in custom_blocklist (ad_engine) exempts `/ok.js` across tracker_engine.
+        // official trusted `@@` rule in easylist (ad_engine) exempts `/ok.js` across tracker_engine.
         let blocked_tracker = shield.check_request_with_frame(
             "https://cross-exempt.example/track.js",
             "script",
@@ -2000,6 +1966,16 @@ mod tests {
             false,
         );
         assert!(!allowed.blocked);
+
+        // Untrusted `custom_blocklist` `@@` rule must NOT exempt tracker_engine
+        let still_blocked_by_tracker = shield.check_request_with_frame(
+            "https://custom-untrusted-exempt.example/ok.js",
+            "script",
+            "https://news.example/",
+            None,
+            false,
+        );
+        assert!(still_blocked_by_tracker.blocked);
 
         // EasyList `@@` exception in custom_blocklist/ad_engine must NEVER bypass Safe Browsing malware rules
         let cfg_mal = ShieldConfig {
@@ -2402,5 +2378,23 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn obfuscated_numeric_ip_authorities_fall_back_to_url_parse_for_local_host() {
+        let octal = parse_url_parts("http://0177.0.0.1:8080/admin").unwrap();
+        assert_eq!(octal.host.as_ref(), "127.0.0.1");
+        assert!(is_local_host(&octal.host));
+
+        let decimal = parse_url_parts("https://2130706433/secret").unwrap();
+        assert_eq!(decimal.host.as_ref(), "127.0.0.1");
+        assert!(is_local_host(&decimal.host));
+
+        let hex = parse_url_parts("http://0x7f000001/").unwrap();
+        assert_eq!(hex.host.as_ref(), "127.0.0.1");
+        assert!(is_local_host(&hex.host));
+
+        assert!(is_local_host("0177.0.0.1"));
+        assert!(is_local_host("2130706433"));
     }
 }

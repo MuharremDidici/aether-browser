@@ -190,12 +190,22 @@ pub(crate) fn build_persisted_vault(
 ) -> Result<PersistedVaultFile, String> {
     let mut encrypted_entries = Vec::with_capacity(entries.len());
     for entry in entries.values() {
-        let mut json = serde_json::to_vec(entry)
+        let est_cap = 256
+            + entry.id.len()
+            + entry.title.len()
+            + entry.origin.len()
+            + entry.username.len()
+            + entry.password.len().saturating_mul(2)
+            + entry.notes.as_ref().map_or(0, |s| s.len().saturating_mul(2))
+            + entry
+                .totp_secret
+                .as_ref()
+                .map_or(0, |s| s.len().saturating_mul(2));
+        let mut json = Zeroizing::new(Vec::with_capacity(est_cap));
+        serde_json::to_writer(&mut *json, entry)
             .map_err(|e| format!("Failed to serialize vault entry: {e}"))?;
         let aad = entry_aad_bytes(&entry.id);
-        let enc_res = encrypt_bytes_with_aad(&json, key, &aad);
-        json.zeroize();
-        let encrypted = enc_res?;
+        let encrypted = encrypt_bytes_with_aad(&json, key, &aad)?;
         encrypted_entries.push(PersistedVaultEntry {
             id: entry.id.clone(),
             encrypted,
@@ -410,6 +420,29 @@ pub(crate) fn compute_vault_mac(
     encoded
 }
 
+pub(crate) fn compute_lockout_mac(
+    salt_context: &str,
+    failed_attempts: u32,
+    locked_until_ms: Option<u64>,
+    last_attempt_ms: Option<u64>,
+) -> String {
+    let mut msg = Zeroizing::new(Vec::with_capacity(64 + salt_context.len()));
+    msg.extend_from_slice(b"aether-vault:lockout:v1:");
+    msg.extend_from_slice(salt_context.as_bytes());
+    msg.push(0);
+    msg.extend_from_slice(&failed_attempts.to_le_bytes());
+    msg.extend_from_slice(&locked_until_ms.unwrap_or(0).to_le_bytes());
+    msg.push(u8::from(locked_until_ms.is_some()));
+    msg.extend_from_slice(&last_attempt_ms.unwrap_or(0).to_le_bytes());
+    msg.push(u8::from(last_attempt_ms.is_some()));
+    let mut mac_key: [u8; 32] = Sha256::digest(salt_context.as_bytes()).into();
+    let mut tag = hmac_sha256(&mac_key, &msg);
+    mac_key.zeroize();
+    let encoded = B64.encode(tag);
+    tag.zeroize();
+    encoded
+}
+
 pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     const BLOCK_LEN: usize = 64;
     let mut key_block = [0u8; BLOCK_LEN];
@@ -445,7 +478,7 @@ pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     out
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -465,11 +498,11 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h4: u32 = 0xC3D2_E1F0;
 
     let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = data.to_vec();
+    let padded_len = (data.len() + 1 + 8).div_ceil(64) * 64;
+    let mut padded = Zeroizing::new(Vec::with_capacity(padded_len));
+    padded.extend_from_slice(data);
     padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
+    padded.resize(padded_len - 8, 0);
     padded.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 80];

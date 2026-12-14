@@ -311,6 +311,15 @@ pub fn unregister_custom_filter_url(cache_dir: &Path, raw_url: &str) -> bool {
 pub fn read_cached_categorized_lists(
     cache_dir: &Path,
 ) -> (Vec<CategorizedRuleList>, Vec<FilterListStatus>) {
+    read_cached_categorized_lists_with_disabled(cache_dir, &[])
+}
+
+/// Reads cached community + custom filter lists from `cache_dir`, unifying `metadata.json`
+/// `enabled` flags with `ShieldConfig.disabled_filter_lists`.
+pub fn read_cached_categorized_lists_with_disabled(
+    cache_dir: &Path,
+    disabled_ids: &[String],
+) -> (Vec<CategorizedRuleList>, Vec<FilterListStatus>) {
     let saved_meta: Vec<FilterListStatus> = fs::read_to_string(cache_dir.join("metadata.json"))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -323,34 +332,51 @@ pub fn read_cached_categorized_lists(
     let mut push_entry = |id: &str, name: &str, category: FilterCategory, is_trusted: bool| {
         let file_path = cache_dir.join(format!("{id}.txt"));
         let prev = saved_meta.iter().find(|m| m.id == id);
-        let enabled = prev.map(|m| m.enabled).unwrap_or(true);
+        let enabled = prev.map(|m| m.enabled).unwrap_or(true)
+            && !disabled_ids.iter().any(|d| d == id);
 
-        match fs::read_to_string(&file_path) {
-            Ok(content) if !content.trim().is_empty() => {
-                let rule_count = count_active_rules(&content);
-                let last_updated = prev
-                    .map(|m| m.last_updated)
-                    .filter(|&t| t > 0)
-                    .unwrap_or_else(|| file_modified_millis(&file_path));
-                if enabled && rule_count > 0 {
-                    lists.push(CategorizedRuleList {
+        match fs::read(&file_path) {
+            Ok(bytes) => {
+                let content = match String::from_utf8(bytes) {
+                    Ok(s) => s,
+                    Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+                };
+                if !content.trim().is_empty() {
+                    let rule_count = count_active_rules(&content);
+                    let last_updated = prev
+                        .map(|m| m.last_updated)
+                        .filter(|&t| t > 0)
+                        .unwrap_or_else(|| file_modified_millis(&file_path));
+                    if enabled && rule_count > 0 {
+                        lists.push(CategorizedRuleList {
+                            id: id.to_string(),
+                            category,
+                            content,
+                            is_trusted,
+                        });
+                    }
+                    statuses.push(FilterListStatus {
                         id: id.to_string(),
-                        category,
-                        content,
-                        is_trusted,
+                        name: name.to_string(),
+                        rule_count,
+                        last_updated,
+                        enabled,
+                        etag: prev.and_then(|m| m.etag.clone()),
+                        last_modified: prev.and_then(|m| m.last_modified.clone()),
+                    });
+                } else {
+                    statuses.push(FilterListStatus {
+                        id: id.to_string(),
+                        name: name.to_string(),
+                        rule_count: 0,
+                        last_updated: prev.map(|m| m.last_updated).unwrap_or(0),
+                        enabled,
+                        etag: None,
+                        last_modified: None,
                     });
                 }
-                statuses.push(FilterListStatus {
-                    id: id.to_string(),
-                    name: name.to_string(),
-                    rule_count,
-                    last_updated,
-                    enabled,
-                    etag: prev.and_then(|m| m.etag.clone()),
-                    last_modified: prev.and_then(|m| m.last_modified.clone()),
-                });
             }
-            _ => {
+            Err(_) => {
                 statuses.push(FilterListStatus {
                     id: id.to_string(),
                     name: name.to_string(),
@@ -372,6 +398,19 @@ pub fn read_cached_categorized_lists(
     }
 
     (lists, statuses)
+}
+
+/// Synchronizes `metadata.json` `enabled` flags with `disabled_ids` (`ShieldConfig.disabled_filter_lists`).
+pub fn sync_disabled_filter_lists(
+    cache_dir: &Path,
+    disabled_ids: &[String],
+) -> std::io::Result<Vec<FilterListStatus>> {
+    let (_, mut statuses) = read_cached_categorized_lists(cache_dir);
+    for status in &mut statuses {
+        status.enabled = !disabled_ids.iter().any(|d| d == &status.id);
+    }
+    save_filter_list_metadata(cache_dir, &statuses)?;
+    Ok(statuses)
 }
 
 /// Persists filter list metadata statuses atomically, propagating any I/O error.
@@ -585,7 +624,10 @@ pub(crate) fn update_filter_lists_from_specs_with_proxy(
     update_owned_specs_with_proxy(cache_dir, &owned, proxy_url)
 }
 
-fn validate_public_dns_before_proxy(raw_url: &str) -> Result<(), String> {
+/// Validates a proxied target URL statically without issuing any local OS DNS lookup
+/// (prevents clearnet DNS leaks in Tor/proxy mode). Relies on static IP/host validation and
+/// `X-Aether-No-Lan: 1` enforcement inside the proxy.
+fn validate_proxied_target_without_dns(raw_url: &str) -> Result<(), String> {
     let parsed = url::Url::parse(raw_url).map_err(|e| format!("Invalid URL: {e}"))?;
     let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
         return Err("Filter URL missing host".into());
@@ -607,17 +649,6 @@ fn validate_public_dns_before_proxy(raw_url: &str) -> Result<(), String> {
         return Err(format!(
             "SSRF protection blocked private/local host: {bare_host}"
         ));
-    }
-    let port = parsed.port_or_known_default().unwrap_or(443);
-    if let Ok(addrs) = (bare_host.as_str(), port).to_socket_addrs() {
-        for addr in addrs {
-            if crate::is_private_or_local_ip(addr.ip()) {
-                return Err(format!(
-                    "SSRF protection blocked private/local resolved IP: {}",
-                    addr.ip()
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -677,7 +708,14 @@ fn fetch_single_spec(
     let mut hops = 0usize;
     let outcome_resp = loop {
         if check_proxied_dns {
-            if let Err(reason) = validate_public_dns_before_proxy(&current_url) {
+            if spec.id.starts_with("custom-") {
+                if let Err(reason) = validate_filter_url_https_public(&current_url) {
+                    break Err(format!(
+                        "Blocked filter list {} via proxy: {reason}",
+                        spec.id
+                    ));
+                }
+            } else if let Err(reason) = validate_proxied_target_without_dns(&current_url) {
                 break Err(format!(
                     "Blocked filter list {} via proxy: {reason}",
                     spec.id
@@ -1078,6 +1116,7 @@ fn update_owned_specs_inner(
 }
 
 /// Reads at most `max_bytes` from `reader` and returns `None` if the stream exceeds `max_bytes`.
+/// Falls back to lossy UTF-8 decoding so ISO-8859-1 comment lines in filter lists are accepted.
 pub(crate) fn read_bounded_utf8<R: Read>(reader: R, max_bytes: u64) -> Option<String> {
     let mut buf = Vec::new();
     let mut limited = reader.take(max_bytes.saturating_add(1));
@@ -1085,7 +1124,10 @@ pub(crate) fn read_bounded_utf8<R: Read>(reader: R, max_bytes: u64) -> Option<St
     if buf.len() as u64 > max_bytes {
         return None;
     }
-    String::from_utf8(buf).ok()
+    match String::from_utf8(buf) {
+        Ok(s) => Some(s),
+        Err(e) => Some(String::from_utf8_lossy(e.as_bytes()).into_owned()),
+    }
 }
 
 /// Atomically writes `data` to `target` via a synced temp file and OS atomic replace (`MoveFileExW` on Windows).
@@ -1580,5 +1622,17 @@ mod tests {
 
         handle.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn proxied_validation_skips_os_dns_and_read_bounded_utf8_handles_latin1() {
+        assert!(validate_proxied_target_without_dns("https://easylist.to/easylist.txt").is_ok());
+        assert!(validate_proxied_target_without_dns("https://127.0.0.1/a.txt").is_err());
+        assert!(validate_proxied_target_without_dns("https://metadata.google.internal/a.txt").is_err());
+
+        // Latin-1 / ISO-8859-1 comment bytes (0xE9 = 'é') must not fail list ingestion
+        let latin1: &[u8] = b"! Liste fran\xe9aise\n||ad.example^\n";
+        let decoded = read_bounded_utf8(latin1, 1024).expect("lossy UTF-8 should succeed");
+        assert!(decoded.contains("||ad.example^"));
     }
 }

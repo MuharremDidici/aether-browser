@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use sha2::{Digest, Sha512};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{hmac_sha256, sha1};
 
@@ -433,7 +433,8 @@ fn is_weak_password(password: &str, username: &str, origin: &str) -> bool {
     }
     if let Some(parsed) = crate::parse_origin_strict(origin) {
         let host = parsed.host.as_str();
-        let meaningful_prefix = if let Some(ps) = crate::public_suffix_for_host(host) {
+        let meaningful_prefix =
+            if let Some(ps) = aether_core::net::public_suffix_for_host(host) {
             host.strip_suffix(ps)
                 .and_then(|s| s.strip_suffix('.'))
                 .unwrap_or(host)
@@ -526,11 +527,12 @@ fn has_sequential_run(lower: &str, min_run: usize) -> bool {
 // ============================================================================
 
 fn decode_base32(input: &str) -> Result<Vec<u8>, String> {
-    let mut cleaned: String = input
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace() && *c != '-')
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
+    let mut cleaned = Zeroizing::new(String::with_capacity(input.len()));
+    for ch in input.chars() {
+        if !ch.is_ascii_whitespace() && ch != '-' {
+            cleaned.push(ch.to_ascii_uppercase());
+        }
+    }
     let trimmed_len = cleaned.trim_end_matches('=').len();
     if trimmed_len == 0 {
         cleaned.zeroize();

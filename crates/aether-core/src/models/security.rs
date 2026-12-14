@@ -85,6 +85,18 @@ impl TunnelConfig {
         };
         self
     }
+
+    /// Zeroizes sensitive credential-bearing fields (custom proxy URL).
+    pub fn zeroize_secrets(&mut self) {
+        use zeroize::Zeroize;
+        self.custom_proxy_url.zeroize();
+    }
+}
+
+impl zeroize::Zeroize for TunnelConfig {
+    fn zeroize(&mut self) {
+        self.zeroize_secrets();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,12 +4,13 @@ use std::path::Path;
 
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::Engine;
+use sha2::{Digest, Sha256};
 
 use aether_core::models::ShieldConfig;
 
 use crate::updater::{
-    self, count_active_rules, read_cached_categorized_lists, CategorizedRuleList, FilterCategory,
-    FilterListStatus, COMMUNITY_FILTER_LISTS,
+    self, count_active_rules, read_cached_categorized_lists_with_disabled, CategorizedRuleList,
+    FilterCategory, FilterListStatus, COMMUNITY_FILTER_LISTS,
 };
 use crate::{
     scriptlets, ShieldEngine, ANNOYANCES_COOKIES, COSMETIC_RULES, EASYLIST_ADS,
@@ -33,16 +34,7 @@ impl ShieldEngine {
         cache_dir: &Path,
         disabled_ids: &[String],
     ) -> (Vec<CategorizedRuleList>, Vec<FilterListStatus>) {
-        let (mut categorized, mut statuses) = read_cached_categorized_lists(cache_dir);
-        if !disabled_ids.is_empty() {
-            categorized.retain(|l| !disabled_ids.iter().any(|d| d == &l.id));
-            for status in &mut statuses {
-                if disabled_ids.iter().any(|d| d == &status.id) {
-                    status.enabled = false;
-                }
-            }
-        }
-        (categorized, statuses)
+        read_cached_categorized_lists_with_disabled(cache_dir, disabled_ids)
     }
 
     pub(crate) fn combine_filter_statuses(
@@ -95,19 +87,48 @@ impl ShieldEngine {
 
     /// Backwards-compatible wrapper accepting untagged rule strings (inferred from `statuses` IDs).
     /// When `extra_rules` is empty while `statuses` reports active cached rules (e.g. all-304
-    /// conditional refresh), refreshes `filter_statuses` without recompiling existing engines.
+    /// conditional refresh), loads from `cache_dir` if `cached_lists` is not yet compiled, or
+    /// refreshes `filter_statuses` when already loaded.
     pub fn apply_downloaded_rules(
         &mut self,
         extra_rules: Vec<String>,
-        statuses: Vec<FilterListStatus>,
+        mut statuses: Vec<FilterListStatus>,
     ) {
+        if !self.config.disabled_filter_lists.is_empty() {
+            for status in &mut statuses {
+                if self
+                    .config
+                    .disabled_filter_lists
+                    .iter()
+                    .any(|d| d == &status.id)
+                {
+                    status.enabled = false;
+                }
+            }
+        }
         if extra_rules.is_empty() && statuses.iter().any(|s| s.enabled && s.rule_count > 0) {
+            if self.cached_lists.is_empty() {
+                if let Some(cache_dir) = self.cache_dir.clone() {
+                    let (categorized, _) = self.load_filtered_cached_lists(
+                        &cache_dir,
+                        &self.config.disabled_filter_lists,
+                    );
+                    if !categorized.is_empty() {
+                        self.apply_categorized_rules(categorized, statuses);
+                        return;
+                    }
+                }
+            }
             let embedded_count = count_embedded_rules(&self.config);
-            let community_count: usize = statuses
-                .iter()
-                .filter(|s| s.enabled)
-                .map(|s| s.rule_count)
-                .sum();
+            let community_count: usize = if self.cached_lists.is_empty() {
+                0
+            } else {
+                statuses
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| s.rule_count)
+                    .sum()
+            };
             self.filter_statuses = Self::combine_filter_statuses(&self.config, statuses);
             if self.total_rule_count < embedded_count + community_count {
                 self.total_rule_count = embedded_count + community_count;
@@ -123,20 +144,28 @@ impl ShieldEngine {
         let categorized: Vec<CategorizedRuleList> = extra_rules
             .into_iter()
             .enumerate()
-            .map(|(idx, content)| {
+            .filter_map(|(idx, content)| {
                 let id = non_empty_ids
                     .get(idx)
                     .map(|s| s.id.clone())
                     .unwrap_or_else(|| format!("extra-{idx}"));
+                if self
+                    .config
+                    .disabled_filter_lists
+                    .iter()
+                    .any(|d| d == &id)
+                {
+                    return None;
+                }
                 let category = category_for_list_id(&id);
                 let is_trusted =
                     !id.starts_with("custom-") && COMMUNITY_FILTER_LISTS.iter().any(|s| s.id == id);
-                CategorizedRuleList {
+                Some(CategorizedRuleList {
                     id,
                     category,
                     content,
                     is_trusted,
-                }
+                })
             })
             .collect();
 
@@ -162,10 +191,22 @@ impl ShieldEngine {
             out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
             out.extend_from_slice(blob);
         }
-        let trailer = compute_snapshot_trailer(
+        let (disk_lists, disk_statuses);
+        let (lists_ref, statuses_ref) = if !self.cached_lists.is_empty() {
+            (&self.cached_lists[..], &self.filter_statuses[..])
+        } else if let Some(ref cache_dir) = self.cache_dir {
+            (disk_lists, disk_statuses) =
+                self.load_filtered_cached_lists(cache_dir, &self.config.disabled_filter_lists);
+            (&disk_lists[..], &disk_statuses[..])
+        } else {
+            (&self.cached_lists[..], &self.filter_statuses[..])
+        };
+        let trailer = compute_snapshot_trailer_with_lists(
             &out,
             &self.config.custom_blocklist,
             &self.config.disabled_filter_lists,
+            lists_ref,
+            statuses_ref,
         );
         out.extend_from_slice(&trailer);
         out
@@ -174,6 +215,16 @@ impl ShieldEngine {
     /// Restores all 4 compiled `adblock::Engine`s from a binary snapshot created by
     /// `serialize_engine_snapshot()`.
     pub fn load_engine_snapshot(&mut self, data: &[u8]) -> Result<(), String> {
+        let (lists, statuses) = (&self.cached_lists.clone(), &self.filter_statuses.clone());
+        self.load_engine_snapshot_with_lists(data, lists, statuses)
+    }
+
+    fn load_engine_snapshot_with_lists(
+        &mut self,
+        data: &[u8],
+        cached_lists: &[CategorizedRuleList],
+        filter_statuses: &[FilterListStatus],
+    ) -> Result<(), String> {
         if data.len() < SNAPSHOT_MAGIC.len() + 8 + SNAPSHOT_TRAILER_LEN {
             return Err("Invalid or truncated Aether Shield snapshot".to_string());
         }
@@ -182,10 +233,12 @@ impl ShieldEngine {
         if &payload[..SNAPSHOT_MAGIC.len()] != SNAPSHOT_MAGIC {
             return Err("Invalid Aether Shield snapshot header".to_string());
         }
-        let expected_trailer = compute_snapshot_trailer(
+        let expected_trailer = compute_snapshot_trailer_with_lists(
             payload,
             &self.config.custom_blocklist,
             &self.config.disabled_filter_lists,
+            cached_lists,
+            filter_statuses,
         );
         let diff = trailer
             .iter()
@@ -267,13 +320,15 @@ impl ShieldEngine {
     /// Loads a binary engine snapshot from `path`.
     pub fn load_snapshot_from_disk(&mut self, path: &Path) -> Result<(), String> {
         let bytes = std::fs::read(path).map_err(|e| format!("Snapshot read failed: {e}"))?;
-        self.load_engine_snapshot(&bytes)?;
         if let Some(parent) = path.parent() {
-            self.cache_dir = Some(parent.to_path_buf());
             let (categorized, statuses) =
                 self.load_filtered_cached_lists(parent, &self.config.disabled_filter_lists);
+            self.load_engine_snapshot_with_lists(&bytes, &categorized, &statuses)?;
+            self.cache_dir = Some(parent.to_path_buf());
             self.cached_lists = categorized;
             self.filter_statuses = Self::combine_filter_statuses(&self.config, statuses);
+        } else {
+            self.load_engine_snapshot(&bytes)?;
         }
         Ok(())
     }
@@ -358,25 +413,34 @@ pub(crate) fn compile_categorized_engines(
         total_rules += count_active_rules(&list.content);
         match list.category {
             FilterCategory::Ad => {
-                collect_exception_rules(&list.content, &mut ad_exceptions);
+                if is_official_community {
+                    collect_exception_rules(&list.content, &mut ad_exceptions);
+                }
                 ad_set.add_filter_list(list.content.clone(), list_opts);
             }
             FilterCategory::Tracker => {
-                collect_exception_rules(&list.content, &mut tracker_exceptions);
+                if is_official_community {
+                    collect_exception_rules(&list.content, &mut tracker_exceptions);
+                }
                 tracker_set.add_filter_list(list.content.clone(), list_opts);
             }
             FilterCategory::Malware => {
-                collect_exception_rules(&list.content, &mut malware_exceptions);
+                if is_official_community {
+                    collect_exception_rules(&list.content, &mut malware_exceptions);
+                }
                 malware_set.add_filter_list(list.content.clone(), list_opts);
             }
             FilterCategory::Annoyance => {
-                collect_exception_rules(&list.content, &mut annoyance_exceptions);
+                if is_official_community {
+                    collect_exception_rules(&list.content, &mut annoyance_exceptions);
+                }
                 annoyance_set.add_filter_list(list.content.clone(), list_opts);
             }
         }
     }
 
     // User custom_blocklist -> Ad engine (untrusted `PermissionMask::default()`)
+    // Never propagate `@@` exceptions from untrusted `custom_blocklist` into tracker/annoyance engines.
     if !config.custom_blocklist.is_empty() {
         let mut custom_rules = String::new();
         for raw in &config.custom_blocklist {
@@ -400,7 +464,6 @@ pub(crate) fn compile_categorized_engines(
             }
         }
         if !custom_rules.is_empty() {
-            collect_exception_rules(&custom_rules, &mut ad_exceptions);
             ad_set.add_filter_list(custom_rules, untrusted_opts);
         }
     }
@@ -486,17 +549,17 @@ fn custom_blocklist_fingerprint(
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"aether-shield:custom-blocklist:v1");
-    hasher.update(&(custom_blocklist.len() as u64).to_le_bytes());
+    hasher.update((custom_blocklist.len() as u64).to_le_bytes());
     for entry in custom_blocklist {
-        hasher.update(&(entry.len() as u64).to_le_bytes());
+        hasher.update((entry.len() as u64).to_le_bytes());
         hasher.update(entry.as_bytes());
     }
-    hasher.update(&(disabled_filter_lists.len() as u64).to_le_bytes());
+    hasher.update((disabled_filter_lists.len() as u64).to_le_bytes());
     for entry in disabled_filter_lists {
-        hasher.update(&(entry.len() as u64).to_le_bytes());
+        hasher.update((entry.len() as u64).to_le_bytes());
         hasher.update(entry.as_bytes());
     }
-    hasher.finalize()
+    hasher.finalize().into()
 }
 
 fn embedded_filters_fingerprint() -> &'static [u8; 32] {
@@ -505,7 +568,7 @@ fn embedded_filters_fingerprint() -> &'static [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update(b"aether-shield:embedded-filters:v1");
         let pkg_ver = env!("CARGO_PKG_VERSION").as_bytes();
-        hasher.update(&(pkg_ver.len() as u64).to_le_bytes());
+        hasher.update((pkg_ver.len() as u64).to_le_bytes());
         hasher.update(pkg_ver);
         for embedded in [
             EASYLIST_ADS,
@@ -516,154 +579,64 @@ fn embedded_filters_fingerprint() -> &'static [u8; 32] {
             ANNOYANCES_COOKIES,
         ] {
             let bytes = embedded.as_bytes();
-            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update((bytes.len() as u64).to_le_bytes());
             hasher.update(bytes);
         }
-        hasher.finalize()
+        hasher.finalize().into()
     })
 }
 
+fn cached_lists_fingerprint(
+    cached_lists: &[CategorizedRuleList],
+    filter_statuses: &[FilterListStatus],
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"aether-shield:cached-lists:v1");
+    hasher.update((cached_lists.len() as u64).to_le_bytes());
+    for list in cached_lists {
+        hasher.update((list.id.len() as u64).to_le_bytes());
+        hasher.update(list.id.as_bytes());
+        let content_digest: [u8; 32] = Sha256::digest(list.content.as_bytes()).into();
+        hasher.update(content_digest);
+    }
+    let meta_statuses: Vec<&FilterListStatus> = filter_statuses
+        .iter()
+        .filter(|s| s.id != "aether-embedded")
+        .collect();
+    hasher.update((meta_statuses.len() as u64).to_le_bytes());
+    for status in meta_statuses {
+        hasher.update((status.id.len() as u64).to_le_bytes());
+        hasher.update(status.id.as_bytes());
+        hasher.update([u8::from(status.enabled)]);
+    }
+    hasher.finalize().into()
+}
+
+#[cfg(test)]
 pub(crate) fn compute_snapshot_trailer(
     payload: &[u8],
     custom_blocklist: &[String],
     disabled_filter_lists: &[String],
 ) -> [u8; 32] {
+    compute_snapshot_trailer_with_lists(payload, custom_blocklist, disabled_filter_lists, &[], &[])
+}
+
+pub(crate) fn compute_snapshot_trailer_with_lists(
+    payload: &[u8],
+    custom_blocklist: &[String],
+    disabled_filter_lists: &[String],
+    cached_lists: &[CategorizedRuleList],
+    filter_statuses: &[FilterListStatus],
+) -> [u8; 32] {
     let config_fp = custom_blocklist_fingerprint(custom_blocklist, disabled_filter_lists);
     let embedded_fp = embedded_filters_fingerprint();
+    let lists_fp = cached_lists_fingerprint(cached_lists, filter_statuses);
     let mut hasher = Sha256::new();
     hasher.update(payload);
-    hasher.update(&config_fp);
+    hasher.update(config_fp);
     hasher.update(embedded_fp);
-    hasher.finalize()
-}
-
-/// Self-contained FIPS 180-4 SHA-256 implementation for snapshot integrity trailers.
-struct Sha256 {
-    state: [u32; 8],
-    buf: [u8; 64],
-    buf_len: usize,
-    total_bytes: u64,
-}
-
-impl Sha256 {
-    fn new() -> Self {
-        Self {
-            state: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-                0x5be0cd19,
-            ],
-            buf: [0u8; 64],
-            buf_len: 0,
-            total_bytes: 0,
-        }
-    }
-
-    fn update(&mut self, mut data: &[u8]) {
-        self.total_bytes = self.total_bytes.saturating_add(data.len() as u64);
-        if self.buf_len > 0 {
-            let take = (64 - self.buf_len).min(data.len());
-            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
-            self.buf_len += take;
-            data = &data[take..];
-            if self.buf_len == 64 {
-                let block = self.buf;
-                self.compress(&block);
-                self.buf_len = 0;
-            }
-        }
-        while data.len() >= 64 {
-            let mut block = [0u8; 64];
-            block.copy_from_slice(&data[..64]);
-            self.compress(&block);
-            data = &data[64..];
-        }
-        if !data.is_empty() {
-            self.buf[..data.len()].copy_from_slice(data);
-            self.buf_len = data.len();
-        }
-    }
-
-    fn finalize(mut self) -> [u8; 32] {
-        let bit_len = self.total_bytes.saturating_mul(8);
-        self.buf[self.buf_len] = 0x80;
-        self.buf_len += 1;
-        if self.buf_len > 56 {
-            self.buf[self.buf_len..64].fill(0);
-            let block = self.buf;
-            self.compress(&block);
-            self.buf_len = 0;
-        }
-        self.buf[self.buf_len..56].fill(0);
-        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
-        let block = self.buf;
-        self.compress(&block);
-
-        let mut out = [0u8; 32];
-        for (idx, word) in self.state.iter().enumerate() {
-            out[idx * 4..idx * 4 + 4].copy_from_slice(&word.to_be_bytes());
-        }
-        out
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        const K: [u32; 64] = [
-            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-            0xc67178f2,
-        ];
-
-        let mut w = [0u32; 64];
-        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*chunk);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-        self.state[5] = self.state[5].wrapping_add(f);
-        self.state[6] = self.state[6].wrapping_add(g);
-        self.state[7] = self.state[7].wrapping_add(h);
-    }
+    hasher.update(lists_fp);
+    hasher.finalize().into()
 }
 
 #[cfg(test)]
@@ -775,8 +748,9 @@ mod tests {
         let config_fp = custom_blocklist_fingerprint(&[], &[]);
         let mut legacy = Sha256::new();
         legacy.update(payload);
-        legacy.update(&config_fp);
-        assert_ne!(trailer, legacy.finalize());
+        legacy.update(config_fp);
+        let legacy_digest: [u8; 32] = legacy.finalize().into();
+        assert_ne!(trailer, legacy_digest);
     }
 
     #[test]
@@ -786,14 +760,14 @@ mod tests {
         let mut empty = Sha256::new();
         empty.update(b"");
         assert_eq!(
-            to_hex(empty.finalize()),
+            to_hex(empty.finalize().into()),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
 
         let mut abc = Sha256::new();
         abc.update(b"abc");
         assert_eq!(
-            to_hex(abc.finalize()),
+            to_hex(abc.finalize().into()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
@@ -939,5 +913,80 @@ mod tests {
         );
         assert!(res.blocked);
         assert_eq!(res.category.as_deref(), Some("malware"));
+    }
+
+    #[test]
+    fn untrusted_exception_rules_do_not_bypass_tracker_or_annoyance_engines() {
+        let cfg = ShieldConfig {
+            custom_blocklist: vec!["@@||doubleclick.net^".to_string()],
+            ..Default::default()
+        };
+        let untrusted_lists = vec![CategorizedRuleList {
+            id: "custom-0123456789abcdef".to_string(),
+            category: FilterCategory::Ad,
+            content: "@@||google-analytics.com^\n".to_string(),
+            is_trusted: false,
+        }];
+        let compiled = compile_categorized_engines(&cfg, &untrusted_lists);
+        let req_trk = adblock::request::Request::new(
+            "https://www.google-analytics.com/analytics.js",
+            "https://news.example/",
+            "script",
+            "GET",
+        )
+        .unwrap();
+        assert!(
+            compiled
+                .tracker_engine
+                .check_network_request(&req_trk)
+                .should_block(),
+            "untrusted custom @@ exception must not disable tracker engine"
+        );
+    }
+
+    #[test]
+    fn snapshot_trailer_detects_disk_list_and_metadata_changes_and_304_loads_cache() {
+        let dir = std::env::temp_dir().join(format!(
+            "aether-shield-snap-disk-{}",
+            aether_core::models::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("easylist.txt"), "||disk-ad-v1.example^\n").unwrap();
+        let snap_path = dir.join("shield_snapshot.bin");
+
+        let mut source = ShieldEngine::new_empty(ShieldConfig::default());
+        source.load_cached_lists(&dir);
+        source.save_snapshot_to_disk(&snap_path).unwrap();
+
+        // Mutating cached .txt file invalidates snapshot trailer
+        std::fs::write(dir.join("easylist.txt"), "||disk-ad-v2.example^\n").unwrap();
+        let mut target = ShieldEngine::new_empty(ShieldConfig::default());
+        assert!(target.load_snapshot_from_disk(&snap_path).is_err());
+
+        // Restore v1, re-save, then toggle metadata.json enabled=false -> invalidates snapshot
+        std::fs::write(dir.join("easylist.txt"), "||disk-ad-v1.example^\n").unwrap();
+        source.save_snapshot_to_disk(&snap_path).unwrap();
+        crate::updater::set_filter_list_enabled(&dir, "easylist", false).unwrap();
+        assert!(target.load_snapshot_from_disk(&snap_path).is_err());
+
+        // Re-enable and verify 304 apply_downloaded_rules loads cached lists when cached_lists is empty
+        crate::updater::set_filter_list_enabled(&dir, "easylist", true).unwrap();
+        let mut fresh = ShieldEngine::new_empty(ShieldConfig::default());
+        fresh.cache_dir = Some(dir.clone());
+        let (_, statuses) = crate::updater::read_cached_categorized_lists(&dir);
+        fresh.apply_downloaded_rules(Vec::new(), statuses);
+        assert!(
+            fresh
+                .check_request_with_frame(
+                    "https://disk-ad-v1.example/ad.js",
+                    "script",
+                    "https://news.example/",
+                    None,
+                    false,
+                )
+                .blocked
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

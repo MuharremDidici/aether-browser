@@ -41,6 +41,7 @@ pub struct ProxySharedState {
     pub local_proxy_port: AtomicU16,
     pub bound_proxy_ports: RwLock<Vec<u16>>,
     pub proxy_auth_token: RwLock<Option<String>>,
+    pub proxy_auth_realm: RwLock<Option<String>>,
     pub proxy_config_error: RwLock<Option<String>>,
 }
 
@@ -68,6 +69,29 @@ impl ProxySharedState {
         if let Ok(mut guard) = self.proxy_auth_token.write() {
             *guard = token.filter(|t| !t.is_empty());
         }
+    }
+
+    pub fn set_proxy_auth_credentials(&self, token: Option<String>, realm: Option<String>) {
+        self.set_proxy_auth_token(token);
+        let sanitized_realm = realm
+            .map(|r| {
+                r.chars()
+                    .filter(|&c| !c.is_control() && c != '"' && c != '\\')
+                    .collect::<String>()
+            })
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty());
+        if let Ok(mut guard) = self.proxy_auth_realm.write() {
+            *guard = sanitized_realm;
+        }
+    }
+
+    pub fn current_proxy_auth_realm(&self) -> Option<String> {
+        self.proxy_auth_realm
+            .read()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|r| !r.is_empty())
     }
 
     pub fn current_proxy_config_error(&self) -> Option<String> {
@@ -393,7 +417,8 @@ async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> s
 
     if let Some(expected_token) = state.current_proxy_auth_token() {
         if !verify_proxy_auth_header(&header_lines, &expected_token) {
-            write_proxy_auth_required(&mut client).await?;
+            let realm = state.current_proxy_auth_realm();
+            write_proxy_auth_required(&mut client, realm.as_deref()).await?;
             return Ok(());
         }
     }
@@ -453,16 +478,18 @@ async fn connect_doh_or_direct(
     use_doh_if_public: bool,
     block_private_ips: bool,
 ) -> Result<TcpStream, TunnelConnectErr> {
-    if use_doh_if_public && !is_lan_or_local_host(host) {
+    let is_local_target = host.parse::<IpAddr>().is_ok() || is_lan_or_local_host(host);
+    if use_doh_if_public && !is_local_target {
         let ips = doh
             .resolve_host(host)
             .await
             .map_err(|_| TunnelConnectErr::DohFailed)?;
-        connect_via_addrs(&ips, port, local_ports, block_private_ips)
+        connect_via_addrs(&ips, port, local_ports, true)
             .await
             .map_err(TunnelConnectErr::Connect)
     } else {
-        connect_direct(host, port, local_ports, block_private_ips)
+        let effective_block_private = block_private_ips || !is_local_target;
+        connect_direct(host, port, local_ports, effective_block_private)
             .await
             .map_err(TunnelConnectErr::Connect)
     }
@@ -1380,15 +1407,21 @@ pub(crate) async fn resolve_host_ipv4_first(host: &str, port: u16) -> std::io::R
     #[cfg(target_os = "windows")]
     {
         let host_owned = trimmed.to_string();
-        if let Ok(Ok(Ok(ips))) = tokio::time::timeout(
+        match tokio::time::timeout(
             CONNECT_TIMEOUT,
             tokio::task::spawn_blocking(move || win_dns::resolve_ipv4_first_ips(&host_owned)),
         )
         .await
         {
-            if !ips.is_empty() {
-                return Ok(ips);
+            Ok(Ok(Ok(ips))) if !ips.is_empty() => return Ok(ips),
+            Err(_) => {
+                // Do not spawn a second blocking DNS thread after `win_dns` timed out.
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "DNS lookup timeout",
+                ));
             }
+            Ok(_) => {}
         }
     }
 
@@ -1590,6 +1623,8 @@ async fn connect_ips_happy_eyeballs_checked(
     Err(last_err)
 }
 
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
 async fn copy_half_with_idle<R, W>(
     reader: &mut R,
     writer: &mut W,
@@ -1602,7 +1637,32 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut buf = [0u8; 16 * 1024];
+    copy_half_with_idle_with_shutdown_timeout(
+        reader,
+        writer,
+        bytes_counter,
+        epoch,
+        last_activity_ms,
+        idle_timeout,
+        SHUTDOWN_TIMEOUT,
+    )
+    .await
+}
+
+async fn copy_half_with_idle_with_shutdown_timeout<R, W>(
+    reader: &mut R,
+    writer: &mut W,
+    bytes_counter: &AtomicU64,
+    epoch: std::time::Instant,
+    last_activity_ms: &Arc<AtomicU64>,
+    idle_timeout: Duration,
+    shutdown_timeout: Duration,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    let mut buf = Box::new([0u8; 16 * 1024]);
     loop {
         let n = loop {
             let now_ms = epoch.elapsed().as_millis() as u64;
@@ -1615,9 +1675,9 @@ where
                 ));
             }
             let remaining = idle_timeout.saturating_sub(idle_elapsed);
-            match tokio::time::timeout(remaining, reader.read(&mut buf)).await {
+            match tokio::time::timeout(remaining, reader.read(&mut buf[..])).await {
                 Ok(Ok(0)) => {
-                    let _ = writer.shutdown().await;
+                    let _ = tokio::time::timeout(shutdown_timeout, writer.shutdown()).await;
                     return Ok(());
                 }
                 Ok(Ok(n)) => {
@@ -1808,11 +1868,18 @@ async fn write_http_error(
     write_with_handshake_timeout(stream, resp.as_bytes(), true).await
 }
 
-async fn write_proxy_auth_required(stream: &mut TcpStream) -> std::io::Result<()> {
+async fn write_proxy_auth_required(
+    stream: &mut TcpStream,
+    realm: Option<&str>,
+) -> std::io::Result<()> {
+    let effective_realm = realm
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .unwrap_or("Aether Proxy");
     let body = "Proxy authentication required";
     let resp = format!(
         "HTTP/1.1 407 Proxy Authentication Required\r\n\
-         Proxy-Authenticate: Basic realm=\"Aether Proxy\"\r\n\
+         Proxy-Authenticate: Basic realm=\"{effective_realm}\"\r\n\
          Content-Type: text/plain; charset=utf-8\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n{body}",
@@ -1832,52 +1899,16 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     std::hint::black_box(acc) == 0
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
+fn decode_base64(input: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    use base64::Engine as _;
     let s = input.trim();
-    if s.is_empty() || !s.len().is_multiple_of(4) {
+    if s.is_empty() {
         return None;
     }
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    let (chunks, _) = bytes.as_chunks::<4>();
-    for (idx, chunk) in chunks.iter().enumerate() {
-        let is_last = idx + 1 == chunks.len();
-        let mut vals = [0u8; 4];
-        let mut pad = 0usize;
-        for (j, &b) in chunk.iter().enumerate() {
-            if b == b'=' {
-                if !is_last || j < 2 {
-                    return None;
-                }
-                pad += 1;
-                vals[j] = 0;
-            } else {
-                if pad > 0 {
-                    return None;
-                }
-                vals[j] = match b {
-                    b'A'..=b'Z' => b - b'A',
-                    b'a'..=b'z' => b - b'a' + 26,
-                    b'0'..=b'9' => b - b'0' + 52,
-                    b'+' => 62,
-                    b'/' => 63,
-                    _ => return None,
-                };
-            }
-        }
-        let n = ((vals[0] as u32) << 18)
-            | ((vals[1] as u32) << 12)
-            | ((vals[2] as u32) << 6)
-            | (vals[3] as u32);
-        out.push(((n >> 16) & 0xff) as u8);
-        if pad < 2 {
-            out.push(((n >> 8) & 0xff) as u8);
-        }
-        if pad == 0 {
-            out.push((n & 0xff) as u8);
-        }
-    }
-    Some(out)
+    base64::engine::general_purpose::STANDARD
+        .decode(s)
+        .ok()
+        .map(zeroize::Zeroizing::new)
 }
 
 pub(crate) fn verify_proxy_auth_header(header_lines: &[&str], expected_token: &str) -> bool {
@@ -1916,6 +1947,27 @@ pub(crate) fn verify_proxy_auth_header(header_lines: &[&str], expected_token: &s
     exact_match | pass_match
 }
 
+fn is_rfc7230_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
 pub(crate) fn validate_forwarded_headers(
     version: &str,
     header_lines: &[&str],
@@ -1936,11 +1988,7 @@ pub(crate) fn validate_forwarded_headers(
             return Err("obsolete header line folding");
         }
         let (name, val) = line.split_once(':').ok_or("missing colon in header")?;
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!'))
-        {
+        if name.is_empty() || !name.bytes().all(is_rfc7230_tchar) {
             return Err("invalid header name");
         }
         let name_lc = name.to_ascii_lowercase();
@@ -2362,5 +2410,54 @@ mod tests {
             &["Host: example.com", "Transfer-Encoding: gzip, chunked"],
         )
         .is_ok());
+        // RFC 7230 tchar characters in header names must be accepted
+        assert!(validate_forwarded_headers(
+            "HTTP/1.1",
+            &["Host: example.com", "X-Custom+Tag~1*2!#$_`: ok"],
+        )
+        .is_ok());
+    }
+
+    #[tokio::test]
+    async fn copy_half_with_idle_times_out_stalled_shutdown() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        struct StalledShutdownWriter;
+        impl AsyncWrite for StalledShutdownWriter {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+        }
+
+        let mut reader = tokio::io::empty();
+        let mut writer = StalledShutdownWriter;
+        let bytes_counter = AtomicU64::new(0);
+        let epoch = std::time::Instant::now();
+        let last_activity_ms = Arc::new(AtomicU64::new(0));
+        let res = copy_half_with_idle_with_shutdown_timeout(
+            &mut reader,
+            &mut writer,
+            &bytes_counter,
+            epoch,
+            &last_activity_ms,
+            Duration::from_secs(30),
+            Duration::from_millis(20),
+        )
+        .await;
+        assert!(res.is_ok());
     }
 }

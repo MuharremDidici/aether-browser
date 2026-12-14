@@ -26,6 +26,7 @@ tao = "0.32"
 wry = { version = "0.50", default-features = false, features = ["protocol", "os-webview"] }
 sha2 = "0.10"
 base64 = "0.22"
+zeroize = "1"
 ureq = { version = "2", default-features = false }
 
 [profile.release]

@@ -130,12 +130,8 @@ impl TunnelRuntimeConfig {
             .unwrap_or(TunnelMode::Off)
             .as_str()
             .to_string();
-        let cc = self.tor_exit_country.trim().to_ascii_uppercase();
-        self.tor_exit_country = if cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic()) {
-            cc
-        } else {
-            String::new()
-        };
+        self.tor_exit_country = crate::tor::parse_exit_country(&self.tor_exit_country)
+            .unwrap_or_default();
         self.custom_proxy_url = sanitize_upstream_proxy_url(&self.custom_proxy_url);
         self
     }
@@ -433,6 +429,7 @@ impl TunnelManager {
                 Vec::new()
             }),
             proxy_auth_token: RwLock::new(None),
+            proxy_auth_realm: RwLock::new(None),
             proxy_config_error: RwLock::new(proxy_config_err),
         });
 
@@ -520,6 +517,11 @@ impl TunnelManager {
         self.state.set_proxy_auth_token(token);
     }
 
+    /// Configures optional loopback proxy authentication credentials and custom `Basic realm`.
+    pub fn set_proxy_auth_credentials(&self, token: Option<String>, realm: Option<String>) {
+        self.state.set_proxy_auth_credentials(token, realm);
+    }
+
     pub fn proxy_auth_token(&self) -> Option<String> {
         self.state.current_proxy_auth_token()
     }
@@ -572,10 +574,17 @@ impl TunnelManager {
     pub fn update_config(&self, config: TunnelRuntimeConfig) -> TunnelStatus {
         self.state
             .set_proxy_config_error(validate_custom_proxy_url_error(&config.custom_proxy_url));
+        let exit_country_err = crate::tor::parse_exit_country(&config.tor_exit_country).err();
         let mut sanitized = config.sanitized();
         // Preserve active mode in config unless caller explicitly uses `set_mode` / `update_config_and_mode`.
         sanitized.mode = self.state.current_mode().as_str().to_string();
-        self.state.tor.set_exit_country(&sanitized.tor_exit_country);
+        if let Some(ref err_msg) = exit_country_err {
+            if let Ok(mut err) = self.last_error.write() {
+                *err = Some(err_msg.clone());
+            }
+        } else {
+            let _ = self.state.tor.try_set_exit_country(&sanitized.tor_exit_country);
+        }
         let proxy_changed = if let Ok(mut guard) = self.state.config.write() {
             let changed = guard.custom_proxy_url != sanitized.custom_proxy_url;
             *guard = sanitized;
@@ -601,13 +610,17 @@ impl TunnelManager {
             return Err("tunnel manager has been shut down".into());
         }
 
+        let validated_country = crate::tor::parse_exit_country(&config.tor_exit_country)?;
         let prev_mode = self.state.current_mode();
         let target_mode = next_mode.unwrap_or(prev_mode);
         self.state
             .set_proxy_config_error(validate_custom_proxy_url_error(&config.custom_proxy_url));
         let mut sanitized = config.sanitized();
         sanitized.mode = target_mode.as_str().to_string();
-        self.state.tor.set_exit_country(&sanitized.tor_exit_country);
+        sanitized.tor_exit_country = validated_country;
+        self.state
+            .tor
+            .try_set_exit_country(&sanitized.tor_exit_country)?;
 
         let proxy_changed = if let Ok(mut guard) = self.state.config.write() {
             let changed = guard.custom_proxy_url != sanitized.custom_proxy_url;
@@ -1405,5 +1418,44 @@ mod tests {
         assert!(validate_custom_proxy_url_error("").is_none());
         let err = validate_custom_proxy_url_error("ftp://proxy.example:21").unwrap();
         assert!(err.contains("Unsupported proxy scheme"));
+    }
+
+    #[test]
+    fn set_proxy_auth_credentials_emits_custom_realm_and_invalid_exit_country_errors() {
+        use std::io::{Read, Write};
+
+        let dir = std::env::temp_dir().join(format!("aether-tunnel-realm-{}", std::process::id()));
+        let mgr = TunnelManager::start(
+            &dir,
+            TunnelMode::Doh,
+            TunnelRuntimeConfig::default(),
+            "cloudflare",
+            "",
+            Arc::new(|_| {}),
+        )
+        .unwrap();
+
+        mgr.set_proxy_auth_credentials(
+            Some("tok-123".into()),
+            Some("Custom \"Realm\"\r\nInjected".into()),
+        );
+        let port = mgr.proxy_port();
+        let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        conn.write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+            .unwrap();
+        conn.flush().unwrap();
+        let mut resp = String::new();
+        let _ = conn.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 407 "));
+        assert!(resp.contains("Proxy-Authenticate: Basic realm=\"Custom RealmInjected\"\r\n"));
+
+        let bad_cfg = TunnelRuntimeConfig {
+            tor_exit_country: "INVALID".into(),
+            ..TunnelRuntimeConfig::default()
+        };
+        assert!(mgr.update_config_and_mode(bad_cfg, None).is_err());
+
+        mgr.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

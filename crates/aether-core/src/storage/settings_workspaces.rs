@@ -10,17 +10,29 @@ use super::{read_json, StorageManager};
 
 const MAX_SITE_PERMISSIONS: usize = 5000;
 
+/// Strict RFC 3986 `%XX` percent decoding (preserves `+`, `&`, `=` literally).
 fn percent_decode_basic(input: &str) -> String {
-    url::form_urlencoded::parse(input.as_bytes())
-        .map(|(k, v)| {
-            if v.is_empty() {
-                k.into_owned()
-            } else {
-                format!("{k}={v}")
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
             }
-        })
-        .collect::<Vec<_>>()
-        .join("&")
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    match String::from_utf8(out) {
+        Ok(s) => s,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    }
 }
 
 fn preserve_redacted_proxy_credentials(saved: &str, incoming: &str) -> String {
@@ -53,7 +65,7 @@ fn preserve_redacted_proxy_credentials(saved: &str, incoming: &str) -> String {
         if inc_u.password() == saved_u.password() {
             return saved_trimmed.to_string();
         }
-        let raw_user = percent_decode_basic(saved_u.username());
+        let raw_user = zeroize::Zeroizing::new(percent_decode_basic(saved_u.username()));
         let _ = inc_u.set_username(&raw_user);
     }
     if pass_redacted {
@@ -61,7 +73,7 @@ fn preserve_redacted_proxy_credentials(saved: &str, incoming: &str) -> String {
             if inc_u.username() == saved_u.username() {
                 return saved_trimmed.to_string();
             }
-            let raw_pass = percent_decode_basic(saved_pass);
+            let raw_pass = zeroize::Zeroizing::new(percent_decode_basic(saved_pass));
             let _ = inc_u.set_password(Some(&raw_pass));
         }
     }
@@ -95,7 +107,8 @@ impl StorageManager {
             &self.settings.tunnel.custom_proxy_url,
             &next.tunnel.custom_proxy_url,
         );
-        self.settings = next;
+        let mut old_settings = std::mem::replace(&mut self.settings, next);
+        old_settings.zeroize_secrets();
         if !self.settings.ai_api_key.is_empty() {
             self.settings_encrypted_ai_key_raw = None;
         }
@@ -608,6 +621,22 @@ mod tests {
             );
         }
         assert_eq!(store.list_permissions(None).len(), MAX_SITE_PERMISSIONS);
+        assert_eq!(
+            preserve_redacted_proxy_credentials(
+                "http://user+1:p%26ss%3D1+ok@proxy.example:8080",
+                "http://***:new+pass@proxy.example:8080",
+            ),
+            "http://user+1:new+pass@proxy.example:8080/"
+        );
+        assert_eq!(
+            preserve_redacted_proxy_credentials(
+                "http://user+1:p+ss&eq=1@proxy.example:8080",
+                "http://other:***@proxy.example:8080",
+            ),
+            "http://other:p+ss&eq%3D1@proxy.example:8080/"
+        );
+        assert_eq!(percent_decode_basic("a+b&c=d%2B%26%3D%20z"), "a+b&c=d+&= z");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

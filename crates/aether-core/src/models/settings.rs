@@ -378,13 +378,32 @@ pub(crate) fn redact_proxy_url_credentials(raw: &str) -> String {
 }
 
 impl BrowserSettings {
+    /// Zeroizes sensitive credential fields (`ai_api_key`, `tunnel.custom_proxy_url`,
+    /// `shield.doh_custom_url`, `ai_endpoint`) in place.
+    pub fn zeroize_secrets(&mut self) {
+        use zeroize::Zeroize;
+        self.ai_api_key.zeroize();
+        self.ai_endpoint.zeroize();
+        self.tunnel.zeroize_secrets();
+        self.shield.doh_custom_url.zeroize();
+    }
+
     /// Returns a clone safe for renderer IPC: never exposes raw AI API keys or proxy credentials over IPC.
     pub fn redacted_for_ipc(&self) -> Self {
+        use zeroize::Zeroize;
         let mut out = self.clone();
         out.ai_api_key_configured = out.ai_api_key_configured || !self.ai_api_key.is_empty();
-        out.ai_api_key.clear();
-        out.tunnel.custom_proxy_url = redact_proxy_url_credentials(&out.tunnel.custom_proxy_url);
+        out.ai_api_key.zeroize();
+        let redacted_proxy = redact_proxy_url_credentials(&out.tunnel.custom_proxy_url);
+        out.tunnel.custom_proxy_url.zeroize();
+        out.tunnel.custom_proxy_url = redacted_proxy;
         out
+    }
+}
+
+impl zeroize::Zeroize for BrowserSettings {
+    fn zeroize(&mut self) {
+        self.zeroize_secrets();
     }
 }
 

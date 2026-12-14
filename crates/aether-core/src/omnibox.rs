@@ -115,9 +115,14 @@ fn is_ipv4_host(host: &str) -> bool {
 
 fn is_safe_http_url(url: &str) -> bool {
     let trimmed = url.trim();
-    !trimmed.is_empty()
-        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-        && (starts_with_ascii_ci(trimmed, "https://") || starts_with_ascii_ci(trimmed, "http://"))
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "http" | "https")
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
 }
 
 fn is_local_or_ip_input(trimmed: &str) -> bool {
@@ -1313,7 +1318,8 @@ pub fn build_omnibox_suggestions_with_workspace(
         }
     }
 
-    for h in history {
+    let mut hist_hits: Vec<(i32, usize)> = Vec::new();
+    for (idx, h) in history.iter().enumerate() {
         if !exclude_private {
             continue;
         }
@@ -1351,6 +1357,34 @@ pub fn build_omnibox_suggestions_with_workspace(
             now_ms,
         ) {
             let ws_bonus = if is_active_ws(Some(eff_ws)) { 160 } else { 0 };
+            hist_hits.push((350 + match_score + ws_bonus, idx));
+        }
+    }
+
+    if !hist_hits.is_empty() {
+        hist_hits.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let max_hist_keep = 8 + out.len().min(16);
+        let mut hist_kept = 0usize;
+        let mut seen_hist_urls: HashSet<String> = HashSet::new();
+        let mut seen_hist_host_titles: HashSet<(String, String)> = HashSet::new();
+        let mut hist_per_host: HashMap<String, usize> = HashMap::new();
+        for (score, idx) in hist_hits {
+            let h = &history[idx];
+            let norm = normalize_dedupe_url(&h.url);
+            if !seen_hist_urls.insert(norm) {
+                continue;
+            }
+            let host = extract_clean_host(&h.url);
+            let title_key = h.title.trim().to_ascii_lowercase();
+            if !seen_hist_host_titles.insert((host.clone(), title_key)) {
+                continue;
+            }
+            let count = hist_per_host.entry(host).or_insert(0);
+            if *count >= 4 {
+                continue;
+            }
+            *count += 1;
+            let eff_ws = h.workspace_id.as_deref().unwrap_or("ws-default");
             out.push(OmniboxSuggestion {
                 kind: "history".into(),
                 title: h.title.clone(),
@@ -1359,8 +1393,12 @@ pub fn build_omnibox_suggestions_with_workspace(
                 favicon: h.favicon.clone(),
                 tab_id: None,
                 workspace_id: Some(eff_ws.to_string()),
-                score: 350 + match_score + ws_bonus,
+                score,
             });
+            hist_kept += 1;
+            if hist_kept >= max_hist_keep {
+                break;
+            }
         }
     }
 
@@ -2033,5 +2071,57 @@ mod tests {
             resolve_omnibox_input_with_custom("rust async", "kagi", &no_placeholder),
             "https://kagi.com/search?q=rust+async"
         );
+    }
+
+    #[test]
+    fn is_safe_http_url_rejects_hostless_urls_and_bounded_history_caps_suggestions() {
+        assert!(!is_safe_http_url("http://"));
+        assert!(!is_safe_http_url("https://"));
+        assert!(!is_safe_http_url("https://:8080"));
+        assert!(!is_safe_http_url("http://user@:8080"));
+        assert!(is_safe_http_url("https://example.com"));
+        assert!(is_safe_http_url("https://kagi.com/search?q={query}"));
+
+        // Hostless `https://` input falls back to search rather than navigating to broken URL
+        let resolved = resolve_omnibox_input("https://", "duckduckgo");
+        assert!(resolved.starts_with("https://duckduckgo.com/?q="));
+
+        // 200 history entries on a single host + other hosts -> bounded top-8 with 3-per-host cap
+        let now = now_millis();
+        let mut hist = Vec::new();
+        for i in 0..200 {
+            hist.push(HistoryEntry {
+                id: format!("gh-{i}"),
+                url: format!("https://github.com/org/repo-{i}"),
+                title: format!("Alpha Repo {i}"),
+                favicon: None,
+                visit_count: 100 + i as u32,
+                last_visited_at: now,
+                workspace_id: Some("ws-default".into()),
+            });
+        }
+        for i in 0..10 {
+            hist.push(HistoryEntry {
+                id: format!("docs-{i}"),
+                url: format!("https://docs{i}.example.org/alpha"),
+                title: format!("Alpha Docs {i}"),
+                favicon: None,
+                visit_count: 5,
+                last_visited_at: now,
+                workspace_id: Some("ws-default".into()),
+            });
+        }
+        let suggs = build_omnibox_suggestions("alpha", "duckduckgo", &[], &[], &hist);
+        assert_eq!(suggs.len(), 8);
+        let gh_count = suggs
+            .iter()
+            .filter(|s| s.kind == "history" && s.url.contains("github.com"))
+            .count();
+        assert!(gh_count <= 3);
+        let docs_count = suggs
+            .iter()
+            .filter(|s| s.kind == "history" && s.url.contains("example.org"))
+            .count();
+        assert!(docs_count >= 1);
     }
 }

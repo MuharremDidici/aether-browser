@@ -124,12 +124,14 @@ dependencies = [
 name = "aether-core"
 version = "2.6.7"
 dependencies = [
+ "base64 0.22.1",
  "dirs 6.0.0",
  "serde",
  "serde_json",
  "sysinfo",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -141,6 +143,7 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "ureq",
  "url",
 ]
@@ -149,7 +152,9 @@ dependencies = [
 name = "aether-tunnel"
 version = "2.6.7"
 dependencies = [
+ "aether-core",
  "arti-client",
+ "base64 0.22.1",
  "futures",
  "rustls",
  "serde",
@@ -159,6 +164,7 @@ dependencies = [
  "tor-rtcompat",
  "url",
  "webpki-roots 1.0.12",
+ "zeroize",
 ]
 
 [[package]]
