@@ -70,8 +70,13 @@ describe('Wave 3 Runtime Contracts: Toast, TOTP, Notes, Omnibox, Boost, Theme & 
       path.join(REPO_ROOT, 'src/renderer/src/components/pages/VaultPage.tsx'),
       'utf8'
     );
-    expect(vaultPageSrc).toContain('Math.floor(Date.now() / 1000');
+    const totpRingSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'src/renderer/src/components/vault/TotpCountdownRing.tsx'),
+      'utf8'
+    );
+    expect(vaultPageSrc).toContain('Math.floor(fetchedAt / 1000)');
     expect(vaultPageSrc).toContain('IPC_EVENTS.VAULT_STATUS');
+    expect(totpRingSrc).toContain('Math.ceil((expiresAtMs - Date.now()) / 1000)');
   });
 
   it('preserves multi-note V2 JSON payloads across NewTabPage & QuickNotesPanel via notesUtils', () => {
@@ -208,8 +213,13 @@ describe('Wave 3 Mandatory Security Verification Audit', () => {
       'utf8'
     );
     expect(vaultLibSrc).toContain('pub fn origins_match_exact');
-    const s3Idx = vaultLibSrc.indexOf('"s3.amazonaws.com"');
-    const awsIdx = vaultLibSrc.indexOf('"amazonaws.com"');
+    expect(vaultLibSrc).toContain('use aether_core::net::PUBLIC_SUFFIXES;');
+    const coreNetSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'crates/aether-core/src/net.rs'),
+      'utf8'
+    );
+    const s3Idx = coreNetSrc.indexOf('"s3.amazonaws.com"');
+    const awsIdx = coreNetSrc.indexOf('"amazonaws.com"');
     expect(s3Idx).toBeGreaterThan(-1);
     expect(awsIdx).toBeGreaterThan(s3Idx);
   });

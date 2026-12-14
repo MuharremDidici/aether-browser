@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { Tab } from '@shared/types';
 import { isDirectUrlOrBang } from '../src/renderer/src/components/pages/newtab/ntpTypes';
-import { buildLocalMediaSessions } from '../src/renderer/src/components/popovers/mediaUtils';
+import { buildLocalMediaSessions } from '../src/renderer/src/utils/media';
 import {
   MIN_MASTER_PASSWORD_LENGTH,
   formatTotpDisplay,

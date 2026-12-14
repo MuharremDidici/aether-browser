@@ -105,7 +105,7 @@ describe('Overhaul Regressions', () => {
     expect(browserStore).toContain('bookmarksEpochRef');
     expect(browserStore).toContain('secReqSeqRef');
 
-    // auxiliaryProviders: appUpdateState & tunnel.onStatusChanged listeners before getState / getStatus
+    // auxiliaryProviders: appUpdateState & tunnelStatusChanged listeners before getState / getStatus
     const onAppUpdateIdx = auxProviders.indexOf('api.on.appUpdateState(');
     const getAppUpdateMatch = /api\.updater\s*\.getState\(\)/.exec(auxProviders);
     expect(onAppUpdateIdx).toBeGreaterThan(-1);
@@ -113,7 +113,7 @@ describe('Overhaul Regressions', () => {
     expect(getAppUpdateMatch!.index).toBeGreaterThan(onAppUpdateIdx);
     expect(auxProviders).toContain('updateEpochRef');
 
-    const onTunnelStatusIdx = auxProviders.indexOf('api.tunnel.onStatusChanged(');
+    const onTunnelStatusIdx = auxProviders.indexOf('api.on.tunnelStatusChanged(');
     const getTunnelStatusMatch = /api\.tunnel\s*\.getStatus\(\)/.exec(auxProviders);
     expect(onTunnelStatusIdx).toBeGreaterThan(-1);
     expect(getTunnelStatusMatch).not.toBeNull();

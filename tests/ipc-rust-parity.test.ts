@@ -88,13 +88,12 @@ const ALLOWED_RUST_INVOKE_ALIASES = new Set([
   'tab:reader-mode',
   'tab:screenshot',
   'tab:reopen-in-workspace',
+  'security:clear-browsing-data',
+  'tab:print-to-pdf',
+  'tabs:reorder',
 ]);
 
-const ALLOWED_NATIVE_TRANSPORT_INVOKE_ALIASES = new Set<keyof typeof IPC_INVOKE>([
-  'TABS_REORDER',
-  'TAB_PRINT_TO_PDF',
-  'SECURITY_CLEAR_BROWSING_DATA',
-]);
+const ALLOWED_NATIVE_TRANSPORT_INVOKE_ALIASES = new Set<keyof typeof IPC_INVOKE>();
 
 const ALLOWED_RUST_ONLY_INFO_EVENTS = new Set([
   'event:chrome-theme-changed',
@@ -176,6 +175,7 @@ describe('IPC_INVOKE <-> Rust Handler Parity', () => {
       'zoom:set',
       'zoom:get',
       'tab:view-source',
+      'ai:cancel',
     ];
     for (const ch of wave1Channels) {
       expect(Object.values(IPC_INVOKE)).toContain(ch);

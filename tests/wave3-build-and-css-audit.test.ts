@@ -146,6 +146,25 @@ describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
     expect(css).toContain('.eco-reduced-motion .aether-glass-popover');
     expect(css).toContain('.eco-reduced-motion .aether-glass-capsule');
     expect(css).toContain('.high-contrast .aether-glass');
+
+    // Wave 2/3 CSS audit: bundle is fresh and zero-blur floating popovers/capsules never invoke backdrop-filter: blur()
+    expect(rendererBundleIsStale()).toBe(false);
+    const glassPopoverRule = css.match(/\.aether-glass-popover\{[^}]+\}/)?.[0] ?? '';
+    const glassCapsuleRule = css.match(/\.aether-glass-capsule\{[^}]+\}/)?.[0] ?? '';
+    expect(glassPopoverRule).toBeTruthy();
+    expect(glassCapsuleRule).toBeTruthy();
+    expect(glassPopoverRule).not.toMatch(/backdrop-filter:\s*blur/i);
+    expect(glassCapsuleRule).not.toMatch(/backdrop-filter:\s*blur/i);
+
+    // Eco & OS prefers-reduced-motion suppress .animate-spin and .animate-pulse
+    expect(css).toMatch(
+      /\.eco-reduced-motion\s+\.aether-pop-in[\s\S]*?\.eco-reduced-motion\s+\.animate-spin[\s\S]*?\.eco-reduced-motion\s+\.animate-pulse\{animation:\s*none\s*!important\}/
+    );
+    const prmBlock =
+      css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\{[\s\S]*?\}\s*\}/)?.[0] ?? '';
+    expect(prmBlock).toContain('.animate-spin');
+    expect(prmBlock).toContain('.animate-pulse');
+    expect(prmBlock).toMatch(/\.aether-glass,[\s\S]*?\.aether-glass-popover,[\s\S]*?\.aether-glass-capsule[\s\S]*?backdrop-filter:\s*none\s*!important/);
   });
 
   it('verifies production JS bundle excludes previewFallback mock completely', () => {

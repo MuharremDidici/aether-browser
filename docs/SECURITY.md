@@ -17,7 +17,7 @@ Four concentric trust boundaries protect the user:
    - `__aetherScrollY`: scroll position updates (`u64` clamped to `u32`).
 2. **Boundary B (Chrome UI `aether://localhost` → Rust Host):** The React Chrome UI is compiled into `aether-browser.exe` via `rust-embed` (`crates/aether-app/src/assets.rs`) and served exclusively from `aether://localhost` (rejecting all other hosts and `..`/`\` path traversal) with a strict Content Security Policy. Its `wry` JSON-RPC `ipc_handler` accepts only typed `IPC_INVOKE.*` channels.
 3. **Boundary C (WebView2 Network & Navigation Edge → `aether-shield` & `aether-tunnel`):** Every navigation (`NavigationStarting`), popup (`NewWindowRequested`), permission prompt (`PermissionRequested`), certificate error (`ServerCertificateErrorDetected`), and resource request (`add_WebResourceRequested`) passes through `crates/aether-app/src/webview2_hooks/` and `aether-shield` before network bytes or unsafe schemes are processed, with outbound traffic optionally isolated through the local `crates/aether-tunnel` proxy.
-4. **Boundary D (Rust Host → Disk & Clipboard Storage):** Password Vault secrets are encrypted at rest by **`crates/aether-vault`** using pure-Rust **AES-256-GCM with AAD**, **`scrypt` (`log_n = 17`)**, whole-vault **HMAC-SHA256**, persistent lockout tracking (`vault.lockout.json`), and full **`zeroize`** memory wiping. AI API keys (`aiApiKey`) are encrypted in `settings.json` via Windows **DPAPI** (`crates/aether-core/src/secrets.rs`), and copied secrets use native Win32 clipboard scrubbing (`clipboard:*`).
+4. **Boundary D (Rust Host → Disk & Clipboard Storage):** `StorageManager::try_new` acquires an exclusive OS `profile.lock` on the profile directory before loading state. Password Vault secrets are encrypted at rest by **`crates/aether-vault`** using pure-Rust **AES-256-GCM with AAD**, **`scrypt` (`log_n = 17`)**, whole-vault **HMAC-SHA256**, persistent lockout tracking (`vault.lockout.json`), and full **`zeroize`** memory wiping. AI API keys (`aiApiKey`) are encrypted in `settings.json` via Windows **DPAPI** (`crates/aether-core/src/secrets.rs`), and copied secrets use native Win32 clipboard scrubbing (`clipboard:*`).
 
 ---
 
@@ -96,19 +96,8 @@ Implemented in 100% pure Rust (`aes-gcm`, `scrypt`, `sha2`, `rand`, `zeroize`) w
 
 - **Master Password Policy & Auto v1 → v2 Migration:** Minimum **10 characters** enforced in both Rust (`MIN_MASTER_PASSWORD_LEN = 10`) and UI (`VaultPage.tsx`). Legacy v1 vaults automatically migrate to v2 (per-entry AAD + whole-vault HMAC-SHA256) on successful unlock.
 - **Key Derivation (`scrypt`):** Derives a 256-bit master key using `scrypt` (`log_n = 17` / `N = 131,072`, `r = 8`, `p = 1` in production; `log_n = 12` under `#[cfg(test)]`) with a 32-byte `OsRng` salt and strict KDF deserialization bounds (`log_n 12..=18`, `r 1..=8`, `p 1..=4`, `MAX_SCRYPT_MEM_BYTES = 256 MiB` memory cap, `salt >= 16` bytes) to prevent KDF DoS/downgrade attacks.
-- **Per-Entry AES-256-GCM + AAD, Whole-Vault HMAC-SHA256 & Corruption Distinction:**
-  - Every entry is encrypted with a fresh 12-byte `OsRng` nonce and explicit Additional Authenticated Data (AAD) binding the entry ID and vault version (`version = 2`).
-  - A whole-vault **HMAC-SHA256** integrity MAC covers the version, KDF header, verifier, and all sorted entries, detecting offline entry deletion, truncation, or swapping.
-  - Vault loading distinguishes missing files from corrupted `vault.enc.json` files (marking corrupted vaults as initialized and refusing `setup`/`unlock` so data is never silently overwritten).
-- **Persistent Brute-Force Resistance & Monotonic Idle Auto-Lock:**
-  - **5 consecutive failed unlocks** trigger exponential backoff lockout (`30 s` base up to `1 hour`), persisted across restarts in **`vault.lockout.json`** and surfaced live in `VaultPage.tsx`.
-  - Monotonic `Instant`-backed auto-lock is enforced across all vault accessors (`status`, `list`, `get`, `save`, `delete`, `totp`, `health`, etc.) honoring `autoLockMinutes` (default `15 min`).
-- **Full Memory Zeroization (`zeroize`), DPAPI `aiApiKey` & Native Clipboard Scrubbing:**
-  - Derived keys, MAC subkeys, temporary plaintext buffers, and every in-memory `VaultEntry` secret (`password`, `totp_secret`, `notes`) are explicitly zeroized on `lock()` and `Drop`.
-  - AI provider credentials (`aiApiKey`) are encrypted at rest inside `settings.json` using Windows **DPAPI** (`CryptProtectData` / `CryptUnprotectData` in `crates/aether-core/src/secrets.rs`).
-  - Native Win32 clipboard scrubbing (`clipboard:write-sensitive`, `clipboard:clear-if-matches`) clears copied secrets after timeout only if the clipboard contents still match the secret.
-- **Vault Pro Capabilities:**
-  - **PSL-Aware Origin Matching (`origins_match`):** Matches scheme + port + eTLD+1 (recognizing multi-tenant public suffixes like `github.io`, `vercel.app`, `pages.dev`, `co.uk`, `com.tr`).
+- **Whole-Vault Integrity & Corruption Distinction:** `vault.enc.json` includes a whole-vault **HMAC-SHA256** (`integrityMac`) covering version, KDF header, verifier, and sorted entries, and `StorageManager::try_new` acquires an exclusive OS `profile.lock` on the profile directory to prevent concurrent multi-process disk corruption.
+- **PSL-Aware Origin Matching (`origins_match`):** Uses `aether_core::net::PUBLIC_SUFFIXES` (sorted longest-suffix-first) to match scheme + port + eTLD+1 across multi-tenant public suffixes (`s3.amazonaws.com`, `github.io`, `vercel.app`, `pages.dev`, `co.uk`, `com.tr`).
   - **RFC 6238 TOTP 2FA Authenticator:** Pure-Rust HMAC-SHA1 Base32 TOTP generation with 30-second countdown.
   - **Unbiased CSPRNG Password Generator:** `OsRng` rejection sampling supporting configurable length (`8–64`) and uppercase/lowercase/digits/symbols options.
   - **Password Health & HIBP Breach Analyzer:** Computes a `0–100` vault security score flagging weak/common, short, reused, aged (`180+ days`), and 2FA-missing credentials, plus k-anonymity HIBP breach checks (`vault:check-breaches`, sending only the 5-hex SHA-1 prefix).
@@ -130,8 +119,9 @@ Implemented in 100% pure Rust (`aes-gcm`, `scrypt`, `sha2`, `rand`, `zeroize`) w
 
 ### 6.3 `aether-tunnel` Isolation & SSRF Defense (`crates/aether-tunnel`)
 - **Host & SSRF Hardening (`security.rs`):** Rejects short/octal/hex IPv4 forms, loopback/self-loop targets, and cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`, `metadata.azure.com`, etc.) across all proxy modes.
-- **Local Proxy Authentication (`proxy.rs`):** Enforces constant-time Basic `Proxy-Authorization` validation returning `407 Proxy Authentication Required` to unauthorized local callers.
+- **Local Proxy Authentication (`proxy.rs` & `tab_hooks.rs`):** `AppRuntime` generates a random per-session `(proxy_auth_realm, proxy_auth_password)` pair; `aether-tunnel` enforces constant-time Basic `Proxy-Authorization` validation returning `407 Proxy Authentication Required` to unauthorized local callers, while child WebView2 instances respond via `ICoreWebView2_10::add_BasicAuthenticationRequested` only when the challenge matches `Basic realm="{realm}"`.
+- **Multi-Window Partition Safety (`app_runtime.rs`, `ipc_security.rs`, `ipc_workspaces.rs`):** `mounted_partitions` refcounting + `pending_partition_wipes` prevent deleting workspace partitions on disk while sibling windows still mount them.
 - **Fail-Closed DoH & HTTPS Exit-IP Probes (`upstream.rs`, `doh.rs`):** DNS-over-HTTPS fails closed when configured (no silent cleartext DNS fallback) and exit-IP diagnostics probe exclusively over HTTPS.
 
 ### 6.4 Private-Mode & Forgetful-Domain Guards (`translator.rs`, `ipc_media_ai.rs`)
-- **No External Leakage in Private Mode:** Private tabs and forgetful-domain pages block external AI page-context extraction and cloud translation calls, and keep captured screenshots strictly in-memory without writing history or disk artifacts.
+- **No External Leakage in Private Mode:** Private tabs and forgetful-domain pages block external AI page-context extraction and cloud translation calls, keep captured screenshots strictly in-memory without writing history or disk artifacts, and support immediate AI request cancellation via `ai:cancel`.

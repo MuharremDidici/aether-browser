@@ -63,7 +63,6 @@ import type {
 } from '../src/renderer/src/store/types';
 import { createPreviewFallbackAPI } from '../src/renderer/src/services/aetherClient';
 import { Titlebar } from '../src/renderer/src/components/Titlebar';
-import { Toolbar } from '../src/renderer/src/components/Toolbar';
 import { UnifiedIslandBar } from '../src/renderer/src/components/UnifiedIslandBar';
 import { VerticalTabBar } from '../src/renderer/src/components/VerticalTabBar';
 import { HorizontalTabStrip } from '../src/renderer/src/components/chrome/HorizontalTabStrip';
@@ -155,7 +154,10 @@ function TestProviders({
 
   const settingsValue: SettingsCoreContextValue = {
     settings: { ...DEFAULT_SETTINGS, language: 'en', ...(opts.settings ?? {}) },
-    setSettings: vi.fn(),
+    accentId: 'indigo',
+    setAccentId: vi.fn(),
+    customAccentHex: '',
+    setCustomAccentHex: vi.fn(),
     hydrated: true,
   };
 
@@ -167,10 +169,10 @@ function TestProviders({
       width: 1280,
       height: 800,
     },
-    setWindowState: vi.fn(),
   };
 
   const tabsValue: TabsCoreContextValue = {
+    ready: true,
     tabs,
     workspaceTabs,
     activeTabId,
@@ -186,6 +188,8 @@ function TestProviders({
       activePane: 'left',
       ratio: 0.5,
     },
+    uncleanShutdown: false,
+    dismissCrashBanner: vi.fn(),
     closeTabsToRight: vi.fn(),
     openInternalPage: vi.fn(),
     toggleReaderMode: vi.fn(async () => {}),
@@ -287,25 +291,22 @@ function TestProviders({
     setPasswordPrompt: vi.fn(),
     lastScreenshot: null,
     setLastScreenshot: vi.fn(),
-    clearDataModalOpen: false,
-    setClearDataModalOpen: vi.fn(),
   };
 
   const appUpdateValue: AppUpdateContextValue = {
     updateState: {
       status: 'idle',
       currentVersion: '1.0.0',
-      percent: 0,
-      transferredBytes: 0,
+      downloadedBytes: 0,
       totalBytes: 0,
-      autoCheckEnabled: true,
+      percent: 0,
+      sha256Verified: true,
     },
     bannerDismissed: false,
     dismissBanner: vi.fn(),
-    checkForUpdates: vi.fn(async () => {}),
-    downloadUpdate: vi.fn(async () => {}),
-    installAndRestart: vi.fn(async () => {}),
-    setAutoCheckEnabled: vi.fn(async () => {}),
+    checkForUpdates: vi.fn(async () => null),
+    downloadUpdate: vi.fn(async () => null),
+    installAndRestart: vi.fn(async () => true),
     ...(opts.appUpdate ?? {}),
   };
 
@@ -321,7 +322,10 @@ function TestProviders({
     updateSiteBoost: vi.fn(async () => {}),
     resetSiteBoost: vi.fn(async () => {}),
   };
-  const siteSecValue: SiteSecurityContextValue = { activeSiteSecurity: null };
+  const siteSecValue: SiteSecurityContextValue = {
+    activeSiteSecurity: null,
+    refreshSiteSecurity: vi.fn(async () => {}),
+  };
   const translateValue: TranslateStatesContextValue = { translateStates: {} };
 
   return (
@@ -540,7 +544,7 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
   it('6. NavigationCluster does not leak global history into Private tabs/workspaces when getNavHistory is empty', async () => {
     const base = createPreviewFallbackAPI();
     const historyQuery = vi.fn(async (): Promise<HistoryEntry[]> => [
-      { id: 'h1', url: 'https://secret.example', title: 'Secret', visitedAt: 1, visitCount: 1 },
+      { id: 'h1', url: 'https://secret.example', title: 'Secret', lastVisitedAt: 1, visitCount: 1 },
     ]);
     const api: AetherAPI = {
       ...base,
@@ -861,11 +865,13 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
               url: 'https://example.com/file.zip',
               filename: 'file.zip',
               savePath: '/tmp/file.zip',
+              mimeType: 'application/zip',
               state: 'progressing',
               receivedBytes: 0,
               totalBytes: 0,
-              speedBps: 0,
+              speedBytesPerSec: 0,
               startedAt: 1,
+              isDangerous: false,
             },
           ],
           metrics: {
@@ -955,9 +961,9 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
               currentVersion: '1.0.0',
               latestVersion: '1.1.0',
               percent: 37,
-              transferredBytes: 37,
+              downloadedBytes: 37,
               totalBytes: 100,
-              autoCheckEnabled: true,
+              sha256Verified: true,
             },
           },
         }}
@@ -1039,7 +1045,14 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
       ...base,
       screenshot: {
         ...base.screenshot,
-        capture: vi.fn(async () => ({ ok: false, dataUrl: '', width: 0, height: 0, error: 'fail' })),
+        capture: vi.fn(async () => ({
+          ok: false,
+          mode: 'region' as const,
+          dataUrl: '',
+          width: 0,
+          height: 0,
+          error: 'fail',
+        })),
       },
     };
     const { container: rcContainer, unmount: unmountRc } = render(
@@ -1067,11 +1080,11 @@ describe('Wave 2 Chrome Fixes (#13 audit resolution)', () => {
     unmountRc();
 
     // 13d: BookmarksBar closes context menu immediately on async remove click
-    let resolveRemove!: () => void;
+    let resolveRemove!: (ok?: boolean) => void;
     const removeBm = vi.fn(
       () =>
-        new Promise<void>((resolve) => {
-          resolveRemove = resolve;
+        new Promise<boolean>((resolve) => {
+          resolveRemove = (ok = true) => resolve(ok);
         })
     );
     const { unmount: unmountBm } = render(

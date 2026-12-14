@@ -357,7 +357,9 @@ describe('UI/UX, Security, Accessibility & Performance Audit', () => {
 
   it('eliminates fullscreen bottom bars, clears cutouts, resets insets, and exposes maxButtonRect', () => {
     const appSrc = fs.readFileSync(path.join(ROOT, 'src/renderer/src/App.tsx'), 'utf8');
-    expect(appSrc).toContain('{!isFullScreen && currentPrompt && <PermissionPromptBanner />}');
+    expect(appSrc).toContain('<PermissionPromptRegion isFullScreen={isFullScreen} />');
+    expect(appSrc).toContain('<UpdateBannerRegion isFullScreen={isFullScreen} />');
+    expect(appSrc).toMatch(/if\s*\(isFullScreen\s*\|\|\s*!currentPrompt\)\s*return null;\s*return\s*<PermissionPromptBanner\s*\/>/);
     expect(appSrc).toContain('{!isFullScreen && showUpdateBanner && <UpdateBanner />}');
     expect(appSrc).toContain('{!isFullScreen && zenMode && <ZenCommandIsland />}');
     expect(appSrc).toContain('{!isFullScreen && <StatusBarPill />}');

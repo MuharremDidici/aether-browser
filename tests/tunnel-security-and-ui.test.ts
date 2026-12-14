@@ -8,8 +8,10 @@ import {
   DEFAULT_TUNNEL_CONFIG,
   DEFAULT_TUNNEL_STATUS,
   OverlayContext,
+  SettingsCoreContext,
   TunnelContext,
   useOverlay,
+  useSettingsCore,
   useTunnel,
   type OverlayContextValue,
   type TunnelContextValue,
@@ -95,7 +97,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
   it('implements mode switching, config clamping, circuit rotation, and tests in preview fallback API', async () => {
     const api = createPreviewFallbackAPI();
     const events: TunnelStatus[] = [];
-    const unsub = api.tunnel.onStatusChanged((s) => events.push(s));
+    const unsub = api.on.tunnelStatusChanged((s) => events.push(s));
 
     const snapshot = await api.app.getSnapshot();
     expect(snapshot.settings.tunnel).toEqual(DEFAULT_TUNNEL_CONFIG);
@@ -228,7 +230,7 @@ describe('Aether Tunnel Defaults & Preview Fallback API', () => {
     );
 
     const received: TunnelStatus[] = [];
-    const unsub = api.tunnel.onStatusChanged((s) => received.push(s));
+    const unsub = api.on.tunnelStatusChanged((s) => received.push(s));
 
     await api.tunnel.getStatus();
     await api.tunnel.setMode('fast-dpi');
@@ -491,7 +493,13 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
   });
 
   it('renders Toolbar TunnelStatusButton across off, fast-dpi, tor-connecting, and error states, and PrivacySecuritySection tunnel card', () => {
-    function ToolbarHarness({ status }: { status: TunnelStatus }) {
+    function ToolbarHarness({
+      status,
+      ecoReducedMotion = true,
+    }: {
+      status: TunnelStatus;
+      ecoReducedMotion?: boolean;
+    }) {
       const tunnelCtx: TunnelContextValue = {
         tunnelStatus: status,
         tunnelConfig: DEFAULT_TUNNEL_CONFIG,
@@ -503,14 +511,29 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
         newTorCircuit: async () => true,
         testTunnelConnection: async () => null,
       };
+      const baseSettings = useSettingsCore();
+      const settingsCtx = {
+        ...baseSettings,
+        settings: {
+          ...baseSettings.settings,
+          eco: {
+            ...baseSettings.settings.eco,
+            mode: ecoReducedMotion ? ('eco' as const) : ('balanced' as const),
+          },
+        },
+      };
       return React.createElement(
-        TunnelContext.Provider,
-        { value: tunnelCtx },
-        React.createElement(Toolbar)
+        SettingsCoreContext.Provider,
+        { value: settingsCtx },
+        React.createElement(
+          TunnelContext.Provider,
+          { value: tunnelCtx },
+          React.createElement(Toolbar)
+        )
       );
     }
 
-    const renderToolbar = (status: TunnelStatus) =>
+    const renderToolbar = (status: TunnelStatus, ecoReducedMotion = true) =>
       renderToStaticMarkup(
         React.createElement(
           BrowserProvider,
@@ -518,7 +541,7 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
           React.createElement(
             I18nProvider,
             null,
-            React.createElement(ToolbarHarness, { status })
+            React.createElement(ToolbarHarness, { status, ecoReducedMotion })
           )
         )
       );
@@ -556,12 +579,27 @@ describe('Tunnel Store, TunnelPopover, Toolbar & PrivacySettings UI', () => {
     expect(proxyToolbar).toContain('>Proxy<');
     expect(proxyToolbar).toContain('border-[var(--aether-warning-border)]');
 
-    const torConnectingToolbar = renderToolbar({
-      ...DEFAULT_TUNNEL_STATUS,
-      mode: 'tor',
-      state: 'connecting',
-      torBootstrapPercent: 42,
-    });
+    const torConnectingEcoToolbar = renderToolbar(
+      {
+        ...DEFAULT_TUNNEL_STATUS,
+        mode: 'tor',
+        state: 'connecting',
+        torBootstrapPercent: 42,
+      },
+      true
+    );
+    expect(torConnectingEcoToolbar).toContain('Tor %42');
+    expect(torConnectingEcoToolbar).not.toContain('animate-pulse');
+
+    const torConnectingToolbar = renderToolbar(
+      {
+        ...DEFAULT_TUNNEL_STATUS,
+        mode: 'tor',
+        state: 'connecting',
+        torBootstrapPercent: 42,
+      },
+      false
+    );
     expect(torConnectingToolbar).toContain('Tor %42');
     expect(torConnectingToolbar).toContain('animate-pulse');
 

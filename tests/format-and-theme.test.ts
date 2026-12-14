@@ -122,13 +122,23 @@ describe('theme.ts utilities', () => {
   it('applies dark, midnight, light, system, accent, and eco-reduced-motion classes to documentElement', () => {
     const classes = new Set<string>();
     const props = new Map<string, string>();
+    const attrs = new Map<string, string>();
     Object.defineProperty(globalThis, 'document', {
       value: {
         documentElement: {
           classList: {
             add: (...cs: string[]) => cs.forEach((c) => classes.add(c)),
             remove: (...cs: string[]) => cs.forEach((c) => classes.delete(c)),
+            contains: (c: string) => classes.has(c),
+            toggle: (c: string, force?: boolean) => {
+              const next = force ?? !classes.has(c);
+              if (next) classes.add(c);
+              else classes.delete(c);
+              return next;
+            },
           },
+          setAttribute: (k: string, v: string) => attrs.set(k, v),
+          removeAttribute: (k: string) => attrs.delete(k),
           style: {
             setProperty: (k: string, v: string) => props.set(k, v),
           },
@@ -197,6 +207,7 @@ describe('theme.ts utilities', () => {
 
     const classes = new Set<string>();
     const props = new Map<string, string>();
+    const attrs = new Map<string, string>();
     const map = new Map<string, string>();
     Object.defineProperty(globalThis, 'localStorage', {
       value: {
@@ -212,7 +223,16 @@ describe('theme.ts utilities', () => {
           classList: {
             add: (...cs: string[]) => cs.forEach((c) => classes.add(c)),
             remove: (...cs: string[]) => cs.forEach((c) => classes.delete(c)),
+            contains: (c: string) => classes.has(c),
+            toggle: (c: string, force?: boolean) => {
+              const next = force ?? !classes.has(c);
+              if (next) classes.add(c);
+              else classes.delete(c);
+              return next;
+            },
           },
+          setAttribute: (k: string, v: string) => attrs.set(k, v),
+          removeAttribute: (k: string) => attrs.delete(k),
           style: {
             setProperty: (k: string, v: string) => props.set(k, v),
           },
@@ -243,13 +263,23 @@ describe('theme.ts utilities', () => {
   it('toggles .high-contrast and enforces WCAG AAA (>=7:1) accent text contrast', () => {
     const classes = new Set<string>();
     const props = new Map<string, string>();
+    const attrs = new Map<string, string>();
     Object.defineProperty(globalThis, 'document', {
       value: {
         documentElement: {
           classList: {
             add: (...cs: string[]) => cs.forEach((c) => classes.add(c)),
             remove: (...cs: string[]) => cs.forEach((c) => classes.delete(c)),
+            contains: (c: string) => classes.has(c),
+            toggle: (c: string, force?: boolean) => {
+              const next = force ?? !classes.has(c);
+              if (next) classes.add(c);
+              else classes.delete(c);
+              return next;
+            },
           },
+          setAttribute: (k: string, v: string) => attrs.set(k, v),
+          removeAttribute: (k: string) => attrs.delete(k),
           style: {
             setProperty: (k: string, v: string) => props.set(k, v),
           },
