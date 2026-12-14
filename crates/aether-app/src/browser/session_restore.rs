@@ -60,7 +60,7 @@ impl BrowserEngine {
                             });
                         }
                     }
-                    self.closed_tabs.truncate(25);
+                    self.closed_tabs.truncate(super::MAX_CLOSED_TABS);
 
                     let valid_ws: std::collections::HashSet<&str> =
                         self.workspaces.iter().map(|w| w.id.as_str()).collect();

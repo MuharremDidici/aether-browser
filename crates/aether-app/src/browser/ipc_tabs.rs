@@ -259,6 +259,13 @@ impl BrowserEngine {
     }
 
     pub fn on_tab_navigated(&mut self, tab_id: &str, url: String, window: &Window) {
+        if !webview2_hooks::navigation_gate::is_file_scheme_uri(&url)
+            && !url.is_empty()
+            && !url.eq_ignore_ascii_case("about:blank")
+        {
+            self.pending_allowed_local_files.remove(tab_id);
+            webview2_hooks::reset_allowed_local_file_for_tab(tab_id);
+        }
         let old_url = self
             .tabs
             .iter()
@@ -828,7 +835,7 @@ impl BrowserEngine {
                 );
             }
         }
-        self.closed_tabs.truncate(30);
+        self.closed_tabs.truncate(super::MAX_CLOSED_TABS);
 
         if closed_private {
             self.wipe_private_context_if_empty();
@@ -891,32 +898,29 @@ impl BrowserEngine {
         closed_count
     }
 
-    pub fn on_native_context_action(
+    /// Shared dispatcher for page/element context-menu actions invoked either natively
+    /// (`on_native_context_action`) or via Chrome IPC (`handle_tab_context_action`).
+    fn execute_shared_tab_context_action(
         &mut self,
-        tab_id: String,
-        action: String,
-        payload: String,
+        tab_id: &str,
+        action: &str,
+        payload: &str,
         window: &Window,
-    ) {
-        match action.as_str() {
+    ) -> bool {
+        match action {
             "open-link-tab" => {
                 if !payload.is_empty() {
-                    self.open_new_tab_from_link(payload, &tab_id, false, window);
+                    self.open_new_tab_from_link(payload.to_string(), tab_id, false, window);
                 }
             }
             "open-link-window" => {
-                self.open_link_in_window(payload, &tab_id, window);
-            }
-            "copy-link" => {
-                if !payload.is_empty() {
-                    webview2_hooks::write_text_to_clipboard(&payload);
-                }
+                self.open_link_in_window(payload.to_string(), tab_id, window);
             }
             "open-link-split" => {
-                self.open_link_in_split(payload, &tab_id, window);
+                self.open_link_in_split(payload.to_string(), tab_id, window);
             }
             "open-link-private" => {
-                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(payload) {
                     let private_ws_id = self.private_workspace_id();
                     self.create_tab(
                         Some(safe),
@@ -931,51 +935,72 @@ impl BrowserEngine {
                 }
             }
             "open-image-tab" => {
-                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
-                    self.open_new_tab_from_link(safe, &tab_id, false, window);
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(payload) {
+                    self.open_new_tab_from_link(safe, tab_id, false, window);
                 }
             }
             "copy-image" => {
                 if !payload.is_empty() {
-                    webview2_hooks::write_text_to_clipboard(&payload);
-                }
-            }
-            "save-image" => {
-                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
-                    self.spawn_save_image_task(String::new(), tab_id, safe);
+                    webview2_hooks::write_text_to_clipboard(payload);
                 }
             }
             "save-reading-list" => {
-                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(payload) {
                     self.storage_lock()
                         .add_reading_list_item(safe.clone(), safe, None);
                 }
             }
             "search-selection" => {
                 if !payload.is_empty() {
-                    self.on_selection_toolbar_action(tab_id, "search".into(), payload, window);
+                    self.on_selection_toolbar_action(
+                        tab_id.to_string(),
+                        "search".into(),
+                        payload.to_string(),
+                        window,
+                    );
                 }
             }
             "translate-selection" => {
-                self.on_selection_toolbar_action(tab_id, "translate".into(), payload, window);
+                if !payload.is_empty() {
+                    self.on_selection_toolbar_action(
+                        tab_id.to_string(),
+                        "translate".into(),
+                        payload.to_string(),
+                        window,
+                    );
+                }
             }
             "translate-page" => {
                 let target_lang = self.storage_lock().settings().language;
-                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                if let Some(wv) = self.tab_webviews.get(tab_id) {
                     webview2_hooks::extract_translatable_nodes_async(
                         wv,
-                        tab_id,
+                        tab_id.to_string(),
                         target_lang,
                         String::new(),
                         self.proxy.clone(),
                     );
+                } else {
+                    self.emit(
+                        "event:translate-state",
+                        json!({
+                            "tabId": tab_id,
+                            "translated": false,
+                            "targetLang": target_lang,
+                            "count": 0,
+                            "error": "Active tab cannot be translated",
+                        }),
+                    );
                 }
             }
+            "view-source" => {
+                self.open_view_source_for_tab(tab_id, window);
+            }
             "pip" => {
-                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                if let Some(wv) = self.tab_webviews.get(tab_id) {
                     webview2_hooks::control_tab_media_async(
                         wv,
-                        tab_id,
+                        tab_id.to_string(),
                         "pip",
                         String::new(),
                         self.proxy.clone(),
@@ -984,13 +1009,44 @@ impl BrowserEngine {
             }
             "save-pdf" => {
                 let dl_dir = self.resolve_download_dir();
-                if let Some(wv) = self.tab_webviews.get(&tab_id) {
+                if let Some(wv) = self.tab_webviews.get(tab_id) {
                     webview2_hooks::print_to_pdf_async(
                         wv,
                         dl_dir,
                         String::new(),
                         self.proxy.clone(),
                     );
+                }
+            }
+            "inspect" => {
+                if let Some(wv) = self.tab_webviews.get(tab_id) {
+                    webview2_hooks::open_devtools(wv);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn on_native_context_action(
+        &mut self,
+        tab_id: String,
+        action: String,
+        payload: String,
+        window: &Window,
+    ) {
+        if self.execute_shared_tab_context_action(&tab_id, &action, &payload, window) {
+            return;
+        }
+        match action.as_str() {
+            "copy-link" => {
+                if !payload.is_empty() {
+                    webview2_hooks::write_text_to_clipboard(&payload);
+                }
+            }
+            "save-image" => {
+                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
+                    self.spawn_save_image_task(String::new(), tab_id, safe);
                 }
             }
             "screenshot" => {
@@ -1055,14 +1111,6 @@ impl BrowserEngine {
                             }
                         });
                     });
-                }
-            }
-            "view-source" => {
-                self.open_view_source_for_tab(&tab_id, window);
-            }
-            "inspect" => {
-                if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::open_devtools(wv);
                 }
             }
             _ => {}
@@ -1768,6 +1816,9 @@ impl BrowserEngine {
             .unwrap_or("")
             .to_string();
 
+        if self.execute_shared_tab_context_action(&tab_id, action, &payload, window) {
+            return json!({ "ok": true });
+        }
         match action {
             "copy" => {
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
@@ -1794,96 +1845,6 @@ impl BrowserEngine {
             }
             "copy-text" => {
                 webview2_hooks::write_text_to_clipboard(&payload);
-            }
-            "inspect" => {
-                if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::open_devtools(wv);
-                }
-            }
-            "open-link-tab" => {
-                if !payload.is_empty() {
-                    self.open_new_tab_from_link(payload, &tab_id, false, window);
-                }
-            }
-            "open-link-window" => {
-                self.open_link_in_window(payload, &tab_id, window);
-            }
-            "open-link-private" => {
-                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
-                    let private_ws_id = self.private_workspace_id();
-                    self.create_tab(
-                        Some(safe),
-                        Some(private_ws_id),
-                        None,
-                        true,
-                        false,
-                        Some(true),
-                        None,
-                        window,
-                    );
-                }
-            }
-            "open-link-split" => {
-                self.open_link_in_split(payload, &tab_id, window);
-            }
-            "open-image-tab" => {
-                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
-                    self.open_new_tab_from_link(safe, &tab_id, false, window);
-                }
-            }
-            "copy-image" => {
-                if !payload.is_empty() {
-                    webview2_hooks::write_text_to_clipboard(&payload);
-                }
-            }
-            "save-reading-list" => {
-                if let Ok(safe) = super::ipc_data::validate_http_https_url(&payload) {
-                    self.storage_lock()
-                        .add_reading_list_item(safe.clone(), safe, None);
-                }
-            }
-            "search-selection" if !payload.is_empty() => {
-                self.on_selection_toolbar_action(tab_id, "search".into(), payload, window);
-            }
-            "translate-selection" if !payload.is_empty() => {
-                self.on_selection_toolbar_action(tab_id, "translate".into(), payload, window);
-            }
-            "translate-page" => {
-                let target_lang = self.storage_lock().settings().language;
-                if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::extract_translatable_nodes_async(
-                        wv,
-                        tab_id,
-                        target_lang,
-                        String::new(),
-                        self.proxy.clone(),
-                    );
-                }
-            }
-            "view-source" => {
-                self.open_view_source_for_tab(&tab_id, window);
-            }
-            "pip" => {
-                if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::control_tab_media_async(
-                        wv,
-                        tab_id,
-                        "pip",
-                        String::new(),
-                        self.proxy.clone(),
-                    );
-                }
-            }
-            "save-pdf" => {
-                let dl_dir = self.resolve_download_dir();
-                if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    webview2_hooks::print_to_pdf_async(
-                        wv,
-                        dl_dir,
-                        String::new(),
-                        self.proxy.clone(),
-                    );
-                }
             }
             _ => {
                 return json!({ "ok": false });

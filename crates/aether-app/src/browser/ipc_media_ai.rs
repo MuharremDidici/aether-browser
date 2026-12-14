@@ -7,10 +7,15 @@ use crate::translator;
 use crate::webview2_hooks;
 use aether_core::models::{BrowserSettings, TabMediaInfo, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tao::window::Window;
 
 pub struct AiPageContextRequest {
     pub ipc_id: String,
+    pub request_id: String,
+    pub cancel_flag: Arc<AtomicBool>,
     pub messages: Vec<(String, String)>,
     pub page_title: String,
     pub page_url: String,
@@ -18,6 +23,49 @@ pub struct AiPageContextRequest {
     pub summarize_lang: Option<String>,
     pub tab_is_private: bool,
     pub draft_config: Option<DraftAiConfig>,
+}
+
+pub(crate) fn cancel_active_ai_requests(
+    active: &mut HashMap<String, (String, Arc<AtomicBool>)>,
+    pending_jobs: &mut HashMap<String, PendingAiJob>,
+    request_id: Option<&str>,
+) -> Vec<String> {
+    active.retain(|_, (_, flag)| Arc::strong_count(flag) > 1);
+    let mut cancelled_ipc_ids = Vec::new();
+    match request_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(target_id) => {
+            if let Some((ipc_id, flag)) = active.remove(target_id) {
+                flag.store(true, Ordering::Release);
+                cancelled_ipc_ids.push(ipc_id);
+            }
+            let job_keys: Vec<String> = pending_jobs
+                .iter()
+                .filter(|(_, job)| job.request_id == target_id || job.ipc_id == target_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for key in job_keys {
+                if let Some(job) = pending_jobs.remove(&key) {
+                    job.cancel_flag.store(true, Ordering::Release);
+                    if !cancelled_ipc_ids.contains(&job.ipc_id) {
+                        cancelled_ipc_ids.push(job.ipc_id);
+                    }
+                }
+            }
+        }
+        None => {
+            for (_, (ipc_id, flag)) in active.drain() {
+                flag.store(true, Ordering::Release);
+                cancelled_ipc_ids.push(ipc_id);
+            }
+            for (_, job) in pending_jobs.drain() {
+                job.cancel_flag.store(true, Ordering::Release);
+                if !cancelled_ipc_ids.contains(&job.ipc_id) {
+                    cancelled_ipc_ids.push(job.ipc_id);
+                }
+            }
+        }
+    }
+    cancelled_ipc_ids
 }
 
 pub(crate) fn parse_draft_ai_config(obj: &Value) -> Option<DraftAiConfig> {
@@ -264,9 +312,24 @@ impl BrowserEngine {
         // Intercept AI Assistant DOM text extractions cleanly
         if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
             if let Some(job) = self.pending_ai_jobs.remove(&ipc_id) {
+                if job.cancel_flag.load(Ordering::Acquire) {
+                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                        id: job.ipc_id,
+                        ok: true,
+                        payload: json!({
+                            "ok": false,
+                            "message": "",
+                            "error": "Request cancelled",
+                            "cancelled": true,
+                        }),
+                    });
+                    return;
+                }
                 let page_text: String = texts.join("\n").chars().take(12_000).collect();
                 let _ = self.proxy.send_event(UserEvent::AiPageContextReady {
                     ipc_id: job.ipc_id,
+                    request_id: job.request_id,
+                    cancel_flag: job.cancel_flag,
                     messages: job.messages,
                     page_title: job.page_title,
                     page_url: job.page_url,
@@ -305,7 +368,7 @@ impl BrowserEngine {
         });
     }
 
-    pub fn on_translate_dom_extract_failed(&mut self, _tab_id: String, ipc_id: String) {
+    pub fn on_translate_dom_extract_failed(&mut self, tab_id: String, ipc_id: String) {
         if ipc_id.starts_with(AI_EXTRACT_PREFIX) {
             if let Some(job) = self.pending_ai_jobs.remove(&ipc_id) {
                 let _ = self.proxy.send_event(UserEvent::ResolveIpc {
@@ -320,6 +383,20 @@ impl BrowserEngine {
             }
             return;
         }
+        if ipc_id.is_empty() {
+            let target_lang = self.storage_lock().settings_ref().language.clone();
+            self.emit(
+                "event:translate-state",
+                json!({
+                    "tabId": tab_id,
+                    "translated": false,
+                    "targetLang": target_lang,
+                    "count": 0,
+                    "error": "Failed to extract page content for translation",
+                }),
+            );
+            return;
+        }
         let _ = self.proxy.send_event(UserEvent::ResolveIpc {
             id: ipc_id,
             ok: true,
@@ -330,6 +407,8 @@ impl BrowserEngine {
     pub fn on_ai_page_context_ready(&self, req: AiPageContextRequest) {
         let AiPageContextRequest {
             ipc_id,
+            request_id: _request_id,
+            cancel_flag,
             mut messages,
             page_title,
             page_url,
@@ -338,6 +417,19 @@ impl BrowserEngine {
             tab_is_private,
             draft_config,
         } = req;
+        if cancel_flag.load(Ordering::Acquire) {
+            let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                id: ipc_id,
+                ok: true,
+                payload: json!({
+                    "ok": false,
+                    "message": "",
+                    "error": "Request cancelled",
+                    "cancelled": true,
+                }),
+            });
+            return;
+        }
         let settings = self.storage_lock().settings();
         let (provider, endpoint, model, api_key) =
             resolve_effective_ai_config(&settings, draft_config.as_ref());
@@ -392,22 +484,29 @@ impl BrowserEngine {
         }
 
         std::thread::spawn(move || {
-            let payload =
-                match translator::ai_chat_sync(&provider, &endpoint, &model, &api_key, &messages) {
-                    Ok(reply) => json!({
-                        "ok": true,
-                        "message": reply,
-                        "provider": provider,
-                        "model": model,
-                    }),
-                    Err(err) => json!({
-                        "ok": false,
-                        "message": "",
-                        "error": err,
-                        "provider": provider,
-                        "model": model,
-                    }),
-                };
+            let payload = match translator::ai_chat_sync_cancellable(
+                &provider,
+                &endpoint,
+                &model,
+                &api_key,
+                &messages,
+                Some(&cancel_flag),
+            ) {
+                Ok(reply) => json!({
+                    "ok": true,
+                    "message": reply,
+                    "provider": provider,
+                    "model": model,
+                }),
+                Err(err) => json!({
+                    "ok": false,
+                    "message": "",
+                    "error": err,
+                    "cancelled": cancel_flag.load(Ordering::Acquire),
+                    "provider": provider,
+                    "model": model,
+                }),
+            };
             let _ = proxy.send_event(UserEvent::ResolveIpc {
                 id: ipc_id,
                 ok: true,
@@ -445,11 +544,24 @@ impl BrowserEngine {
                 });
             }
             Err(err) => {
-                let _ = self.proxy.send_event(UserEvent::ResolveIpc {
-                    id: ipc_id,
-                    ok: true,
-                    payload: json!({ "ok": false, "error": err }),
-                });
+                if ipc_id.is_empty() {
+                    self.emit(
+                        "event:translate-state",
+                        json!({
+                            "tabId": tab_id,
+                            "translated": false,
+                            "targetLang": target_lang,
+                            "count": 0,
+                            "error": err,
+                        }),
+                    );
+                } else {
+                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!({ "ok": false, "error": err }),
+                    });
+                }
             }
         }
     }
@@ -564,6 +676,18 @@ impl BrowserEngine {
             }
             "ai:chat" => {
                 let obj = msg.args.first().cloned().unwrap_or(json!({}));
+                let request_id = obj
+                    .get("requestId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| msg.id.clone());
+                let cancel_flag = Arc::new(AtomicBool::new(false));
+                self.active_ai_requests
+                    .retain(|_, (_, f)| Arc::strong_count(f) > 1);
+                self.active_ai_requests
+                    .insert(request_id.clone(), (msg.id.clone(), Arc::clone(&cancel_flag)));
                 let messages: Vec<(String, String)> = obj
                     .get("messages")
                     .and_then(|v| v.as_array())
@@ -609,6 +733,7 @@ impl BrowserEngine {
                         &endpoint,
                         &forgetful_domains,
                     ) {
+                        self.active_ai_requests.remove(&request_id);
                         return Some(IpcReply::Immediate(
                             msg.id.clone(),
                             true,
@@ -634,6 +759,8 @@ impl BrowserEngine {
                             token.clone(),
                             PendingAiJob {
                                 ipc_id: msg.id.clone(),
+                                request_id: request_id.clone(),
+                                cancel_flag: Arc::clone(&cancel_flag),
                                 tab_id: tab_id.clone(),
                                 messages,
                                 page_title,
@@ -656,6 +783,8 @@ impl BrowserEngine {
 
                 self.on_ai_page_context_ready(AiPageContextRequest {
                     ipc_id: msg.id.clone(),
+                    request_id,
+                    cancel_flag,
                     messages,
                     page_title,
                     page_url,
@@ -668,6 +797,18 @@ impl BrowserEngine {
             }
             "ai:summarize-tab" => {
                 let obj = msg.args.first().cloned().unwrap_or(json!({}));
+                let request_id = obj
+                    .get("requestId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .unwrap_or_else(|| msg.id.clone());
+                let cancel_flag = Arc::new(AtomicBool::new(false));
+                self.active_ai_requests
+                    .retain(|_, (_, f)| Arc::strong_count(f) > 1);
+                self.active_ai_requests
+                    .insert(request_id.clone(), (msg.id.clone(), Arc::clone(&cancel_flag)));
                 let tab_id = obj
                     .get("tabId")
                     .and_then(|v| v.as_str())
@@ -702,6 +843,7 @@ impl BrowserEngine {
                     &endpoint,
                     &forgetful_domains,
                 ) {
+                    self.active_ai_requests.remove(&request_id);
                     return Some(IpcReply::Immediate(
                         msg.id.clone(),
                         true,
@@ -728,6 +870,8 @@ impl BrowserEngine {
                         token.clone(),
                         PendingAiJob {
                             ipc_id: msg.id.clone(),
+                            request_id,
+                            cancel_flag,
                             tab_id: tab_id.clone(),
                             messages: Vec::new(),
                             page_title,
@@ -747,6 +891,7 @@ impl BrowserEngine {
                     return Some(IpcReply::Deferred);
                 }
 
+                self.active_ai_requests.remove(&request_id);
                 Some(IpcReply::Immediate(
                     msg.id.clone(),
                     true,
@@ -794,6 +939,35 @@ impl BrowserEngine {
                     });
                 });
                 Some(IpcReply::Deferred)
+            }
+            "ai:cancel" => {
+                let req_id = msg.args.first().and_then(|v| {
+                    v.as_str()
+                        .or_else(|| v.get("requestId").and_then(|r| r.as_str()))
+                });
+                let cancelled_ids = cancel_active_ai_requests(
+                    &mut self.active_ai_requests,
+                    &mut self.pending_ai_jobs,
+                    req_id,
+                );
+                let any_cancelled = !cancelled_ids.is_empty();
+                for cid in cancelled_ids {
+                    let _ = self.proxy.send_event(UserEvent::ResolveIpc {
+                        id: cid,
+                        ok: true,
+                        payload: json!({
+                            "ok": false,
+                            "message": "",
+                            "error": "Request cancelled",
+                            "cancelled": true,
+                        }),
+                    });
+                }
+                Some(IpcReply::Immediate(
+                    msg.id.clone(),
+                    true,
+                    json!(any_cancelled),
+                ))
             }
             "media:control" => {
                 let (tab_id, action) =
@@ -1171,5 +1345,54 @@ mod tests {
         let evil_draft = parse_draft_ai_config(&evil_payload).unwrap();
         let (_, _, _, evil_key) = resolve_effective_ai_config(&settings, Some(&evil_draft));
         assert_eq!(evil_key, "");
+    }
+
+    #[test]
+    fn cancel_active_ai_requests_sets_flags_and_targets_specific_or_all_jobs() {
+        use super::cancel_active_ai_requests;
+        use crate::browser::PendingAiJob;
+        use std::collections::HashMap;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let f1 = Arc::new(AtomicBool::new(false));
+        let f2 = Arc::new(AtomicBool::new(false));
+        let f1_hold = Arc::clone(&f1);
+        let f2_hold = Arc::clone(&f2);
+
+        let mut active = HashMap::new();
+        active.insert("req-1".into(), ("ipc-1".into(), f1));
+        active.insert("req-2".into(), ("ipc-2".into(), f2));
+
+        let f_job = Arc::new(AtomicBool::new(false));
+        let f_job_hold = Arc::clone(&f_job);
+        let mut pending = HashMap::new();
+        pending.insert(
+            "__aether_ai__:ipc-1".into(),
+            PendingAiJob {
+                ipc_id: "ipc-1".into(),
+                request_id: "req-1".into(),
+                cancel_flag: f_job,
+                tab_id: "tab-1".into(),
+                messages: Vec::new(),
+                page_title: String::new(),
+                page_url: String::new(),
+                summarize_lang: None,
+                is_private: false,
+                draft_config: None,
+            },
+        );
+
+        let cancelled_one = cancel_active_ai_requests(&mut active, &mut pending, Some("req-1"));
+        assert_eq!(cancelled_one, vec!["ipc-1".to_string()]);
+        assert!(f1_hold.load(Ordering::Acquire));
+        assert!(f_job_hold.load(Ordering::Acquire));
+        assert!(!f2_hold.load(Ordering::Acquire));
+        assert!(pending.is_empty());
+
+        let cancelled_rest = cancel_active_ai_requests(&mut active, &mut pending, None);
+        assert_eq!(cancelled_rest, vec!["ipc-2".to_string()]);
+        assert!(f2_hold.load(Ordering::Acquire));
+        assert!(active.is_empty());
     }
 }

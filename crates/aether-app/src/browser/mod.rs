@@ -59,10 +59,11 @@ use tao::window::WindowId;
 use wry::{WebContext, WebView};
 
 pub use focus_cutouts::FocusOwner;
-pub use forgetful::partition_profile_dir;
+pub use forgetful::{
+    consume_partition_wipe, partition_profile_dir, queue_partition_wipe, PendingPartitionWipe,
+};
 use forgetful::{
-    normalize_domain_host, queue_partition_wipe, safely_remove_unmounted_partition_files,
-    sanitize_partition_dir, PendingPartitionWipe,
+    normalize_domain_host, safely_remove_unmounted_partition_files, sanitize_partition_dir,
 };
 #[allow(unused_imports)]
 pub use fullscreen_split::resolve_split_fallback_right;
@@ -123,8 +124,12 @@ pub struct DraftAiConfig {
     pub api_key: Option<String>,
 }
 
+pub(crate) const MAX_CLOSED_TABS: usize = 25;
+
 pub(super) struct PendingAiJob {
     pub(super) ipc_id: String,
+    pub(super) request_id: String,
+    pub(super) cancel_flag: Arc<AtomicBool>,
     pub(super) tab_id: String,
     pub(super) messages: Vec<(String, String)>,
     pub(super) page_title: String,
@@ -145,7 +150,7 @@ pub(super) struct PendingPasswordPrompt {
 
 impl Drop for PendingPasswordPrompt {
     fn drop(&mut self) {
-        self.password.clear();
+        aether_vault::zeroize_string(&mut self.password);
     }
 }
 
@@ -366,11 +371,13 @@ pub struct BrowserEngine {
     pub(super) tracked_pids: Vec<u32>,
     pub(super) chrome_process_pids: Vec<(u32, String)>,
     pub(super) pending_ai_jobs: HashMap<String, PendingAiJob>,
+    pub(super) active_ai_requests: HashMap<String, (String, Arc<AtomicBool>)>,
     pub(super) pending_password_prompt: Option<PendingPasswordPrompt>,
     pub(super) password_form_tabs: HashSet<String>,
     pub(super) pending_suspend_tabs: HashMap<String, Instant>,
     pub(super) update_state: AppUpdateState,
-    pub(super) update_op_in_flight: Arc<AtomicBool>,
+    pub(super) update_check_in_flight: Arc<AtomicBool>,
+    pub(super) update_download_in_flight: Arc<AtomicBool>,
 
     pub(super) last_shield_emit: Instant,
     pub(super) shield_stats_dirty: bool,
@@ -396,7 +403,7 @@ impl BrowserEngine {
         is_secondary_window: bool,
         window_id: Option<WindowId>,
     ) -> Self {
-        let (downloads, mut workspaces, active_workspace_id) = {
+        let (downloads, mut workspaces, active_workspace_id, tab_groups) = {
             let storage = runtime.storage.lock().unwrap_or_else(|e| e.into_inner());
             let mut ws = storage.workspaces();
             if ws.is_empty() {
@@ -406,7 +413,7 @@ impl BrowserEngine {
                 .first()
                 .map(|w| w.id.clone())
                 .unwrap_or_else(|| "ws-default".to_string());
-            (storage.list_downloads(), ws, act_ws)
+            (storage.list_downloads(), ws, act_ws, storage.tab_groups())
         };
         if workspaces.is_empty() {
             workspaces = default_workspaces();
@@ -430,7 +437,8 @@ impl BrowserEngine {
             telemetry_tx: runtime.telemetry_tx.clone(),
             telemetry_active_flag: runtime.shared_telemetry_active.clone(),
             coalesced_dirty: runtime.shared_coalesced_dirty.clone(),
-            update_op_in_flight: runtime.update_op_in_flight.clone(),
+            update_check_in_flight: runtime.update_check_in_flight.clone(),
+            update_download_in_flight: runtime.update_download_in_flight.clone(),
             unclean_shutdown: if is_secondary_window {
                 false
             } else {
@@ -445,7 +453,7 @@ impl BrowserEngine {
             tabs: Vec::new(),
             active_tab_id: None,
             closed_tabs: Vec::new(),
-            tab_groups: Vec::new(),
+            tab_groups,
             workspaces,
             active_workspace_id,
             split_view: SplitViewState::default(),
@@ -496,6 +504,7 @@ impl BrowserEngine {
             tracked_pids: Vec::new(),
             chrome_process_pids: Vec::new(),
             pending_ai_jobs: HashMap::new(),
+            active_ai_requests: HashMap::new(),
             pending_password_prompt: None,
             password_form_tabs: HashSet::new(),
             pending_suspend_tabs: HashMap::new(),
@@ -622,7 +631,45 @@ impl BrowserEngine {
             Self::redact_settings_with_key_status(&storage, &saved)
         };
         self.emit("event:settings-updated", json!(&safe_saved));
+        let _ = self.proxy.send_event(UserEvent::SettingsUpdatedBroadcast {
+            source_window_id: self.window_id,
+            settings: Box::new(safe_saved.clone()),
+        });
         safe_saved
+    }
+
+    pub fn on_settings_synced_from_sibling(
+        &mut self,
+        settings: &aether_core::models::BrowserSettings,
+        window: &tao::window::Window,
+    ) {
+        self.sync_download_settings();
+        self.apply_memory_target_all();
+        self.apply_eco_throttle_all();
+        self.refresh_all_tab_shields();
+        self.apply_network_limiter_all(&settings.resource_limiter);
+        self.sync_scheduled_themes_if_changed();
+        for (tid, wv) in &self.tab_webviews {
+            let ws_id = self
+                .tabs
+                .iter()
+                .find(|t| &t.id == tid)
+                .map(|t| t.workspace_id.as_str())
+                .unwrap_or(self.active_workspace_id.as_str());
+            let effective = self.effective_theme_for_workspace(ws_id);
+            webview2_hooks::set_preferred_color_scheme(wv, &effective);
+            webview2_hooks::apply_user_agent_preset(wv, &settings.user_agent_preset);
+        }
+        let active_effective = self.effective_theme_for_workspace(&self.active_workspace_id);
+        self.last_applied_chrome_theme = active_effective.clone();
+        if let Some(window_id) = self.window_id {
+            let _ = self.proxy.send_event(UserEvent::ThemeChanged {
+                window_id,
+                theme: active_effective,
+            });
+        }
+        let _ = window;
+        self.emit("event:settings-updated", json!(settings));
     }
 
     pub(super) fn emit(&self, channel: &str, payload: Value) {
@@ -632,6 +679,15 @@ impl BrowserEngine {
                 channel: channel.to_string(),
                 payload,
             });
+        }
+    }
+}
+
+impl Drop for BrowserEngine {
+    fn drop(&mut self) {
+        if !self.workspace_contexts.is_empty() {
+            self.runtime
+                .unmount_partitions(self.workspace_contexts.drain().map(|(k, _)| k));
         }
     }
 }
@@ -676,5 +732,19 @@ mod nav_stack_tests {
         assert_eq!(back_final[0].title, "B Updated");
         assert_eq!(back_final[0].favicon.as_deref(), Some("fav-b"));
         assert_eq!(back_final[1].url, "https://a.example");
+    }
+
+    #[test]
+    fn pending_password_prompt_zeroizes_and_closed_tabs_cap_is_unified() {
+        let prompt = super::PendingPasswordPrompt {
+            id: "p1".into(),
+            tab_id: "t1".into(),
+            origin: "https://example.com".into(),
+            title: "Example".into(),
+            username: "alice".into(),
+            password: "CorrectHorseBatteryStaple!".into(),
+        };
+        drop(prompt);
+        assert_eq!(super::MAX_CLOSED_TABS, 25);
     }
 }

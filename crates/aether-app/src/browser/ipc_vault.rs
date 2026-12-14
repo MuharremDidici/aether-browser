@@ -12,6 +12,16 @@ use uuid::Uuid;
 
 const MAX_HIBP_CONCURRENCY: usize = 4;
 
+/// Ensures an already-unlocked in-memory vault is never clobbered by a wrong password or I/O error
+/// on `vault:unlock`, while still propagating updated lockout counters when locked.
+pub(crate) fn should_apply_staged_unlock(
+    already_unlocked: bool,
+    unlock_res: &Result<bool, String>,
+    same_write_gen: bool,
+) -> bool {
+    same_write_gen && (matches!(unlock_res, Ok(true)) || !already_unlocked)
+}
+
 fn zeroize_vault_entry(entry: &mut VaultEntry) {
     aether_vault::zeroize_string(&mut entry.username);
     aether_vault::zeroize_string(&mut entry.password);
@@ -667,7 +677,8 @@ impl BrowserEngine {
                     aether_vault::zeroize_string(&mut pw);
                     let status = {
                         let mut guard = vault.lock().unwrap_or_else(|e| e.into_inner());
-                        if write_gen.load(Ordering::Acquire) == start_gen {
+                        let same_gen = write_gen.load(Ordering::Acquire) == start_gen;
+                        if should_apply_staged_unlock(guard.status().unlocked, &res, same_gen) {
                             staged.set_auto_lock_minutes(guard.auto_lock_minutes());
                             *guard = staged;
                         }
@@ -1288,5 +1299,28 @@ mod tests {
         assert_eq!(report.breached_entries.len(), 1);
         assert_eq!(report.breached_entries[0].id, "1");
         assert_eq!(report.breached_entries[0].count, 42);
+    }
+
+    #[test]
+    fn vault_unlock_never_clobbers_already_unlocked_vault_on_error_or_wrong_password() {
+        use super::should_apply_staged_unlock;
+
+        assert!(!should_apply_staged_unlock(true, &Ok(false), true));
+        assert!(!should_apply_staged_unlock(
+            true,
+            &Err("IO error".into()),
+            true
+        ));
+        assert!(should_apply_staged_unlock(true, &Ok(true), true));
+        assert!(!should_apply_staged_unlock(true, &Ok(true), false));
+
+        // When locked, failed unlock updates lockout counters if generation matches
+        assert!(should_apply_staged_unlock(false, &Ok(false), true));
+        assert!(should_apply_staged_unlock(
+            false,
+            &Err("Too many failed attempts".into()),
+            true
+        ));
+        assert!(!should_apply_staged_unlock(false, &Ok(false), false));
     }
 }

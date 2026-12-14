@@ -57,11 +57,17 @@ pub struct AppRuntime {
     pub shared_coalesced_dirty: Arc<AtomicBool>,
     pub shared_telemetry_active: Arc<AtomicBool>,
     pub effective_proxy_port: Arc<AtomicU16>,
-    pub update_op_in_flight: Arc<AtomicBool>,
+    pub update_check_in_flight: Arc<AtomicBool>,
+    pub update_download_in_flight: Arc<AtomicBool>,
     pub external_webview2_args: bool,
     pub tab_args: String,
+    pub profile_locked: bool,
     pub unclean_shutdown_at_start: bool,
     pub crash_session_tabs_at_start: Vec<aether_core::models::SavedTab>,
+    pub mounted_partitions: Mutex<HashMap<String, usize>>,
+    pub pending_partition_wipes: Mutex<HashMap<String, browser::PendingPartitionWipe>>,
+    proxy_auth_realm: String,
+    proxy_auth_password: String,
     private_profile: Mutex<Option<SharedPrivateProfile>>,
 }
 
@@ -72,6 +78,51 @@ impl AppRuntime {
         external_webview2_args: bool,
     ) -> Arc<Self> {
         let mut storage_mgr = StorageManager::new(data_dir.clone());
+        let profile_locked = storage_mgr.is_profile_locked();
+        if !profile_locked {
+            let settings: BrowserSettings = storage_mgr.settings();
+            let init_locale = LocaleStrings::for_language(&settings.language);
+            let telemetry_tx = browser::spawn_telemetry_worker(proxy);
+            return Arc::new(Self {
+                data_dir: data_dir.clone(),
+                storage: Arc::new(Mutex::new(storage_mgr)),
+                vault: Arc::new(Mutex::new(PasswordVault::new(data_dir.join("vault.enc.json")))),
+                vault_kdf_lock: Arc::new(Mutex::new(())),
+                vault_write_gen: Arc::new(AtomicU64::new(0)),
+                shield: Arc::new(Mutex::new(ShieldEngine::new_empty(settings.shield))),
+                hibernation: Arc::new(Mutex::new(HibernationEngine::new(settings.eco))),
+                cpu_limiter: Arc::new(Mutex::new(CpuLimiter::new())),
+                tunnel: None,
+                tunnel_startup_error: None,
+                permissions_map: Arc::new(Mutex::new(HashMap::new())),
+                boost_css_map: Arc::new(Mutex::new(HashMap::new())),
+                download_settings: Arc::new(Mutex::new(DownloadSettings {
+                    download_dir: dirs::download_dir().unwrap_or_else(|| PathBuf::from(".")),
+                    ask_where_to_save: settings.ask_where_to_save,
+                })),
+                block_heavy_media: Arc::new(AtomicBool::new(false)),
+                shortcut_map: Arc::new(Mutex::new(ShortcutMap::default())),
+                locale_strings: Arc::new(Mutex::new(init_locale)),
+                origin_zooms: Arc::new(Mutex::new(HashMap::new())),
+                origin_zooms_save_lock: Arc::new(Mutex::new(())),
+                telemetry_tx,
+                shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
+                shared_telemetry_active: Arc::new(AtomicBool::new(false)),
+                effective_proxy_port: Arc::new(AtomicU16::new(0)),
+                update_check_in_flight: Arc::new(AtomicBool::new(false)),
+                update_download_in_flight: Arc::new(AtomicBool::new(false)),
+                external_webview2_args,
+                tab_args: String::new(),
+                profile_locked: false,
+                unclean_shutdown_at_start: false,
+                crash_session_tabs_at_start: Vec::new(),
+                mounted_partitions: Mutex::new(HashMap::new()),
+                pending_partition_wipes: Mutex::new(HashMap::new()),
+                proxy_auth_realm: String::new(),
+                proxy_auth_password: String::new(),
+                private_profile: Mutex::new(None),
+            });
+        }
         let unclean_shutdown = storage_mgr.was_unclean_shutdown();
         let crash_tabs = storage_mgr.session().map(|s| s.tabs).unwrap_or_default();
         storage_mgr.mark_session_active();
@@ -150,8 +201,12 @@ impl AppRuntime {
                 (None, Some(err))
             }
         };
+        let proxy_auth_realm = format!("aether-{}", Uuid::new_v4());
+        let proxy_auth_password = Uuid::new_v4().to_string();
         if let Some(ref t) = tunnel {
             t.set_doh_enabled(settings.shield.doh_enabled);
+            let basic_token = format!("aether:{proxy_auth_password}");
+            t.set_proxy_auth_credentials(Some(basic_token), Some(proxy_auth_realm.clone()));
         }
         let proxy_port = tunnel.as_ref().map(|t| t.proxy_port()).unwrap_or(0);
         if proxy_port > 0 {
@@ -246,11 +301,17 @@ impl AppRuntime {
             shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
             shared_telemetry_active: Arc::new(AtomicBool::new(false)),
             effective_proxy_port: Arc::new(AtomicU16::new(proxy_port)),
-            update_op_in_flight: Arc::new(AtomicBool::new(false)),
+            update_check_in_flight: Arc::new(AtomicBool::new(false)),
+            update_download_in_flight: Arc::new(AtomicBool::new(false)),
             external_webview2_args,
             tab_args,
+            profile_locked: true,
             unclean_shutdown_at_start: unclean_shutdown,
             crash_session_tabs_at_start: crash_tabs,
+            mounted_partitions: Mutex::new(HashMap::new()),
+            pending_partition_wipes: Mutex::new(HashMap::new()),
+            proxy_auth_realm: proxy_auth_realm.clone(),
+            proxy_auth_password: proxy_auth_password.clone(),
             private_profile: Mutex::new(None),
         });
         runtime.sync_translator_proxy();
@@ -262,6 +323,7 @@ impl AppRuntime {
         let bg_filters_dir = filters_dir;
         let bg_tunnel = runtime.tunnel.clone();
         let bg_port = Arc::clone(&runtime.effective_proxy_port);
+        let bg_proxy_pw = runtime.proxy_auth_password.clone();
         let bg_proxy = proxy.clone();
         std::thread::spawn(move || {
             let cached_rules = if sync_snapshot_rules > 0 {
@@ -286,7 +348,7 @@ impl AppRuntime {
                 if !should_auto_check_remote_for(&bg_tunnel) {
                     return;
                 }
-                let proxy_str = active_http_proxy_url_for(&bg_tunnel, &bg_port);
+                let proxy_str = active_http_proxy_url_for(&bg_tunnel, &bg_port, &bg_proxy_pw);
                 let res = aether_shield::update_filter_lists_with_proxy_sync(
                     &bg_filters_dir,
                     proxy_str.as_deref(),
@@ -323,7 +385,25 @@ impl AppRuntime {
     }
 
     pub fn active_http_proxy_url(&self) -> Option<String> {
-        active_http_proxy_url_for(&self.tunnel, &self.effective_proxy_port)
+        active_http_proxy_url_for(
+            &self.tunnel,
+            &self.effective_proxy_port,
+            &self.proxy_auth_password,
+        )
+    }
+
+    pub fn proxy_auth_credentials(&self) -> Option<(String, String)> {
+        if self.tunnel.is_some()
+            && !self.proxy_auth_realm.is_empty()
+            && !self.proxy_auth_password.is_empty()
+        {
+            Some((
+                self.proxy_auth_realm.clone(),
+                self.proxy_auth_password.clone(),
+            ))
+        } else {
+            None
+        }
     }
 
     pub fn sync_translator_proxy(&self) {
@@ -416,6 +496,66 @@ impl AppRuntime {
     pub fn release_private_profile_dir_sync(&self, dir: &Path) {
         release_shared_private_profile_in(&self.private_profile, dir, true);
     }
+
+    pub fn mount_partition(&self, partition: &str) {
+        if let Ok(mut map) = self.mounted_partitions.lock() {
+            mount_partition_in(&mut map, partition);
+        }
+    }
+
+    pub fn unmount_partition(&self, partition: &str) {
+        if let Ok(mut map) = self.mounted_partitions.lock() {
+            unmount_partition_in(&mut map, partition);
+        }
+    }
+
+    pub fn unmount_partitions(&self, partitions: impl IntoIterator<Item = String>) {
+        if let Ok(mut map) = self.mounted_partitions.lock() {
+            for partition in partitions {
+                unmount_partition_in(&mut map, &partition);
+            }
+        }
+    }
+
+    pub fn is_partition_mounted_anywhere(&self, partition: &str) -> bool {
+        self.mounted_partitions
+            .lock()
+            .map(|map| map.get(partition).copied().unwrap_or(0) > 0)
+            .unwrap_or(false)
+    }
+
+    pub fn queue_partition_wipe(&self, partition: &str, wipe: browser::PendingPartitionWipe) {
+        if let Ok(mut map) = self.pending_partition_wipes.lock() {
+            browser::queue_partition_wipe(&mut map, partition, wipe);
+        }
+    }
+
+    pub fn consume_partition_wipe(&self, partition: &str) -> Option<browser::PendingPartitionWipe> {
+        self.pending_partition_wipes
+            .lock()
+            .ok()
+            .and_then(|mut map| browser::consume_partition_wipe(&mut map, partition))
+    }
+
+    pub fn remove_pending_partition_wipe(&self, partition: &str) {
+        if let Ok(mut map) = self.pending_partition_wipes.lock() {
+            map.remove(partition);
+        }
+    }
+}
+
+fn mount_partition_in(map: &mut HashMap<String, usize>, partition: &str) {
+    *map.entry(partition.to_string()).or_insert(0) += 1;
+}
+
+fn unmount_partition_in(map: &mut HashMap<String, usize>, partition: &str) {
+    if let Some(count) = map.get_mut(partition) {
+        if *count <= 1 {
+            map.remove(partition);
+        } else {
+            *count -= 1;
+        }
+    }
 }
 
 fn acquire_shared_private_profile_in(slot: &Mutex<Option<SharedPrivateProfile>>) -> PathBuf {
@@ -463,6 +603,7 @@ fn release_shared_private_profile_in(
 fn active_http_proxy_url_for(
     tunnel: &Option<Arc<TunnelManager>>,
     effective_proxy_port: &AtomicU16,
+    proxy_auth_password: &str,
 ) -> Option<String> {
     let port = effective_proxy_port.load(Ordering::Relaxed);
     if port == 0 {
@@ -478,9 +619,20 @@ fn active_http_proxy_url_for(
         } else {
             port
         };
-        return Some(format!("http://127.0.0.1:{live_port}"));
+        if proxy_auth_password.is_empty() {
+            return Some(format!("http://127.0.0.1:{live_port}"));
+        }
+        return Some(format!(
+            "http://aether:{proxy_auth_password}@127.0.0.1:{live_port}"
+        ));
     }
     None
+}
+
+impl Drop for AppRuntime {
+    fn drop(&mut self) {
+        aether_vault::zeroize_string(&mut self.proxy_auth_password);
+    }
 }
 
 fn should_auto_check_remote_for(tunnel: &Option<Arc<TunnelManager>>) -> bool {
@@ -543,9 +695,9 @@ fn load_shield_engine_from_disk(
 #[cfg(test)]
 mod tests {
     use super::load_shield_engine_from_disk;
+    use super::*;
     use crate::browser::SHIELD_SNAPSHOT_FILE;
     use aether_core::models::ShieldConfig;
-    use aether_shield::ShieldEngine;
 
     #[test]
     fn shield_engine_is_send_and_sync() {
@@ -593,5 +745,59 @@ mod tests {
 
         super::release_shared_private_profile_in(&slot, &p2, true);
         assert!(!p1.exists(), "must be deleted once ref_count reaches 0");
+    }
+
+    #[test]
+    fn active_http_proxy_url_embeds_per_session_basic_auth_credentials() {
+        let dir = std::env::temp_dir().join(format!("aether-rt-proxy-{}", Uuid::new_v4()));
+        let mgr = Arc::new(
+            TunnelManager::start(
+                &dir,
+                TunnelMode::Doh,
+                TunnelRuntimeConfig::default(),
+                "cloudflare",
+                "",
+                Arc::new(|_| {}),
+            )
+            .unwrap(),
+        );
+        let port = AtomicU16::new(mgr.proxy_port());
+        let tunnel = Some(Arc::clone(&mgr));
+        let url = super::active_http_proxy_url_for(&tunnel, &port, "secret-uuid-pw")
+            .expect("active proxy URL should be returned when mode != Off");
+        assert_eq!(
+            url,
+            format!("http://aether:secret-uuid-pw@127.0.0.1:{}", mgr.proxy_port())
+        );
+        mgr.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storage_manager_detects_profile_lock_conflict() {
+        let dir = std::env::temp_dir().join(format!("aether-rt-lock-{}", Uuid::new_v4()));
+        let first = StorageManager::try_new(dir.clone()).expect("first lock succeeds");
+        assert!(first.is_profile_locked());
+
+        let second = StorageManager::new(dir.clone());
+        assert!(!second.is_profile_locked());
+
+        drop(second);
+        drop(first);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mounted_partitions_refcount_protects_sibling_windows() {
+        let mut map = HashMap::new();
+        mount_partition_in(&mut map, "persist:work");
+        mount_partition_in(&mut map, "persist:work");
+        assert_eq!(map.get("persist:work").copied(), Some(2));
+
+        unmount_partition_in(&mut map, "persist:work");
+        assert_eq!(map.get("persist:work").copied(), Some(1));
+
+        unmount_partition_in(&mut map, "persist:work");
+        assert!(!map.contains_key("persist:work"));
     }
 }

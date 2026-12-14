@@ -474,6 +474,16 @@ pub(crate) fn select_burn_webview_tab_id<'a>(
         .map(|t| (t.id.as_str(), closing_set.contains(t.id.as_str())))
 }
 
+fn dispose_parked_burn_webview(wv: wry::WebView) {
+    webview2_hooks::invalidate_webview_region_cache(&wv);
+    let env_key = webview2_hooks::get_webview_env_key(&wv);
+    webview2_hooks::close_webview(&wv);
+    drop(wv);
+    if let Some(key) = env_key {
+        webview2_hooks::evict_extended_cache_for_env(key);
+    }
+}
+
 impl super::BrowserEngine {
     fn pick_webview_for_origin_burn(
         &self,
@@ -511,8 +521,9 @@ impl super::BrowserEngine {
         self.cleanup_tab_metadata_and_hooks(picked_tid);
 
         let burn_id = format!("burn-{}", Uuid::new_v4());
-        let remaining_count = Arc::new(AtomicUsize::new(origins.len()));
-        let mut dispatched_any = false;
+        // Hold +1 sentinel across the dispatch loop so an async completion racing with a
+        // subsequent failed dispatch can never miss releasing `burn_id` or drop early.
+        let remaining_count = Arc::new(AtomicUsize::new(origins.len() + 1));
         for orig in origins {
             let proxy = self.proxy.clone();
             let part_c = part.to_string();
@@ -533,12 +544,13 @@ impl super::BrowserEngine {
                     });
                 }),
             );
-            if started {
-                dispatched_any = true;
+            if !started {
+                remaining_count.fetch_sub(1, Ordering::AcqRel);
             }
         }
 
-        if dispatched_any && remaining_count.load(Ordering::Acquire) > 0 {
+        let prev_before_sentinel_release = remaining_count.fetch_sub(1, Ordering::AcqRel);
+        if prev_before_sentinel_release > 1 {
             self.pending_burn_webviews.insert(burn_id.clone(), wv);
             let proxy_timeout = self.proxy.clone();
             std::thread::spawn(move || {
@@ -550,6 +562,8 @@ impl super::BrowserEngine {
                     ok: false,
                 });
             });
+        } else {
+            dispose_parked_burn_webview(wv);
         }
     }
 
@@ -562,12 +576,7 @@ impl super::BrowserEngine {
     ) {
         if !burn_id.is_empty() {
             if let Some(wv) = self.pending_burn_webviews.remove(&burn_id) {
-                webview2_hooks::invalidate_webview_region_cache(&wv);
-                let env_key = webview2_hooks::get_webview_env_key(&wv);
-                drop(wv);
-                if let Some(key) = env_key {
-                    webview2_hooks::evict_extended_cache_for_env(key);
-                }
+                dispose_parked_burn_webview(wv);
             }
             if let Some((tid, url)) = self.pending_burn_navigations.remove(&burn_id) {
                 if self.tabs.iter().any(|t| t.id == tid && t.url == url) {

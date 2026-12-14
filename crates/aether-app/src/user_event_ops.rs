@@ -8,6 +8,17 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tao::event_loop::{ControlFlow, EventLoopWindowTarget};
 
+fn should_broadcast_to_sibling(
+    source_window_id: Option<tao::window::WindowId>,
+    candidate_window_id: tao::window::WindowId,
+) -> bool {
+    Some(candidate_window_id) != source_window_id
+}
+
+fn should_clear_drop_preview(active: bool, window_count: usize) -> bool {
+    !active || window_count <= 1
+}
+
 pub(crate) fn handle_user_event_ops(
     event: UserEvent,
     target: &EventLoopWindowTarget<UserEvent>,
@@ -201,6 +212,8 @@ pub(crate) fn handle_user_event_ops(
         }
         UserEvent::AiPageContextReady {
             ipc_id,
+            request_id,
+            cancel_flag,
             messages,
             page_title,
             page_url,
@@ -214,6 +227,8 @@ pub(crate) fn handle_user_event_ops(
                     bw.engine
                         .on_ai_page_context_ready(browser::AiPageContextRequest {
                             ipc_id,
+                            request_id,
+                            cancel_flag,
                             messages,
                             page_title,
                             page_url,
@@ -333,7 +348,7 @@ pub(crate) fn handle_user_event_ops(
             source_window_id,
             active,
         } => {
-            if !active || state.windows.len() <= 1 {
+            if should_clear_drop_preview(active, state.windows.len()) {
                 state.update_drop_preview(None);
             } else {
                 let target = browser::get_cursor_screen_pos()
@@ -424,6 +439,79 @@ pub(crate) fn handle_user_event_ops(
             state.quit_all_windows();
             *control_flow = ControlFlow::Exit;
         }
+        UserEvent::SettingsUpdatedBroadcast {
+            source_window_id,
+            settings,
+        } => {
+            for (&wid, bw) in &mut state.windows {
+                if should_broadcast_to_sibling(source_window_id, wid) {
+                    bw.engine
+                        .on_settings_synced_from_sibling(&settings, &bw.window);
+                }
+            }
+        }
+        UserEvent::WorkspacesUpdatedBroadcast {
+            source_window_id,
+            workspaces,
+            deleted_workspace_id,
+        } => {
+            for (&wid, bw) in &mut state.windows {
+                if should_broadcast_to_sibling(source_window_id, wid) {
+                    bw.engine.on_workspaces_synced_from_sibling(
+                        &workspaces,
+                        deleted_workspace_id.as_deref(),
+                        &bw.window,
+                    );
+                }
+            }
+        }
+        UserEvent::TabGroupsUpdatedBroadcast {
+            source_window_id,
+            tab_groups,
+            deleted_group_id,
+        } => {
+            for (&wid, bw) in &mut state.windows {
+                if should_broadcast_to_sibling(source_window_id, wid) {
+                    bw.engine
+                        .on_tab_groups_synced_from_sibling(&tab_groups, deleted_group_id.as_deref());
+                }
+            }
+        }
+        UserEvent::ClearBrowsingDataBroadcast {
+            source_window_id,
+            target_partition,
+            wipe,
+            cleared_downloads,
+            download_cutoff,
+        } => {
+            for (&wid, bw) in &mut state.windows {
+                if should_broadcast_to_sibling(source_window_id, wid) {
+                    bw.engine.on_clear_browsing_data_from_sibling(
+                        target_partition.as_deref(),
+                        &wipe,
+                        cleared_downloads,
+                        download_cutoff,
+                    );
+                }
+            }
+        }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{should_broadcast_to_sibling, should_clear_drop_preview};
+
+    #[test]
+    fn sibling_broadcast_and_drop_preview_helpers_behave_accurately() {
+        let w1 = unsafe { tao::window::WindowId::dummy() };
+        assert!(!should_broadcast_to_sibling(Some(w1), w1));
+        assert!(should_broadcast_to_sibling(None, w1));
+
+        assert!(should_clear_drop_preview(false, 3));
+        assert!(should_clear_drop_preview(true, 1));
+        assert!(should_clear_drop_preview(true, 0));
+        assert!(!should_clear_drop_preview(true, 2));
     }
 }

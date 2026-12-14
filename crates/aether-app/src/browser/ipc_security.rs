@@ -605,14 +605,50 @@ impl BrowserEngine {
                 if opts.closed_tabs {
                     self.closed_tabs.clear();
                 }
+                let mut download_cutoff = None;
                 if opts.downloads {
-                    self.downloads
-                        .retain(|d| d.state == "progressing" || d.state == "paused");
-                    self.storage_lock().clear_completed_downloads();
+                    download_cutoff =
+                        effective_range.map(|ms| aether_core::models::now_millis().saturating_sub(ms));
+                    let keep_download = |d: &aether_core::models::DownloadItem| {
+                        d.state == "progressing"
+                            || d.state == "paused"
+                            || download_cutoff
+                                .is_some_and(|ts| d.completed_at.unwrap_or(d.started_at) < ts)
+                    };
+                    let mut deleted_ids: Vec<String> = self
+                        .downloads
+                        .iter()
+                        .filter(|d| !keep_download(d))
+                        .map(|d| d.id.clone())
+                        .collect();
+                    self.downloads.retain(keep_download);
+                    self.private_download_ids
+                        .retain(|pid| self.downloads.iter().any(|d| &d.id == pid));
+                    {
+                        let mut storage = self.storage_lock();
+                        let mut stored = storage.list_downloads();
+                        for d in &stored {
+                            if !keep_download(d) && !deleted_ids.iter().any(|id| id == &d.id) {
+                                deleted_ids.push(d.id.clone());
+                            }
+                        }
+                        stored.retain(keep_download);
+                        storage.save_downloads(stored);
+                    }
+                    super::ipc_data::mark_downloads_deleted(deleted_ids);
                     self.emit("event:downloads-updated", json!(self.downloads));
                 }
 
                 if !(opts.cookies || opts.cache || effective_storage) {
+                    if opts.downloads {
+                        let _ = self.proxy.send_event(UserEvent::ClearBrowsingDataBroadcast {
+                            source_window_id: self.window_id,
+                            target_partition: None,
+                            wipe: PendingPartitionWipe::default(),
+                            cleared_downloads: true,
+                            download_cutoff,
+                        });
+                    }
                     return Some(IpcReply::Immediate(msg.id.clone(), true, json!(true)));
                 }
 
@@ -659,17 +695,19 @@ impl BrowserEngine {
                     if live_tab_ids.is_empty() && !part.starts_with("private:") {
                         let scope = webview2_hooks::security_cert::cert_scope_for_tab(false, part);
                         webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope(&scope);
-                        queue_partition_wipe(&mut self.pending_partition_wipes, part, wipe.clone());
-                        let is_full_disk_wipe = wipe.cookies
-                            && wipe.cache
-                            && wipe.local_storage
-                            && wipe.range_ms.is_none();
-                        if is_full_disk_wipe {
-                            let data_dir = self.storage_lock().data_dir().to_path_buf();
-                            let profile_dir = partition_profile_dir(&data_dir, part);
-                            std::thread::spawn(move || {
-                                safely_remove_unmounted_partition_files(&profile_dir);
-                            });
+                        if !self.runtime.is_partition_mounted_anywhere(part) {
+                            self.runtime.queue_partition_wipe(part, wipe.clone());
+                            let is_full_disk_wipe = wipe.cookies
+                                && wipe.cache
+                                && wipe.local_storage
+                                && wipe.range_ms.is_none();
+                            if is_full_disk_wipe {
+                                let data_dir = self.storage_lock().data_dir().to_path_buf();
+                                let profile_dir = partition_profile_dir(&data_dir, part);
+                                std::thread::spawn(move || {
+                                    safely_remove_unmounted_partition_files(&profile_dir);
+                                });
+                            }
                         }
                     }
                 } else {
@@ -686,12 +724,10 @@ impl BrowserEngine {
                     let mut dirs_to_wipe = Vec::new();
                     for ws_id in non_private_ws_ids {
                         let part = self.workspace_partition(&ws_id);
-                        if !seen_parts.contains(&part) {
-                            queue_partition_wipe(
-                                &mut self.pending_partition_wipes,
-                                &part,
-                                wipe.clone(),
-                            );
+                        if !seen_parts.contains(&part)
+                            && !self.runtime.is_partition_mounted_anywhere(&part)
+                        {
+                            self.runtime.queue_partition_wipe(&part, wipe.clone());
                             if is_full_disk_wipe && !self.workspace_contexts.contains_key(&part) {
                                 dirs_to_wipe.push(partition_profile_dir(&data_dir, &part));
                             }
@@ -705,6 +741,14 @@ impl BrowserEngine {
                         });
                     }
                 }
+
+                let _ = self.proxy.send_event(UserEvent::ClearBrowsingDataBroadcast {
+                    source_window_id: self.window_id,
+                    target_partition: target_part.clone(),
+                    wipe: wipe.clone(),
+                    cleared_downloads: opts.downloads,
+                    download_cutoff,
+                });
 
                 if live_tab_ids.is_empty() {
                     return Some(IpcReply::Immediate(msg.id.clone(), true, json!(true)));
@@ -1178,12 +1222,85 @@ impl BrowserEngine {
                     &part,
                     PendingPartitionWipe::full(),
                 );
-                if !all_mounted.contains(&part) {
+                self.runtime
+                    .queue_partition_wipe(&part, PendingPartitionWipe::full());
+                if !all_mounted.contains(&part) && !self.runtime.is_partition_mounted_anywhere(&part)
+                {
                     unmounted.push(part);
                 }
             }
         }
         unmounted
+    }
+
+    pub fn on_clear_browsing_data_from_sibling(
+        &mut self,
+        target_partition: Option<&str>,
+        wipe: &PendingPartitionWipe,
+        cleared_downloads: bool,
+        download_cutoff: Option<u64>,
+    ) {
+        if cleared_downloads {
+            self.downloads.retain(|d| {
+                d.state == "progressing"
+                    || d.state == "paused"
+                    || download_cutoff
+                        .is_some_and(|ts| d.completed_at.unwrap_or(d.started_at) < ts)
+            });
+            self.private_download_ids
+                .retain(|pid| self.downloads.iter().any(|d| &d.id == pid));
+            self.emit("event:downloads-updated", json!(self.downloads));
+        }
+
+        if wipe.is_empty() {
+            return;
+        }
+
+        let mut cleared_parts = HashSet::new();
+        for tab in &self.tabs {
+            let Some(wv) = self.tab_webviews.get(&tab.id) else {
+                continue;
+            };
+            let tab_part = if tab.is_private {
+                "private:ephemeral".to_string()
+            } else {
+                self.workspace_partition(&tab.workspace_id)
+            };
+            if let Some(only_part) = target_partition {
+                if tab_part != only_part {
+                    continue;
+                }
+            }
+            if cleared_parts.insert(tab_part.clone()) {
+                let scope = webview2_hooks::security_cert::cert_scope_for_tab(
+                    tab.is_private,
+                    &tab_part,
+                );
+                webview2_hooks::security_cert::clear_temp_cert_bypasses_for_scope(&scope);
+                webview2_hooks::clear_server_certificate_error_actions(wv);
+                webview2_hooks::clear_webview2_browsing_data_granular(
+                    wv,
+                    wipe.cookies,
+                    wipe.cache,
+                    wipe.local_storage,
+                    wipe.range_ms,
+                );
+            }
+        }
+
+        if let Some(only_part) = target_partition {
+            if !cleared_parts.contains(only_part)
+                && self.workspace_contexts.contains_key(only_part)
+            {
+                self.runtime.queue_partition_wipe(only_part, wipe.clone());
+            }
+        } else {
+            for mounted_part in self.workspace_contexts.keys() {
+                if !cleared_parts.contains(mounted_part) {
+                    self.runtime.queue_partition_wipe(mounted_part, wipe.clone());
+                }
+            }
+        }
     }
 
     /// Returns all currently mounted workspace partition keys in this window.

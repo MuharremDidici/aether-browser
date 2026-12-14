@@ -65,6 +65,20 @@ pub fn set_allowed_local_file_for_tab(tab_id: &str, url: Option<String>) {
     };
 }
 
+/// Resets the allowed `file://` URI for an existing tab slot without removing the shared `Arc`,
+/// so active `NavigationStarting` closures immediately lose local-file permission on `http(s):` nav.
+pub fn reset_allowed_local_file_for_tab(tab_id: &str) {
+    let existing = TAB_LOCAL_FILE_SLOTS
+        .lock()
+        .ok()
+        .and_then(|map| map.get(tab_id).cloned());
+    if let Some(slot) = existing {
+        if let Ok(mut g) = slot.lock() {
+            *g = None;
+        }
+    }
+}
+
 pub fn clear_allowed_local_file_for_tab(tab_id: &str) {
     let removed = TAB_LOCAL_FILE_SLOTS
         .lock()
@@ -211,7 +225,6 @@ pub fn build_aether_error_url(failed_url: &str, kind: &str, code: &str) -> Strin
     format!("{INTERNAL_ERROR_URL}?url={enc_url}&kind={enc_kind}&code={enc_code}")
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn is_file_scheme_uri(uri: &str) -> bool {
     uri.split(':')
         .next()
@@ -315,6 +328,8 @@ pub(super) unsafe fn attach_navigation_handlers(
     shield: Arc<Mutex<ShieldEngine>>,
     boost_css_map: Arc<Mutex<HashMap<String, String>>>,
     current_top_url: Arc<Mutex<String>>,
+    pending_main_nav: Arc<Mutex<super::resource_filter::PendingMainFrameNav>>,
+    https_loop_guard: Arc<Mutex<super::resource_filter::HttpsUpgradeLoopGuard>>,
     proxy: EventLoopProxy<UserEvent>,
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -355,9 +370,8 @@ pub(super) unsafe fn attach_navigation_handlers(
         let tab_id_nav = tab_id.to_string();
         let top_url_nav = current_top_url.clone();
         let pending_nav_start = pending_nav.clone();
-        let https_guard = Arc::new(Mutex::new(
-            super::resource_filter::HttpsUpgradeLoopGuard::default(),
-        ));
+        let pending_main_start = pending_main_nav.clone();
+        let https_guard = https_loop_guard;
         let nav_script_state = Arc::new(Mutex::new(NavScriptState::default()));
 
         let nav_handler = NavigationStartingEventHandler::create(Box::new(move |sender, args| {
@@ -377,6 +391,11 @@ pub(super) unsafe fn attach_navigation_handlers(
             let _ = args.NavigationId(&mut nav_id);
             if let Ok(mut pending) = pending_nav_start.lock() {
                 *pending = (nav_id, uri.clone());
+            }
+            let mut is_redirected = windows::core::BOOL(0);
+            let _ = args.IsRedirected(&mut is_redirected);
+            if let Ok(mut pending_main) = pending_main_start.lock() {
+                pending_main.start_navigation(&uri, is_redirected.as_bool(), std::time::Instant::now());
             }
 
             // Allow ONLY user-initiated safe local file:// URL (and #fragment / reloads on that same file);
@@ -486,10 +505,22 @@ pub(super) unsafe fn attach_navigation_handlers(
                 }
                 NavOutcome::Redirect(clean_url) => {
                     let _ = args.SetCancel(true);
+                    if let Ok(mut pending_main) = pending_main_start.lock() {
+                        pending_main.start_navigation(
+                            &clean_url,
+                            true,
+                            std::time::Instant::now(),
+                        );
+                    }
                     let _ = sender.Navigate(&HSTRING::from(clean_url));
                     let _ = proxy_nav.send_event(UserEvent::ShieldStatsChanged);
                 }
                 NavOutcome::Allow { is_http, site_js } => {
+                    if !is_file_scheme_uri(&uri) {
+                        if let Ok(mut g) = local_file_slot.lock() {
+                            *g = None;
+                        }
+                    }
                     if is_http {
                         if let Ok(mut top) = top_url_nav.lock() {
                             *top = uri.clone();
@@ -555,12 +586,16 @@ pub(super) unsafe fn attach_navigation_handlers(
         let proxy_nc = proxy.clone();
         let top_url_nc = current_top_url.clone();
         let pending_nav_done = pending_nav;
+        let pending_main_done = pending_main_nav;
         let pending_scroll = Arc::new(Mutex::new(initial_scroll_y.filter(|&y| y > 0)));
         let nav_completed_handler = NavigationCompletedEventHandler::create(Box::new(
             move |sender, args| {
                 let (Some(sender), Some(args)) = (sender, args) else {
                     return Ok(());
                 };
+                if let Ok(mut pending_main) = pending_main_done.lock() {
+                    pending_main.clear();
+                }
                 let mut completed_nav_id = 0u64;
                 let _ = args.NavigationId(&mut completed_nav_id);
                 let pending_url = pending_nav_done.lock().ok().and_then(|mut g| {
@@ -990,5 +1025,39 @@ mod tests {
 
         let same_again = wrap_site_delta_script("https://www.example.com/other", "console.log(1);");
         assert_eq!(wrapped, same_again);
+    }
+
+    #[test]
+    fn reset_allowed_local_file_clears_slot_while_preserving_shared_arc() {
+        let tab_id = format!("tab-local-reset-{}", uuid::Uuid::new_v4());
+        let shared_slot = super::get_or_create_local_file_slot(
+            &tab_id,
+            Some("file:///C:/Users/test/doc.html".to_string()),
+        );
+        assert!(is_allowed_local_file_uri(
+            "file:///C:/Users/test/doc.html",
+            shared_slot.lock().unwrap().as_deref()
+        ));
+
+        // Navigating to https:// clears the slot in place so the existing NavigationStarting
+        // closure's Arc immediately rejects subsequent file:// navigations.
+        super::reset_allowed_local_file_for_tab(&tab_id);
+        assert!(!is_allowed_local_file_uri(
+            "file:///C:/Users/test/doc.html",
+            shared_slot.lock().unwrap().as_deref()
+        ));
+
+        // Subsequent explicit user file:// open updates the same shared Arc
+        super::set_allowed_local_file_for_tab(
+            &tab_id,
+            Some("file:///C:/Users/test/next.html".to_string()),
+        );
+        assert!(is_allowed_local_file_uri(
+            "file:///C:/Users/test/next.html",
+            shared_slot.lock().unwrap().as_deref()
+        ));
+
+        super::clear_allowed_local_file_for_tab(&tab_id);
+        assert!(shared_slot.lock().unwrap().is_none());
     }
 }

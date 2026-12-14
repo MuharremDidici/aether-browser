@@ -208,7 +208,7 @@ impl BrowserEngine {
                 self.viewport_corner_radius
             };
             let cutouts = super::focus_cutouts::effective_cutouts_for_mode(
-                is_fullscreen,
+                self.html_fullscreen,
                 &self.overlay_cutouts,
             );
             webview2_hooks::set_tab_webview_bounds_and_cutouts_sync(

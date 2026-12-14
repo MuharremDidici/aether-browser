@@ -1,6 +1,6 @@
 use crate::events::UserEvent;
 use aether_shield::ShieldEngine;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -73,6 +73,107 @@ impl HttpsUpgradeLoopGuard {
     }
 }
 
+/// Tracks in-flight main-frame navigation URLs and HTTP 3xx redirect targets for a tab so
+/// `WebResourceRequested` accurately identifies cross-site main-frame redirects before
+/// `NavigationStarting` updates `current_top_url`.
+#[derive(Debug, Default)]
+pub(crate) struct PendingMainFrameNav {
+    urls: VecDeque<(String, Instant)>,
+}
+
+impl PendingMainFrameNav {
+    fn normalize_key(uri: &str) -> &str {
+        uri.split('#').next().unwrap_or(uri).trim()
+    }
+
+    pub(crate) fn start_navigation(&mut self, uri: &str, is_redirected: bool, now: Instant) {
+        self.urls
+            .retain(|(_, ts)| now.saturating_duration_since(*ts) <= Duration::from_secs(30));
+        if !is_redirected {
+            self.urls.clear();
+        }
+        let key = Self::normalize_key(uri);
+        if key.is_empty() {
+            return;
+        }
+        if !self.urls.iter().any(|(existing, _)| existing == key) {
+            if self.urls.len() >= 16 {
+                self.urls.pop_front();
+            }
+            self.urls.push_back((key.to_string(), now));
+        }
+    }
+
+    pub(crate) fn record_redirect_if_main_frame(
+        &mut self,
+        req_uri: &str,
+        current_top_url: &str,
+        location: &str,
+        now: Instant,
+    ) -> Option<String> {
+        self.urls
+            .retain(|(_, ts)| now.saturating_duration_since(*ts) <= Duration::from_secs(30));
+        let req_key = Self::normalize_key(req_uri);
+        let top_key = Self::normalize_key(current_top_url);
+        let is_main = (!top_key.is_empty() && req_key == top_key)
+            || self.urls.iter().any(|(u, _)| u == req_key);
+        if !is_main {
+            return None;
+        }
+        let loc_trimmed = location.trim();
+        if loc_trimmed.is_empty() {
+            return None;
+        }
+        let resolved = url::Url::parse(req_uri)
+            .ok()
+            .and_then(|base| base.join(loc_trimmed).ok())
+            .map(|u| u.to_string())?;
+        let target_key = Self::normalize_key(&resolved).to_string();
+        if target_key.is_empty() {
+            return None;
+        }
+        self.start_navigation(&target_key, true, now);
+        Some(target_key)
+    }
+
+    pub(crate) fn contains(&mut self, uri: &str, now: Instant) -> bool {
+        self.urls
+            .retain(|(_, ts)| now.saturating_duration_since(*ts) <= Duration::from_secs(30));
+        let key = Self::normalize_key(uri);
+        self.urls.iter().any(|(u, _)| u == key)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.urls.clear();
+    }
+}
+
+/// Determines whether a `WebResourceRequested` request belongs to the top-level main document
+/// (including cross-site HTTP 302 main-frame redirects) vs an embedded `subdocument`/iframe.
+pub(crate) fn classify_document_is_main_frame(
+    res_type: &str,
+    uri_no_frag: &str,
+    nav_top_no_frag: &str,
+    pending_main_nav_hit: bool,
+    referer: Option<&str>,
+    source_no_frag: Option<&str>,
+) -> bool {
+    if res_type != "document" {
+        return false;
+    }
+    if !nav_top_no_frag.is_empty() && uri_no_frag == nav_top_no_frag {
+        return true;
+    }
+    if pending_main_nav_hit {
+        return true;
+    }
+    if referer.is_none() {
+        let src = source_no_frag.unwrap_or("");
+        return src.is_empty() || src == "about:blank" || src == uri_no_frag;
+    }
+    false
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
@@ -89,7 +190,7 @@ mod imp {
     };
     use webview2_com::{
         take_pwstr, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-        WebResourceRequestedEventHandler,
+        WebResourceRequestedEventHandler, WebResourceResponseReceivedEventHandler,
     };
     use windows::core::{w, Interface, HSTRING, PWSTR};
     use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
@@ -214,11 +315,14 @@ mod imp {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn attach_resource_filter(
         core: &ICoreWebView2,
         tab_id: &str,
         shield: Arc<Mutex<ShieldEngine>>,
         current_top_url: Arc<Mutex<String>>,
+        pending_main_nav: Arc<Mutex<PendingMainFrameNav>>,
+        https_loop_guard: Arc<Mutex<HttpsUpgradeLoopGuard>>,
         block_heavy_media: Arc<AtomicBool>,
         proxy: EventLoopProxy<UserEvent>,
     ) {
@@ -231,12 +335,61 @@ mod imp {
             .ok()
             .and_then(|c2| c2.Environment().ok());
 
+        if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
+            let top_url_resp = current_top_url.clone();
+            let pending_nav_resp = pending_main_nav.clone();
+            let resp_handler = WebResourceResponseReceivedEventHandler::create(Box::new(
+                move |_sender, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let Ok(resp) = args.Response() else {
+                        return Ok(());
+                    };
+                    let mut status_code = 0i32;
+                    if resp.StatusCode(&mut status_code).is_err()
+                        || !matches!(status_code, 301 | 302 | 303 | 307 | 308)
+                    {
+                        return Ok(());
+                    }
+                    let Ok(req) = args.Request() else {
+                        return Ok(());
+                    };
+                    let mut req_uri_raw = PWSTR::null();
+                    if req.Uri(&mut req_uri_raw).is_err() {
+                        return Ok(());
+                    }
+                    let req_uri = take_pwstr(req_uri_raw);
+                    let Ok(headers) = resp.Headers() else {
+                        return Ok(());
+                    };
+                    let mut loc_raw = PWSTR::null();
+                    if headers.GetHeader(w!("Location"), &mut loc_raw).is_err() {
+                        return Ok(());
+                    }
+                    let location = take_pwstr(loc_raw);
+                    let nav_top = top_url_resp.lock().map(|s| s.clone()).unwrap_or_default();
+                    if let Ok(mut pending) = pending_nav_resp.lock() {
+                        pending.record_redirect_if_main_frame(
+                            &req_uri,
+                            &nav_top,
+                            &location,
+                            Instant::now(),
+                        );
+                    }
+                    Ok(())
+                },
+            ));
+            let mut resp_tok = 0i64;
+            let _ = core2.add_WebResourceResponseReceived(&resp_handler, &mut resp_tok);
+        }
+
         let tab_id_req = tab_id.to_string();
         let shield_req = shield;
         let proxy_req = proxy;
         let top_url_req = current_top_url;
+        let pending_nav_req = pending_main_nav;
         let block_heavy_media_req = block_heavy_media;
-        let https_loop_guard = Arc::new(Mutex::new(HttpsUpgradeLoopGuard::default()));
 
         let req_handler = WebResourceRequestedEventHandler::create(Box::new(
             move |sender, args| {
@@ -331,9 +484,18 @@ mod imp {
                 let mut source_cache = String::new();
 
                 let is_main_frame = if res_type == "document" {
-                    if !nav_top_no_frag.is_empty() && uri_no_frag == nav_top_no_frag {
-                        true
+                    let pending_hit = if !nav_top_no_frag.is_empty() && uri_no_frag == nav_top_no_frag
+                    {
+                        false
                     } else {
+                        pending_nav_req
+                            .lock()
+                            .map(|mut p| p.contains(uri_no_frag, Instant::now()))
+                            .unwrap_or(false)
+                    };
+                    if !pending_hit
+                        && (nav_top_no_frag.is_empty() || uri_no_frag != nav_top_no_frag)
+                    {
                         if !referer_loaded {
                             referer_loaded = true;
                             let hdrs = req_headers_cache
@@ -348,26 +510,26 @@ mod imp {
                                 })
                                 .filter(|s| !s.is_empty());
                         }
-                        if referer_cache.is_none() {
-                            if !source_loaded {
-                                source_loaded = true;
-                                source_cache = sender
-                                    .as_ref()
-                                    .and_then(|s| {
-                                        let mut src_raw = PWSTR::null();
-                                        s.Source(&mut src_raw).ok().map(|_| take_pwstr(src_raw))
-                                    })
-                                    .unwrap_or_default();
-                            }
-                            let src_no_frag =
-                                source_cache.split('#').next().unwrap_or(&source_cache);
-                            src_no_frag.is_empty()
-                                || src_no_frag == "about:blank"
-                                || src_no_frag == uri_no_frag
-                        } else {
-                            false
+                        if referer_cache.is_none() && !source_loaded {
+                            source_loaded = true;
+                            source_cache = sender
+                                .as_ref()
+                                .and_then(|s| {
+                                    let mut src_raw = PWSTR::null();
+                                    s.Source(&mut src_raw).ok().map(|_| take_pwstr(src_raw))
+                                })
+                                .unwrap_or_default();
                         }
                     }
+                    let src_no_frag = source_cache.split('#').next().unwrap_or(&source_cache);
+                    classify_document_is_main_frame(
+                        res_type,
+                        uri_no_frag,
+                        nav_top_no_frag,
+                        pending_hit,
+                        referer_cache.as_deref(),
+                        Some(src_no_frag),
+                    )
                 } else {
                     false
                 };
@@ -458,6 +620,9 @@ mod imp {
                     ReqAction::HttpsUpgrade => {
                         if let Some(ref env) = env {
                             let upgraded = format!("https://{}", &uri[7..]);
+                            if let Ok(mut pending) = pending_nav_req.lock() {
+                                pending.start_navigation(&upgraded, true, Instant::now());
+                            }
                             let headers_h = HSTRING::from(format!(
                                 "Location: {upgraded}\r\nCache-Control: no-store"
                             ));
@@ -573,5 +738,79 @@ mod tests {
         assert!(is_fast_bypass_uri("ABOUT:srcdoc"));
         assert!(!is_fast_bypass_uri("https://example.com/data:1"));
         assert!(!is_fast_bypass_uri("http://example.com/app.js"));
+    }
+
+    #[test]
+    fn pending_main_frame_nav_tracks_cross_site_302_redirects_without_contaminating_iframes() {
+        let mut tracker = PendingMainFrameNav::default();
+        let t0 = Instant::now();
+
+        // User clicks link on a.example to b.example/go (non-empty Referer: https://a.example/)
+        tracker.start_navigation("https://b.example/go", false, t0);
+        assert!(classify_document_is_main_frame(
+            "document",
+            "https://b.example/go",
+            "https://b.example/go",
+            tracker.contains("https://b.example/go", t0),
+            Some("https://a.example/"),
+            Some("https://a.example/"),
+        ));
+
+        // b.example/go responds with HTTP 302 Location: http://c.example/landing
+        let resolved = tracker
+            .record_redirect_if_main_frame(
+                "https://b.example/go",
+                "https://b.example/go",
+                "http://c.example/landing#top",
+                t0,
+            )
+            .expect("302 from main frame should register redirect target");
+        assert_eq!(resolved, "http://c.example/landing");
+
+        // Before NavigationStarting updates current_top_url, WebResourceRequested runs for
+        // http://c.example/landing with non-empty Referer: https://a.example/
+        let hit = tracker.contains("http://c.example/landing", t0);
+        assert!(hit);
+        assert!(classify_document_is_main_frame(
+            "document",
+            "http://c.example/landing",
+            "https://b.example/go",
+            hit,
+            Some("https://a.example/"),
+            Some("https://a.example/"),
+        ));
+
+        // Relative redirect from c.example -> /home also tracks as main frame
+        let rel = tracker
+            .record_redirect_if_main_frame(
+                "http://c.example/landing",
+                "https://b.example/go",
+                "/home",
+                t0,
+            )
+            .expect("chained main-frame redirect should resolve relative Location");
+        assert_eq!(rel, "http://c.example/home");
+        assert!(tracker.contains("http://c.example/home", t0));
+
+        // Embedded iframe on the page must still classify as subdocument (false) even if it 302s
+        assert!(tracker
+            .record_redirect_if_main_frame(
+                "https://ads.example/frame",
+                "http://c.example/home",
+                "https://ads2.example/frame",
+                t0,
+            )
+            .is_none());
+        assert!(!classify_document_is_main_frame(
+            "document",
+            "https://ads2.example/frame",
+            "http://c.example/home",
+            tracker.contains("https://ads2.example/frame", t0),
+            Some("http://c.example/home"),
+            Some("http://c.example/home"),
+        ));
+
+        tracker.clear();
+        assert!(!tracker.contains("http://c.example/home", t0));
     }
 }

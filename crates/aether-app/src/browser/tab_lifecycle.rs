@@ -396,7 +396,7 @@ impl BrowserEngine {
                     closed_at: now_millis(),
                 },
             );
-            self.closed_tabs.truncate(25);
+            self.closed_tabs.truncate(super::MAX_CLOSED_TABS);
         }
         self.maybe_burn_origin_on_leave_with_closing(
             tab_id,
@@ -535,7 +535,7 @@ impl BrowserEngine {
             self.tab_nav_history.remove(&tab.id);
             self.remove_tab_webview(&tab.id);
         }
-        self.closed_tabs.truncate(25);
+        self.closed_tabs.truncate(super::MAX_CLOSED_TABS);
         if active_removed {
             self.activate_tab(anchor_tab_id, window);
         } else {

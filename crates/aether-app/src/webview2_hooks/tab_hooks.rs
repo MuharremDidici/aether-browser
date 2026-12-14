@@ -23,23 +23,37 @@ pub(crate) fn map_process_failed_kind_raw(kind_raw: i32) -> Option<&'static str>
     }
 }
 
+/// Validates that a WebView2 `BasicAuthenticationRequested` challenge exactly matches
+/// `Basic realm="{realm}"` for the local per-session proxy, rejecting all other realms/sites.
+pub(crate) fn challenge_matches_proxy_realm(challenge: &str, realm: &str) -> bool {
+    if realm.is_empty() {
+        return false;
+    }
+    let trimmed = challenge.trim();
+    let Some((scheme, rest)) = trimmed.split_once(char::is_whitespace) else {
+        return false;
+    };
+    scheme.eq_ignore_ascii_case("basic") && rest.trim() == format!("realm=\"{realm}\"")
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use super::*;
     use base64::Engine as _;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2_12, ICoreWebView2_15,
-        ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+        ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2_10, ICoreWebView2_12,
+        ICoreWebView2_15, ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     };
     use webview2_com::{
-        take_pwstr, ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
+        take_pwstr, BasicAuthenticationRequestedEventHandler,
+        ContainsFullScreenElementChangedEventHandler, FaviconChangedEventHandler,
         FocusChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
         IsDocumentPlayingAudioChangedEventHandler, NavigationStartingEventHandler,
         ProcessFailedEventHandler, StatusBarTextChangedEventHandler,
         WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
     };
-    use windows::core::{Interface, PWSTR};
+    use windows::core::{w, Interface, HSTRING, PWSTR};
     use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
     use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -187,6 +201,7 @@ mod imp {
         block_heavy_media: Arc<AtomicBool>,
         shortcut_map: Arc<Mutex<ShortcutMap>>,
         locale_strings: Arc<Mutex<LocaleStrings>>,
+        proxy_auth: Option<(String, String)>,
         proxy: EventLoopProxy<UserEvent>,
     ) {
         accelerators::attach_accelerator_keys(
@@ -272,6 +287,10 @@ mod imp {
             ipc_bridge::attach_page_webmessage_bridge(&core, &tab_id, &locale_snap, proxy.clone());
 
             let current_top_url: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+            let pending_main_nav =
+                Arc::new(Mutex::new(resource_filter::PendingMainFrameNav::default()));
+            let https_loop_guard =
+                Arc::new(Mutex::new(resource_filter::HttpsUpgradeLoopGuard::default()));
             navigation_gate::attach_navigation_handlers(
                 &core,
                 &tab_id,
@@ -283,6 +302,8 @@ mod imp {
                 shield.clone(),
                 boost_css_map,
                 current_top_url.clone(),
+                pending_main_nav.clone(),
+                https_loop_guard.clone(),
                 proxy.clone(),
             );
             security_cert::attach_certificate_handlers(
@@ -296,6 +317,8 @@ mod imp {
                 &tab_id,
                 shield,
                 current_top_url,
+                pending_main_nav,
+                https_loop_guard,
                 block_heavy_media,
                 proxy.clone(),
             );
@@ -475,7 +498,41 @@ mod imp {
                 let _ = core.add_ProcessFailed(&pf_handler, &mut token);
             }
 
-            downloads::attach_download_handler(&core, tab_id, is_private, download_settings, proxy);
+            if let Some((auth_realm, auth_password)) = proxy_auth {
+                if let Ok(core10) = core.cast::<ICoreWebView2_10>() {
+                    let auth_handler = BasicAuthenticationRequestedEventHandler::create(
+                        Box::new(move |_sender, args| {
+                            let Some(args) = args else {
+                                return Ok(());
+                            };
+                            let mut challenge_raw = PWSTR::null();
+                            if args.Challenge(&mut challenge_raw).is_err() {
+                                return Ok(());
+                            }
+                            let challenge = take_pwstr(challenge_raw);
+                            if challenge_matches_proxy_realm(&challenge, &auth_realm) {
+                                if let Ok(resp) = args.Response() {
+                                    let _ = resp.SetUserName(w!("aether"));
+                                    let _ = resp
+                                        .SetPassword(&HSTRING::from(auth_password.as_str()));
+                                }
+                            }
+                            Ok(())
+                        }),
+                    );
+                    let mut token = 0i64;
+                    let _ = core10.add_BasicAuthenticationRequested(&auth_handler, &mut token);
+                }
+            }
+
+            downloads::attach_download_handler(
+                &core,
+                controller,
+                tab_id,
+                is_private,
+                download_settings,
+                proxy,
+            );
         }
     }
 }
@@ -511,9 +568,57 @@ mod imp {
         _block_heavy_media: Arc<AtomicBool>,
         _shortcut_map: Arc<Mutex<ShortcutMap>>,
         _locale_strings: Arc<Mutex<LocaleStrings>>,
+        _proxy_auth: Option<(String, String)>,
         _proxy: EventLoopProxy<UserEvent>,
     ) {
     }
 }
 
 pub use imp::{attach_chrome_webview_hooks, attach_tab_hooks, cleanup_tab_hooks};
+
+#[cfg(test)]
+mod tests {
+    use super::{challenge_matches_proxy_realm, map_process_failed_kind_raw};
+
+    #[test]
+    fn map_process_failed_kind_raw_handles_fatal_and_recoverable_codes() {
+        assert_eq!(
+            map_process_failed_kind_raw(0),
+            Some("ERR_BROWSER_PROCESS_EXITED")
+        );
+        assert_eq!(map_process_failed_kind_raw(1), Some("STATUS_BREAKPOINT"));
+        assert_eq!(
+            map_process_failed_kind_raw(2),
+            Some("ERR_TAB_UNRESPONSIVE")
+        );
+        assert_eq!(map_process_failed_kind_raw(3), None);
+        assert_eq!(map_process_failed_kind_raw(-1), None);
+    }
+
+    #[test]
+    fn challenge_matches_proxy_realm_requires_exact_secret_session_realm() {
+        let realm = "aether-550e8400-e29b-41d4-a716-446655440000";
+        assert!(challenge_matches_proxy_realm(
+            &format!("Basic realm=\"{realm}\""),
+            realm
+        ));
+        assert!(challenge_matches_proxy_realm(
+            &format!("  basic   realm=\"{realm}\"  "),
+            realm
+        ));
+        // Reject wrong realm, empty realm, non-Basic schemes, and extra parameters
+        assert!(!challenge_matches_proxy_realm(
+            "Basic realm=\"other-site\"",
+            realm
+        ));
+        assert!(!challenge_matches_proxy_realm(
+            &format!("Digest realm=\"{realm}\""),
+            realm
+        ));
+        assert!(!challenge_matches_proxy_realm(
+            &format!("Basic realm=\"{realm}\", charset=\"UTF-8\""),
+            realm
+        ));
+        assert!(!challenge_matches_proxy_realm("Basic realm=\"\"", ""));
+    }
+}

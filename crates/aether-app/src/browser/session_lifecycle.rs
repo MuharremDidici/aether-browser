@@ -38,7 +38,7 @@ impl BrowserEngine {
                 );
             }
         }
-        self.closed_tabs.truncate(25);
+        self.closed_tabs.truncate(super::MAX_CLOSED_TABS);
     }
 
     pub fn shutdown_window_only(&mut self, keep_private_profile_dir: bool) {
@@ -73,7 +73,8 @@ impl BrowserEngine {
         self.tab_webviews.clear();
         self.pending_burn_webviews.clear();
         self.pending_burn_navigations.clear();
-        self.workspace_contexts.clear();
+        self.runtime
+            .unmount_partitions(self.workspace_contexts.drain().map(|(k, _)| k));
         self.private_web_context = None;
         self.chrome_webview = None;
 
@@ -120,7 +121,8 @@ impl BrowserEngine {
         self.tab_webviews.clear();
         self.pending_burn_webviews.clear();
         self.pending_burn_navigations.clear();
-        self.workspace_contexts.clear();
+        self.runtime
+            .unmount_partitions(self.workspace_contexts.drain().map(|(k, _)| k));
         self.private_web_context = None;
         self.chrome_webview = None;
 

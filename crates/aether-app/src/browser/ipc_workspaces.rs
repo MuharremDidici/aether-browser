@@ -3,6 +3,7 @@ use super::{
     safely_remove_unmounted_partition_files, sanitize_partition_dir, BrowserEngine,
     PendingPartitionWipe,
 };
+use crate::events::UserEvent;
 use crate::webview2_hooks;
 #[cfg(test)]
 use aether_core::models::resolve_scheduled_theme_at;
@@ -159,6 +160,144 @@ impl BrowserEngine {
                 "activeWorkspaceId": self.active_workspace_id,
             }),
         );
+    }
+
+    pub(super) fn emit_and_broadcast_workspaces_updated(&self, deleted_workspace_id: Option<String>) {
+        self.emit_workspaces_updated();
+        let _ = self.proxy.send_event(UserEvent::WorkspacesUpdatedBroadcast {
+            source_window_id: self.window_id,
+            workspaces: self.workspaces.clone(),
+            deleted_workspace_id,
+        });
+    }
+
+    pub fn on_workspaces_synced_from_sibling(
+        &mut self,
+        workspaces: &[Workspace],
+        deleted_workspace_id: Option<&str>,
+        window: &Window,
+    ) {
+        self.workspaces = workspaces.to_vec();
+        if self.workspaces.is_empty() {
+            self.workspaces = aether_core::models::default_workspaces();
+        }
+        let mut tabs_changed = false;
+        let mut groups_changed = false;
+        if let Some(ws_id) = deleted_workspace_id {
+            let doomed_ids: Vec<String> = self
+                .tabs
+                .iter()
+                .filter(|t| t.workspace_id == ws_id)
+                .map(|t| t.id.clone())
+                .collect();
+            let active_doomed = self
+                .active_tab_id
+                .as_ref()
+                .is_some_and(|a| doomed_ids.contains(a));
+            if !doomed_ids.is_empty() {
+                tabs_changed = true;
+                if active_doomed {
+                    self.exit_html_fullscreen_if_active(window);
+                }
+                if self
+                    .pending_password_prompt
+                    .as_ref()
+                    .is_some_and(|p| doomed_ids.contains(&p.tab_id))
+                {
+                    self.clear_pending_password_prompt();
+                }
+                self.burn_forgetful_origins_for_closing_tabs(&doomed_ids);
+                for tid in &doomed_ids {
+                    webview2_hooks::cancel_pending_permissions_for_tab(tid);
+                    self.remove_tab_webview(tid);
+                    self.password_form_tabs.remove(tid);
+                    self.tab_nav_history.remove(tid);
+                    self.pending_allowed_local_files.remove(tid);
+                    if let Ok(mut sh) = self.shield.lock() {
+                        sh.prune_tab(tid);
+                    }
+                }
+                if self.split_view.enabled
+                    && (self
+                        .split_view
+                        .left_tab_id
+                        .as_ref()
+                        .is_some_and(|id| doomed_ids.contains(id))
+                        || self
+                            .split_view
+                            .right_tab_id
+                            .as_ref()
+                            .is_some_and(|id| doomed_ids.contains(id)))
+                {
+                    self.split_view.enabled = false;
+                    self.split_view.left_tab_id = None;
+                    self.split_view.right_tab_id = None;
+                    self.emit("event:split-view-updated", json!(self.split_view));
+                }
+                self.tabs.retain(|t| t.workspace_id != ws_id);
+                self.closed_tabs.retain(|c| c.workspace_id != ws_id);
+            }
+            let prev_groups_len = self.tab_groups.len();
+            self.tab_groups.retain(|g| g.workspace_id != ws_id);
+            groups_changed = self.tab_groups.len() != prev_groups_len;
+
+            let part = format!("persist:{ws_id}");
+            let is_priv = ws_id.starts_with("private:")
+                || self
+                    .tabs
+                    .iter()
+                    .any(|t| t.workspace_id == ws_id && t.is_private);
+            if self.workspace_contexts.remove(&part).is_some() {
+                self.runtime.unmount_partition(&part);
+            }
+            self.runtime.remove_pending_partition_wipe(&part);
+            if !is_priv && !self.runtime.is_partition_mounted_anywhere(&part) {
+                let data_dir = self.storage_lock().data_dir().to_path_buf();
+                safely_delete_workspace_profile_dir(&data_dir, &part);
+            }
+            self.wipe_private_context_if_empty();
+            self.purge_private_downloads_if_empty();
+            if self.active_workspace_id == ws_id {
+                self.active_workspace_id = self.workspaces[0].id.clone();
+                self.sync_scheduled_themes_if_changed();
+            }
+            if active_doomed {
+                if let Some(next_id) = super::tab_lifecycle::select_next_tab_in_workspace(
+                    &self.tabs,
+                    0,
+                    &self.active_workspace_id,
+                ) {
+                    self.activate_tab(&next_id, window);
+                } else {
+                    self.create_tab(
+                        None,
+                        Some(self.active_workspace_id.clone()),
+                        None,
+                        true,
+                        false,
+                        None,
+                        None,
+                        window,
+                    );
+                }
+            }
+        }
+        for tab in &self.tabs {
+            if let Some(wv) = self.tab_webviews.get(&tab.id) {
+                let effective = self.effective_theme_for_workspace(&tab.workspace_id);
+                webview2_hooks::set_preferred_color_scheme(wv, &effective);
+            }
+        }
+        self.sync_scheduled_themes_if_changed();
+        if tabs_changed {
+            self.layout_webviews(window);
+            self.emit_tabs_now();
+            self.sync_telemetry_active();
+        }
+        if groups_changed {
+            self.emit("event:groups-updated", json!(self.tab_groups));
+        }
+        self.emit_workspaces_updated();
     }
 
     pub(super) fn clear_or_queue_all_workspaces_inner(
@@ -403,7 +542,7 @@ impl BrowserEngine {
                 };
                 self.workspaces.push(ws.clone());
                 self.storage_lock().save_workspaces(self.workspaces.clone());
-                self.emit_workspaces_updated();
+                self.emit_and_broadcast_workspaces_updated(None);
                 Ok(json!(ws))
             }
             "workspace:update" => {
@@ -468,7 +607,7 @@ impl BrowserEngine {
                     if id == self.active_workspace_id {
                         self.sync_scheduled_themes_if_changed();
                     }
-                    self.emit_workspaces_updated();
+                    self.emit_and_broadcast_workspaces_updated(None);
                     self.persist_session();
                 }
                 Ok(json!(updated))
@@ -613,8 +752,11 @@ impl BrowserEngine {
         self.closed_tabs.retain(|c| c.workspace_id != ws_id);
         let data_dir = self.storage_lock().data_dir().to_path_buf();
         self.pending_partition_wipes.remove(&part);
-        self.workspace_contexts.remove(&part);
-        if !is_private {
+        self.runtime.remove_pending_partition_wipe(&part);
+        if self.workspace_contexts.remove(&part).is_some() {
+            self.runtime.unmount_partition(&part);
+        }
+        if !is_private && !self.runtime.is_partition_mounted_anywhere(&part) {
             safely_delete_workspace_profile_dir(&data_dir, &part);
         }
         self.wipe_private_context_if_empty();
@@ -656,7 +798,7 @@ impl BrowserEngine {
 
         self.sync_telemetry_active();
         self.emit("event:groups-updated", json!(self.tab_groups));
-        self.emit_workspaces_updated();
+        self.emit_and_broadcast_workspaces_updated(Some(ws_id.to_string()));
     }
 }
 
