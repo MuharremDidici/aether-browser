@@ -1,4 +1,5 @@
 use super::{arg_str, BrowserEngine};
+use crate::events::UserEvent;
 use aether_core::models::{Tab, TabGroup};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -73,7 +74,7 @@ impl BrowserEngine {
                 self.tab_groups.push(grp.clone());
                 self.storage_lock().save_tab_groups(self.tab_groups.clone());
                 self.persist_session();
-                self.emit("event:groups-updated", json!(self.tab_groups));
+                self.emit_and_broadcast_tab_groups_updated(None);
                 Ok(json!(grp))
             }
             "group:update" => {
@@ -94,7 +95,7 @@ impl BrowserEngine {
                 if updated.is_some() {
                     self.storage_lock().save_tab_groups(self.tab_groups.clone());
                     self.persist_session();
-                    self.emit("event:groups-updated", json!(self.tab_groups));
+                    self.emit_and_broadcast_tab_groups_updated(None);
                 }
                 Ok(json!(updated))
             }
@@ -108,12 +109,44 @@ impl BrowserEngine {
                 }
                 self.storage_lock().save_tab_groups(self.tab_groups.clone());
                 self.persist_session();
-                self.emit("event:groups-updated", json!(self.tab_groups));
+                self.emit_and_broadcast_tab_groups_updated(Some(id));
                 self.emit_tabs_now();
                 Ok(Value::Null)
             }
             _ => return None,
         };
         Some(res)
+    }
+
+    pub(super) fn emit_and_broadcast_tab_groups_updated(&self, deleted_group_id: Option<String>) {
+        self.emit("event:groups-updated", json!(self.tab_groups));
+        let _ = self.proxy.send_event(UserEvent::TabGroupsUpdatedBroadcast {
+            source_window_id: self.window_id,
+            tab_groups: self.tab_groups.clone(),
+            deleted_group_id,
+        });
+    }
+
+    pub fn on_tab_groups_synced_from_sibling(
+        &mut self,
+        tab_groups: &[TabGroup],
+        deleted_group_id: Option<&str>,
+    ) {
+        self.tab_groups = tab_groups.to_vec();
+        let mut tabs_changed = false;
+        for t in &mut self.tabs {
+            let group_invalid = deleted_group_id.is_some_and(|gid| t.group_id.as_deref() == Some(gid))
+                || t.group_id
+                    .as_deref()
+                    .is_some_and(|gid| !self.tab_groups.iter().any(|g| g.id == gid));
+            if group_invalid {
+                t.group_id = None;
+                tabs_changed = true;
+            }
+        }
+        self.emit("event:groups-updated", json!(self.tab_groups));
+        if tabs_changed {
+            self.emit_tabs_now();
+        }
     }
 }

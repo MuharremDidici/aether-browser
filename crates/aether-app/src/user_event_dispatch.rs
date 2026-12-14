@@ -11,6 +11,29 @@ use crate::window_manager::{
 use std::time::Instant;
 use tao::event_loop::{ControlFlow, EventLoopWindowTarget};
 
+fn is_ready_hint_raw_ipc(raw: &str) -> bool {
+    raw.contains("\"app:get-snapshot\"") || raw.contains("\"chrome:ready\"")
+}
+
+fn extract_deferred_ipc_id(raw: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|val| val.get("id").and_then(|v| v.as_str()).map(String::from))
+}
+
+fn cascade_window_position(
+    screen_x: Option<i32>,
+    screen_y: Option<i32>,
+    source_outer: Option<(i32, i32)>,
+) -> (Option<i32>, Option<i32>) {
+    if (screen_x.is_none() || screen_y.is_none()) && source_outer.is_some() {
+        if let Some((x, y)) = source_outer {
+            return (Some(x + 28), Some(y + 28));
+        }
+    }
+    (screen_x, screen_y)
+}
+
 pub(crate) fn handle_user_event(
     event: UserEvent,
     target: &EventLoopWindowTarget<UserEvent>,
@@ -39,8 +62,7 @@ pub(crate) fn handle_user_event(
                 state.execute_panic_burn(window_id, &ipc_id);
                 return;
             }
-            let is_ready_hint =
-                raw.contains("\"app:get-snapshot\"") || raw.contains("\"chrome:ready\"");
+            let is_ready_hint = is_ready_hint_raw_ipc(&raw);
             let reply = if let Some(bw) = state.windows.get_mut(&window_id) {
                 bw.engine.handle_ipc_raw(&raw, &bw.window)
             } else {
@@ -91,12 +113,10 @@ pub(crate) fn handle_user_event(
                         }
                     }
                     IpcReply::Deferred => {
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                            if let Some(id) = val.get("id").and_then(|v| v.as_str()) {
-                                state
-                                    .ipc_owners
-                                    .insert(id.to_string(), (window_id, Instant::now()));
-                            }
+                        if let Some(id) = extract_deferred_ipc_id(&raw) {
+                            state
+                                .ipc_owners
+                                .insert(id, (window_id, Instant::now()));
                         }
                     }
                 }
@@ -140,14 +160,13 @@ pub(crate) fn handle_user_event(
             source_window_id,
         } => {
             let mut p = payload;
-            if (p.screen_x.is_none() || p.screen_y.is_none()) && source_window_id.is_some() {
-                if let Some(src) = source_window_id.and_then(|wid| state.windows.get(&wid)) {
-                    if let Ok(pos) = src.window.outer_position() {
-                        p.screen_x = Some(pos.x + 28);
-                        p.screen_y = Some(pos.y + 28);
-                    }
-                }
-            }
+            let src_pos = source_window_id
+                .and_then(|wid| state.windows.get(&wid))
+                .and_then(|src| src.window.outer_position().ok())
+                .map(|pos| (pos.x, pos.y));
+            let (sx, sy) = cascade_window_position(p.screen_x, p.screen_y, src_pos);
+            p.screen_x = sx;
+            p.screen_y = sy;
             let _ = state.create_browser_window(target, true, Some(&p), None);
         }
         UserEvent::ExternalLaunch {
@@ -481,5 +500,39 @@ pub(crate) fn handle_user_event(
             }
         }
         other => handle_user_event_ops(other, target, control_flow, state),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cascade_window_position, extract_deferred_ipc_id, is_ready_hint_raw_ipc};
+
+    #[test]
+    fn ready_hint_deferred_id_and_window_cascade_helpers_work() {
+        assert!(is_ready_hint_raw_ipc(
+            r#"{"id":"1","channel":"app:get-snapshot"}"#
+        ));
+        assert!(is_ready_hint_raw_ipc(
+            r#"{"id":"2","channel":"chrome:ready"}"#
+        ));
+        assert!(!is_ready_hint_raw_ipc(
+            r#"{"id":"3","channel":"tabs:list"}"#
+        ));
+
+        assert_eq!(
+            extract_deferred_ipc_id(r#"{"id":"req-9","channel":"ai:chat"}"#).as_deref(),
+            Some("req-9")
+        );
+        assert_eq!(extract_deferred_ipc_id("not-json"), None);
+        assert_eq!(extract_deferred_ipc_id(r#"{"channel":"x"}"#), None);
+
+        assert_eq!(
+            cascade_window_position(None, None, Some((100, 200))),
+            (Some(128), Some(228))
+        );
+        assert_eq!(
+            cascade_window_position(Some(400), Some(500), Some((100, 200))),
+            (Some(400), Some(500))
+        );
     }
 }

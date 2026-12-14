@@ -198,6 +198,10 @@ begin
       Sleep(500);
       Attempts := Attempts + 1;
     end;
+    if IsAppProcessRunning() then
+    begin
+      Result := 'Aether Browser ({#MyAppExeName}) is still running and could not be closed automatically. Please close Aether Browser and run Setup again.';
+    end;
   end;
 end;
 

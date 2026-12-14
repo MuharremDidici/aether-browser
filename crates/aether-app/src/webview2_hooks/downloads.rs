@@ -95,12 +95,13 @@ fn resolve_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
         .unwrap_or_default();
 
     let mut candidate = dir.join(&safe_name);
-    let mut counter = 1u32;
-    while candidate.exists() {
+    for counter in 1u32..=1000 {
+        if !candidate.exists() {
+            return candidate;
+        }
         candidate = dir.join(format!("{stem} ({counter}){ext}"));
-        counter += 1;
     }
-    candidate
+    dir.join(format!("{stem}-{}{ext}", &uuid::Uuid::new_v4().to_string()[..8]))
 }
 
 pub(crate) const DOWNLOAD_PROGRESS_EMIT_INTERVAL_MS: u64 = 150;
@@ -126,8 +127,8 @@ mod imp {
     use std::sync::{Arc, Mutex};
     use tao::event_loop::EventLoopProxy;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
-        ICoreWebView2DownloadStartingEventArgs, ICoreWebView2_4,
+        ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Deferral,
+        ICoreWebView2DownloadOperation, ICoreWebView2DownloadStartingEventArgs, ICoreWebView2_4,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
@@ -151,6 +152,7 @@ mod imp {
         FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
         FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
     };
+    use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, IsWindow, GA_ROOT};
 
     struct PendingSaveAsDownload {
         args: ICoreWebView2DownloadStartingEventArgs,
@@ -348,6 +350,7 @@ mod imp {
 
     pub(in crate::webview2_hooks) unsafe fn attach_download_handler(
         core: &ICoreWebView2,
+        controller: ICoreWebView2Controller,
         tab_id: String,
         is_private: bool,
         download_settings: Arc<Mutex<DownloadSettings>>,
@@ -420,11 +423,42 @@ mod imp {
                                 },
                             );
                         });
+                        let owner_hwnd_raw: isize = {
+                            let mut child_hwnd = HWND::default();
+                            if controller.ParentWindow(&mut child_hwnd).is_ok()
+                                && !child_hwnd.is_invalid()
+                            {
+                                let root = GetAncestor(child_hwnd, GA_ROOT);
+                                if !root.is_invalid() {
+                                    root.0 as isize
+                                } else {
+                                    child_hwnd.0 as isize
+                                }
+                            } else {
+                                0
+                            }
+                        };
                         let proxy_thread = proxy.clone();
                         std::thread::spawn(move || {
                             let _com_guard = ComStaGuard::enter();
+                            let owner_hwnd = if owner_hwnd_raw != 0 {
+                                let candidate =
+                                    HWND(owner_hwnd_raw as *mut core::ffi::c_void);
+                                if unsafe { !IsWindow(Some(candidate)).as_bool() } {
+                                    let _ = proxy_thread.send_event(
+                                        UserEvent::DownloadSaveAsChosen {
+                                            request_id,
+                                            chosen: None,
+                                        },
+                                    );
+                                    return;
+                                }
+                                candidate
+                            } else {
+                                HWND::default()
+                            };
                             let chosen =
-                                prompt_save_as_dialog(HWND::default(), &live_dir, &filename);
+                                prompt_save_as_dialog(owner_hwnd, &live_dir, &filename);
                             let _ = proxy_thread
                                 .send_event(UserEvent::DownloadSaveAsChosen { request_id, chosen });
                         });
@@ -792,5 +826,22 @@ mod tests {
         ));
         assert!(should_emit_download_progress(10, 1024, 1024, false));
         assert!(should_emit_download_progress(10, 0, 1024, true));
+    }
+
+    #[test]
+    fn resolve_unique_download_path_is_bounded_above_1000_collisions() {
+        let dir = std::env::temp_dir().join(format!("aether-dl-bound-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dup.txt"), b"0").unwrap();
+        for i in 1..=1000 {
+            std::fs::write(dir.join(format!("dup ({i}).txt")), b"0").unwrap();
+        }
+        let fallback = resolve_unique_download_path(&dir, "dup.txt");
+        assert!(!fallback.exists());
+        assert!(fallback
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|name| name.starts_with("dup-") && name.ends_with(".txt")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

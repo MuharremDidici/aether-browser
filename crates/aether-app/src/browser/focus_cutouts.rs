@@ -173,7 +173,7 @@ impl BrowserEngine {
         } else {
             self.viewport_corner_radius
         };
-        let cutouts = effective_cutouts_for_mode(is_fullscreen, &self.overlay_cutouts);
+        let cutouts = effective_cutouts_for_mode(self.html_fullscreen, &self.overlay_cutouts);
         if let Some(wv) = self.tab_webviews.get(tab_id) {
             webview2_hooks::apply_webview_cutouts(wv, x, y, w, h, scale, cutouts, effective_radius);
         }

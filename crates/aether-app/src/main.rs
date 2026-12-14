@@ -65,17 +65,25 @@ fn main() {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    instance_bootstrap::start_single_instance_pipe_server(
-        proxy.clone(),
-        launch_opts.data_dir.as_deref(),
-    );
-
     let data_dir = launch_opts
         .data_dir
+        .clone()
         .unwrap_or_else(StorageManager::default_data_dir);
     let _ = std::fs::create_dir_all(&data_dir);
     let runtime =
         app_runtime::AppRuntime::initialize(data_dir, proxy.clone(), external_webview2_args);
+    if !runtime.profile_locked {
+        instance_bootstrap::show_fatal_error(
+            "Aether Browser Profile In Use",
+            &format_profile_locked_message(&runtime.data_dir),
+        );
+        return;
+    }
+
+    instance_bootstrap::start_single_instance_pipe_server(
+        proxy.clone(),
+        launch_opts.data_dir.as_deref(),
+    );
 
     let mut mgr = window_manager::WindowManagerState::new(
         Arc::clone(&runtime),
@@ -134,8 +142,7 @@ fn main() {
         }
     });
 
-    let pending_events: RefCell<VecDeque<Event<'static, UserEvent>>> =
-        RefCell::new(VecDeque::new());
+    let pending_events: RefCell<VecDeque<QueuedMainEvent>> = RefCell::new(VecDeque::new());
     event_loop.run(move |event, target, control_flow| {
         if let Ok(mut state) = mgr_rc.try_borrow_mut() {
             dispatch_event_with_guards(event, target, control_flow, &mut state);
@@ -144,20 +151,158 @@ fn main() {
                 let Some(queued) = next else {
                     break;
                 };
-                dispatch_event_with_guards(queued, target, control_flow, &mut state);
+                match queued {
+                    QueuedMainEvent::User(ev) => {
+                        dispatch_event_with_guards(
+                            Event::UserEvent(*ev),
+                            target,
+                            control_flow,
+                            &mut state,
+                        );
+                    }
+                    QueuedMainEvent::Window { window_id, event } => {
+                        if window_subclass::consume_pending_single_tab_drag_clear()
+                            || matches!(event, WindowEvent::Focused(false))
+                        {
+                            state.clear_single_tab_drag();
+                        }
+                        event_dispatch::handle_window_event(
+                            window_id,
+                            event,
+                            control_flow,
+                            &mut state,
+                        );
+                        if state.exit_armed {
+                            *control_flow = ControlFlow::Exit;
+                        }
+                    }
+                    QueuedMainEvent::ScaleFactorChanged {
+                        window_id,
+                        scale_factor,
+                        new_inner_size,
+                    } => {
+                        event_dispatch::handle_scale_factor_changed(
+                            window_id,
+                            scale_factor,
+                            new_inner_size,
+                            &mut state,
+                        );
+                    }
+                }
             }
         } else if is_queueable_reentrant_event(&event) {
-            if let Some(static_ev) = event.to_static() {
-                pending_events.borrow_mut().push_back(static_ev);
-            }
+            enqueue_reentrant_event(&mut pending_events.borrow_mut(), event);
         }
     });
+}
+
+#[derive(Debug)]
+enum QueuedMainEvent {
+    User(Box<UserEvent>),
+    Window {
+        window_id: tao::window::WindowId,
+        event: WindowEvent<'static>,
+    },
+    ScaleFactorChanged {
+        window_id: tao::window::WindowId,
+        scale_factor: f64,
+        new_inner_size: tao::dpi::PhysicalSize<u32>,
+    },
+}
+
+fn enqueue_reentrant_event(queue: &mut VecDeque<QueuedMainEvent>, event: Event<'_, UserEvent>) {
+    match event {
+        Event::UserEvent(user_ev) => {
+            queue.push_back(QueuedMainEvent::User(Box::new(user_ev)));
+        }
+        Event::WindowEvent {
+            window_id, event, ..
+        } => enqueue_reentrant_window_event(queue, window_id, event),
+        _ => {}
+    }
+}
+
+fn enqueue_reentrant_window_event(
+    queue: &mut VecDeque<QueuedMainEvent>,
+    window_id: tao::window::WindowId,
+    event: WindowEvent<'_>,
+) {
+    match event {
+        WindowEvent::ScaleFactorChanged {
+            scale_factor,
+            new_inner_size,
+        } => {
+            let new_size = *new_inner_size;
+            queue.retain(|q| {
+                !matches!(
+                    q,
+                    QueuedMainEvent::ScaleFactorChanged { window_id: wid, .. } if *wid == window_id
+                )
+            });
+            queue.push_back(QueuedMainEvent::ScaleFactorChanged {
+                window_id,
+                scale_factor,
+                new_inner_size: new_size,
+            });
+        }
+        WindowEvent::Moved(pos) => {
+            if let Some(static_we) = WindowEvent::Moved(pos).to_static() {
+                queue.retain(|q| {
+                    !matches!(
+                        q,
+                        QueuedMainEvent::Window {
+                            window_id: wid,
+                            event: WindowEvent::Moved(_),
+                        } if *wid == window_id
+                    )
+                });
+                queue.push_back(QueuedMainEvent::Window {
+                    window_id,
+                    event: static_we,
+                });
+            }
+        }
+        WindowEvent::Resized(size) => {
+            if let Some(static_we) = WindowEvent::Resized(size).to_static() {
+                queue.retain(|q| {
+                    !matches!(
+                        q,
+                        QueuedMainEvent::Window {
+                            window_id: wid,
+                            event: WindowEvent::Resized(_),
+                        } if *wid == window_id
+                    )
+                });
+                queue.push_back(QueuedMainEvent::Window {
+                    window_id,
+                    event: static_we,
+                });
+            }
+        }
+        other => {
+            if let Some(static_we) = other.to_static() {
+                queue.push_back(QueuedMainEvent::Window {
+                    window_id,
+                    event: static_we,
+                });
+            }
+        }
+    }
+}
+
+fn format_profile_locked_message(data_dir: &std::path::Path) -> String {
+    format!(
+        "The profile directory \"{}\" is already locked by another running Aether Browser process. Close the other instance and try again.",
+        data_dir.display()
+    )
 }
 
 fn is_critical_window_event(event: &WindowEvent<'_>) -> bool {
     matches!(
         event,
         WindowEvent::Resized(_)
+            | WindowEvent::Moved(_)
+            | WindowEvent::ScaleFactorChanged { .. }
             | WindowEvent::CloseRequested
             | WindowEvent::Destroyed
             | WindowEvent::Focused(_)
@@ -243,6 +388,7 @@ mod tests {
 
         for critical in [
             WindowEvent::Resized(PhysicalSize::new(800, 600)),
+            WindowEvent::Moved(tao::dpi::PhysicalPosition::new(10, 20)),
             WindowEvent::CloseRequested,
             WindowEvent::Destroyed,
             WindowEvent::Focused(false),
@@ -250,9 +396,66 @@ mod tests {
             assert!(is_critical_window_event(&critical));
         }
 
+        let mut sf_size = PhysicalSize::new(1024, 768);
+        assert!(is_critical_window_event(&WindowEvent::ScaleFactorChanged {
+            scale_factor: 1.5,
+            new_inner_size: &mut sf_size,
+        }));
+
         let dev_id = unsafe { DeviceId::dummy() };
         assert!(!is_critical_window_event(&WindowEvent::CursorLeft {
             device_id: dev_id
         }));
+
+        // Coalesce consecutive Moved/Resized/ScaleFactorChanged events per WindowId
+        let wid = unsafe { tao::window::WindowId::dummy() };
+        let mut q = std::collections::VecDeque::new();
+        super::enqueue_reentrant_window_event(
+            &mut q,
+            wid,
+            WindowEvent::Moved(tao::dpi::PhysicalPosition::new(10, 20)),
+        );
+        super::enqueue_reentrant_window_event(
+            &mut q,
+            wid,
+            WindowEvent::Moved(tao::dpi::PhysicalPosition::new(30, 40)),
+        );
+        let mut sf1 = PhysicalSize::new(800, 600);
+        super::enqueue_reentrant_window_event(
+            &mut q,
+            wid,
+            WindowEvent::ScaleFactorChanged {
+                scale_factor: 1.25,
+                new_inner_size: &mut sf1,
+            },
+        );
+        let mut sf2 = PhysicalSize::new(1200, 900);
+        super::enqueue_reentrant_window_event(
+            &mut q,
+            wid,
+            WindowEvent::ScaleFactorChanged {
+                scale_factor: 1.5,
+                new_inner_size: &mut sf2,
+            },
+        );
+        assert_eq!(q.len(), 2);
+        assert!(matches!(
+            q[0],
+            super::QueuedMainEvent::Window {
+                event: WindowEvent::Moved(pos),
+                ..
+            } if pos.x == 30 && pos.y == 40
+        ));
+        assert!(matches!(
+            q[1],
+            super::QueuedMainEvent::ScaleFactorChanged {
+                scale_factor,
+                new_inner_size,
+                ..
+            } if (scale_factor - 1.5).abs() < f64::EPSILON
+                && new_inner_size.width == 1200
+                && new_inner_size.height == 900
+        ));
+        assert!(super::format_profile_locked_message(std::path::Path::new("C:\\Data")).contains("C:\\Data"));
     }
 }

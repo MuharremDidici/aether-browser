@@ -49,8 +49,8 @@ pub use ipc_bridge::{
 #[allow(unused_imports)]
 pub use navigation_gate::{
     build_aether_error_url, cancel_pending_oauth_popups_for_tab, clear_allowed_local_file_for_tab,
-    complete_oauth_popup, register_tab_workspace_id, set_allowed_local_file_for_tab,
-    unregister_tab_workspace_id,
+    complete_oauth_popup, register_tab_workspace_id, reset_allowed_local_file_for_tab,
+    set_allowed_local_file_for_tab, unregister_tab_workspace_id,
 };
 #[allow(unused_imports)]
 pub use permissions::{

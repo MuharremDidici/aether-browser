@@ -193,6 +193,8 @@ pub enum UserEvent {
     },
     AiPageContextReady {
         ipc_id: String,
+        request_id: String,
+        cancel_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
         messages: Vec<(String, String)>,
         page_title: String,
         page_url: String,
@@ -210,6 +212,27 @@ pub enum UserEvent {
     AppUpdateStateChanged(AppUpdateState),
     TunnelStatusChanged(TunnelStatus),
     VaultStatusUpdated(aether_core::models::VaultStatus),
+    SettingsUpdatedBroadcast {
+        source_window_id: Option<WindowId>,
+        settings: Box<aether_core::models::BrowserSettings>,
+    },
+    WorkspacesUpdatedBroadcast {
+        source_window_id: Option<WindowId>,
+        workspaces: Vec<aether_core::models::Workspace>,
+        deleted_workspace_id: Option<String>,
+    },
+    TabGroupsUpdatedBroadcast {
+        source_window_id: Option<WindowId>,
+        tab_groups: Vec<aether_core::models::TabGroup>,
+        deleted_group_id: Option<String>,
+    },
+    ClearBrowsingDataBroadcast {
+        source_window_id: Option<WindowId>,
+        target_partition: Option<String>,
+        wipe: crate::browser::PendingPartitionWipe,
+        cleared_downloads: bool,
+        download_cutoff: Option<u64>,
+    },
     ThemeChanged {
         window_id: WindowId,
         theme: String,

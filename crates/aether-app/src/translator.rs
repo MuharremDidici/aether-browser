@@ -5,7 +5,7 @@
 use crate::limiter;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -726,20 +726,6 @@ pub fn download_image_to_dir(
     let safe_name = force_safe_image_filename(&raw_name, default_ext);
 
     let _ = std::fs::create_dir_all(download_dir);
-    let mut target = download_dir.join(&safe_name);
-    let mut counter = 1u32;
-    while target.exists() {
-        let stem = Path::new(&safe_name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("image");
-        let ext = Path::new(&safe_name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or(default_ext);
-        target = download_dir.join(format!("{stem} ({counter}).{ext}"));
-        counter += 1;
-    }
 
     if let Some(content_len) = resp
         .header("Content-Length")
@@ -759,9 +745,48 @@ pub fn download_image_to_dir(
         return Err("Image exceeds maximum allowed size (30 MB)".into());
     }
 
-    std::fs::write(&target, &bytes).map_err(|e| format!("Failed saving image: {e}"))?;
+    let (target, mut file) = create_unique_image_file(download_dir, &safe_name, default_ext)
+        .map_err(|e| format!("Failed saving image: {e}"))?;
+    file.write_all(&bytes)
+        .map_err(|e| format!("Failed saving image: {e}"))?;
+    drop(file);
     limiter::write_motw(&target, current_url.as_str());
     Ok((target, bytes.len() as u64))
+}
+
+fn create_unique_image_file(
+    dir: &Path,
+    safe_name: &str,
+    default_ext: &str,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let stem = Path::new(safe_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let ext = Path::new(safe_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or(default_ext);
+    let mut candidate = dir.join(safe_name);
+    for counter in 1u32..=1000 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                candidate = dir.join(format!("{stem} ({counter}).{ext}"));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let fallback = dir.join(format!("{stem}-{}.{ext}", &uuid::Uuid::new_v4().to_string()[..8]));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&fallback)?;
+    Ok((fallback, file))
 }
 
 const MAX_AI_ERROR_BODY_BYTES: u64 = 4096;
@@ -1088,6 +1113,7 @@ pub fn list_ollama_models_sync(endpoint: &str) -> Result<Vec<String>, String> {
 
 /// Privacy-first AI Assistant proxy supporting local Ollama and BYOK OpenAI-compatible / Anthropic endpoints.
 /// Enforces strict 115s local / 60s remote timeout and 1 MB response cap.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn ai_chat_sync(
     provider: &str,
     endpoint: &str,
@@ -1095,8 +1121,24 @@ pub fn ai_chat_sync(
     api_key: &str,
     messages: &[(String, String)],
 ) -> Result<String, String> {
+    ai_chat_sync_cancellable(provider, endpoint, model, api_key, messages, None)
+}
+
+/// Cancellable variant of [`ai_chat_sync`] checking `cancel_flag` before the HTTP call
+/// and between response body read chunks so `ai:cancel` aborts in-flight requests cleanly.
+pub fn ai_chat_sync_cancellable(
+    provider: &str,
+    endpoint: &str,
+    model: &str,
+    api_key: &str,
+    messages: &[(String, String)],
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<String, String> {
     if messages.is_empty() {
         return Err("No messages provided".into());
+    }
+    if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+        return Err("Request cancelled".into());
     }
 
     let prov = provider.trim().to_ascii_lowercase();
@@ -1209,11 +1251,22 @@ pub fn ai_chat_sync(
         }
     };
 
-    let mut raw = String::new();
-    response
-        .into_reader()
-        .take(MAX_AI_RESPONSE_BYTES)
-        .read_to_string(&mut raw)
+    let mut reader = response.into_reader().take(MAX_AI_RESPONSE_BYTES);
+    let mut raw_bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err("Request cancelled".into());
+        }
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| format!("Failed reading AI response: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        raw_bytes.extend_from_slice(&chunk[..n]);
+    }
+    let raw = String::from_utf8(raw_bytes)
         .map_err(|e| format!("Failed reading AI response: {e}"))?;
 
     let parsed: Value =
@@ -1500,5 +1553,41 @@ mod tests {
         let cache = PROXY_AGENT_CACHE.lock().unwrap();
         assert!(cache.contains_key(&("http://127.0.0.1:19999".to_string(), 12, 0)));
         assert!(cache.contains_key(&("http://127.0.0.1:19999".to_string(), 20, 0)));
+    }
+
+    #[test]
+    fn ai_chat_sync_cancellable_aborts_immediately_when_flag_is_set() {
+        let cancel = AtomicBool::new(true);
+        let err = ai_chat_sync_cancellable(
+            "openai",
+            "https://api.openai.com",
+            "gpt-4o-mini",
+            "sk-test",
+            &[("user".into(), "hello".into())],
+            Some(&cancel),
+        )
+        .unwrap_err();
+        assert!(err.contains("cancelled"));
+        // Non-cancellable wrapper validates empty messages without hitting network
+        assert!(ai_chat_sync("openai", "", "", "", &[]).is_err());
+    }
+
+    #[test]
+    fn create_unique_image_file_avoids_toctou_overwrite() {
+        let dir = std::env::temp_dir().join(format!("aether-img-toctou-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (p1, f1) = create_unique_image_file(&dir, "photo.png", "png").unwrap();
+        drop(f1);
+        assert_eq!(p1.file_name().and_then(|s| s.to_str()), Some("photo.png"));
+
+        let (p2, f2) = create_unique_image_file(&dir, "photo.png", "png").unwrap();
+        drop(f2);
+        assert_eq!(
+            p2.file_name().and_then(|s| s.to_str()),
+            Some("photo (1).png")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

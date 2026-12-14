@@ -204,13 +204,19 @@ impl BrowserEngine {
         let web_ctx: &mut WebContext = if is_private {
             self.ensure_private_web_context()
         } else {
-            self.workspace_contexts
+            let is_new = !self.workspace_contexts.contains_key(&partition);
+            let ctx = self
+                .workspace_contexts
                 .entry(partition.clone())
                 .or_insert_with(|| {
                     let dir = partition_profile_dir(&data_dir, &partition);
                     let _ = std::fs::create_dir_all(&dir);
                     WebContext::new(Some(dir))
-                })
+                });
+            if is_new {
+                self.runtime.mount_partition(&partition);
+            }
+            ctx
         };
 
         let target_url = url.trim().to_string();
@@ -266,9 +272,18 @@ impl BrowserEngine {
                 crate::window_subclass::subclass_tab_webview_child(&wv, window);
                 let mut defer_nav_until_burn = false;
                 if !is_private {
-                    if let Some(wipe) =
-                        consume_partition_wipe(&mut self.pending_partition_wipes, &partition)
-                    {
+                    let local_wipe =
+                        consume_partition_wipe(&mut self.pending_partition_wipes, &partition);
+                    let shared_wipe = self.runtime.consume_partition_wipe(&partition);
+                    let combined_wipe = match (local_wipe, shared_wipe) {
+                        (Some(mut a), Some(b)) => {
+                            a.merge(&b);
+                            Some(a)
+                        }
+                        (Some(a), None) | (None, Some(a)) => Some(a),
+                        (None, None) => None,
+                    };
+                    if let Some(wipe) = combined_wipe {
                         if wipe.full_burn {
                             webview2_hooks::clear_webview2_browsing_data(&wv);
                         } else {
@@ -305,6 +320,7 @@ impl BrowserEngine {
                     runtime.block_heavy_media.clone(),
                     runtime.shortcut_map.clone(),
                     runtime.locale_strings.clone(),
+                    runtime.proxy_auth_credentials(),
                     self.proxy.clone(),
                 );
                 webview2_hooks::attach_permission_handler(

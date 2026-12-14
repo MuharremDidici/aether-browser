@@ -1438,13 +1438,13 @@ impl BrowserEngine {
             // App Auto-Updater (GitHub Releases)
             "updater:get-state" => Ok(json!(self.update_state)),
             "updater:check" => {
-                if !self.update_op_in_flight.swap(true, Ordering::AcqRel) {
+                if !self.update_check_in_flight.swap(true, Ordering::AcqRel) {
                     self.update_state.status = "checking".into();
                     self.update_state.error = None;
                     self.emit("event:app-update-state", json!(self.update_state));
 
                     let proxy = self.proxy.clone();
-                    let in_flight = self.update_op_in_flight.clone();
+                    let in_flight = self.update_check_in_flight.clone();
                     std::thread::spawn(move || {
                         let next = updater::check_for_updates(APP_VERSION);
                         in_flight.store(false, Ordering::Release);
@@ -1460,7 +1460,7 @@ impl BrowserEngine {
                 {
                     return Some(Err("No downloadable update is currently available".into()));
                 }
-                if !self.update_op_in_flight.swap(true, Ordering::AcqRel) {
+                if !self.update_download_in_flight.swap(true, Ordering::AcqRel) {
                     self.update_state.status = "downloading".into();
                     self.update_state.downloaded_bytes = 0;
                     self.update_state.percent = 0;
@@ -1473,7 +1473,7 @@ impl BrowserEngine {
                     let strict_signature =
                         self.storage_lock().settings_ref().strict_update_signature;
                     let proxy = self.proxy.clone();
-                    let in_flight = self.update_op_in_flight.clone();
+                    let in_flight = self.update_download_in_flight.clone();
                     std::thread::spawn(move || {
                         let progress_base = snapshot.clone();
                         let result = updater::download_and_verify_update(

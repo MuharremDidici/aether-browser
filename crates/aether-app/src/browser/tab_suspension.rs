@@ -374,7 +374,7 @@ impl BrowserEngine {
                     && !t.url.starts_with(INTERNAL_PROTOCOL)
                     && !self.pending_suspend_tabs.contains_key(&t.id)
                     && now.saturating_sub(t.last_active_at)
-                        >= (policy.try_suspend_delay_secs / 2).max(15) * 1000
+                        >= compute_low_memory_suspend_delay_ms(policy.try_suspend_delay_secs)
             })
             .map(|t| t.id.clone())
             .collect();
@@ -452,6 +452,14 @@ pub(super) fn should_run_aggressive_gc(
     policy.aggressive_gc && has_background_tabs && now_ms.saturating_sub(last_gc_ms) >= 30_000
 }
 
+pub(crate) fn compute_low_memory_suspend_delay_ms(try_suspend_delay_secs: u64) -> u64 {
+    if try_suspend_delay_secs == 0 {
+        0
+    } else {
+        (try_suspend_delay_secs / 2).max(15) * 1000
+    }
+}
+
 fn now_instant_age_ok(ts: Instant) -> bool {
     ts.elapsed() < Duration::from_secs(30)
 }
@@ -526,5 +534,13 @@ mod tests {
         assert!(!should_run_aggressive_gc(&pol, 0, 60_000, false));
         assert!(should_run_aggressive_gc(&pol, 0, 30_000, true));
         assert!(!should_run_aggressive_gc(&pol, 10_000, 39_999, true));
+    }
+
+    #[test]
+    fn compute_low_memory_suspend_delay_honors_zero_and_clamps_positive() {
+        use super::compute_low_memory_suspend_delay_ms;
+        assert_eq!(compute_low_memory_suspend_delay_ms(0), 0);
+        assert_eq!(compute_low_memory_suspend_delay_ms(10), 15_000);
+        assert_eq!(compute_low_memory_suspend_delay_ms(60), 30_000);
     }
 }

@@ -7,6 +7,20 @@ use std::sync::{Arc, Mutex};
 #[cfg(target_os = "windows")]
 use tao::event_loop::EventLoopProxy;
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn non_empty_context_value(raw: String, trim_check: bool) -> Option<String> {
+    let empty = if trim_check {
+        raw.trim().is_empty()
+    } else {
+        raw.is_empty()
+    };
+    if empty {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub(super) unsafe fn attach_context_menu_handler(
     core: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2,
@@ -64,10 +78,7 @@ pub(super) unsafe fn attach_context_menu_handler(
                             if target.HasSourceUri(&mut has_src).is_ok() && has_src.as_bool() {
                                 let mut raw = PWSTR::null();
                                 if target.SourceUri(&mut raw).is_ok() {
-                                    let s = take_pwstr(raw);
-                                    if !s.is_empty() {
-                                        image_uri = Some(s);
-                                    }
+                                    image_uri = non_empty_context_uri_take(take_pwstr(raw), false);
                                 }
                             }
                         }
@@ -76,20 +87,14 @@ pub(super) unsafe fn attach_context_menu_handler(
                     if target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool() {
                         let mut raw = PWSTR::null();
                         if target.LinkUri(&mut raw).is_ok() {
-                            let s = take_pwstr(raw);
-                            if !s.is_empty() {
-                                link_uri = Some(s);
-                            }
+                            link_uri = non_empty_context_uri_take(take_pwstr(raw), false);
                         }
                     }
                     let mut has_sel = windows::core::BOOL(0);
                     if target.HasSelection(&mut has_sel).is_ok() && has_sel.as_bool() {
                         let mut raw = PWSTR::null();
                         if target.SelectionText(&mut raw).is_ok() {
-                            let s = take_pwstr(raw);
-                            if !s.trim().is_empty() {
-                                selection_text = Some(s);
-                            }
+                            selection_text = non_empty_context_uri_take(take_pwstr(raw), true);
                         }
                     }
                 }
@@ -223,5 +228,30 @@ pub(super) unsafe fn attach_context_menu_handler(
             }));
         let mut token = 0i64;
         let _ = core11.add_ContextMenuRequested(&ctx_handler, &mut token);
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[inline]
+fn non_empty_context_uri_take(raw: String, trim_check: bool) -> Option<String> {
+    non_empty_context_value(raw, trim_check)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::non_empty_context_value;
+
+    #[test]
+    fn non_empty_context_value_filters_empty_uris_and_whitespace_selections() {
+        assert_eq!(non_empty_context_value(String::new(), false), None);
+        assert_eq!(
+            non_empty_context_value("https://example.com".into(), false).as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(non_empty_context_value("   \t\n ".into(), true), None);
+        assert_eq!(
+            non_empty_context_value("  hello ".into(), true).as_deref(),
+            Some("  hello ")
+        );
     }
 }

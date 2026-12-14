@@ -32,7 +32,15 @@ pub fn handle_event(
     }
 }
 
-fn handle_window_event(
+fn should_apply_resized_metrics(width: u32, height: u32, is_minimized: bool) -> bool {
+    width > 0 && height > 0 && !is_minimized
+}
+
+fn is_fullscreen_active(f11_fullscreen: bool, html_fullscreen: bool) -> bool {
+    f11_fullscreen || html_fullscreen
+}
+
+pub(crate) fn handle_window_event(
     window_id: WindowId,
     event: WindowEvent<'_>,
     control_flow: &mut ControlFlow,
@@ -42,12 +50,13 @@ fn handle_window_event(
         WindowEvent::Resized(new_size) => {
             if let Some(bw) = state.windows.get_mut(&window_id) {
                 let is_min = bw.window.is_minimized();
-                if new_size.width > 0 && new_size.height > 0 && !is_min {
+                if should_apply_resized_metrics(new_size.width, new_size.height, is_min) {
                     let scale = bw.window.scale_factor();
                     let was_minimized = bw.was_minimized;
                     if was_minimized {
                         bw.was_minimized = false;
-                        if bw.engine.f11_fullscreen || bw.engine.html_fullscreen {
+                        if is_fullscreen_active(bw.engine.f11_fullscreen, bw.engine.html_fullscreen)
+                        {
                             crate::window_subclass::sync_borderless_fullscreen_bounds(&bw.window);
                         }
                     }
@@ -73,27 +82,11 @@ fn handle_window_event(
             new_inner_size,
             ..
         } => {
-            if let Some(bw) = state.windows.get_mut(&window_id) {
-                if bw.engine.f11_fullscreen || bw.engine.html_fullscreen {
-                    crate::window_subclass::sync_borderless_fullscreen_bounds(&bw.window);
-                }
-                let phys = *new_inner_size;
-                if phys.width > 0 && phys.height > 0 {
-                    bw.last_chrome_phys = (phys.width, phys.height);
-                    bw.engine
-                        .layout_webviews_with_metrics(&bw.window, phys, scale_factor);
-                }
-                let st = bw.engine.window_state(&bw.window);
-                emit_to_chrome(
-                    &bw.chrome_webview,
-                    "event:window-state-updated",
-                    &serde_json::json!(st),
-                );
-            }
+            handle_scale_factor_changed(window_id, scale_factor, *new_inner_size, state);
         }
         WindowEvent::Moved(_) => {
             if let Some(bw) = state.windows.get(&window_id) {
-                if bw.engine.f11_fullscreen || bw.engine.html_fullscreen {
+                if is_fullscreen_active(bw.engine.f11_fullscreen, bw.engine.html_fullscreen) {
                     crate::window_subclass::refresh_fullscreen_bounds_if_monitor_changed(
                         &bw.window,
                     );
@@ -139,5 +132,47 @@ fn handle_window_event(
             }
         }
         _ => {}
+    }
+}
+
+pub(crate) fn handle_scale_factor_changed(
+    window_id: WindowId,
+    scale_factor: f64,
+    phys: tao::dpi::PhysicalSize<u32>,
+    state: &mut WindowManagerState,
+) {
+    if let Some(bw) = state.windows.get_mut(&window_id) {
+        if is_fullscreen_active(bw.engine.f11_fullscreen, bw.engine.html_fullscreen) {
+            crate::window_subclass::sync_borderless_fullscreen_bounds(&bw.window);
+        }
+        if phys.width > 0 && phys.height > 0 {
+            bw.last_chrome_phys = (phys.width, phys.height);
+            bw.engine
+                .layout_webviews_with_metrics(&bw.window, phys, scale_factor);
+        }
+        let st = bw.engine.window_state(&bw.window);
+        emit_to_chrome(
+            &bw.chrome_webview,
+            "event:window-state-updated",
+            &serde_json::json!(st),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_fullscreen_active, should_apply_resized_metrics};
+
+    #[test]
+    fn resize_and_fullscreen_guards_handle_minimized_and_zero_bounds() {
+        assert!(!should_apply_resized_metrics(0, 800, false));
+        assert!(!should_apply_resized_metrics(800, 0, false));
+        assert!(!should_apply_resized_metrics(800, 600, true));
+        assert!(should_apply_resized_metrics(800, 600, false));
+
+        assert!(!is_fullscreen_active(false, false));
+        assert!(is_fullscreen_active(true, false));
+        assert!(is_fullscreen_active(false, true));
+        assert!(is_fullscreen_active(true, true));
     }
 }
