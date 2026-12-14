@@ -29,25 +29,28 @@ jobs:
       WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: 'pnpm'
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
-      - name: Verify version parity across package.json, Cargo.toml, constants.ts, and tag
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Verify version parity across package.json, Cargo.toml, constants.ts, aether-setup.iss, and tag
         shell: pwsh
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -63,9 +66,14 @@ jobs:
             throw "Could not parse APP_VERSION in src/shared/constants.ts"
           }
           $constVer = $Matches[1].Trim()
+          $iss = Get-Content installer/aether-setup.iss -Raw
+          if ($iss -notmatch '(?m)#define\s+AppVersion\s+"([^"]+)"') {
+            throw "Could not parse AppVersion in installer/aether-setup.iss"
+          }
+          $issVer = $Matches[1].Trim()
 
-          if ($pkg -ne $cargoVer -or $pkg -ne $constVer) {
-            throw "Version mismatch: package.json=$pkg, Cargo.toml=$cargoVer, constants.ts=$constVer"
+          if ($pkg -ne $cargoVer -or $pkg -ne $constVer -or $pkg -ne $issVer) {
+            throw "Version mismatch: package.json=$pkg, Cargo.toml=$cargoVer, constants.ts=$constVer, aether-setup.iss=$issVer"
           }
 
           $effectiveTag = if (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
@@ -87,7 +95,7 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Typecheck frontend
+      - name: Typecheck frontend & tests
         run: pnpm typecheck
 
       - name: Build renderer bundle
@@ -95,6 +103,9 @@ jobs:
 
       - name: Run frontend unit tests
         run: pnpm test
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
 
       - name: Run Rust workspace tests
         run: cargo test --workspace
@@ -105,7 +116,7 @@ jobs:
       - name: Build native release binary
         run: cargo build --release
 
-      - name: Authenticode sign native binary before packaging (optional)
+      - name: Authenticode sign & verify native binary (optional)
         if: env.WINDOWS_SIGN_PFX != ''
         shell: pwsh
         run: |
@@ -134,12 +145,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               throw "signtool failed for aether-browser.exe with exit code $LASTEXITCODE"
             }
-            Write-Output "Signed native binary: target/release/aether-browser.exe"
+            & $signtool.FullName verify /pa /v $exePath
+            if ($LASTEXITCODE -ne 0) {
+              throw "signtool verify failed for aether-browser.exe with exit code $LASTEXITCODE"
+            }
+            Write-Output "Signed and verified native binary: target/release/aether-browser.exe"
           } finally {
             Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Package release assets (Portable + Inno Setup Installer + SHA256SUMS)
+      - name: Package release assets (Portable + Inno Setup Installer + SignedUninstaller)
         id: package
         shell: pwsh
         env:
@@ -187,9 +202,49 @@ jobs:
 
           $setupBase = "aether-browser-$tagName-windows-x64-setup"
           $setupPath = "release-assets/$setupBase.exe"
-          & $iscc "/DAppVersion=$versionNum" "/DOutputDirPath=..\release-assets" "/DOutputBaseFilename=$setupBase" "installer\aether-setup.iss"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Inno Setup compiler (ISCC.exe) failed with exit code $LASTEXITCODE"
+          $isccArgs = @(
+            "/DAppVersion=$versionNum",
+            "/DOutputDirPath=..\release-assets",
+            "/DOutputBaseFilename=$setupBase"
+          )
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP "aether-authenticode.pfx"
+          $signWrapper = Join-Path $env:RUNNER_TEMP "aether-sign.cmd"
+          try {
+            if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_SIGN_PFX)) {
+              $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+              if (-not $signtool) {
+                $cmd = Get-Command signtool -ErrorAction SilentlyContinue
+                if ($cmd) { $signtool = Get-Item $cmd.Source }
+              }
+              if (-not $signtool) {
+                throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
+              }
+              $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
+              [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+              $wrapperLines = @(
+                '@echo off',
+                'if defined WINDOWS_SIGN_PASSWORD (',
+                "  `"$($signtool.FullName)`" sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f `"$pfxPath`" /p `"%WINDOWS_SIGN_PASSWORD%`" %1",
+                ') else (',
+                "  `"$($signtool.FullName)`" sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f `"$pfxPath`" %1",
+                ')'
+              )
+              [IO.File]::WriteAllLines($signWrapper, $wrapperLines, [Text.UTF8Encoding]::new($false))
+              $isccArgs += "/DSignToolCmd=1"
+              $isccArgs += "/Saether_sign=`"$signWrapper`" `$f"
+            }
+
+            $isccArgs += "installer\aether-setup.iss"
+            & $iscc @isccArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "Inno Setup compiler (ISCC.exe) failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+            Remove-Item $signWrapper -Force -ErrorAction SilentlyContinue
           }
 
           foreach ($artifact in @($portablePath, $setupPath)) {
@@ -207,7 +262,7 @@ jobs:
           "portable_name=$portableName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "setup_name=$setupBase.exe" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Authenticode sign setup installer (optional)
+      - name: Verify Authenticode signatures on release executables (optional)
         if: env.WINDOWS_SIGN_PFX != ''
         shell: pwsh
         run: |
@@ -222,27 +277,18 @@ jobs:
             throw "signtool.exe not found on runner while WINDOWS_SIGN_PFX is configured"
           }
 
+          $portableName = "${{ steps.package.outputs.portable_name }}"
           $setupName = "${{ steps.package.outputs.setup_name }}"
-          if ([string]::IsNullOrWhiteSpace($setupName) -or -not (Test-Path "release-assets/$setupName")) {
-            throw "Expected setup installer missing for signing: $setupName"
-          }
-          $setupPath = (Resolve-Path "release-assets/$setupName").Path
-          $pfxPath = Join-Path $env:RUNNER_TEMP "aether-authenticode.pfx"
-          try {
-            $pfxBytes = [Convert]::FromBase64String($env:WINDOWS_SIGN_PFX.Trim())
-            [IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
-            $signArgs = @("sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "/f", $pfxPath)
-            if (-not [string]::IsNullOrEmpty($env:WINDOWS_SIGN_PASSWORD)) {
-              $signArgs += @("/p", $env:WINDOWS_SIGN_PASSWORD)
+          foreach ($name in @($portableName, $setupName)) {
+            if ([string]::IsNullOrWhiteSpace($name) -or -not (Test-Path "release-assets/$name")) {
+              throw "Expected release asset missing for signature verification: $name"
             }
-            $signArgs += $setupPath
-            & $signtool.FullName @signArgs
+            $assetPath = (Resolve-Path "release-assets/$name").Path
+            & $signtool.FullName verify /pa /v $assetPath
             if ($LASTEXITCODE -ne 0) {
-              throw "signtool failed for $setupName with exit code $LASTEXITCODE"
+              throw "signtool verify failed for $name with exit code $LASTEXITCODE"
             }
-            Write-Output "Signed setup installer: $setupName"
-          } finally {
-            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+            Write-Output "Verified Authenticode signature: $name"
           }
 
       - name: Generate and verify SHA256SUMS.txt
@@ -264,8 +310,8 @@ jobs:
           }
 
           $hashLines = $exeFiles | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-            if ($hash -notmatch '^[0-9A-Fa-f]{64}$') {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -notmatch '^[0-9a-f]{64}$') {
               throw "Invalid SHA-256 digest generated for $($_.Name)"
             }
             "$hash  $($_.Name)"
@@ -275,20 +321,39 @@ jobs:
           }
 
           $hashLines | Out-File -FilePath "release-assets/SHA256SUMS.txt" -Encoding ascii
-          $sumsContent = Get-Content "release-assets/SHA256SUMS.txt" -Raw
-          if ([string]::IsNullOrWhiteSpace($sumsContent)) {
-            throw "SHA256SUMS.txt is empty"
+          $parsedLines = Get-Content "release-assets/SHA256SUMS.txt" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+          if (-not $parsedLines -or $parsedLines.Count -lt $exeFiles.Count) {
+            throw "SHA256SUMS.txt entry count ($($parsedLines.Count)) is smaller than artifact count ($($exeFiles.Count))"
           }
+
+          $verifiedFiles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($line in $parsedLines) {
+            if ($line -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+              throw "Malformed line in SHA256SUMS.txt: $line"
+            }
+            $expectedDigest = $Matches[1].ToLowerInvariant()
+            $fileName = $Matches[2].Trim()
+            $targetPath = Join-Path "release-assets" $fileName
+            if (-not (Test-Path $targetPath)) {
+              throw "File listed in SHA256SUMS.txt does not exist: $fileName"
+            }
+            $actualDigest = (Get-FileHash $targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualDigest -ne $expectedDigest) {
+              throw "SHA-256 mismatch for ${fileName}: expected=$expectedDigest actual=$actualDigest"
+            }
+            [void]$verifiedFiles.Add($fileName)
+          }
+
           foreach ($exe in $exeFiles) {
-            if ($sumsContent -notmatch [regex]::Escape($exe.Name)) {
-              throw "SHA256SUMS.txt is missing checksum for $($exe.Name)"
+            if (-not $verifiedFiles.Contains($exe.Name)) {
+              throw "SHA256SUMS.txt is missing verified checksum for $($exe.Name)"
             }
           }
-          Write-Output "--- SHA256SUMS.txt ---"
-          Write-Output $sumsContent
+          Write-Output "--- SHA256SUMS.txt (all digests re-hashed & verified) ---"
+          Get-Content "release-assets/SHA256SUMS.txt" | Write-Output
 
       - name: Upload workflow artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: aether-browser-${{ steps.package.outputs.tag_name }}-windows-x64
           path: release-assets/*
@@ -303,13 +368,13 @@ jobs:
       contents: write
     steps:
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: aether-browser-${{ needs.release-windows.outputs.tag_name }}-windows-x64
           path: release-assets
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ needs.release-windows.outputs.tag_name }}
           name: Aether Browser ${{ needs.release-windows.outputs.tag_name }}

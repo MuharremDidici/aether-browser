@@ -194,7 +194,7 @@ describe('Installer Data Preservation', () => {
     const issPath = path.resolve(__dirname, '../installer/aether-setup.iss');
     const iss = fs.readFileSync(issPath, 'utf8');
 
-    expect(iss).toContain('#define AppVersion "2.6.7"');
+    expect(iss).toContain(`#define AppVersion "${APP_VERSION}"`);
     expect(iss).toContain('UsePreviousAppDir=yes');
     expect(iss).toContain('UsePreviousPrivileges=yes');
     expect(iss).toContain('UsePreviousTasks=yes');

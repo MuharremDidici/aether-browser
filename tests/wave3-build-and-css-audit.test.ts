@@ -4,8 +4,43 @@ import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 const REPO_ROOT = path.resolve(__dirname, '..');
+const RENDERER_DIR = path.join(REPO_ROOT, 'src/renderer');
 const RENDERER_SRC_DIR = path.join(REPO_ROOT, 'src/renderer/src');
+const SHARED_DIR = path.join(REPO_ROOT, 'src/shared');
+const OUT_RENDERER_INDEX = path.join(REPO_ROOT, 'out/renderer/index.html');
 const OUT_ASSETS_DIR = path.join(REPO_ROOT, 'out/renderer/assets');
+
+function latestMtimeMs(targetPath: string): number {
+  if (!fs.existsSync(targetPath)) return 0;
+  const stat = fs.statSync(targetPath);
+  if (stat.isFile()) return stat.mtimeMs;
+  let latest = stat.mtimeMs;
+  for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+    const childMtime = latestMtimeMs(path.join(targetPath, entry.name));
+    if (childMtime > latest) latest = childMtime;
+  }
+  return latest;
+}
+
+function rendererBundleIsStale(): boolean {
+  if (!fs.existsSync(OUT_RENDERER_INDEX) || !fs.existsSync(OUT_ASSETS_DIR)) {
+    return true;
+  }
+  const assets = fs.readdirSync(OUT_ASSETS_DIR);
+  if (!assets.some((f) => f.endsWith('.css')) || !assets.some((f) => f.endsWith('.js'))) {
+    return true;
+  }
+  const outMtime = Math.min(
+    fs.statSync(OUT_RENDERER_INDEX).mtimeMs,
+    ...assets.map((f) => fs.statSync(path.join(OUT_ASSETS_DIR, f)).mtimeMs)
+  );
+  const srcMtime = Math.max(
+    latestMtimeMs(RENDERER_DIR),
+    latestMtimeMs(SHARED_DIR),
+    latestMtimeMs(path.join(REPO_ROOT, 'vite.config.ts'))
+  );
+  return srcMtime > outMtime;
+}
 
 function listFiles(dir: string, exts: string[]): string[] {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -23,7 +58,7 @@ function listFiles(dir: string, exts: string[]): string[] {
 
 describe('Wave 3 Build Audit: Compiled CSS & Production Bundle', () => {
   beforeAll(() => {
-    if (!fs.existsSync(OUT_ASSETS_DIR)) {
+    if (rendererBundleIsStale()) {
       execSync('pnpm run build:renderer', { cwd: REPO_ROOT, stdio: 'pipe' });
     }
   }, 60_000);

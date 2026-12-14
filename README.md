@@ -32,7 +32,7 @@
   - **Network Limiter:** Real Chrome DevTools Protocol (`Network.emulateNetworkConditions`) download/upload KB/s throttling.
   - **One-Click Trim Memory & End Tab Process** directly from the Eco popover or Performance Task Manager.
 - **Adaptive Eco Modes:** Live switching between **Performance**, **Balanced**, **Eco** (default), and **Ultra-Eco** profiles.
-- **Aura Glass + Eco Chrome UI:** Granular split React contexts (`SettingsContext`, `TelemetryContext`, `OverlayContext`, `TabsContext`) + conditional popover mounting, Aura Glass translucent `backdrop-filter` chrome surfaces on active overlays and rails with automatic `backdrop-filter: none` fallback under Eco/Ultra-Eco and `prefers-reduced-motion`, plus strictly conditional non-idle status indicators (no continuous decorative pulse animations).
+- **Aura Glass + Eco Chrome UI:** 26 granular split React contexts (`SettingsCoreContext`, `MetricsContext`, `ShieldStatsContext`, `OverlayCoreContext`, `TabsCoreContext`, etc.) + conditional popover mounting + Win32 `SetWindowRgn` cutout region clipping (`window:set-overlay-cutouts`) for live 60 FPS floating overlays, Aura Glass translucent `backdrop-filter` chrome surfaces with automatic `backdrop-filter: none` fallback under Eco/Ultra-Eco and `prefers-reduced-motion`, plus Spatial Studio / Unified Island / Zen Mode shells.
 - **Aether-Scoped OS Telemetry (`sysinfo`):** Background polling scoped strictly to Aether host + tracked child WebView2 PIDs (`GetProcessInfos`), reporting real per-process & per-tab CPU/RAM with `< 0.05%` monitor overhead.
 
 ### Real Security & Privacy by Default
@@ -124,7 +124,7 @@ aether-browser/
 │   └── renderer/                        # React 19 + Pure Vite + Tailwind Aura Glass + Eco Chrome UI
 │       └── src/
 │           ├── App.tsx                  # Split-context shell, shortcuts, gestures, conditional overlays
-│           ├── store/useBrowserStore.tsx # Granular Settings/Telemetry/Overlay/Tabs contexts
+│           ├── store/                   # 26 granular split React contexts (contexts.ts, auxiliaryProviders.tsx, useBrowserStore.tsx)
 │           ├── services/aetherClient.ts # Native WebView2 JSON-RPC bridge + standalone preview fallback
 │           ├── i18n/                    # 5-locale (TR/EN/DE/FR/ES) instant i18n
 │           └── components/
@@ -191,25 +191,32 @@ All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+T` | Open new tab |
+| `Ctrl+N` | Open new window |
 | `Ctrl+W` / `Ctrl+F4` | Close active tab |
 | `Ctrl+Shift+T` | Reopen last closed tab |
 | `Ctrl+Shift+N` | Open new Private tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / Previous tab |
 | `Ctrl+1` – `Ctrl+9` | Switch to tab by position (`Ctrl+9` = last tab) |
+| `Ctrl+M` | Mute / Unmute active tab |
 | `Ctrl+Shift+A` | Search open & recently closed tabs |
 | `Ctrl+Shift+Y` | Visual Tab Switcher |
 | `Ctrl+Shift+E` | Hibernate all inactive tabs |
 | `Ctrl+L` / `Alt+D` / `F6` | Focus Omnibox (address bar) |
+| `Ctrl+E` | Focus Web Search in Omnibox |
+| `Ctrl+Shift+C` | Copy Clean URL (tracking parameters stripped) |
 | `Ctrl+K` / `Ctrl+Shift+P` | Open Command Palette |
 | `Ctrl+F` | Find in Page |
+| `Ctrl+G` / `Ctrl+Shift+G` | Find Next / Find Previous match |
 | `Ctrl+\` | Toggle Split View |
 | `Ctrl+B` | Toggle Right Sidebar |
 | `Ctrl+Shift+B` | Toggle Bookmarks Bar |
 | `Alt+Shift+V` | Toggle Horizontal / Vertical tab layout |
+| `Alt+Z` | Toggle Zen Mode |
 | `Ctrl+Alt+R` | Toggle Reader Mode (with Read Aloud TTS) |
 | `Ctrl+Shift+U` | Open Aether Shield Popover |
 | `Ctrl+Shift+S` | Open Page Snapshot / Screenshot Popover |
 | `Ctrl+D` | Bookmark current page |
+| `Ctrl+Shift+O` | Open Bookmarks |
 | `Ctrl+H` | Open History |
 | `Ctrl+J` | Open Downloads |
 | `Ctrl+,` | Open Settings |
@@ -218,7 +225,7 @@ All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or
 | `Ctrl+Shift+R` / `Ctrl+F5` | Hard reload (bypass cache) |
 | `Alt+Left` / `Alt+Right` | Navigate Back / Forward |
 | `Alt+Home` | Go Home |
-| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset Zoom |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset Zoom |
 | `Ctrl+P` | Print / Export to PDF |
 | `Ctrl+U` | View Page Source |
 | `F11` | Toggle Fullscreen |
