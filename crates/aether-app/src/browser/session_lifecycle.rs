@@ -6,9 +6,7 @@ use super::{
 };
 use crate::events::UserEvent;
 use crate::webview2_hooks;
-use aether_core::models::{
-    now_millis, BrowserSnapshot, ClosedTabEntry, Tab, INTERNAL_PROTOCOL,
-};
+use aether_core::models::{now_millis, BrowserSnapshot, ClosedTabEntry, Tab, INTERNAL_PROTOCOL};
 use serde_json::{json, Value};
 use std::time::Instant;
 use tao::window::Window;
@@ -268,7 +266,10 @@ impl BrowserEngine {
                     theme: next_chrome.clone(),
                 });
             }
-            self.emit("event:chrome-theme-changed", json!({ "theme": next_chrome }));
+            self.emit(
+                "event:chrome-theme-changed",
+                json!({ "theme": next_chrome }),
+            );
         }
     }
 
@@ -342,10 +343,8 @@ mod tests {
 
     #[test]
     fn multi_window_quit_session_preserves_all_windows_and_excludes_private_and_forgetful() {
-        let dir = std::env::temp_dir().join(format!(
-            "aether-multiwin-session-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("aether-multiwin-session-{}", uuid::Uuid::new_v4()));
         let mut storage = StorageManager::new(dir.clone());
         storage.mark_session_active();
 

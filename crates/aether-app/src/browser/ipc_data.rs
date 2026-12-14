@@ -46,8 +46,7 @@ pub(crate) fn validate_bookmark_url(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Bookmark URL cannot be empty".to_string());
     }
-    let parsed = url::Url::parse(trimmed)
-        .map_err(|e| format!("Invalid bookmark URL: {e}"))?;
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("Invalid bookmark URL: {e}"))?;
     match parsed.scheme() {
         "http" | "https" => {
             if parsed.host_str().map(|h| h.is_empty()).unwrap_or(true) {
@@ -251,7 +250,11 @@ pub(crate) fn sanitize_boost_css(raw: &str) -> String {
             }
             let rest_lower = &lower[pos..];
             if rest_lower.starts_with("</style") || rest_lower.starts_with("<style") {
-                let tag_len = if rest_lower.starts_with("</style") { 7 } else { 6 };
+                let tag_len = if rest_lower.starts_with("</style") {
+                    7
+                } else {
+                    6
+                };
                 let after = pos + tag_len;
                 let mut end = after;
                 if let Some(&nb) = bytes.get(after) {
@@ -527,7 +530,10 @@ pub fn compile_boost_css(cfg: &SiteBoostConfig, raw_extra: Option<&Value>) -> St
         filters.push("grayscale(1)");
     }
     if !filters.is_empty() {
-        rules.push(format!("html {{ filter: {} !important; }}", filters.join(" ")));
+        rules.push(format!(
+            "html {{ filter: {} !important; }}",
+            filters.join(" ")
+        ));
     }
     if cfg.force_dark {
         rules.push(
@@ -600,8 +606,8 @@ pub fn parse_importer_run_args(args: &[Value]) -> (String, ImportOptions) {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let options = serde_json::from_value::<ImportOptions>(Value::Object(obj.clone()))
-            .unwrap_or_default();
+        let options =
+            serde_json::from_value::<ImportOptions>(Value::Object(obj.clone())).unwrap_or_default();
         (browser_id, options)
     } else {
         let browser_id = arg_str(args, 0);
@@ -688,9 +694,8 @@ impl BrowserEngine {
         if is_download_deleted(&item.id) {
             return;
         }
-        let is_terminal = item.state == "completed"
-            || item.state == "interrupted"
-            || item.state == "cancelled";
+        let is_terminal =
+            item.state == "completed" || item.state == "interrupted" || item.state == "cancelled";
         let origin_is_private = self
             .tabs
             .iter()
@@ -738,7 +743,7 @@ impl BrowserEngine {
         ipc_id: String,
         tab_id: String,
         img_url: String,
-        result: Result<(PathBuf, u64), String>,
+        result: Result<(PathBuf, u64, Option<String>), String>,
     ) {
         let is_private = self
             .tabs
@@ -748,14 +753,13 @@ impl BrowserEngine {
             .unwrap_or(false);
 
         match result {
-            Ok((saved_path, size)) => {
+            Ok((saved_path, size, sha)) => {
                 let path_str = saved_path.to_string_lossy().to_string();
                 let filename = saved_path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("image.png")
                     .to_string();
-                let sha = webview2_hooks::compute_file_sha256(&saved_path);
                 let now = now_millis();
                 if !is_private {
                     let item = DownloadItem {
@@ -884,7 +888,7 @@ impl BrowserEngine {
     }
 
     pub(super) fn handle_ipc_data_deferred(
-        &self,
+        &mut self,
         msg: &IpcMessage,
         window: &Window,
     ) -> Option<IpcReply> {
@@ -928,22 +932,13 @@ impl BrowserEngine {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from);
-                #[cfg(target_os = "windows")]
-                let owner_hwnd_raw = {
-                    use tao::platform::windows::WindowExtWindows;
-                    Some(window.hwnd())
-                };
-                #[cfg(not(target_os = "windows"))]
-                let owner_hwnd_raw: Option<isize> = {
-                    let _ = window;
-                    None
-                };
+                let _ = window;
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
                     let payload = match webview2_hooks::pick_folder_dialog_with_owner(
                         initial_dir.as_deref(),
-                        owner_hwnd_raw,
+                        None,
                     ) {
                         Some(path) if !path.is_empty() => {
                             json!({ "canceled": false, "path": path })
@@ -954,6 +949,50 @@ impl BrowserEngine {
                         id: ipc_id,
                         ok: true,
                         payload,
+                    });
+                });
+                Some(IpcReply::Deferred)
+            }
+            "perf:trim-memory" => {
+                let visible = self.visible_tab_ids();
+                for (tid, wv) in &self.tab_webviews {
+                    let is_protected = self
+                        .tabs
+                        .iter()
+                        .find(|t| &t.id == tid)
+                        .map(|t| t.is_audible || t.is_pip)
+                        .unwrap_or(false)
+                        || self
+                            .tab_media_states
+                            .get(tid)
+                            .map(|m| m.is_pip)
+                            .unwrap_or(false);
+                    if !visible.contains(tid) && !is_protected {
+                        let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
+                        let entry = self.tab_visual_state.entry(tid.clone()).or_insert(
+                            WebViewVisualState {
+                                visible: false,
+                                low_memory: true,
+                            },
+                        );
+                        entry.low_memory = true;
+                    }
+                }
+                self.request_background_metrics(window);
+                let pids = self.tracked_pids.clone();
+                let proxy = self.proxy.clone();
+                let ipc_id = msg.id.clone();
+                std::thread::spawn(move || {
+                    let (trimmed_count, freed_kb) = limiter::trim_process_memory_with_delta(&pids);
+                    let _ = proxy.send_event(UserEvent::ResolveIpc {
+                        id: ipc_id,
+                        ok: true,
+                        payload: json!({
+                            "ok": true,
+                            "trimmedProcesses": trimmed_count,
+                            "freedMB": freed_kb / 1024,
+                            "freedKB": freed_kb,
+                        }),
                     });
                 });
                 Some(IpcReply::Deferred)
@@ -1033,11 +1072,13 @@ impl BrowserEngine {
                     .get("favicon")
                     .and_then(|v| v.as_str())
                     .map(String::from);
-                Ok(json!(
-                    self.storage_lock().add_bookmark(title, url, folder, favicon)
-                ))
+                Ok(json!(self
+                    .storage_lock()
+                    .add_bookmark(title, url, folder, favicon)))
             }
-            "bookmarks:remove" => Ok(json!(self.storage_lock().remove_bookmark(&arg_str(args, 0)))),
+            "bookmarks:remove" => Ok(json!(self
+                .storage_lock()
+                .remove_bookmark(&arg_str(args, 0)))),
             "bookmarks:update" => {
                 let id = arg_str(args, 0);
                 let patch = args.get(1).cloned().unwrap_or(json!({}));
@@ -1055,7 +1096,10 @@ impl BrowserEngine {
                 };
                 Ok(json!(self.storage_lock().update_bookmark(
                     &id,
-                    patch.get("title").and_then(|v| v.as_str()).map(String::from),
+                    patch
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(String::from),
                     validated_url,
                     patch
                         .get("folder")
@@ -1064,21 +1108,22 @@ impl BrowserEngine {
                 )))
             }
             "bookmarks:reorder" => {
-                let ordered_ids: Vec<String> = if let Some(arr) = args.first().and_then(|v| v.as_array()) {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                } else if let Some(arr) = args
-                    .first()
-                    .and_then(|v| v.get("orderedIds"))
-                    .and_then(|v| v.as_array())
-                {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                let ordered_ids: Vec<String> =
+                    if let Some(arr) = args.first().and_then(|v| v.as_array()) {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    } else if let Some(arr) = args
+                        .first()
+                        .and_then(|v| v.get("orderedIds"))
+                        .and_then(|v| v.as_array())
+                    {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 let mut storage = self.storage_lock();
                 storage.reorder_bookmarks(&ordered_ids);
                 Ok(json!(storage.list_bookmarks()))
@@ -1099,7 +1144,10 @@ impl BrowserEngine {
                                 .to_string(),
                         )
                     } else {
-                        (arg_str(args, 0).trim().to_string(), arg_str(args, 1).trim().to_string())
+                        (
+                            arg_str(args, 0).trim().to_string(),
+                            arg_str(args, 1).trim().to_string(),
+                        )
                     };
                 if old_name.is_empty() || new_name.is_empty() {
                     return Some(Err("Bookmark folder names cannot be empty".into()));
@@ -1129,9 +1177,9 @@ impl BrowserEngine {
                 Ok(json!(self.storage_lock().is_bookmarked(&arg_str(args, 0))))
             }
             "bookmarks:export-html" => Ok(json!(self.storage_lock().export_bookmarks_html())),
-            "bookmarks:import-html" => {
-                Ok(json!(self.storage_lock().import_bookmarks_html(&arg_str(args, 0))))
-            }
+            "bookmarks:import-html" => Ok(json!(self
+                .storage_lock()
+                .import_bookmarks_html(&arg_str(args, 0)))),
 
             // History
             "history:query" => {
@@ -1183,7 +1231,10 @@ impl BrowserEngine {
                     .filter(|s| !s.is_empty() && *s != "all");
                 Ok(json!(self
                     .storage_lock()
-                    .delete_history_by_domain_in_workspace(&domain, workspace_id)))
+                    .delete_history_by_domain_in_workspace(
+                        &domain,
+                        workspace_id
+                    )))
             }
             "history:delete-batch" => {
                 let ids: Vec<String> = args
@@ -1291,29 +1342,29 @@ impl BrowserEngine {
                 Ok(json!(deleted))
             }
             "downloads:open" => {
-                let (id, confirm_dangerous) =
-                    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-                        (
-                            obj.get("id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                            obj.get("confirmDangerous")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false),
-                        )
-                    } else {
-                        (
-                            arg_str(args, 0),
-                            args.get(1)
-                                .and_then(|v| {
-                                    v.as_bool().or_else(|| {
-                                        v.get("confirmDangerous").and_then(|b| b.as_bool())
-                                    })
-                                })
-                                .unwrap_or(false),
-                        )
-                    };
+                let (id, confirm_dangerous) = if let Some(obj) =
+                    args.first().and_then(|v| v.as_object())
+                {
+                    (
+                        obj.get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        obj.get("confirmDangerous")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    )
+                } else {
+                    (
+                        arg_str(args, 0),
+                        args.get(1)
+                            .and_then(|v| {
+                                v.as_bool()
+                                    .or_else(|| v.get("confirmDangerous").and_then(|b| b.as_bool()))
+                            })
+                            .unwrap_or(false),
+                    )
+                };
                 if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
                     if d.is_dangerous && !confirm_dangerous {
                         return Some(Err(
@@ -1342,8 +1393,7 @@ impl BrowserEngine {
                 let raw_path = arg_str(args, 0);
                 let ok = if let Ok(canon) = Path::new(&raw_path).canonicalize() {
                     if canon.is_file() {
-                        let screenshots_dir =
-                            self.storage_lock().data_dir().join("screenshots");
+                        let screenshots_dir = self.storage_lock().data_dir().join("screenshots");
                         let cdp_screenshots_dir = dirs::picture_dir()
                             .or_else(dirs::download_dir)
                             .map(|p| p.join("AetherBrowser"));
@@ -1420,7 +1470,8 @@ impl BrowserEngine {
 
                     let data_dir = self.storage_lock().data_dir().to_path_buf();
                     let snapshot = self.update_state.clone();
-                    let strict_signature = self.storage_lock().settings_ref().strict_update_signature;
+                    let strict_signature =
+                        self.storage_lock().settings_ref().strict_update_signature;
                     let proxy = self.proxy.clone();
                     let in_flight = self.update_op_in_flight.clone();
                     std::thread::spawn(move || {
@@ -1436,9 +1487,8 @@ impl BrowserEngine {
                                 progress_state.total_bytes = total;
                                 progress_state.percent = pct;
                                 progress_state.error = None;
-                                let _ = proxy.send_event(UserEvent::AppUpdateStateChanged(
-                                    progress_state,
-                                ));
+                                let _ = proxy
+                                    .send_event(UserEvent::AppUpdateStateChanged(progress_state));
                             },
                         );
                         in_flight.store(false, Ordering::Release);
@@ -1473,7 +1523,6 @@ impl BrowserEngine {
                     &data_dir,
                 ) {
                     Ok(()) => {
-                        self.shutdown_cleanly();
                         let _ = self.proxy.send_event(UserEvent::QuitApp);
                         Ok(json!({ "ok": true }))
                     }
@@ -1539,7 +1588,8 @@ impl BrowserEngine {
                 Ok(json!(policy))
             }
             "perf:update-eco-policy" => {
-                let mut cur = serde_json::to_value(self.hibernation_lock().policy()).unwrap_or(json!({}));
+                let mut cur =
+                    serde_json::to_value(self.hibernation_lock().policy()).unwrap_or(json!({}));
                 if let Err(e) = merge_json_object_patch(&mut cur, args.first(), "EcoPolicy") {
                     return Some(Err(e));
                 }
@@ -1585,42 +1635,6 @@ impl BrowserEngine {
                 self.save_and_emit_settings(s);
                 Ok(json!(next))
             }
-            "perf:trim-memory" => {
-                let visible = self.visible_tab_ids();
-                for (tid, wv) in &self.tab_webviews {
-                    let is_protected = self
-                        .tabs
-                        .iter()
-                        .find(|t| &t.id == tid)
-                        .map(|t| t.is_audible || t.is_pip)
-                        .unwrap_or(false)
-                        || self
-                            .tab_media_states
-                            .get(tid)
-                            .map(|m| m.is_pip)
-                            .unwrap_or(false);
-                    if !visible.contains(tid) && !is_protected {
-                        let _ = webview2_hooks::set_memory_usage_target_low(wv, true);
-                        let entry = self
-                            .tab_visual_state
-                            .entry(tid.clone())
-                            .or_insert(WebViewVisualState {
-                                visible: false,
-                                low_memory: true,
-                            });
-                        entry.low_memory = true;
-                    }
-                }
-                let (trimmed_count, freed_kb) =
-                    limiter::trim_process_memory_with_delta(&self.tracked_pids);
-                self.request_background_metrics(window);
-                Ok(json!({
-                    "ok": true,
-                    "trimmedProcesses": trimmed_count,
-                    "freedMB": freed_kb / 1024,
-                    "freedKB": freed_kb,
-                }))
-            }
             "perf:kill-tab" => Ok(json!(self.kill_tab_process(&arg_str(args, 0), window))),
             "perf:set-telemetry-active" => {
                 let active = args
@@ -1660,12 +1674,12 @@ impl BrowserEngine {
                     .storage_lock()
                     .add_reading_list_item(url, title, favicon)))
             }
-            "reading-list:toggle-read" => Ok(json!(
-                self.storage_lock().toggle_reading_list_item(&arg_str(args, 0))
-            )),
-            "reading-list:delete" => Ok(json!(
-                self.storage_lock().delete_reading_list_item(&arg_str(args, 0))
-            )),
+            "reading-list:toggle-read" => Ok(json!(self
+                .storage_lock()
+                .toggle_reading_list_item(&arg_str(args, 0)))),
+            "reading-list:delete" => Ok(json!(self
+                .storage_lock()
+                .delete_reading_list_item(&arg_str(args, 0)))),
 
             // Quick Notes
             "notes:get" => Ok(json!(self.storage_lock().get_notes())),
@@ -1728,12 +1742,7 @@ impl BrowserEngine {
                         Ok(v) => v,
                         Err(e) => return Some(Err(e)),
                     };
-                    let effective_css = cfg
-                        .css
-                        .as_deref()
-                        .map(sanitize_boost_css)
-                        .filter(|s| !s.is_empty() && cfg.enabled)
-                        .unwrap_or_else(|| compile_boost_css(&cfg, Some(&config_val)));
+                    let effective_css = compile_boost_css(&cfg, Some(&config_val));
 
                     if let Ok(mut map) = self.boost_css_map.lock() {
                         if effective_css.trim().is_empty() {
@@ -1834,12 +1843,12 @@ impl BrowserEngine {
             "clipboard:clear-if-matches" => {
                 const MAX_SENSITIVE_CLIPBOARD_BYTES: usize = 64 * 1024;
                 let expected = args.first().and_then(|v| v.as_str()).unwrap_or("");
-                let cleared = if expected.is_empty() || expected.len() > MAX_SENSITIVE_CLIPBOARD_BYTES
-                {
-                    false
-                } else {
-                    webview2_hooks::ipc_bridge::clear_clipboard_if_matches(expected)
-                };
+                let cleared =
+                    if expected.is_empty() || expected.len() > MAX_SENSITIVE_CLIPBOARD_BYTES {
+                        false
+                    } else {
+                        webview2_hooks::ipc_bridge::clear_clipboard_if_matches(expected)
+                    };
                 Ok(json!({ "cleared": cleared }))
             }
 
@@ -1855,7 +1864,7 @@ impl BrowserEngine {
                     .unwrap_or(false);
                 if is_private_ws {
                     return Some(Err(
-                        "Cannot save session snapshot in a private workspace".into(),
+                        "Cannot save session snapshot in a private workspace".into()
                     ));
                 }
                 let mut saved_tabs = resolve_session_save_tabs(
@@ -1955,9 +1964,9 @@ impl BrowserEngine {
                     Ok(json!(false))
                 }
             }
-            "sessions:delete" => Ok(json!(
-                self.storage_lock().delete_session_snapshot(&arg_str(args, 0))
-            )),
+            "sessions:delete" => Ok(json!(self
+                .storage_lock()
+                .delete_session_snapshot(&arg_str(args, 0)))),
             "session:restore-crash" => {
                 self.unclean_shutdown = false;
                 let mut restored = 0usize;
@@ -1978,11 +1987,25 @@ impl BrowserEngine {
                         .map(|w| w.id.clone())
                         .unwrap_or_else(|| "ws-default".into())
                 };
+                let forgetful_domains = self
+                    .storage_lock()
+                    .settings_ref()
+                    .shield
+                    .forgetful_domains
+                    .clone();
                 let to_restore = std::mem::take(&mut self.crash_session_tabs);
                 for st in to_restore {
-                    if st.url.starts_with(INTERNAL_PROTOCOL) || existing_urls.contains(&st.url) {
+                    if st.url.starts_with(INTERNAL_PROTOCOL)
+                        || existing_urls.contains(&st.url)
+                        || super::forgetful::is_url_forgetful(&st.url, &forgetful_domains)
+                    {
                         continue;
                     }
+                    let zoom_factor = if st.zoom_factor.is_finite() {
+                        st.zoom_factor.clamp(0.25, 3.0)
+                    } else {
+                        1.0
+                    };
                     let target_ws = if non_private_ws_ids.contains(&st.workspace_id) {
                         st.workspace_id
                     } else {
@@ -2011,7 +2034,7 @@ impl BrowserEngine {
                         cpu_percent: 0.0,
                         last_active_at: now_millis(),
                         is_private: false,
-                        zoom_factor: st.zoom_factor,
+                        zoom_factor,
                         scroll_y: st.scroll_y,
                         blocked_count: Some(0),
                         parent_tab_id: None,
@@ -2085,6 +2108,7 @@ impl BrowserEngine {
             if let Ok(mut sh) = self.shield.lock() {
                 sh.update_config(next.shield.clone());
             }
+            webview2_hooks::resource_filter::set_shield_enabled_hint(next.shield.enabled);
             self.refresh_all_tab_shields();
         }
         if prev.tunnel != next.tunnel {
@@ -2092,7 +2116,8 @@ impl BrowserEngine {
                 let runtime_cfg = super::ipc_tunnel::to_runtime_config(&next.tunnel);
                 tunnel.update_config(runtime_cfg);
                 if prev.tunnel.mode != next.tunnel.mode {
-                    if let Ok(mode) = super::ipc_tunnel::parse_allowed_tunnel_mode(&next.tunnel.mode)
+                    if let Ok(mode) =
+                        super::ipc_tunnel::parse_allowed_tunnel_mode(&next.tunnel.mode)
                     {
                         let _ = tunnel.set_mode(mode);
                     }
@@ -2257,8 +2282,7 @@ pub(super) fn build_session_data_from_parts(input: SessionBuildInput<'_>) -> Ses
     let mut saved_tabs: Vec<SavedTab> = Vec::new();
     for tabs in input.window_tab_lists {
         for t in *tabs {
-            if !t.is_private
-                && !super::forgetful::is_url_forgetful(&t.url, input.forgetful_domains)
+            if !t.is_private && !super::forgetful::is_url_forgetful(&t.url, input.forgetful_domains)
             {
                 saved_tabs.push(SavedTab {
                     id: t.id.clone(),

@@ -40,9 +40,9 @@ mod imp {
         WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
     };
     use windows::core::{Interface, PWSTR};
+    use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
     use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG};
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    use windows::Win32::System::Com::StructuredStorage::GetHGlobalFromStream;
     use wry::WebViewExtWindows;
 
     fn read_favicon_stream_bytes(stream: &IStream) -> Vec<u8> {
@@ -72,11 +72,8 @@ mod imp {
                 let mut buf = [0u8; 4096];
                 while bytes.len() < 256 * 1024 {
                     let mut read_n = 0u32;
-                    let hr = stream.Read(
-                        buf.as_mut_ptr().cast(),
-                        buf.len() as u32,
-                        Some(&mut read_n),
-                    );
+                    let hr =
+                        stream.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut read_n));
                     if hr.is_err() || read_n == 0 {
                         break;
                     }
@@ -90,6 +87,9 @@ mod imp {
 
     pub fn cleanup_tab_hooks(tab_id: &str) {
         accelerators::unregister_tab_window_id(tab_id);
+        navigation_gate::unregister_tab_workspace_id(tab_id);
+        navigation_gate::clear_allowed_local_file_for_tab(tab_id);
+        navigation_gate::cancel_pending_oauth_popups_for_tab(tab_id);
         resource_filter::cleanup_tab_generic_script(tab_id);
         theme_eco::cleanup_tab_eco_script(tab_id);
         permissions::unregister_tab_context(tab_id);
@@ -204,14 +204,18 @@ mod imp {
                 return;
             };
 
-            permissions::register_tab_context(core.as_raw() as usize, tab_id.clone(), proxy.clone());
+            permissions::register_tab_context(
+                core.as_raw() as usize,
+                tab_id.clone(),
+                proxy.clone(),
+            );
 
             {
                 let focus_tab_id = tab_id.clone();
                 let focus_proxy = proxy.clone();
                 let focus_handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
-                    let _ = focus_proxy
-                        .send_event(UserEvent::TabWebViewFocused(focus_tab_id.clone()));
+                    let _ =
+                        focus_proxy.send_event(UserEvent::TabWebViewFocused(focus_tab_id.clone()));
                     Ok(())
                 }));
                 let mut token = 0i64;
@@ -221,18 +225,19 @@ mod imp {
             {
                 let zoom_tab_id = tab_id.clone();
                 let zoom_proxy = proxy.clone();
-                let zoom_handler = ZoomFactorChangedEventHandler::create(Box::new(move |ctrl, _| {
-                    if let Some(c) = ctrl {
-                        let mut factor = 1.0f64;
-                        if c.ZoomFactor(&mut factor).is_ok() && factor.is_finite() {
-                            let _ = zoom_proxy.send_event(UserEvent::TabZoomChanged {
-                                tab_id: zoom_tab_id.clone(),
-                                zoom_factor: factor.clamp(0.25, 3.0),
-                            });
+                let zoom_handler =
+                    ZoomFactorChangedEventHandler::create(Box::new(move |ctrl, _| {
+                        if let Some(c) = ctrl {
+                            let mut factor = 1.0f64;
+                            if c.ZoomFactor(&mut factor).is_ok() && factor.is_finite() {
+                                let _ = zoom_proxy.send_event(UserEvent::TabZoomChanged {
+                                    tab_id: zoom_tab_id.clone(),
+                                    zoom_factor: factor.clamp(0.25, 3.0),
+                                });
+                            }
                         }
-                    }
-                    Ok(())
-                }));
+                        Ok(())
+                    }));
                 let mut token = 0i64;
                 let _ = controller.add_ZoomFactorChanged(&zoom_handler, &mut token);
             }
@@ -371,10 +376,11 @@ mod imp {
                                 let mut text_raw = PWSTR::null();
                                 if c12.StatusBarText(&mut text_raw).is_ok() {
                                     let text = take_pwstr(text_raw);
-                                    let _ = proxy_status.send_event(UserEvent::StatusBarTextChanged {
-                                        tab_id: tab_id_status.clone(),
-                                        text,
-                                    });
+                                    let _ =
+                                        proxy_status.send_event(UserEvent::StatusBarTextChanged {
+                                            tab_id: tab_id_status.clone(),
+                                            text,
+                                        });
                                 }
                             }
                         }
@@ -406,25 +412,27 @@ mod imp {
                         };
                         let tid = tab_id_fav.clone();
                         let prx = proxy_fav.clone();
-                        let done = GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
-                            if hr.is_ok() {
-                                if let Some(s) = stream {
-                                    let bytes = read_favicon_stream_bytes(&s);
-                                    if !bytes.is_empty() {
-                                        let data_url = format!(
-                                            "data:image/png;base64,{}",
-                                            base64::engine::general_purpose::STANDARD.encode(&bytes)
-                                        );
-                                        let _ = prx.send_event(UserEvent::TabFaviconChanged {
-                                            tab_id: tid.clone(),
-                                            favicon: data_url,
-                                        });
-                                        return Ok(());
+                        let done =
+                            GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
+                                if hr.is_ok() {
+                                    if let Some(s) = stream {
+                                        let bytes = read_favicon_stream_bytes(&s);
+                                        if !bytes.is_empty() {
+                                            let data_url = format!(
+                                                "data:image/png;base64,{}",
+                                                base64::engine::general_purpose::STANDARD
+                                                    .encode(&bytes)
+                                            );
+                                            let _ = prx.send_event(UserEvent::TabFaviconChanged {
+                                                tab_id: tid.clone(),
+                                                favicon: data_url,
+                                            });
+                                            return Ok(());
+                                        }
                                     }
                                 }
-                            }
-                            Ok(())
-                        }));
+                                Ok(())
+                            }));
                         let _ = c15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &done);
                         Ok(())
                     }));
@@ -467,13 +475,7 @@ mod imp {
                 let _ = core.add_ProcessFailed(&pf_handler, &mut token);
             }
 
-            downloads::attach_download_handler(
-                &core,
-                tab_id,
-                is_private,
-                download_settings,
-                proxy,
-            );
+            downloads::attach_download_handler(&core, tab_id, is_private, download_settings, proxy);
         }
     }
 }

@@ -8,24 +8,25 @@ use std::path::{Path, PathBuf};
 
 const APP_DISPLAY_NAME: &str = "Aether Browser";
 const APP_PUBLISHER: &str = "Aether Browser Team";
-const APP_DESCRIPTION: &str =
-    "Ultra-low CPU/GPU, privacy-first native Rust desktop web browser";
+const APP_DESCRIPTION: &str = "Ultra-low CPU/GPU, privacy-first native Rust desktop web browser";
 const EXE_NAME: &str = "aether-browser.exe";
 const ICON_NAME: &str = "aether-icon.ico";
 
 const UNINSTALL_REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AetherBrowser";
-const INNO_UNINSTALL_REG_SUBKEY: &str =
-    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}_is1";
+const INNO_UNINSTALL_REG_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8E9F4A17-B3A5-4F3C-9F3E-6B1D0A5E2110}_is1";
 const APP_PATHS_REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\App Paths\aether-browser.exe";
 const REGISTERED_APPS_REG_SUBKEY: &str = r"Software\RegisteredApplications";
-const START_MENU_INTERNET_SUBKEY: &str =
-    r"Software\Clients\StartMenuInternet\AetherBrowser";
+const START_MENU_INTERNET_SUBKEY: &str = r"Software\Clients\StartMenuInternet\AetherBrowser";
 const CAPABILITIES_REG_SUBKEY: &str =
     r"Software\Clients\StartMenuInternet\AetherBrowser\Capabilities";
 const PROG_ID_SUBKEY: &str = r"Software\Classes\AetherHTML";
 const PROG_ID_NAME: &str = "AetherHTML";
+const PROG_ID_PDF_SUBKEY: &str = r"Software\Classes\AetherPDF";
+const PROG_ID_PDF_NAME: &str = "AetherPDF";
+const PROG_ID_WEBP_SUBKEY: &str = r"Software\Classes\AetherWEBP";
+const PROG_ID_WEBP_NAME: &str = "AetherWEBP";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -52,11 +53,19 @@ pub enum CliAction {
         new_window: bool,
         data_dir: Option<PathBuf>,
     },
-    Install { silent: bool, desktop_shortcut: bool },
-    Uninstall { silent: bool },
+    Install {
+        silent: bool,
+        desktop_shortcut: bool,
+    },
+    Uninstall {
+        silent: bool,
+    },
     RegisterBrowser,
     ApplyUpdate(crate::updater::ApplyUpdateArgs),
-    CleanupInstallDir { pid: u32, dir: PathBuf },
+    CleanupInstallDir {
+        pid: u32,
+        dir: PathBuf,
+    },
 }
 
 fn take_flag_value(raw_vec: &[String], i: &mut usize) -> Option<String> {
@@ -73,7 +82,11 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let raw_vec: Vec<String> = args.into_iter().skip(1).map(|s| s.as_ref().trim().to_string()).collect();
+    let raw_vec: Vec<String> = args
+        .into_iter()
+        .skip(1)
+        .map(|s| s.as_ref().trim().to_string())
+        .collect();
     let mut install = false;
     let mut uninstall = false;
     let mut silent = false;
@@ -395,9 +408,8 @@ mod win {
     fn reg_set_sz(subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
         let key = reg_create_key(subkey)?;
         let val_w = to_wide_str(value);
-        let bytes = unsafe {
-            std::slice::from_raw_parts(val_w.as_ptr().cast::<u8>(), val_w.len() * 2)
-        };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(val_w.as_ptr().cast::<u8>(), val_w.len() * 2) };
         let name_w = name.map(to_wide_str);
         let name_pcw = name_w
             .as_ref()
@@ -424,7 +436,9 @@ mod win {
             )
         };
         if status.is_err() {
-            return Err(format!("RegSetValueExW({subkey}\\{name}) failed: {status:?}"));
+            return Err(format!(
+                "RegSetValueExW({subkey}\\{name}) failed: {status:?}"
+            ));
         }
         Ok(())
     }
@@ -573,10 +587,7 @@ mod win {
         Ok(())
     }
 
-    pub fn register_windows_integration(
-        exe_path: &Path,
-        install_dir: &Path,
-    ) -> Result<(), String> {
+    pub fn register_windows_integration(exe_path: &Path, install_dir: &Path) -> Result<(), String> {
         let exe_str = exe_path.to_string_lossy().to_string();
         let dir_str = install_dir.to_string_lossy().to_string();
         let icon_loc = format!("{exe_str},0");
@@ -594,7 +605,11 @@ mod win {
         reg_set_sz(UNINSTALL_REG_SUBKEY, Some("DisplayVersion"), APP_VERSION)?;
         reg_set_sz(UNINSTALL_REG_SUBKEY, Some("Publisher"), APP_PUBLISHER)?;
         reg_set_sz(UNINSTALL_REG_SUBKEY, Some("InstallLocation"), &dir_str)?;
-        reg_set_sz(UNINSTALL_REG_SUBKEY, Some("UninstallString"), &uninstall_cmd)?;
+        reg_set_sz(
+            UNINSTALL_REG_SUBKEY,
+            Some("UninstallString"),
+            &uninstall_cmd,
+        )?;
         reg_set_sz(
             UNINSTALL_REG_SUBKEY,
             Some("QuietUninstallString"),
@@ -631,7 +646,11 @@ mod win {
             &open_cmd,
         )?;
 
-        reg_set_sz(CAPABILITIES_REG_SUBKEY, Some("ApplicationName"), APP_DISPLAY_NAME)?;
+        reg_set_sz(
+            CAPABILITIES_REG_SUBKEY,
+            Some("ApplicationName"),
+            APP_DISPLAY_NAME,
+        )?;
         reg_set_sz(
             CAPABILITIES_REG_SUBKEY,
             Some("ApplicationDescription"),
@@ -643,18 +662,44 @@ mod win {
         reg_set_sz(&url_assoc, Some("http"), PROG_ID_NAME)?;
         reg_set_sz(&url_assoc, Some("https"), PROG_ID_NAME)?;
 
-        let file_assoc = format!(r"{CAPABILITIES_REG_SUBKEY}\FileAssociations");
-        for ext in [".htm", ".html", ".shtml", ".xhtml", ".webp", ".pdf"] {
-            reg_set_sz(&file_assoc, Some(ext), PROG_ID_NAME)?;
-        }
+        let startmenu_caps = format!(r"{CAPABILITIES_REG_SUBKEY}\Startmenu");
+        reg_set_sz(&startmenu_caps, Some("StartMenuInternet"), "AetherBrowser")?;
 
-        reg_set_sz(PROG_ID_SUBKEY, None, "Aether HTML Document")?;
-        reg_set_sz(&format!(r"{PROG_ID_SUBKEY}\DefaultIcon"), None, &icon_loc)?;
+        let file_assoc = format!(r"{CAPABILITIES_REG_SUBKEY}\FileAssociations");
+        for ext in [".htm", ".html", ".shtml", ".xhtml"] {
+            reg_set_sz(&file_assoc, Some(ext), PROG_ID_NAME)?;
+            reg_set_sz(
+                &format!(r"Software\Classes\{ext}\OpenWithProgids"),
+                Some(PROG_ID_NAME),
+                "",
+            )?;
+        }
+        reg_set_sz(&file_assoc, Some(".pdf"), PROG_ID_PDF_NAME)?;
         reg_set_sz(
-            &format!(r"{PROG_ID_SUBKEY}\shell\open\command"),
-            None,
-            &open_url_cmd,
+            r"Software\Classes\.pdf\OpenWithProgids",
+            Some(PROG_ID_PDF_NAME),
+            "",
         )?;
+        reg_set_sz(&file_assoc, Some(".webp"), PROG_ID_WEBP_NAME)?;
+        reg_set_sz(
+            r"Software\Classes\.webp\OpenWithProgids",
+            Some(PROG_ID_WEBP_NAME),
+            "",
+        )?;
+
+        for (subkey, desc) in [
+            (PROG_ID_SUBKEY, "Aether HTML Document"),
+            (PROG_ID_PDF_SUBKEY, "Aether PDF Document"),
+            (PROG_ID_WEBP_SUBKEY, "Aether WebP Image"),
+        ] {
+            reg_set_sz(subkey, None, desc)?;
+            reg_set_sz(&format!(r"{subkey}\DefaultIcon"), None, &icon_loc)?;
+            reg_set_sz(
+                &format!(r"{subkey}\shell\open\command"),
+                None,
+                &open_url_cmd,
+            )?;
+        }
 
         unsafe {
             SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
@@ -697,14 +742,27 @@ mod win {
             removed_any = true;
         }
 
-        let prog_cmd = reg_read_sz(
-            HKEY_CURRENT_USER,
-            &format!(r"{PROG_ID_SUBKEY}\shell\open\command"),
-            None,
-        );
-        if super::command_points_to_exe(prog_cmd.as_deref().unwrap_or(""), &expected_exe) {
-            reg_delete_tree(PROG_ID_SUBKEY);
-            removed_any = true;
+        for (subkey, exts, prog_id) in [
+            (
+                PROG_ID_SUBKEY,
+                &[".htm", ".html", ".shtml", ".xhtml"][..],
+                PROG_ID_NAME,
+            ),
+            (PROG_ID_PDF_SUBKEY, &[".pdf"][..], PROG_ID_PDF_NAME),
+            (PROG_ID_WEBP_SUBKEY, &[".webp"][..], PROG_ID_WEBP_NAME),
+        ] {
+            let prog_cmd = reg_read_sz(
+                HKEY_CURRENT_USER,
+                &format!(r"{subkey}\shell\open\command"),
+                None,
+            );
+            if super::command_points_to_exe(prog_cmd.as_deref().unwrap_or(""), &expected_exe) {
+                reg_delete_tree(subkey);
+                for ext in exts {
+                    reg_delete_value(&format!(r"Software\Classes\{ext}\OpenWithProgids"), prog_id);
+                }
+                removed_any = true;
+            }
         }
 
         if removed_any {
@@ -715,13 +773,32 @@ mod win {
     }
 
     pub fn is_registered_in_registry() -> bool {
-        let has_uninstall = reg_value_exists(HKEY_CURRENT_USER, UNINSTALL_REG_SUBKEY, Some("DisplayName"))
-            || reg_value_exists(HKEY_CURRENT_USER, INNO_UNINSTALL_REG_SUBKEY, Some("DisplayName"))
-            || reg_value_exists(HKEY_LOCAL_MACHINE, UNINSTALL_REG_SUBKEY, Some("DisplayName"))
-            || reg_value_exists(HKEY_LOCAL_MACHINE, INNO_UNINSTALL_REG_SUBKEY, Some("DisplayName"));
-        let has_registered_app =
-            reg_value_exists(HKEY_CURRENT_USER, REGISTERED_APPS_REG_SUBKEY, Some(APP_DISPLAY_NAME))
-                || reg_value_exists(HKEY_LOCAL_MACHINE, REGISTERED_APPS_REG_SUBKEY, Some(APP_DISPLAY_NAME));
+        let has_uninstall =
+            reg_value_exists(HKEY_CURRENT_USER, UNINSTALL_REG_SUBKEY, Some("DisplayName"))
+                || reg_value_exists(
+                    HKEY_CURRENT_USER,
+                    INNO_UNINSTALL_REG_SUBKEY,
+                    Some("DisplayName"),
+                )
+                || reg_value_exists(
+                    HKEY_LOCAL_MACHINE,
+                    UNINSTALL_REG_SUBKEY,
+                    Some("DisplayName"),
+                )
+                || reg_value_exists(
+                    HKEY_LOCAL_MACHINE,
+                    INNO_UNINSTALL_REG_SUBKEY,
+                    Some("DisplayName"),
+                );
+        let has_registered_app = reg_value_exists(
+            HKEY_CURRENT_USER,
+            REGISTERED_APPS_REG_SUBKEY,
+            Some(APP_DISPLAY_NAME),
+        ) || reg_value_exists(
+            HKEY_LOCAL_MACHINE,
+            REGISTERED_APPS_REG_SUBKEY,
+            Some(APP_DISPLAY_NAME),
+        );
         has_uninstall && has_registered_app
     }
 
@@ -750,15 +827,20 @@ mod win {
         let Ok(cur_exe) = std::env::current_exe() else {
             return;
         };
-        let temp_dir = std::env::temp_dir();
-        let temp_helper = temp_dir.join(format!(
-            "aether-uninstall-cleanup-{}.exe",
-            std::process::id()
+        let stage_dir = std::env::temp_dir().join(format!(
+            "aether-uninstall-cleanup-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
         ));
-        if std::fs::copy(&cur_exe, &temp_helper).is_err() {
+        if std::fs::create_dir_all(&stage_dir).is_err() {
             return;
         }
-        super::copy_sibling_webview2_loader_if_present(&cur_exe, &temp_dir);
+        let temp_helper = stage_dir.join("aether-uninstall-cleanup.exe");
+        if std::fs::copy(&cur_exe, &temp_helper).is_err() {
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            return;
+        }
+        super::copy_sibling_webview2_loader_if_present(&cur_exe, &stage_dir);
         let pid_str = std::process::id().to_string();
         let dir_str = dir.to_string_lossy().into_owned();
         if std::process::Command::new(&temp_helper)
@@ -773,18 +855,26 @@ mod win {
             .spawn()
             .is_err()
         {
-            let _ = std::fs::remove_file(&temp_helper);
+            let _ = std::fs::remove_dir_all(&stage_dir);
         }
     }
 
     pub fn run_native_self_dir_cleanup(pid: u32, dir: &Path) {
         use std::os::windows::process::CommandExt;
         use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+        use windows::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
         if !super::paths_equal_ci(dir, &super::default_install_dir()) {
+            return;
+        }
+        let Ok(cur_exe) = std::env::current_exe() else {
+            return;
+        };
+        if !super::is_staged_temp_cleanup_helper(&cur_exe, &std::env::temp_dir()) {
             return;
         }
         if pid != 0 && pid != std::process::id() {
@@ -801,14 +891,12 @@ mod win {
             }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
-        if let Ok(cur_exe) = std::env::current_exe() {
-            if let Some(raw_cmd_args) = super::build_self_delete_cmd_args(&cur_exe) {
-                let cmd_exe = super::resolve_system_cmd_exe();
-                let _ = std::process::Command::new(cmd_exe)
-                    .raw_arg(raw_cmd_args)
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn();
-            }
+        if let Some(raw_cmd_args) = super::build_staged_cleanup_dir_cmd_args(&cur_exe) {
+            let cmd_exe = super::resolve_system_cmd_exe();
+            let _ = std::process::Command::new(cmd_exe)
+                .raw_arg(raw_cmd_args)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
         }
     }
 }
@@ -823,14 +911,62 @@ fn resolve_system_cmd_exe() -> PathBuf {
 }
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn build_self_delete_cmd_args(self_exe: &Path) -> Option<String> {
-    let raw = self_exe.to_string_lossy();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('"') || trimmed.chars().any(char::is_control) {
+fn has_unsafe_cmd_chars(s: &str) -> bool {
+    s.chars()
+        .any(|c| c.is_control() || matches!(c, '%' | '&' | '|' | '<' | '>' | '^' | '!' | '"'))
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn is_staged_temp_cleanup_helper(cur_exe: &Path, temp_dir: &Path) -> bool {
+    let Ok(canon_exe) = cur_exe.canonicalize() else {
+        return false;
+    };
+    let Ok(canon_temp) = temp_dir.canonicalize() else {
+        return false;
+    };
+    if !canon_exe.is_file() || !canon_exe.starts_with(&canon_temp) {
+        return false;
+    }
+    let Some(parent) = canon_exe.parent() else {
+        return false;
+    };
+    if parent == canon_temp {
+        return false;
+    }
+    let parent_ok = parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| {
+            n.to_ascii_lowercase()
+                .starts_with("aether-uninstall-cleanup-")
+        });
+    let exe_ok = canon_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("aether-uninstall-cleanup.exe"));
+    parent_ok && exe_ok
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_staged_cleanup_dir_cmd_args(self_exe: &Path) -> Option<String> {
+    let parent = self_exe.parent()?;
+    let raw_dir = parent.to_string_lossy();
+    let trimmed_dir = raw_dir.trim();
+    if trimmed_dir.is_empty() || has_unsafe_cmd_chars(trimmed_dir) {
+        return None;
+    }
+    let folder_ok = parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| {
+            n.to_ascii_lowercase()
+                .starts_with("aether-uninstall-cleanup-")
+        });
+    if !folder_ok {
         return None;
     }
     Some(format!(
-        "/C ping 127.0.0.1 -n 3 >NUL & del /F /Q \"{trimmed}\""
+        "/C ping 127.0.0.1 -n 3 >NUL & rmdir /S /Q \"{trimmed_dir}\""
     ))
 }
 
@@ -1210,7 +1346,11 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_cli_args(["aether-browser.exe", "--new-window", "https://rust-lang.org"]),
+            parse_cli_args([
+                "aether-browser.exe",
+                "--new-window",
+                "https://rust-lang.org"
+            ]),
             CliAction::RunNormal {
                 startup_urls: vec!["https://rust-lang.org".to_string()],
                 new_window: true,
@@ -1231,10 +1371,7 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_cli_args([
-                "aether-browser.exe",
-                "--data-dir=C:\\Temp\\aether-smoke-eq"
-            ]),
+            parse_cli_args(["aether-browser.exe", "--data-dir=C:\\Temp\\aether-smoke-eq"]),
             CliAction::RunNormal {
                 startup_urls: Vec::new(),
                 new_window: false,
@@ -1287,7 +1424,12 @@ mod tests {
             }
         );
         assert_eq!(
-            parse_cli_args(["aether-browser.exe", "--apply-update", "--target", "--staged"]),
+            parse_cli_args([
+                "aether-browser.exe",
+                "--apply-update",
+                "--target",
+                "--staged"
+            ]),
             CliAction::RunNormal {
                 startup_urls: Vec::new(),
                 new_window: false,
@@ -1295,7 +1437,10 @@ mod tests {
             }
         );
 
-        assert_eq!(resolve_startup_arg_to_url("https://example.com/\nfoo"), None);
+        assert_eq!(
+            resolve_startup_arg_to_url("https://example.com/\nfoo"),
+            None
+        );
         assert_eq!(resolve_startup_arg_to_url("http://example.com/\rbar"), None);
         assert_eq!(resolve_startup_arg_to_url("aether://settings\x00"), None);
         assert_eq!(resolve_startup_arg_to_url("https://example.com/\t"), None);
@@ -1304,13 +1449,19 @@ mod tests {
             Some("https://example.com/ok".to_string())
         );
 
-        let cmd = build_self_delete_cmd_args(Path::new(r"C:\Temp\aether-uninstall-cleanup-1.exe"))
-            .unwrap();
+        let cmd = build_staged_cleanup_dir_cmd_args(Path::new(
+            r"C:\Temp\aether-uninstall-cleanup-1-abc\aether-uninstall-cleanup.exe",
+        ))
+        .unwrap();
         assert_eq!(
             cmd,
-            r#"/C ping 127.0.0.1 -n 3 >NUL & del /F /Q "C:\Temp\aether-uninstall-cleanup-1.exe""#
+            r#"/C ping 127.0.0.1 -n 3 >NUL & rmdir /S /Q "C:\Temp\aether-uninstall-cleanup-1-abc""#
         );
-        assert!(build_self_delete_cmd_args(Path::new("bad\"path.exe")).is_none());
+        assert!(build_staged_cleanup_dir_cmd_args(Path::new(
+            r"C:\Temp\aether-uninstall-cleanup-1\%TEMP%\aether-uninstall-cleanup.exe"
+        ))
+        .is_none());
+        assert!(build_staged_cleanup_dir_cmd_args(Path::new("bad\"path.exe")).is_none());
 
         let tmp = std::env::temp_dir().join(format!("aether-replace-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
@@ -1362,5 +1513,44 @@ mod tests {
             b"dll-bytes"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cmd_injection_guard_staged_cleanup_helper_and_split_progids() {
+        assert!(!has_unsafe_cmd_chars(
+            r"C:\Users\Alice\AppData\Local\Temp\aether-uninstall-cleanup-12-ab"
+        ));
+        for ch in ["%", "&", "|", "<", ">", "^", "!", "\"", "\n", "\r", "\0"] {
+            assert!(
+                has_unsafe_cmd_chars(&format!(r"C:\Temp\bad{ch}dir")),
+                "expected {ch:?} to be rejected by has_unsafe_cmd_chars"
+            );
+        }
+
+        let temp_root = std::env::temp_dir();
+        let staged_dir = temp_root.join(format!(
+            "aether-uninstall-cleanup-99-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&staged_dir).unwrap();
+        let valid_helper = staged_dir.join("aether-uninstall-cleanup.exe");
+        let bad_name = staged_dir.join("other.exe");
+        std::fs::write(&valid_helper, b"MZ").unwrap();
+        std::fs::write(&bad_name, b"MZ").unwrap();
+        assert!(is_staged_temp_cleanup_helper(&valid_helper, &temp_root));
+        assert!(!is_staged_temp_cleanup_helper(&bad_name, &temp_root));
+        assert!(!is_staged_temp_cleanup_helper(
+            &temp_root.join("aether-uninstall-cleanup.exe"),
+            &temp_root
+        ));
+        assert!(!is_staged_temp_cleanup_helper(
+            Path::new(r"C:\Program Files\Aether Browser\aether-uninstall-cleanup.exe"),
+            &temp_root
+        ));
+        let _ = std::fs::remove_dir_all(&staged_dir);
+
+        assert_ne!(PROG_ID_NAME, PROG_ID_PDF_NAME);
+        assert_ne!(PROG_ID_NAME, PROG_ID_WEBP_NAME);
+        assert_ne!(PROG_ID_PDF_NAME, PROG_ID_WEBP_NAME);
     }
 }

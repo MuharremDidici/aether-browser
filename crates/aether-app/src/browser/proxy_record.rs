@@ -1,8 +1,8 @@
 //! Proxy discovery record, detached window/live-tab payloads, and temp private-profile helpers.
 
+use crate::app_runtime::AppRuntime;
 #[cfg(test)]
 use crate::limiter;
-use crate::app_runtime::AppRuntime;
 use aether_core::models::{CertificateSummary, ChromeLayoutInsets, Tab, Workspace};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -37,9 +37,7 @@ pub fn write_active_proxy_record(data_dir: &Path, pid: u32, port: u16) {
         let _ = std::fs::create_dir_all(data_dir);
         let path = active_proxy_record_path(data_dir);
         let tmp = data_dir.join(format!("{ACTIVE_PROXY_FILE}.{pid}.tmp"));
-        if std::fs::write(&tmp, json.as_bytes()).is_ok()
-            && std::fs::rename(&tmp, &path).is_err()
-        {
+        if std::fs::write(&tmp, json.as_bytes()).is_ok() && std::fs::rename(&tmp, &path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
     }

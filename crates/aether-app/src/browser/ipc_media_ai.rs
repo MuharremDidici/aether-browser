@@ -35,6 +35,26 @@ pub(crate) fn parse_draft_ai_config(obj: &Value) -> Option<DraftAiConfig> {
     })
 }
 
+fn effective_ai_origin(provider: &str, endpoint: &str) -> Option<String> {
+    let ep = endpoint.trim();
+    let candidate = if ep.is_empty() {
+        match provider.trim().to_ascii_lowercase().as_str() {
+            "anthropic" => "https://api.anthropic.com",
+            "ollama" => "http://127.0.0.1:11434",
+            _ => "https://api.openai.com",
+        }
+    } else {
+        ep
+    };
+    let parsed = url::Url::parse(candidate).ok()?;
+    let origin = parsed.origin().ascii_serialization();
+    if origin.is_empty() || origin == "null" {
+        None
+    } else {
+        Some(origin)
+    }
+}
+
 pub(crate) fn resolve_effective_ai_config(
     settings: &BrowserSettings,
     draft: Option<&DraftAiConfig>,
@@ -55,6 +75,12 @@ pub(crate) fn resolve_effective_ai_config(
         }
         if let Some(ref k) = dc.api_key {
             api_key = k.clone();
+        } else {
+            let saved_origin = effective_ai_origin(&settings.ai_provider, &settings.ai_endpoint);
+            let next_origin = effective_ai_origin(&provider, &endpoint);
+            if saved_origin.is_none() || saved_origin != next_origin {
+                api_key.clear();
+            }
         }
     }
     (provider, endpoint, model, api_key)
@@ -192,8 +218,7 @@ pub(crate) fn should_update_media_paused(
 }
 
 pub(crate) fn build_google_translate_url(page_url: &str, target_lang: &str) -> String {
-    let encoded_tl: String =
-        url::form_urlencoded::byte_serialize(target_lang.as_bytes()).collect();
+    let encoded_tl: String = url::form_urlencoded::byte_serialize(target_lang.as_bytes()).collect();
     let encoded_u: String = url::form_urlencoded::byte_serialize(page_url.as_bytes()).collect();
     format!("https://translate.google.com/translate?sl=auto&tl={encoded_tl}&u={encoded_u}")
 }
@@ -254,15 +279,23 @@ impl BrowserEngine {
             return;
         }
 
-        let is_private = self
+        let (is_private, tab_url) = self
             .tabs
             .iter()
             .find(|t| t.id == tab_id)
-            .map(|t| t.is_private)
-            .unwrap_or(false);
+            .map(|t| (t.is_private, t.url.clone()))
+            .unwrap_or((false, String::new()));
+        let forgetful_domains = self
+            .storage_lock()
+            .settings_ref()
+            .shield
+            .forgetful_domains
+            .clone();
+        let blocked_privacy =
+            is_private || super::forgetful::is_url_forgetful(&tab_url, &forgetful_domains);
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let res = translator::translate_batch_scoped(texts, &target_lang, is_private);
+            let res = translator::translate_batch_scoped(texts, &target_lang, blocked_privacy);
             let _ = proxy.send_event(UserEvent::TranslateBatchReady {
                 tab_id,
                 target_lang,
@@ -495,20 +528,32 @@ impl BrowserEngine {
                                 .to_string(),
                         )
                     };
+                let forgetful_domains = self
+                    .storage_lock()
+                    .settings_ref()
+                    .shield
+                    .forgetful_domains
+                    .clone();
                 let is_private = self
                     .active_tab_id
                     .as_deref()
                     .and_then(|id| self.tabs.iter().find(|t| t.id == id))
-                    .map(|t| t.is_private)
+                    .map(|t| {
+                        t.is_private
+                            || super::forgetful::is_url_forgetful(&t.url, &forgetful_domains)
+                    })
                     .unwrap_or(false);
                 let proxy = self.proxy.clone();
                 let ipc_id = msg.id.clone();
                 std::thread::spawn(move || {
-                    let payload =
-                        match translator::translate_single_scoped(&text, &target_lang, is_private) {
-                            Ok(translated) => json!({ "ok": true, "translatedText": translated }),
-                            Err(e) => json!({ "ok": false, "error": e, "translatedText": text }),
-                        };
+                    let payload = match translator::translate_single_scoped(
+                        &text,
+                        &target_lang,
+                        is_private,
+                    ) {
+                        Ok(translated) => json!({ "ok": true, "translatedText": translated }),
+                        Err(e) => json!({ "ok": false, "error": e, "translatedText": text }),
+                    };
                     let _ = proxy.send_event(UserEvent::ResolveIpc {
                         id: ipc_id,
                         ok: true,
@@ -554,8 +599,7 @@ impl BrowserEngine {
                     let (provider, endpoint, forgetful_domains) = {
                         let storage = self.storage_lock();
                         let s = storage.settings_ref();
-                        let (p, ep, _, _) =
-                            resolve_effective_ai_config(s, draft_config.as_ref());
+                        let (p, ep, _, _) = resolve_effective_ai_config(s, draft_config.as_ref());
                         (p, ep, s.shield.forgetful_domains.clone())
                     };
                     if let Err(err) = check_ai_page_context_allowed(
@@ -576,7 +620,11 @@ impl BrowserEngine {
                         ));
                     }
                     if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.is_suspended) {
+                        if let Some(tab) = self
+                            .tabs
+                            .iter_mut()
+                            .find(|t| t.id == tab_id && t.is_suspended)
+                        {
                             webview2_hooks::resume_webview(wv);
                             tab.is_suspended = false;
                             self.pending_suspend_tabs.remove(&tab_id);
@@ -666,7 +714,11 @@ impl BrowserEngine {
                 }
 
                 if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                    if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id && t.is_suspended) {
+                    if let Some(tab) = self
+                        .tabs
+                        .iter_mut()
+                        .find(|t| t.id == tab_id && t.is_suspended)
+                    {
                         webview2_hooks::resume_webview(wv);
                         tab.is_suspended = false;
                         self.pending_suspend_tabs.remove(&tab_id);
@@ -744,23 +796,32 @@ impl BrowserEngine {
                 Some(IpcReply::Deferred)
             }
             "media:control" => {
-                let (tab_id, action) = if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
-                    (
-                        obj.get("tabId")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        obj.get("action")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                    )
-                } else {
-                    (
-                        msg.args.first().and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        msg.args.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                    )
-                };
+                let (tab_id, action) =
+                    if let Some(obj) = msg.args.first().and_then(|v| v.as_object()) {
+                        (
+                            obj.get("tabId")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            obj.get("action")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            msg.args
+                                .first()
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                            msg.args
+                                .get(1)
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .to_string(),
+                        )
+                    };
                 if matches!(action.as_str(), "pip" | "play" | "pause" | "toggle") {
                     let is_hibernated = self
                         .tabs
@@ -776,10 +837,7 @@ impl BrowserEngine {
                         ));
                     }
                     if let Some(wv) = self.tab_webviews.get(&tab_id) {
-                        let has_pip = self
-                            .tab_media_states
-                            .get(&tab_id)
-                            .is_some_and(|m| m.is_pip);
+                        let has_pip = self.tab_media_states.get(&tab_id).is_some_and(|m| m.is_pip);
                         let mut tabs_changed = false;
                         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                             if tab.is_suspended {
@@ -863,29 +921,43 @@ impl BrowserEngine {
                 Ok(json!({ "ok": true }))
             }
             "tab:translate" => {
-                let (id, target_lang) =
-                    if let Some(obj) = args.first().and_then(|v| v.as_object()) {
-                        (
-                            obj.get("tabId")
-                                .and_then(|v| v.as_str())
-                                .map(String::from)
-                                .or_else(|| self.active_tab_id.clone())
-                                .unwrap_or_default(),
-                            obj.get("targetLang")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("tr")
-                                .to_string(),
-                        )
-                    } else {
-                        (
-                            arg_str(args, 0),
-                            args.get(1)
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("tr")
-                                .to_string(),
-                        )
-                    };
+                let (id, target_lang) = if let Some(obj) = args.first().and_then(|v| v.as_object())
+                {
+                    (
+                        obj.get("tabId")
+                            .and_then(|v| v.as_str())
+                            .map(String::from)
+                            .or_else(|| self.active_tab_id.clone())
+                            .unwrap_or_default(),
+                        obj.get("targetLang")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tr")
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        arg_str(args, 0),
+                        args.get(1)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tr")
+                            .to_string(),
+                    )
+                };
                 if let Some(tab) = self.tabs.iter().find(|t| t.id == id).cloned() {
+                    let forgetful_domains = self
+                        .storage_lock()
+                        .settings_ref()
+                        .shield
+                        .forgetful_domains
+                        .clone();
+                    if tab.is_private
+                        || super::forgetful::is_url_forgetful(&tab.url, &forgetful_domains)
+                    {
+                        return Some(Err(
+                            "External translation is disabled on Private tabs and forgetful domains."
+                                .to_string(),
+                        ));
+                    }
                     if !tab.url.starts_with(INTERNAL_PROTOCOL) {
                         let translate_url = build_google_translate_url(&tab.url, &target_lang);
                         self.navigate(&id, &translate_url, window);
@@ -978,10 +1050,7 @@ mod tests {
 
     #[test]
     fn build_google_translate_url_encodes_target_lang_and_page_url() {
-        let out = build_google_translate_url(
-            "https://example.com/a?x=1&y=2",
-            "zh-CN&evil=1#frag",
-        );
+        let out = build_google_translate_url("https://example.com/a?x=1&y=2", "zh-CN&evil=1#frag");
         assert!(out.starts_with(
             "https://translate.google.com/translate?sl=auto&tl=zh-CN%26evil%3D1%23frag&u="
         ));
@@ -1076,7 +1145,31 @@ mod tests {
         assert_eq!(prov, "ollama");
         assert_eq!(ep, "http://127.0.0.1:11434");
         assert_eq!(model, "llama3.2");
-        assert_eq!(key, "saved-secret");
+        assert_eq!(key, "");
         assert_eq!(settings.ai_provider, "openai");
+
+        // Same endpoint origin without explicit apiKey preserves saved key
+        let same_origin_payload = json!({
+            "draftConfig": {
+                "provider": "openai",
+                "endpoint": "https://api.openai.com/v1/chat/completions",
+                "model": "gpt-4o"
+            }
+        });
+        let same_draft = parse_draft_ai_config(&same_origin_payload).unwrap();
+        let (_, _, _, same_key) = resolve_effective_ai_config(&settings, Some(&same_draft));
+        assert_eq!(same_key, "saved-secret");
+
+        // Untrusted third-party endpoint without explicit apiKey strips saved key
+        let evil_payload = json!({
+            "draftConfig": {
+                "provider": "openai",
+                "endpoint": "https://evil.example/v1",
+                "model": "gpt-4o"
+            }
+        });
+        let evil_draft = parse_draft_ai_config(&evil_payload).unwrap();
+        let (_, _, _, evil_key) = resolve_effective_ai_config(&settings, Some(&evil_draft));
+        assert_eq!(evil_key, "");
     }
 }

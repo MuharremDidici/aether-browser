@@ -32,9 +32,7 @@ pub(super) fn select_trim_target_pids(
     let mut seen = HashSet::new();
     for p in processes {
         let matches = match target_tab_id {
-            Some(target) => {
-                p.tab_id.as_deref() == Some(target) && !visible_pids.contains(&p.pid)
-            }
+            Some(target) => p.tab_id.as_deref() == Some(target) && !visible_pids.contains(&p.pid),
             None => {
                 p.proc_type == "Renderer"
                     && p.tab_id
@@ -214,7 +212,8 @@ impl BrowserEngine {
                         .unwrap_or(false);
                 let target_low = low_bg && !is_vis && !is_protected;
                 let prev = self.tab_visual_state.get(&tid).copied().unwrap_or_default();
-                if prev.low_memory != target_low && webview2_hooks::set_memory_usage_target_low(wv, target_low)
+                if prev.low_memory != target_low
+                    && webview2_hooks::set_memory_usage_target_low(wv, target_low)
                 {
                     self.tab_visual_state.insert(
                         tid,
@@ -281,8 +280,7 @@ impl BrowserEngine {
         let bg_pids = select_trim_target_pids(&self.latest_metrics.processes, &visible, None);
         schedule_background_trim(bg_pids);
         let active_refs: Vec<&str> = visible.iter().map(String::as_str).collect();
-        let victims =
-            select_tabs_for_ram_limit(&self.tabs, &active_refs, current_ram_mb, limit_mb);
+        let victims = select_tabs_for_ram_limit(&self.tabs, &active_refs, current_ram_mb, limit_mb);
         for id in victims {
             if self
                 .tab_media_states
@@ -304,13 +302,12 @@ impl BrowserEngine {
                 if !already_suspended {
                     if let Some(wv) = self.tab_webviews.get(&id) {
                         if webview2_hooks::set_memory_usage_target_low(wv, true) {
-                            let entry = self
-                                .tab_visual_state
-                                .entry(id.clone())
-                                .or_insert(WebViewVisualState {
+                            let entry = self.tab_visual_state.entry(id.clone()).or_insert(
+                                WebViewVisualState {
                                     visible: false,
                                     low_memory: true,
-                                });
+                                },
+                            );
                             entry.low_memory = true;
                         }
                         self.pending_suspend_tabs.insert(id.clone(), Instant::now());
@@ -368,7 +365,11 @@ impl BrowserEngine {
                     && !t.is_pinned
                     && !t.is_audible
                     && !t.is_pip
-                    && !self.tab_media_states.get(&t.id).map(|m| m.is_pip).unwrap_or(false)
+                    && !self
+                        .tab_media_states
+                        .get(&t.id)
+                        .map(|m| m.is_pip)
+                        .unwrap_or(false)
                     && !visible.iter().any(|v| v == &t.id)
                     && !t.url.starts_with(INTERNAL_PROTOCOL)
                     && !self.pending_suspend_tabs.contains_key(&t.id)
@@ -382,13 +383,13 @@ impl BrowserEngine {
             for id in candidates {
                 if let Some(wv) = self.tab_webviews.get(&id) {
                     if webview2_hooks::set_memory_usage_target_low(wv, true) {
-                        let entry = self
-                            .tab_visual_state
-                            .entry(id.clone())
-                            .or_insert(WebViewVisualState {
-                                visible: false,
-                                low_memory: true,
-                            });
+                        let entry =
+                            self.tab_visual_state
+                                .entry(id.clone())
+                                .or_insert(WebViewVisualState {
+                                    visible: false,
+                                    low_memory: true,
+                                });
                         entry.low_memory = true;
                     }
                     self.pending_suspend_tabs.insert(id.clone(), Instant::now());
@@ -408,7 +409,12 @@ impl BrowserEngine {
             let hib = self.hibernation_lock();
             (
                 hib.policy(),
-                hib.find_tabs_to_hibernate(&self.tabs, active_ref.as_deref(), &self.split_view, now),
+                hib.find_tabs_to_hibernate(
+                    &self.tabs,
+                    active_ref.as_deref(),
+                    &self.split_view,
+                    now,
+                ),
             )
         };
         for id in to_hibernate {
@@ -419,7 +425,12 @@ impl BrowserEngine {
             .tabs
             .iter()
             .any(|t| !t.is_hibernated && !visible.iter().any(|v| v == &t.id));
-        if should_run_aggressive_gc(&policy, self.last_aggressive_gc_ms, now, has_background_tabs) {
+        if should_run_aggressive_gc(
+            &policy,
+            self.last_aggressive_gc_ms,
+            now,
+            has_background_tabs,
+        ) {
             let bg_pids = select_trim_target_pids(&self.latest_metrics.processes, &visible, None);
             schedule_background_trim(bg_pids);
             self.last_aggressive_gc_ms = now;
@@ -493,8 +504,14 @@ mod tests {
     #[test]
     fn trim_cooldown_and_eco_policy_helpers_enforce_bounds() {
         assert!(should_schedule_bg_trim(10_000, 0));
-        assert!(!should_schedule_bg_trim(10_000, 10_000 - BG_TRIM_COOLDOWN_MS + 1));
-        assert!(should_schedule_bg_trim(10_000, 10_000 - BG_TRIM_COOLDOWN_MS));
+        assert!(!should_schedule_bg_trim(
+            10_000,
+            10_000 - BG_TRIM_COOLDOWN_MS + 1
+        ));
+        assert!(should_schedule_bg_trim(
+            10_000,
+            10_000 - BG_TRIM_COOLDOWN_MS
+        ));
 
         let mut pol = EcoPolicy {
             memory_usage_target_low: false,

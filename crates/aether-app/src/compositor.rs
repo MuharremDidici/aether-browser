@@ -98,8 +98,8 @@ mod imp {
     use tao::window::Window;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_SYSTEMBACKDROP_TYPE,
-        DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMWA_WINDOW_CORNER_PREFERENCE, DWMWINDOWATTRIBUTE,
     };
     use windows::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
     use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;

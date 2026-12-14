@@ -58,17 +58,21 @@ use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
 use wry::{WebContext, WebView};
 
-use forgetful::{
-    normalize_domain_host, queue_partition_wipe,
-    safely_remove_unmounted_partition_files, sanitize_partition_dir, PendingPartitionWipe,
-};
+pub use focus_cutouts::FocusOwner;
 pub use forgetful::partition_profile_dir;
+use forgetful::{
+    normalize_domain_host, queue_partition_wipe, safely_remove_unmounted_partition_files,
+    sanitize_partition_dir, PendingPartitionWipe,
+};
+#[allow(unused_imports)]
+pub use fullscreen_split::resolve_split_fallback_right;
+pub use ipc_data::compile_boost_css;
 #[allow(unused_imports)]
 use ipc_data::{parse_limiter_update, parse_site_boost_payload};
-pub use ipc_data::compile_boost_css;
 #[allow(unused_imports)]
 use ipc_router::{arg_str, IpcMessage};
 pub use ipc_router::{merge_json_object_patch, IpcReply};
+pub use ipc_security::apply_downloaded_filters_and_notify;
 #[allow(unused_imports)]
 pub use ipc_security::{
     parse_shield_config_update, spawn_unmounted_partition_wipes, try_parse_panic_burn_ipc_id,
@@ -76,21 +80,18 @@ pub use ipc_security::{
 #[allow(unused_imports)]
 use ipc_tabs::{reorder_tab_in_list, toggle_pin_and_reposition};
 pub use ipc_vault::extract_origin_strict;
-pub(crate) use ipc_workspaces::resolve_effective_theme_for_workspace;
 #[allow(unused_imports)]
 use ipc_vault::{classify_password_prompt, should_auto_show_autofill_picker};
-pub use focus_cutouts::FocusOwner;
-#[allow(unused_imports)]
-pub use fullscreen_split::resolve_split_fallback_right;
+pub(crate) use ipc_workspaces::resolve_effective_theme_for_workspace;
+#[cfg(test)]
+use proxy_record::validate_reusable_private_profile_dir;
+use proxy_record::TabMediaState;
 #[allow(unused_imports)]
 pub use proxy_record::{
     active_proxy_record_path, clear_active_proxy_file_if_owned, remove_dir_with_retry,
     remove_dir_with_retry_sync, write_active_proxy_record, ActiveProxyRecord, DetachedLiveTab,
     DetachedWindowPayload, ACTIVE_PROXY_FILE,
 };
-use proxy_record::TabMediaState;
-#[cfg(test)]
-use proxy_record::validate_reusable_private_profile_dir;
 #[allow(unused_imports)]
 pub use tab_ops::{
     close_tabs_to_right_in_list, compute_redock_insert_index, compute_tab_insert_index,
@@ -517,7 +518,10 @@ impl BrowserEngine {
     }
 
     pub fn storage_lock(&self) -> MutexGuard<'_, StorageManager> {
-        self.runtime.storage.lock().unwrap_or_else(|e| e.into_inner())
+        self.runtime
+            .storage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn vault_lock(&self) -> MutexGuard<'_, PasswordVault> {

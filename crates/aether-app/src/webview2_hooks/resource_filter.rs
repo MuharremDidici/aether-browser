@@ -93,8 +93,8 @@ mod imp {
     };
     use windows::core::{w, Interface, HSTRING, PWSTR};
     use windows::Win32::Foundation::{GlobalFree, HGLOBAL};
-    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
     use windows::Win32::System::Com::IStream;
+    use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
     use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
     use wry::WebViewExtWindows;
 
@@ -166,11 +166,7 @@ mod imp {
     /// Registers or clears the per-tab generic Shield cosmetic/anti-fingerprint script with a
     /// generation counter to avoid async COM script-ID races, and removes `<style id="aether-cosmetic-shield">`
     /// immediately on the live document when disabled/whitelisted.
-    pub fn refresh_tab_shield_script_with_js(
-        webview: &WebView,
-        tab_id: &str,
-        cosmetic_js: &str,
-    ) {
+    pub fn refresh_tab_shield_script_with_js(webview: &WebView, tab_id: &str, cosmetic_js: &str) {
         unsafe {
             let Ok(core) = webview.controller().CoreWebView2() else {
                 return;
@@ -193,31 +189,28 @@ mod imp {
             }
             let tid = tab_id.to_string();
             let core_cb = core.clone();
-            let done =
-                AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
-                    move |_hr, id_str| {
-                        if !id_str.is_empty() {
-                            let stale = TAB_GENERIC_SCRIPTS.with(|m| {
-                                let mut map = m.borrow_mut();
-                                if let Some(slot) = map.get_mut(&tid) {
-                                    if slot.generation == my_gen {
-                                        slot.script_id = Some(id_str.clone());
-                                        return false;
-                                    }
+            let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |_hr, id_str| {
+                    if !id_str.is_empty() {
+                        let stale = TAB_GENERIC_SCRIPTS.with(|m| {
+                            let mut map = m.borrow_mut();
+                            if let Some(slot) = map.get_mut(&tid) {
+                                if slot.generation == my_gen {
+                                    slot.script_id = Some(id_str.clone());
+                                    return false;
                                 }
-                                true
-                            });
-                            if stale {
-                                let _ = core_cb.RemoveScriptToExecuteOnDocumentCreated(
-                                    &HSTRING::from(id_str),
-                                );
                             }
+                            true
+                        });
+                        if stale {
+                            let _ = core_cb
+                                .RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id_str));
                         }
-                        Ok(())
-                    },
-                ));
-            let _ =
-                core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(cosmetic_js), &done);
+                    }
+                    Ok(())
+                },
+            ));
+            let _ = core.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(cosmetic_js), &done);
         }
     }
 
@@ -232,10 +225,7 @@ mod imp {
         if let Ok(guard) = shield.lock() {
             set_shield_enabled_hint(guard.config().enabled);
         }
-        let _ = core.AddWebResourceRequestedFilter(
-            w!("*"),
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-        );
+        let _ = core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
         let env = core
             .cast::<ICoreWebView2_2>()
             .ok()
@@ -248,8 +238,8 @@ mod imp {
         let block_heavy_media_req = block_heavy_media;
         let https_loop_guard = Arc::new(Mutex::new(HttpsUpgradeLoopGuard::default()));
 
-        let req_handler =
-            WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+        let req_handler = WebResourceRequestedEventHandler::create(Box::new(
+            move |sender, args| {
                 enum ReqAction {
                     Allow,
                     HttpsUpgrade,
@@ -288,38 +278,36 @@ mod imp {
                 let _ = args.ResourceContext(&mut ctx);
                 let res_type = resource_context_to_str(ctx);
 
-                let send_204_blocked =
-                    |env_ref: &ICoreWebView2Environment,
-                     req_ref: &ICoreWebView2WebResourceRequest,
-                     args_ref: &ICoreWebView2WebResourceRequestedEventArgs,
-                     hdr_cache: &mut Option<Option<ICoreWebView2HttpRequestHeaders>>| {
-                        let req_origin = hdr_cache
-                            .get_or_insert_with(|| req_ref.Headers().ok())
-                            .as_ref()
-                            .and_then(|hdrs| {
-                                let mut orig_raw = PWSTR::null();
-                                hdrs.GetHeader(w!("Origin"), &mut orig_raw)
-                                    .ok()
-                                    .map(|_| take_pwstr(orig_raw))
-                            })
-                            .filter(|s| !s.is_empty() && !s.contains('\r') && !s.contains('\n'));
-                        let headers_str = if let Some(origin) = req_origin {
-                            format!(
+                let send_204_blocked = |env_ref: &ICoreWebView2Environment,
+                                        req_ref: &ICoreWebView2WebResourceRequest,
+                                        args_ref: &ICoreWebView2WebResourceRequestedEventArgs,
+                                        hdr_cache: &mut Option<
+                    Option<ICoreWebView2HttpRequestHeaders>,
+                >| {
+                    let req_origin = hdr_cache
+                        .get_or_insert_with(|| req_ref.Headers().ok())
+                        .as_ref()
+                        .and_then(|hdrs| {
+                            let mut orig_raw = PWSTR::null();
+                            hdrs.GetHeader(w!("Origin"), &mut orig_raw)
+                                .ok()
+                                .map(|_| take_pwstr(orig_raw))
+                        })
+                        .filter(|s| !s.is_empty() && !s.contains('\r') && !s.contains('\n'));
+                    let headers_str = if let Some(origin) = req_origin {
+                        format!(
                                 "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Credentials: true\r\nCache-Control: no-store"
                             )
-                        } else {
-                            "Access-Control-Allow-Origin: *\r\nCache-Control: no-store".to_string()
-                        };
-                        let headers_h = HSTRING::from(headers_str);
-                        if let Ok(resp) = env_ref.CreateWebResourceResponse(
-                            None,
-                            204,
-                            w!("No Content"),
-                            &headers_h,
-                        ) {
-                            let _ = args_ref.SetResponse(&resp);
-                        }
+                    } else {
+                        "Access-Control-Allow-Origin: *\r\nCache-Control: no-store".to_string()
                     };
+                    let headers_h = HSTRING::from(headers_str);
+                    if let Ok(resp) =
+                        env_ref.CreateWebResourceResponse(None, 204, w!("No Content"), &headers_h)
+                    {
+                        let _ = args_ref.SetResponse(&resp);
+                    }
+                };
 
                 if !shield_enabled {
                     if heavy_media_enabled && is_heavy_media_request(res_type, &uri) {
@@ -331,10 +319,7 @@ mod imp {
                     return Ok(());
                 }
 
-                let nav_top = top_url_req
-                    .lock()
-                    .map(|s| s.clone())
-                    .unwrap_or_default();
+                let nav_top = top_url_req.lock().map(|s| s.clone()).unwrap_or_default();
 
                 let uri_no_frag = uri.split('#').next().unwrap_or(&uri);
                 let nav_top_no_frag = nav_top.split('#').next().unwrap_or(&nav_top);
@@ -374,7 +359,8 @@ mod imp {
                                     })
                                     .unwrap_or_default();
                             }
-                            let src_no_frag = source_cache.split('#').next().unwrap_or(&source_cache);
+                            let src_no_frag =
+                                source_cache.split('#').next().unwrap_or(&source_cache);
                             src_no_frag.is_empty()
                                 || src_no_frag == "about:blank"
                                 || src_no_frag == uri_no_frag
@@ -420,9 +406,8 @@ mod imp {
                     }
                 };
 
-                let is_heavy_media = heavy_media_enabled
-                    && !is_main_frame
-                    && is_heavy_media_request(res_type, &uri);
+                let is_heavy_media =
+                    heavy_media_enabled && !is_main_frame && is_heavy_media_request(res_type, &uri);
 
                 let (send_gpc, action) = shield_req
                     .lock()
@@ -533,7 +518,8 @@ mod imp {
                     }
                 }
                 Ok(())
-            }));
+            },
+        ));
         let mut token = 0i64;
         let _ = core.add_WebResourceRequested(&req_handler, &mut token);
     }
@@ -550,9 +536,9 @@ mod imp {
     }
 }
 
+pub use imp::refresh_tab_shield_script_with_js;
 #[cfg(target_os = "windows")]
 pub(crate) use imp::{attach_resource_filter, cleanup_tab_generic_script};
-pub use imp::refresh_tab_shield_script_with_js;
 
 #[cfg(test)]
 mod tests {
@@ -563,10 +549,19 @@ mod tests {
         let mut guard = HttpsUpgradeLoopGuard::default();
         let t0 = Instant::now();
         assert!(guard.allow_upgrade_at("http://downgrade.example/login", t0));
-        assert!(guard.allow_upgrade_at("http://downgrade.example/login", t0 + Duration::from_secs(1)));
-        assert!(!guard.allow_upgrade_at("http://downgrade.example/login", t0 + Duration::from_secs(2)));
+        assert!(guard.allow_upgrade_at(
+            "http://downgrade.example/login",
+            t0 + Duration::from_secs(1)
+        ));
+        assert!(!guard.allow_upgrade_at(
+            "http://downgrade.example/login",
+            t0 + Duration::from_secs(2)
+        ));
         // After 10s cooldown it allows again
-        assert!(guard.allow_upgrade_at("http://downgrade.example/login", t0 + Duration::from_secs(12)));
+        assert!(guard.allow_upgrade_at(
+            "http://downgrade.example/login",
+            t0 + Duration::from_secs(12)
+        ));
     }
 
     #[test]

@@ -202,12 +202,7 @@ impl BrowserEngine {
             };
 
         if !allow_last_tab {
-            self.layout_webviews(window);
-            self.apply_eco_throttle_all();
-            self.sync_window_title(window);
-            self.emit_tabs_now();
-            self.persist_session();
-            self.wipe_private_context_if_empty();
+            self.refresh_after_tab_extracted(window);
         }
 
         Some(DetachedLiveTab {
@@ -221,6 +216,15 @@ impl BrowserEngine {
             private_profile_dir,
             private_profile_hold,
         })
+    }
+
+    pub fn refresh_after_tab_extracted(&mut self, window: &Window) {
+        self.layout_webviews(window);
+        self.apply_eco_throttle_all();
+        self.sync_window_title(window);
+        self.emit_tabs_now();
+        self.persist_session();
+        self.wipe_private_context_if_empty();
     }
 
     pub fn adopt_detached_live_tab(&mut self, detached: DetachedLiveTab, window: &Window) {
@@ -273,6 +277,10 @@ impl BrowserEngine {
         self.reattach_adopted_webview(&tab_id, detached.webview, was_suspended, window);
 
         self.tabs.push(tab);
+        webview2_hooks::register_tab_workspace_id(&tab_id, &self.active_workspace_id);
+        if aether_shield::is_safe_local_file_url(&url) {
+            webview2_hooks::set_allowed_local_file_for_tab(&tab_id, Some(url.clone()));
+        }
         self.active_tab_id = Some(tab_id.clone());
         if !url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
             && !self.tab_webviews.contains_key(&tab_id)
@@ -362,6 +370,10 @@ impl BrowserEngine {
 
         stamp_outgoing_active_tab(&mut self.tabs, self.active_tab_id.as_deref(), &tab_id, now);
         let insert_idx = compute_redock_insert_index(&self.tabs, &tab.workspace_id, insert_ratio);
+        webview2_hooks::register_tab_workspace_id(&tab_id, &tab.workspace_id);
+        if aether_shield::is_safe_local_file_url(&url) {
+            webview2_hooks::set_allowed_local_file_for_tab(&tab_id, Some(url.clone()));
+        }
         self.tabs.insert(insert_idx, tab);
         self.active_tab_id = Some(tab_id.clone());
         if !url.starts_with(aether_core::models::INTERNAL_PROTOCOL)
@@ -394,5 +406,88 @@ impl BrowserEngine {
             }
             self.tab_webviews.insert(tab_id.to_string(), wv);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        resolve_redock_workspace_and_parity, stash_nav_history, take_nav_history, TabNavStack,
+    };
+    use aether_core::models::Workspace;
+
+    fn test_ws(id: &str, is_private: bool) -> Workspace {
+        Workspace {
+            id: id.into(),
+            name: id.into(),
+            icon: "globe".into(),
+            color: "#333333".into(),
+            partition: if is_private {
+                "private:ephemeral".into()
+            } else {
+                format!("persist:{id}")
+            },
+            is_private,
+            strict_isolation: false,
+            theme_override: None,
+            accent_override: None,
+        }
+    }
+
+    #[test]
+    fn resolve_redock_workspace_and_parity_preserves_isolation() {
+        let workspaces = vec![test_ws("ws-default", false), test_ws("ws-priv", true)];
+
+        assert_eq!(
+            resolve_redock_workspace_and_parity(&workspaces, "ws-default", "ws-priv", true),
+            ("ws-priv".to_string(), true, false)
+        );
+        // Missing source private workspace falls back to existing private workspace cleanly
+        assert_eq!(
+            resolve_redock_workspace_and_parity(&workspaces, "ws-default", "ws-missing", true),
+            ("ws-priv".to_string(), true, false)
+        );
+        // If no matching-privacy workspace exists, parity_mismatch is flagged accurately
+        let public_only = vec![test_ws("ws-default", false)];
+        assert_eq!(
+            resolve_redock_workspace_and_parity(&public_only, "ws-default", "ws-missing", true),
+            ("ws-default".to_string(), false, true)
+        );
+    }
+
+    #[test]
+    fn nav_history_stash_roundtrips_and_consumes_once() {
+        let id = format!("tab-nav-{}", uuid::Uuid::new_v4());
+        stash_nav_history(
+            &id,
+            TabNavStack {
+                entries: vec![
+                    aether_core::models::HistoryEntry {
+                        id: "1".into(),
+                        url: "https://a.example".into(),
+                        title: "A".into(),
+                        favicon: None,
+                        visit_count: 1,
+                        last_visited_at: 10,
+                        workspace_id: None,
+                    },
+                    aether_core::models::HistoryEntry {
+                        id: "2".into(),
+                        url: "https://b.example".into(),
+                        title: "B".into(),
+                        favicon: None,
+                        visit_count: 1,
+                        last_visited_at: 20,
+                        workspace_id: None,
+                    },
+                ],
+                cursor: Some(1),
+                next_seq: 3,
+            },
+        );
+        let taken = take_nav_history(&id).expect("nav history should be stashed");
+        assert_eq!(taken.entries.len(), 2);
+        assert_eq!(taken.cursor, Some(1));
+        assert!(take_nav_history(&id).is_none());
     }
 }

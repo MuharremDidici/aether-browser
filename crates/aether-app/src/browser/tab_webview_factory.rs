@@ -104,6 +104,9 @@ impl BrowserEngine {
     pub fn cleanup_private_profile_with_mode(&mut self, sync_remove: bool) {
         let all_ids: Vec<String> = self.tab_webviews.keys().cloned().collect();
         for id in all_ids {
+            if let Some(wv) = self.tab_webviews.get(&id) {
+                webview2_hooks::clear_server_certificate_error_actions(wv);
+            }
             self.remove_tab_webview(&id);
         }
         for (_, wv) in self.pending_burn_webviews.drain() {
@@ -147,6 +150,25 @@ impl BrowserEngine {
     }
 
     pub(super) fn ensure_tab_webview(&mut self, tab_id: &str, url: &str, window: &Window) {
+        self.ensure_tab_webview_inner(tab_id, url, window, false);
+    }
+
+    pub(super) fn ensure_tab_webview_deferred_for_oauth(
+        &mut self,
+        tab_id: &str,
+        url: &str,
+        window: &Window,
+    ) {
+        self.ensure_tab_webview_inner(tab_id, url, window, true);
+    }
+
+    fn ensure_tab_webview_inner(
+        &mut self,
+        tab_id: &str,
+        url: &str,
+        window: &Window,
+        defer_nav_for_oauth: bool,
+    ) {
         if url.starts_with(INTERNAL_PROTOCOL) || self.tab_webviews.contains_key(tab_id) {
             return;
         }
@@ -324,7 +346,11 @@ impl BrowserEngine {
                 }
                 self.tab_webviews.insert(tab_id.to_string(), wv);
                 self.apply_eco_throttle_for_tab(tab_id);
-                if !defer_nav_until_burn && !target_url.is_empty() && target_url != "about:blank" {
+                if !defer_nav_for_oauth
+                    && !defer_nav_until_burn
+                    && !target_url.is_empty()
+                    && target_url != "about:blank"
+                {
                     if let Some(mounted) = self.tab_webviews.get(tab_id) {
                         let _ = mounted.load_url(&target_url);
                     }
@@ -343,26 +369,86 @@ impl BrowserEngine {
     }
 
     pub(super) fn sanitize_and_validate_url(&self, candidate: String) -> Option<String> {
-        let trimmed = candidate.trim();
-        if trimmed.len() >= 12 && trimmed[..12].eq_ignore_ascii_case("view-source:") {
-            return aether_shield::is_valid_view_source_url(trimmed).then(|| trimmed.to_string());
+        let (clean, stripped) =
+            sanitize_and_validate_url_with_shield(&self.runtime.shield, candidate)?;
+        if stripped > 0 {
+            let _ = self.proxy.send_event(UserEvent::ShieldStatsChanged);
         }
-        if candidate.starts_with(INTERNAL_PROTOCOL)
-            || aether_shield::is_safe_local_file_url(&candidate)
-        {
-            return Some(candidate);
+        Some(clean)
+    }
+}
+
+pub(crate) fn sanitize_and_validate_url_with_shield(
+    shield: &std::sync::Arc<std::sync::Mutex<aether_shield::ShieldEngine>>,
+    candidate: String,
+) -> Option<(String, usize)> {
+    let trimmed = candidate.trim();
+    if trimmed
+        .as_bytes()
+        .get(..12)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"view-source:"))
+    {
+        return aether_shield::is_valid_view_source_url(trimmed).then(|| (trimmed.to_string(), 0));
+    }
+    if candidate.starts_with(INTERNAL_PROTOCOL) || aether_shield::is_safe_local_file_url(&candidate)
+    {
+        return Some((candidate, 0));
+    }
+    if let Ok(mut sh) = shield.lock() {
+        if !sh.is_url_allowed(&candidate) {
+            return None;
         }
-        if let Ok(mut sh) = self.runtime.shield.lock() {
-            if !sh.is_url_allowed(&candidate) {
-                return None;
-            }
-            let (clean, stripped) = sh.sanitize_url_with_count(&candidate);
-            if stripped > 0 {
-                let _ = self.proxy.send_event(UserEvent::ShieldStatsChanged);
-            }
-            Some(clean)
-        } else {
-            Some(candidate)
-        }
+        let (clean, stripped) = sh.sanitize_url_with_count(&candidate);
+        Some((clean, stripped))
+    } else {
+        Some((candidate, 0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_and_validate_url_with_shield;
+    use aether_core::models::ShieldConfig;
+    use aether_shield::ShieldEngine;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn sanitize_and_validate_url_handles_multibyte_utf8_without_slice_panic() {
+        let shield = Arc::new(Mutex::new(ShieldEngine::new_empty(ShieldConfig::default())));
+
+        let res = sanitize_and_validate_url_with_shield(&shield, "https://aöç.com".to_string());
+        assert_eq!(
+            res.as_ref().map(|(u, _)| u.as_str()),
+            Some("https://xn--a-6fa8b.com/")
+        );
+
+        let vs = sanitize_and_validate_url_with_shield(
+            &shield,
+            "VIEW-SOURCE:https://aöç.com".to_string(),
+        );
+        assert_eq!(
+            vs.as_ref().map(|(u, _)| u.as_str()),
+            Some("VIEW-SOURCE:https://aöç.com")
+        );
+
+        assert!(sanitize_and_validate_url_with_shield(&shield, "https://ö".to_string()).is_some());
+        assert!(sanitize_and_validate_url_with_shield(
+            &shield,
+            "VIEW-SOURCE:javascript:alert(1)".to_string()
+        )
+        .is_none());
+        assert!(sanitize_and_validate_url_with_shield(
+            &shield,
+            "VIEW-SOURCE:file:///C:/ok.html".to_string()
+        )
+        .is_none());
+        assert!(sanitize_and_validate_url_with_shield(
+            &shield,
+            "VIEW-SOURCE:https://example.com/ok.html".to_string()
+        )
+        .is_some());
+
+        let js = sanitize_and_validate_url_with_shield(&shield, "javascript:alert(1)".to_string());
+        assert!(js.is_none());
     }
 }

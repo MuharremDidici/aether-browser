@@ -137,7 +137,10 @@ mod win32_bounds {
         WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
-    fn monitor_work_area_and_scale(hmon: HMONITOR, fallback_scale: f64) -> Option<(i32, i32, u32, u32, f64)> {
+    fn monitor_work_area_and_scale(
+        hmon: HMONITOR,
+        fallback_scale: f64,
+    ) -> Option<(i32, i32, u32, u32, f64)> {
         if hmon.is_invalid() {
             return None;
         }
@@ -265,7 +268,8 @@ mod win32_bounds {
             let mut cur = GetTopWindow(None).ok()?;
             while !cur.is_invalid() {
                 let raw = cur.0 as isize;
-                if raw != exclude_hwnd && IsWindowVisible(cur).as_bool() && !IsIconic(cur).as_bool() {
+                if raw != exclude_hwnd && IsWindowVisible(cur).as_bool() && !IsIconic(cur).as_bool()
+                {
                     let ex_style = GetWindowLongW(cur, GWL_EXSTYLE) as u32;
                     let is_transparent = (ex_style & WS_EX_TRANSPARENT.0) != 0;
                     let is_tool = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
@@ -328,7 +332,10 @@ mod win32_bounds {
     }
 
     pub fn get_window_client_screen_rect(window: &Window) -> Option<(i32, i32, u32, u32)> {
-        let pos = window.inner_position().or_else(|_| window.outer_position()).ok()?;
+        let pos = window
+            .inner_position()
+            .or_else(|_| window.outer_position())
+            .ok()?;
         let size = window.inner_size();
         Some((pos.x, pos.y, size.width, size.height))
     }
@@ -363,8 +370,9 @@ pub fn position_window_at_point(
     let Some((wx, wy, ww, wh, scale)) = work else {
         return;
     };
-    let (x, y, w, h) =
-        compute_detached_window_rect(screen_x, screen_y, logical_w, logical_h, wx, wy, ww, wh, scale);
+    let (x, y, w, h) = compute_detached_window_rect(
+        screen_x, screen_y, logical_w, logical_h, wx, wy, ww, wh, scale,
+    );
     // Move before resize so Windows applies the target monitor's DPI before sizing client bounds.
     window.set_outer_position(PhysicalPosition::new(x, y));
     window.set_inner_size(PhysicalSize::new(w, h));
@@ -384,9 +392,18 @@ pub fn clamp_window_to_monitor(window: &Window) {
     let size = window.inner_size();
     let min_w = (520.0 * scale).round() as u32;
     let min_h = (360.0 * scale).round() as u32;
-    if let Some((nx, ny, nw, nh)) =
-        compute_clamped_window_rect(pos.x, pos.y, size.width, size.height, wx, wy, ww, wh, min_w, min_h)
-    {
+    if let Some((nx, ny, nw, nh)) = compute_clamped_window_rect(
+        pos.x,
+        pos.y,
+        size.width,
+        size.height,
+        wx,
+        wy,
+        ww,
+        wh,
+        min_w,
+        min_h,
+    ) {
         if nx != pos.x || ny != pos.y {
             window.set_outer_position(PhysicalPosition::new(nx, ny));
         }
@@ -436,8 +453,17 @@ mod tests {
         assert!(x >= 0 && x + w as i32 <= 1920);
         assert!(y >= 0 && y + h as i32 <= 1032);
 
-        let (x2, y2, w2, h2) =
-            compute_detached_window_rect(2500, 300, Some(900.0), Some(600.0), 1920, 0, 1920, 1040, 1.0);
+        let (x2, y2, w2, h2) = compute_detached_window_rect(
+            2500,
+            300,
+            Some(900.0),
+            Some(600.0),
+            1920,
+            0,
+            1920,
+            1040,
+            1.0,
+        );
         assert!(x2 >= 1920 && x2 + w2 as i32 <= 3840);
         assert!(y2 >= 0 && y2 + h2 as i32 <= 1040);
     }

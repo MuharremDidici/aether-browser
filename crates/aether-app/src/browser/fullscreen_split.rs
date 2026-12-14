@@ -208,7 +208,9 @@ impl BrowserEngine {
     pub(super) fn enter_borderless_fullscreen(&mut self, window: &Window) {
         crate::window_subclass::prepare_borderless_fullscreen(window);
         if window.fullscreen().is_none() {
-            let mon = window.current_monitor().or_else(|| window.primary_monitor());
+            let mon = window
+                .current_monitor()
+                .or_else(|| window.primary_monitor());
             window.set_fullscreen(Some(Fullscreen::Borderless(mon)));
         }
         crate::window_subclass::sync_borderless_fullscreen_bounds(window);

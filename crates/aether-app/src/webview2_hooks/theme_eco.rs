@@ -46,7 +46,12 @@ pub fn build_chromium_hardening_args(
     // Only configure Chromium's static startup DoH resolver when no local switchboard proxy is active;
     // when proxy_port > 0, Aether Tunnel owns DoH/Tor DNS resolution dynamically without leaks.
     if proxy_port == 0 && shield_config.enabled && shield_config.doh_enabled {
-        let template = match shield_config.doh_provider.trim().to_ascii_lowercase().as_str() {
+        let template = match shield_config
+            .doh_provider
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "quad9" => Some("https://dns.quad9.net/dns-query"),
             "google" => Some("https://dns.google/dns-query"),
             "mullvad" => Some("https://dns.mullvad.net/dns-query"),
@@ -342,8 +347,8 @@ mod imp {
             let script_h = HSTRING::from(script);
             let tid = tab_id.to_string();
             let core_cb = core.clone();
-            let handler =
-                AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, new_id| {
+            let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |hr, new_id| {
                     if hr.is_ok() && !new_id.is_empty() {
                         let stale = TAB_ECO_SCRIPTS.with(|m| {
                             let mut map = m.borrow_mut();
@@ -361,7 +366,8 @@ mod imp {
                         }
                     }
                     Ok(())
-                }));
+                },
+            ));
             let _ = core.AddScriptToExecuteOnDocumentCreated(&script_h, &handler);
         }
     }
@@ -524,38 +530,44 @@ mod imp {
             };
             let params_h = HSTRING::from(params);
             let cb_slot = Arc::clone(&finish_slot);
-            let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, raw| {
-                if let Some((tid, id, p)) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
-                    let payload = if hr.is_ok() {
-                        let parsed: serde_json::Value =
-                            serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
-                        parsed
+            let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                move |hr, raw| {
+                    if let Some((tid, id, p)) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+                        let payload = if hr.is_ok() {
+                            let parsed: serde_json::Value =
+                                serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+                            parsed
                             .get("result")
                             .and_then(|r| r.get("value"))
                             .cloned()
                             .unwrap_or_else(|| serde_json::json!({ "ok": false, "error": "PiP returned no value" }))
-                    } else {
-                        serde_json::json!({ "ok": false, "error": format!("CDP Runtime.evaluate failed: {hr:?}") })
-                    };
-                    if !tid.is_empty() && payload.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                        if let Some(active) = payload.get("active").and_then(|v| v.as_bool()) {
-                            let _ = p.send_event(UserEvent::TabMediaStateChanged {
-                                tab_id: tid,
-                                is_pip: active,
+                        } else {
+                            serde_json::json!({ "ok": false, "error": format!("CDP Runtime.evaluate failed: {hr:?}") })
+                        };
+                        if !tid.is_empty()
+                            && payload.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                        {
+                            if let Some(active) = payload.get("active").and_then(|v| v.as_bool()) {
+                                let _ = p.send_event(UserEvent::TabMediaStateChanged {
+                                    tab_id: tid,
+                                    is_pip: active,
+                                });
+                            }
+                        }
+                        if !id.is_empty() {
+                            let _ = p.send_event(UserEvent::ResolveIpc {
+                                id,
+                                ok: true,
+                                payload,
                             });
                         }
                     }
-                    if !id.is_empty() {
-                        let _ = p.send_event(UserEvent::ResolveIpc {
-                            id,
-                            ok: true,
-                            payload,
-                        });
-                    }
-                }
-                Ok(())
-            }));
-            if let Err(e) = core.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), &params_h, &handler) {
+                    Ok(())
+                },
+            ));
+            if let Err(e) =
+                core.CallDevToolsProtocolMethod(w!("Runtime.evaluate"), &params_h, &handler)
+            {
                 if let Some((_, id, p)) = finish_slot.lock().ok().and_then(|mut g| g.take()) {
                     if !id.is_empty() {
                         let _ = p.send_event(UserEvent::ResolveIpc {
@@ -647,18 +659,38 @@ mod imp {
     }
 
     pub fn clear_webview2_browsing_data(webview: &WebView) {
+        clear_webview2_browsing_data_with_done(webview, |_| {});
+    }
+
+    pub fn clear_webview2_browsing_data_with_done<F>(webview: &WebView, on_done: F)
+    where
+        F: FnOnce(bool) + Send + 'static,
+    {
+        let cb_slot = Arc::new(Mutex::new(Some(on_done)));
         unsafe {
             if let Ok(core) = webview.controller().CoreWebView2() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
                     if let Ok(profile) = core13.Profile() {
                         if let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() {
+                            let cb_done = Arc::clone(&cb_slot);
                             let handler =
-                                ClearBrowsingDataCompletedHandler::create(Box::new(|_hr| Ok(())));
-                            let _ = profile2.ClearBrowsingDataAll(&handler);
+                                ClearBrowsingDataCompletedHandler::create(Box::new(move |hr| {
+                                    if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take())
+                                    {
+                                        cb(hr.is_ok());
+                                    }
+                                    Ok(())
+                                }));
+                            if profile2.ClearBrowsingDataAll(&handler).is_ok() {
+                                return;
+                            }
                         }
                     }
                 }
             }
+        }
+        if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+            cb(false);
         }
     }
 
@@ -669,6 +701,26 @@ mod imp {
         local_storage: bool,
         range_ms: Option<u64>,
     ) {
+        clear_webview2_browsing_data_granular_with_done(
+            webview,
+            cookies,
+            cache,
+            local_storage,
+            range_ms,
+            |_| {},
+        );
+    }
+
+    pub fn clear_webview2_browsing_data_granular_with_done<F>(
+        webview: &WebView,
+        cookies: bool,
+        cache: bool,
+        local_storage: bool,
+        range_ms: Option<u64>,
+        on_done: F,
+    ) where
+        F: FnOnce(bool) + Send + 'static,
+    {
         let mut bits: i32 = 0;
         if cookies {
             bits |= COREWEBVIEW2_BROWSING_DATA_KINDS_COOKIES.0;
@@ -683,32 +735,47 @@ mod imp {
                 | COREWEBVIEW2_BROWSING_DATA_KINDS_ALL_DOM_STORAGE.0;
         }
         if bits == 0 {
+            on_done(true);
             return;
         }
         let kinds = COREWEBVIEW2_BROWSING_DATA_KINDS(bits);
+        let cb_slot = Arc::new(Mutex::new(Some(on_done)));
         unsafe {
             if let Ok(core) = webview.controller().CoreWebView2() {
                 if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
                     if let Ok(profile) = core13.Profile() {
                         if let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() {
+                            let cb_done = Arc::clone(&cb_slot);
                             let handler =
-                                ClearBrowsingDataCompletedHandler::create(Box::new(|_hr| Ok(())));
-                            if let Some(ms) = range_ms.filter(|&v| v > 0) {
+                                ClearBrowsingDataCompletedHandler::create(Box::new(move |hr| {
+                                    if let Some(cb) = cb_done.lock().ok().and_then(|mut g| g.take())
+                                    {
+                                        cb(hr.is_ok());
+                                    }
+                                    Ok(())
+                                }));
+                            let res = if let Some(ms) = range_ms.filter(|&v| v > 0) {
                                 let end_secs = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_secs_f64())
                                     .unwrap_or(0.0);
                                 let start_secs = (end_secs - (ms as f64 / 1000.0)).max(0.0);
-                                let _ = profile2.ClearBrowsingDataInTimeRange(
+                                profile2.ClearBrowsingDataInTimeRange(
                                     kinds, start_secs, end_secs, &handler,
-                                );
+                                )
                             } else {
-                                let _ = profile2.ClearBrowsingData(kinds, &handler);
+                                profile2.ClearBrowsingData(kinds, &handler)
+                            };
+                            if res.is_ok() {
+                                return;
                             }
                         }
                     }
                 }
             }
+        }
+        if let Some(cb) = cb_slot.lock().ok().and_then(|mut g| g.take()) {
+            cb(false);
         }
     }
 }
@@ -766,13 +833,26 @@ mod imp {
         _range_ms: Option<u64>,
     ) {
     }
+    pub fn clear_webview2_browsing_data_granular_with_done<F>(
+        _webview: &WebView,
+        _cookies: bool,
+        _cache: bool,
+        _local_storage: bool,
+        _range_ms: Option<u64>,
+        on_done: F,
+    ) where
+        F: FnOnce(bool) + Send + 'static,
+    {
+        on_done(true);
+    }
 }
 
 pub use imp::{
     apply_background_eco_throttle_for_tab, apply_user_agent_preset, cleanup_tab_eco_script,
-    clear_webview2_browsing_data, clear_webview2_browsing_data_granular, control_tab_media_async,
-    resume_webview, set_memory_usage_target_low, set_preferred_color_scheme, set_webview_muted,
-    set_zoom_factor, suspend_webview, update_tracking_prevention,
+    clear_webview2_browsing_data, clear_webview2_browsing_data_granular,
+    clear_webview2_browsing_data_granular_with_done, control_tab_media_async, resume_webview,
+    set_memory_usage_target_low, set_preferred_color_scheme, set_webview_muted, set_zoom_factor,
+    suspend_webview, update_tracking_prevention,
 };
 
 #[cfg(test)]
@@ -857,9 +937,15 @@ mod tests {
 
         for action in ["play", "pause", "toggle", "pip"] {
             let script = build_media_control_script(action).expect("valid media action script");
-            assert!(script.contains("shadowRoot"), "{action} should traverse open shadow roots");
+            assert!(
+                script.contains("shadowRoot"),
+                "{action} should traverse open shadow roots"
+            );
             if action == "play" || action == "toggle" {
-                assert!(script.contains("p.catch"), "{action} must catch rejected play() promises");
+                assert!(
+                    script.contains("p.catch"),
+                    "{action} must catch rejected play() promises"
+                );
             }
             if action == "pip" {
                 assert!(script.contains("requestPictureInPicture"));

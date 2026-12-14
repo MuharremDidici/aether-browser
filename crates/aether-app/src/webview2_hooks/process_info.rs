@@ -38,10 +38,10 @@ mod imp {
     use std::sync::{Mutex, OnceLock};
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2Environment13, ICoreWebView2Environment8, ICoreWebView2_2,
-        COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_BROWSER, COREWEBVIEW2_PROCESS_KIND_GPU,
-        COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER, COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN,
-        COREWEBVIEW2_PROCESS_KIND_RENDERER, COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER,
-        COREWEBVIEW2_PROCESS_KIND_UTILITY,
+        COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_BROWSER,
+        COREWEBVIEW2_PROCESS_KIND_GPU, COREWEBVIEW2_PROCESS_KIND_PPAPI_BROKER,
+        COREWEBVIEW2_PROCESS_KIND_PPAPI_PLUGIN, COREWEBVIEW2_PROCESS_KIND_RENDERER,
+        COREWEBVIEW2_PROCESS_KIND_SANDBOX_HELPER, COREWEBVIEW2_PROCESS_KIND_UTILITY,
     };
     use webview2_com::{take_pwstr, GetProcessExtendedInfosCompletedHandler};
     use windows::core::{Interface, BOOL, PWSTR};
@@ -346,10 +346,7 @@ mod tests {
 
     #[test]
     fn merge_sync_pids_enriches_live_pids_and_drops_exited_cached_pids() {
-        let sync_pids = vec![
-            (101, "renderer".to_string()),
-            (202, "renderer".to_string()),
-        ];
+        let sync_pids = vec![(101, "renderer".to_string()), (202, "renderer".to_string())];
         let cached = vec![
             ProcessExtendedInfo {
                 pid: 101,
@@ -365,7 +362,10 @@ mod tests {
         let merged = merge_sync_pids_with_cached_frames(sync_pids, &cached);
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].pid, 101);
-        assert_eq!(merged[0].frame_urls, vec!["https://example.com".to_string()]);
+        assert_eq!(
+            merged[0].frame_urls,
+            vec!["https://example.com".to_string()]
+        );
         assert_eq!(merged[1].pid, 202);
         assert!(merged[1].frame_urls.is_empty());
         assert!(!merged.iter().any(|p| p.pid == 999));

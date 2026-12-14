@@ -4,8 +4,8 @@ use crate::browser::{
 };
 use crate::events::UserEvent;
 use crate::limiter::{self, CpuLimiter};
-pub use crate::locale_strings::{current_global_locale, LocaleStrings};
 use crate::locale_strings::GLOBAL_LOCALE;
+pub use crate::locale_strings::{current_global_locale, LocaleStrings};
 use crate::translator;
 use crate::updater;
 use crate::webview2_hooks::{self, DownloadSettings, PermissionsStore, ShortcutMap};
@@ -20,7 +20,7 @@ use aether_tunnel::{
 use aether_vault::PasswordVault;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,6 +38,8 @@ pub struct AppRuntime {
     pub data_dir: PathBuf,
     pub storage: Arc<Mutex<StorageManager>>,
     pub vault: Arc<Mutex<PasswordVault>>,
+    pub vault_kdf_lock: Arc<Mutex<()>>,
+    pub vault_write_gen: Arc<AtomicU64>,
     pub shield: Arc<Mutex<ShieldEngine>>,
     pub hibernation: Arc<Mutex<HibernationEngine>>,
     pub cpu_limiter: Arc<Mutex<CpuLimiter>>,
@@ -50,6 +52,7 @@ pub struct AppRuntime {
     pub shortcut_map: Arc<Mutex<ShortcutMap>>,
     pub locale_strings: Arc<Mutex<LocaleStrings>>,
     pub origin_zooms: Arc<Mutex<HashMap<String, f64>>>,
+    pub origin_zooms_save_lock: Arc<Mutex<()>>,
     pub telemetry_tx: Sender<TelemetryJob>,
     pub shared_coalesced_dirty: Arc<AtomicBool>,
     pub shared_telemetry_active: Arc<AtomicBool>,
@@ -191,7 +194,6 @@ impl AppRuntime {
         let mut cpu_lim = CpuLimiter::new();
         let lim = settings.resource_limiter.clone().clamped();
         cpu_lim.set_limit(lim.cpu_limit_enabled, lim.cpu_limit_percent);
-        #[allow(clippy::arc_with_non_send_sync)]
         let cpu_limiter = Arc::new(Mutex::new(cpu_lim));
 
         let initial_download_dir = if !settings.download_directory.trim().is_empty() {
@@ -221,11 +223,12 @@ impl AppRuntime {
 
         let telemetry_tx = browser::spawn_telemetry_worker(proxy.clone());
 
-        #[allow(clippy::arc_with_non_send_sync)]
         let runtime = Arc::new(Self {
             data_dir: data_dir.clone(),
             storage: Arc::new(Mutex::new(storage_mgr)),
             vault,
+            vault_kdf_lock: Arc::new(Mutex::new(())),
+            vault_write_gen: Arc::new(AtomicU64::new(0)),
             shield,
             hibernation,
             cpu_limiter,
@@ -238,6 +241,7 @@ impl AppRuntime {
             shortcut_map,
             locale_strings,
             origin_zooms: Arc::new(Mutex::new(origin_zooms)),
+            origin_zooms_save_lock: Arc::new(Mutex::new(())),
             telemetry_tx,
             shared_coalesced_dirty: Arc::new(AtomicBool::new(false)),
             shared_telemetry_active: Arc::new(AtomicBool::new(false)),
@@ -288,12 +292,13 @@ impl AppRuntime {
                     proxy_str.as_deref(),
                 );
                 if res.any_changed && !res.extra_rules.is_empty() {
-                    let _ = bg_proxy.send_event(UserEvent::FilterListsUpdated {
-                        rules: res.extra_rules,
-                        statuses: res.statuses,
-                        any_changed: res.any_changed,
-                        ipc_id: None,
-                    });
+                    browser::apply_downloaded_filters_and_notify(
+                        &bg_shield,
+                        &bg_filters_dir,
+                        res,
+                        None,
+                        &bg_proxy,
+                    );
                 }
             }
         });
@@ -322,7 +327,11 @@ impl AppRuntime {
     }
 
     pub fn sync_translator_proxy(&self) {
-        translator::set_active_proxy_url(self.active_http_proxy_url());
+        let is_tor = self
+            .tunnel
+            .as_ref()
+            .is_some_and(|t| t.status().mode == TunnelMode::Tor);
+        translator::set_active_proxy_mode(self.active_http_proxy_url(), is_tor);
     }
 
     #[allow(dead_code)]
@@ -330,11 +339,7 @@ impl AppRuntime {
         should_auto_check_remote_for(&self.tunnel)
     }
 
-    pub fn sync_shortcuts_and_locale(
-        &self,
-        overrides: &HashMap<String, String>,
-        language: &str,
-    ) {
+    pub fn sync_shortcuts_and_locale(&self, overrides: &HashMap<String, String>, language: &str) {
         if let Ok(mut map) = self.shortcut_map.lock() {
             map.sync_overrides(overrides);
         }
@@ -382,9 +387,22 @@ impl AppRuntime {
             } else {
                 m.insert(key.to_string(), clamped);
             }
-            let _ = write_json_atomic(&self.data_dir.join("zoom-levels.json"), &*m);
         }
+        self.persist_origin_zooms_async();
         clamped
+    }
+
+    pub fn persist_origin_zooms_async(&self) {
+        let zooms = Arc::clone(&self.origin_zooms);
+        let save_lock = Arc::clone(&self.origin_zooms_save_lock);
+        let path = self.data_dir.join("zoom-levels.json");
+        let _ = std::thread::Builder::new()
+            .name("aether-zoom-save".into())
+            .spawn(move || {
+                let _guard = save_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let snapshot = zooms.lock().map(|m| m.clone()).unwrap_or_default();
+                let _ = write_json_atomic(&path, &snapshot);
+            });
     }
 
     pub fn acquire_private_profile_dir(&self) -> PathBuf {
@@ -482,7 +500,10 @@ fn try_load_fresh_shield_snapshot(
         return None;
     }
     let mut shield_engine = ShieldEngine::new_empty(config);
-    if shield_engine.load_snapshot_from_disk(&snapshot_path).is_ok() {
+    if shield_engine
+        .load_snapshot_from_disk(&snapshot_path)
+        .is_ok()
+    {
         let count = shield_engine.filter_lists_status().0;
         if count > 0 {
             return Some((shield_engine, count));
@@ -499,20 +520,23 @@ fn load_shield_engine_from_disk(
     let snapshot_fresh =
         crate::instance_bootstrap::is_shield_snapshot_fresh(&snapshot_path, filters_dir);
     let mut shield_engine = ShieldEngine::new_empty(config);
-    let cached_rules =
-        if snapshot_fresh && shield_engine.load_snapshot_from_disk(&snapshot_path).is_ok() {
-            shield_engine.filter_lists_status().0
-        } else {
-            let count = shield_engine.load_cached_lists(filters_dir);
-            if count > 0 {
-                let bytes = shield_engine.serialize_engine_snapshot();
-                if let Some(parent) = snapshot_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = aether_core::storage::write_bytes_atomic(&snapshot_path, &bytes);
+    let cached_rules = if snapshot_fresh
+        && shield_engine
+            .load_snapshot_from_disk(&snapshot_path)
+            .is_ok()
+    {
+        shield_engine.filter_lists_status().0
+    } else {
+        let count = shield_engine.load_cached_lists(filters_dir);
+        if count > 0 {
+            let bytes = shield_engine.serialize_engine_snapshot();
+            if let Some(parent) = snapshot_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
-            count
-        };
+            let _ = aether_core::storage::write_bytes_atomic(&snapshot_path, &bytes);
+        }
+        count
+    };
     (shield_engine, cached_rules)
 }
 

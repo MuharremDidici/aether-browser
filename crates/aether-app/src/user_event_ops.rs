@@ -28,7 +28,11 @@ pub(crate) fn handle_user_event_ops(
             rule_matched,
             timestamp,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_shield_blocked_request(
                     tab_id,
                     url,
@@ -40,9 +44,10 @@ pub(crate) fn handle_user_event_ops(
             }
         }
         UserEvent::FilterListsUpdated {
-            rules,
-            statuses,
-            any_changed,
+            cosmetic_js,
+            total_rules,
+            lists,
+            stats,
             ipc_id,
         } => {
             let target_wid = ipc_id
@@ -51,13 +56,23 @@ pub(crate) fn handle_user_event_ops(
                 .or(state.focused_window_id)
                 .or_else(|| state.windows.keys().next().copied());
             for (wid, bw) in &mut state.windows {
-                let fwd_id = if Some(*wid) == target_wid {
-                    ipc_id.clone()
-                } else {
-                    None
-                };
-                bw.engine
-                    .on_filter_lists_updated(rules.clone(), statuses.clone(), any_changed, fwd_id);
+                if let Some(ref js) = cosmetic_js {
+                    bw.engine.refresh_tab_shields_with_js(js);
+                }
+                bw.engine.on_filter_lists_applied_ui(&stats);
+                if Some(*wid) == target_wid {
+                    if let Some(ref id) = ipc_id {
+                        let _ = state.proxy.send_event(UserEvent::ResolveIpc {
+                            id: id.clone(),
+                            ok: true,
+                            payload: serde_json::json!({
+                                "ok": true,
+                                "totalRules": total_rules,
+                                "lists": lists,
+                            }),
+                        });
+                    }
+                }
             }
         }
         UserEvent::NativeContextAction {
@@ -65,7 +80,11 @@ pub(crate) fn handle_user_event_ops(
             action,
             payload,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine
                     .on_native_context_action(tab_id, action, payload, &bw.window);
             }
@@ -75,14 +94,19 @@ pub(crate) fn handle_user_event_ops(
             action,
             text,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine
                     .on_selection_toolbar_action(tab_id, action, text, &bw.window);
             }
         }
         UserEvent::SelectionTranslationReady { tab_id, translated } => {
             if let Some(bw) = state.windows.values().find(|bw| bw.engine.has_tab(&tab_id)) {
-                bw.engine.on_selection_translation_ready(&tab_id, &translated);
+                bw.engine
+                    .on_selection_translation_ready(&tab_id, &translated);
             }
         }
         UserEvent::PasswordFormSubmitted {
@@ -92,7 +116,11 @@ pub(crate) fn handle_user_event_ops(
             username,
             password,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine
                     .on_password_form_submitted(tab_id, origin, title, username, password);
             }
@@ -102,7 +130,11 @@ pub(crate) fn handle_user_event_ops(
             origin,
             focused,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_password_form_detected(tab_id, origin, focused);
             }
         }
@@ -163,7 +195,8 @@ pub(crate) fn handle_user_event_ops(
                         .map(|(wid, _)| *wid)
                 });
             if let Some(bw) = target_wid.and_then(|wid| state.windows.get_mut(&wid)) {
-                bw.engine.on_save_image_finished(ipc_id, tab_id, url, result);
+                bw.engine
+                    .on_save_image_finished(ipc_id, tab_id, url, result);
             }
         }
         UserEvent::AiPageContextReady {
@@ -178,16 +211,17 @@ pub(crate) fn handle_user_event_ops(
         } => {
             if let Some((wid, _)) = state.ipc_owners.get(&ipc_id).copied() {
                 if let Some(bw) = state.windows.get(&wid) {
-                    bw.engine.on_ai_page_context_ready(browser::AiPageContextRequest {
-                        ipc_id,
-                        messages,
-                        page_title,
-                        page_url,
-                        page_text,
-                        summarize_lang,
-                        tab_is_private: is_private,
-                        draft_config,
-                    });
+                    bw.engine
+                        .on_ai_page_context_ready(browser::AiPageContextRequest {
+                            ipc_id,
+                            messages,
+                            page_title,
+                            page_url,
+                            page_text,
+                            summarize_lang,
+                            tab_is_private: is_private,
+                            draft_config,
+                        });
                 }
             }
         }
@@ -197,9 +231,17 @@ pub(crate) fn handle_user_event_ops(
             origin,
             permission,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
-                bw.engine
-                    .on_permission_prompt_requested(&request_id, &tab_id, &origin, &permission);
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
+                bw.engine.on_permission_prompt_requested(
+                    &request_id,
+                    &tab_id,
+                    &origin,
+                    &permission,
+                );
             }
         }
         UserEvent::AppUpdateStateChanged(upd) => {
@@ -221,7 +263,11 @@ pub(crate) fn handle_user_event_ops(
             }
         }
         UserEvent::TabSuspendCompleted { tab_id, succeeded } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_suspend_completed(tab_id, succeeded);
             }
         }
@@ -235,8 +281,8 @@ pub(crate) fn handle_user_event_ops(
         } => {
             state.update_drop_preview(None);
             let cursor = browser::get_cursor_screen_pos().or(screen_x.zip(screen_y));
-            if let Some((target_wid, ratio)) =
-                cursor.and_then(|(cx, cy)| state.find_redock_target_window(source_window_id, cx, cy))
+            if let Some((target_wid, ratio)) = cursor
+                .and_then(|(cx, cy)| state.find_redock_target_window(source_window_id, cx, cy))
             {
                 if let Some(live) = state
                     .windows
@@ -247,6 +293,8 @@ pub(crate) fn handle_user_event_ops(
                         tbw.engine.adopt_redocked_live_tab(live, ratio, &tbw.window);
                         tbw.window.set_focus();
                         tbw.engine.on_window_focused();
+                    } else if let Some(sbw) = state.windows.get_mut(&source_window_id) {
+                        sbw.engine.adopt_detached_live_tab(live, &sbw.window);
                     }
                     return;
                 }
@@ -272,7 +320,14 @@ pub(crate) fn handle_user_event_ops(
                 height,
                 ..Default::default()
             };
-            let _ = state.create_browser_window(target, true, Some(&payload), Some(live));
+            if let Err(Some(returned_live)) =
+                state.create_browser_window_with_fallback(target, true, Some(&payload), Some(live))
+            {
+                if let Some(sbw) = state.windows.get_mut(&source_window_id) {
+                    sbw.engine
+                        .adopt_detached_live_tab(*returned_live, &sbw.window);
+                }
+            }
         }
         UserEvent::DragTabHover {
             source_window_id,
@@ -291,7 +346,11 @@ pub(crate) fn handle_user_event_ops(
             url,
             certificate,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine
                     .on_tab_certificate_updated(tab_id, url, certificate);
             }
@@ -302,28 +361,48 @@ pub(crate) fn handle_user_event_ops(
             kind,
             code,
         } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine
                     .on_tab_navigation_error(tab_id, url, kind, code, &bw.window);
             }
         }
         UserEvent::TabMediaStateChanged { tab_id, is_pip } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_media_state_changed(&tab_id, is_pip);
             }
         }
         UserEvent::TabWindowCloseRequested(tab_id) => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.close_tab(&tab_id, &bw.window);
             }
         }
         UserEvent::TabProcessFailed { tab_id, code } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_process_failed(&tab_id, &code, &bw.window);
             }
         }
         UserEvent::TabScrollYChanged { tab_id, scroll_y } => {
-            if let Some(bw) = state.windows.values_mut().find(|bw| bw.engine.has_tab(&tab_id)) {
+            if let Some(bw) = state
+                .windows
+                .values_mut()
+                .find(|bw| bw.engine.has_tab(&tab_id))
+            {
                 bw.engine.on_tab_scroll_y_changed(&tab_id, scroll_y);
             }
         }

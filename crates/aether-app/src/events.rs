@@ -1,6 +1,6 @@
 use aether_core::importer::ImportedBrowserData;
 use aether_core::models::{
-    AppUpdateState, CertificateSummary, DownloadItem, SystemMetrics,
+    AppUpdateState, CertificateSummary, DownloadItem, ShieldStats, SystemMetrics,
 };
 use aether_shield::FilterListStatus;
 use aether_tunnel::TunnelStatus;
@@ -54,6 +54,11 @@ pub enum UserEvent {
         url: String,
         source_tab_id: String,
         activate: bool,
+    },
+    OpenOAuthPopup {
+        request_id: String,
+        source_tab_id: String,
+        url: String,
     },
     TabTitleChanged {
         tab_id: String,
@@ -138,9 +143,10 @@ pub enum UserEvent {
         timestamp: u64,
     },
     FilterListsUpdated {
-        rules: Vec<String>,
-        statuses: Vec<FilterListStatus>,
-        any_changed: bool,
+        cosmetic_js: Option<String>,
+        total_rules: usize,
+        lists: Vec<FilterListStatus>,
+        stats: ShieldStats,
         ipc_id: Option<String>,
     },
     NativeContextAction {
@@ -183,7 +189,7 @@ pub enum UserEvent {
         ipc_id: String,
         tab_id: String,
         url: String,
-        result: Result<(PathBuf, u64), String>,
+        result: Result<(PathBuf, u64, Option<String>), String>,
     },
     AiPageContextReady {
         ipc_id: String,

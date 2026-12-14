@@ -75,7 +75,10 @@ pub fn complete_pending_origin_burn(data_dir: &Path, partition: &str, origin: &s
     }
 }
 
-pub fn pending_origin_burns_for_partition(data_dir: &Path, partition: &str) -> Vec<PendingOriginBurn> {
+pub fn pending_origin_burns_for_partition(
+    data_dir: &Path,
+    partition: &str,
+) -> Vec<PendingOriginBurn> {
     load_pending_origin_burns(data_dir)
         .into_iter()
         .filter(|item| item.partition == partition)
@@ -104,7 +107,12 @@ impl PendingPartitionWipe {
         }
     }
 
-    pub fn granular(cookies: bool, cache: bool, local_storage: bool, range_ms: Option<u64>) -> Self {
+    pub fn granular(
+        cookies: bool,
+        cache: bool,
+        local_storage: bool,
+        range_ms: Option<u64>,
+    ) -> Self {
         let normalized_range = range_ms.filter(|&ms| ms > 0);
         Self {
             cookies,
@@ -270,7 +278,10 @@ pub(crate) fn extract_domain_host_from_url(raw_url: &str) -> Option<String> {
     if scheme != "http" && scheme != "https" {
         return None;
     }
-    let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    let host = parsed
+        .host_str()?
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if host.is_empty() {
         None
     } else {
@@ -448,7 +459,10 @@ pub(crate) fn select_burn_webview_tab_id<'a>(
             && t.workspace_id == workspace_id
             && mounted_tab_ids.contains(t.id.as_str())
     }) {
-        return Some((preferred.id.as_str(), closing_set.contains(preferred.id.as_str())));
+        return Some((
+            preferred.id.as_str(),
+            closing_set.contains(preferred.id.as_str()),
+        ));
     }
 
     tabs.iter()
@@ -907,7 +921,8 @@ impl super::BrowserEngine {
         });
         if !any_other_ws_open {
             let scrub_domain = matched_root.as_deref().unwrap_or(&old_host);
-            self.storage_lock().delete_history_matching_domain(scrub_domain);
+            self.storage_lock()
+                .delete_history_matching_domain(scrub_domain);
         }
         self.closed_tabs
             .retain(|c| !is_url_forgetful(&c.url, &forgetful));
@@ -961,24 +976,42 @@ mod tests {
     fn should_burn_domain_on_leave_and_collect_origins_respects_other_tabs() {
         let t1 = dummy_tab("t1", "ws-default", "https://bank.example/account", false);
         let t2 = dummy_tab("t2", "ws-default", "https://bank.example/transfer", false);
-        let t3 = dummy_tab("t3", "ws-default", "https://sub.news.example/article", false);
+        let t3 = dummy_tab(
+            "t3",
+            "ws-default",
+            "https://sub.news.example/article",
+            false,
+        );
         let t4 = dummy_tab("t4-priv", "ws-private", "https://news.example/home", true);
 
         let tabs = vec![t1, t2, t3, t4];
         let forgetful = vec!["bank.example".to_string(), "news.example".to_string()];
 
-        assert!(!should_burn_domain_for_tabs(&tabs, &forgetful, "bank.example", "t1"));
+        assert!(!should_burn_domain_for_tabs(
+            &tabs,
+            &forgetful,
+            "bank.example",
+            "t1"
+        ));
         assert!(should_burn_domain_for_tabs(
             &tabs,
             &forgetful,
             "sub.news.example",
             "t3"
         ));
-        assert!(!should_burn_domain_for_tabs(&tabs, &forgetful, "docs.example", "t1"));
+        assert!(!should_burn_domain_for_tabs(
+            &tabs,
+            &forgetful,
+            "docs.example",
+            "t1"
+        ));
 
         let origins_partial =
             collect_origins_to_burn_for_tabs(&tabs, &forgetful, &["t1".into(), "t3".into()]);
-        assert_eq!(origins_partial, vec!["https://sub.news.example".to_string()]);
+        assert_eq!(
+            origins_partial,
+            vec!["https://sub.news.example".to_string()]
+        );
 
         let origins_both =
             collect_origins_to_burn_for_tabs(&tabs, &forgetful, &["t1".into(), "t2".into()]);
@@ -1009,7 +1042,8 @@ mod tests {
         assert!(collect_origins_to_burn_for_tabs(&tabs, &forgetful, &["t-a".into()]).is_empty());
 
         // Closing BOTH a.example.com and b.example.com burns both!
-        let both = collect_origins_to_burn_for_tabs(&tabs, &forgetful, &["t-a".into(), "t-b".into()]);
+        let both =
+            collect_origins_to_burn_for_tabs(&tabs, &forgetful, &["t-a".into(), "t-b".into()]);
         assert_eq!(
             both,
             vec![
@@ -1158,7 +1192,11 @@ mod tests {
         assert_eq!(pending.get("persist:ws-work").unwrap().range_ms, None);
 
         // Full burn dominates granular wipes
-        queue_partition_wipe(&mut pending, "persist:ws-work", PendingPartitionWipe::full());
+        queue_partition_wipe(
+            &mut pending,
+            "persist:ws-work",
+            PendingPartitionWipe::full(),
+        );
         assert_eq!(
             pending.get("persist:ws-work"),
             Some(&PendingPartitionWipe::full())
@@ -1167,7 +1205,10 @@ mod tests {
         // Consume removes and returns once
         let consumed = consume_partition_wipe(&mut pending, "persist:ws-work");
         assert_eq!(consumed, Some(PendingPartitionWipe::full()));
-        assert_eq!(consume_partition_wipe(&mut pending, "persist:ws-work"), None);
+        assert_eq!(
+            consume_partition_wipe(&mut pending, "persist:ws-work"),
+            None
+        );
     }
 
     #[test]
@@ -1205,9 +1246,18 @@ mod tests {
             "https://www.instagram.com/accounts/login/",
             &domains
         ));
-        assert!(super::is_url_forgetful("https://l.instagram.com/?u=1", &domains));
-        assert!(super::is_url_forgetful("http://app.bank.example/home", &domains));
-        assert!(!super::is_url_forgetful("https://notinstagram.com/", &domains));
+        assert!(super::is_url_forgetful(
+            "https://l.instagram.com/?u=1",
+            &domains
+        ));
+        assert!(super::is_url_forgetful(
+            "http://app.bank.example/home",
+            &domains
+        ));
+        assert!(!super::is_url_forgetful(
+            "https://notinstagram.com/",
+            &domains
+        ));
         assert!(!super::is_url_forgetful("aether://history", &domains));
         assert!(!super::is_url_forgetful("https://www.instagram.com/", &[]));
     }

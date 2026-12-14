@@ -14,7 +14,9 @@ impl BrowserEngine {
         let size = window.inner_size();
         WindowState {
             is_maximized: window.is_maximized(),
-            is_full_screen: self.f11_fullscreen || self.html_fullscreen || window.fullscreen().is_some(),
+            is_full_screen: self.f11_fullscreen
+                || self.html_fullscreen
+                || window.fullscreen().is_some(),
             is_focused: window.is_focused(),
             width: size.width,
             height: size.height,
@@ -128,13 +130,8 @@ impl BrowserEngine {
         let logical_h = (phys_h as f64 / eff_scale).round() as i32;
 
         if self.split_view.enabled {
-            let split = compute_split_bounds(
-                logical_w,
-                logical_h,
-                self.insets,
-                self.split_view.ratio,
-                6,
-            );
+            let split =
+                compute_split_bounds(logical_w, logical_h, self.insets, self.split_view.ratio, 6);
             if let Some(left_id) = self.split_view.left_tab_id.clone() {
                 self.show_tab_at_logical(&left_id, split.left, eff_scale);
             }
@@ -182,15 +179,7 @@ impl BrowserEngine {
         self.show_tab_at_phys(tab_id, px, py, pw, ph, scale);
     }
 
-    fn show_tab_at_phys(
-        &mut self,
-        tab_id: &str,
-        px: i32,
-        py: i32,
-        pw: i32,
-        ph: i32,
-        scale: f64,
-    ) {
+    fn show_tab_at_phys(&mut self, tab_id: &str, px: i32, py: i32, pw: i32, ph: i32, scale: f64) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) else {
             return;
         };
@@ -204,7 +193,11 @@ impl BrowserEngine {
                 webview2_hooks::resume_webview(wv);
                 tab.is_suspended = false;
             }
-            let prev = self.tab_visual_state.get(tab_id).copied().unwrap_or_default();
+            let prev = self
+                .tab_visual_state
+                .get(tab_id)
+                .copied()
+                .unwrap_or_default();
             if prev.low_memory {
                 webview2_hooks::set_memory_usage_target_low(wv, false);
             }
@@ -214,8 +207,10 @@ impl BrowserEngine {
             } else {
                 self.viewport_corner_radius
             };
-            let cutouts =
-                super::focus_cutouts::effective_cutouts_for_mode(is_fullscreen, &self.overlay_cutouts);
+            let cutouts = super::focus_cutouts::effective_cutouts_for_mode(
+                is_fullscreen,
+                &self.overlay_cutouts,
+            );
             webview2_hooks::set_tab_webview_bounds_and_cutouts_sync(
                 wv,
                 px,
@@ -377,12 +372,15 @@ impl BrowserEngine {
                             .and_then(|v| v.as_i64())
                             .unwrap_or(0)
                             .clamp(0, 24) as i32;
-                        let max_btn_rect = crate::window_subclass::parse_max_button_rect(
-                            arg.get("maxButtonRect"),
-                        );
+                        let max_btn_rect =
+                            crate::window_subclass::parse_max_button_rect(arg.get("maxButtonRect"));
                         crate::window_subclass::set_window_max_button_rect(window, max_btn_rect);
-                        if (self.insets.top, self.insets.left, self.insets.right, self.insets.bottom)
-                            != (clamped.top, clamped.left, clamped.right, clamped.bottom)
+                        if (
+                            self.insets.top,
+                            self.insets.left,
+                            self.insets.right,
+                            self.insets.bottom,
+                        ) != (clamped.top, clamped.left, clamped.right, clamped.bottom)
                             || self.viewport_corner_radius != next_radius
                         {
                             self.insets = clamped;
@@ -414,7 +412,8 @@ impl BrowserEngine {
                 self.overlay_cutouts = rects;
                 self.overlay_interactive = interactive;
                 self.apply_cutouts_to_visible(window);
-                if interactive && !was_interactive && !self.html_fullscreen && !self.f11_fullscreen {
+                if interactive && !was_interactive && !self.html_fullscreen && !self.f11_fullscreen
+                {
                     self.focus_chrome_ui();
                 } else if should_restore_tab_focus_after_cutout(
                     interactive,
