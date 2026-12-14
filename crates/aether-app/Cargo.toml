@@ -23,9 +23,9 @@ rust-embed.workspace = true
 mime_guess.workspace = true
 tao.workspace = true
 wry.workspace = true
-sha2 = "0.10"
-base64 = "0.22"
-ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+sha2 = { workspace = true }
+base64 = { workspace = true }
+ureq = { workspace = true, features = ["tls", "json"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.36"
