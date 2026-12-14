@@ -26,6 +26,7 @@ export const Checkbox: React.FC<CheckboxProps> = ({
 }) => {
   const isActive = checked || indeterminate;
   const labelId = useId();
+  const descId = useId();
 
   const box = (
     <button
@@ -35,6 +36,7 @@ export const Checkbox: React.FC<CheckboxProps> = ({
       aria-checked={indeterminate ? 'mixed' : checked}
       aria-label={ariaLabel}
       aria-labelledby={!ariaLabel && label ? labelId : undefined}
+      aria-describedby={description ? descId : undefined}
       disabled={disabled}
       onClick={(e) => {
         e.stopPropagation();
@@ -75,7 +77,9 @@ export const Checkbox: React.FC<CheckboxProps> = ({
           </span>
         )}
         {description && (
-          <span className="block text-[11px] text-chrome-muted leading-snug">{description}</span>
+          <span id={descId} className="block text-[11px] text-chrome-muted leading-snug">
+            {description}
+          </span>
         )}
       </span>
     </div>

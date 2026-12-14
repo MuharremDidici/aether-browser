@@ -51,6 +51,7 @@ export const ClearDataModal: React.FC = () => {
       onClose={() => {
         if (!busy) setClearDataModalOpen(false);
       }}
+      closeDisabled={busy}
       ariaLabel={t('settings.clearDataTitle')}
       maxWidthClassName="max-w-sm"
       scrim
@@ -67,7 +68,7 @@ export const ClearDataModal: React.FC = () => {
             <select
               value={range}
               onChange={(e) => setRange(e.target.value as typeof range)}
-              className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome outline-none focus:border-accent"
+              className="w-full px-3 py-2 rounded-xl bg-chrome-bg border border-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus:border-accent"
             >
               <option value="hour">{t('history.lastHour')}</option>
               <option value="day">{t('history.last24Hours')}</option>

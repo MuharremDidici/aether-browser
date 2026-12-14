@@ -14,6 +14,54 @@ interface ErrorBoundaryState {
   errorMessage: string;
 }
 
+const FALLBACK_STRINGS: Record<string, { title: string; description: string; reload: string }> = {
+  tr: {
+    title: 'Bir şeyler ters gitti',
+    description: 'Beklenmeyen bir arayüz hatası oluştu. Tarayıcı çerçevesini geri yüklemek için yenileyin.',
+    reload: 'Arayüzü Yenile',
+  },
+  de: {
+    title: 'Etwas ist schiefgelaufen',
+    description: 'Ein unerwarteter Fehler der Oberfläche ist aufgetreten. Laden Sie neu, um den Browser wiederherzustellen.',
+    reload: 'Oberfläche neu laden',
+  },
+  fr: {
+    title: 'Un problème est survenu',
+    description: 'Une erreur inattendue de l’interface s’est produite. Rechargez pour restaurer le navigateur.',
+    reload: 'Recharger l’interface',
+  },
+  es: {
+    title: 'Algo salió mal',
+    description: 'Ocurrió un error inesperado en la interfaz. Recarga para restaurar el navegador.',
+    reload: 'Recargar interfaz',
+  },
+  en: {
+    title: 'Something went wrong',
+    description: 'An unexpected interface error occurred. Reload to restore the browser chrome.',
+    reload: 'Reload Interface',
+  },
+};
+
+function resolveFallbackLocale(): string {
+  if (typeof document !== 'undefined') {
+    const docLang = document.documentElement?.lang?.slice(0, 2).toLowerCase();
+    if (docLang && docLang in FALLBACK_STRINGS) return docLang;
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const saved = localStorage.getItem('aether.language')?.slice(0, 2).toLowerCase();
+      if (saved && saved in FALLBACK_STRINGS) return saved;
+    } catch {
+      // ignore
+    }
+  }
+  if (typeof navigator !== 'undefined' && navigator.language) {
+    const navLang = navigator.language.slice(0, 2).toLowerCase();
+    if (navLang in FALLBACK_STRINGS) return navLang;
+  }
+  return 'en';
+}
+
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
@@ -45,11 +93,10 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       return this.props.children;
     }
 
-    const title = this.props.title ?? 'Something went wrong';
-    const description =
-      this.props.description ??
-      'An unexpected interface error occurred. Reload to restore the browser chrome.';
-    const reloadLabel = this.props.reloadLabel ?? 'Reload Interface';
+    const fallback = FALLBACK_STRINGS[resolveFallbackLocale()] ?? FALLBACK_STRINGS.en!;
+    const title = this.props.title ?? fallback.title;
+    const description = this.props.description ?? fallback.description;
+    const reloadLabel = this.props.reloadLabel ?? fallback.reload;
 
     return (
       <div

@@ -55,10 +55,21 @@ export const UpdateBanner: React.FC = () => {
     const ro =
       typeof ResizeObserver !== 'undefined' && permEl ? new ResizeObserver(syncOverlap) : null;
     if (ro && permEl) ro.observe(permEl);
+    const mo =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(syncOverlap)
+        : null;
+    mo?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['style'],
+    });
     window.addEventListener('resize', syncOverlap);
+    window.addEventListener('aether:sync-insets', syncOverlap);
     return () => {
       ro?.disconnect();
+      mo?.disconnect();
       window.removeEventListener('resize', syncOverlap);
+      window.removeEventListener('aether:sync-insets', syncOverlap);
     };
   }, [visible, hasPermissionBanner]);
 
@@ -171,8 +182,8 @@ export const UpdateBanner: React.FC = () => {
           className="w-full h-1.5 rounded-full bg-chrome-bg border border-chrome overflow-hidden"
         >
           <div
-            className="h-full bg-accent transition-[width] duration-200"
-            style={{ width: `${percent}%` }}
+            className="h-full w-full origin-left bg-accent transition-transform duration-200"
+            style={{ transform: `scaleX(${percent / 100})` }}
           />
         </div>
       )}

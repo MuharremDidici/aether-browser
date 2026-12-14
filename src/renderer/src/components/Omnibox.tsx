@@ -8,7 +8,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { SEARCH_ENGINES } from '@shared/constants';
+import { BOOKMARKS_BAR_FOLDER_ID, SEARCH_ENGINES } from '@shared/constants';
 import type { OmniboxSuggestion } from '@shared/types';
 import {
   useApi,
@@ -33,6 +33,7 @@ import { OmniboxSuggestions } from './omnibox/OmniboxSuggestions';
 import {
   buildOmniboxSuggestions,
   buildSearchUrlForEngine,
+  elideHostPreservingRegistrableDomain,
   expandCtrlEnterHost,
   extractCleanHost,
   looksLikeUrlInput,
@@ -43,11 +44,9 @@ import {
 
 export const Omnibox: React.FC<{
   compactIsland?: boolean;
-  sidebarEmbedded?: boolean;
   captionInline?: boolean;
 }> = ({
   compactIsland = false,
-  sidebarEmbedded = false,
   captionInline = false,
 }) => {
   const api = useApi();
@@ -76,14 +75,18 @@ export const Omnibox: React.FC<{
 
   const inputRef = useRef<HTMLInputElement>(null);
   const omniboxContainerRef = useRef<HTMLDivElement>(null);
+  const urlSlotRef = useRef<HTMLDivElement>(null);
   const bookmarkBtnRef = useRef<HTMLButtonElement>(null);
   const [inputValue, setInputValue] = useState('');
   const [isEditing, setIsEditing] = useState(false);
+  const [isComposing, setIsComposing] = useState(false);
+  const [hasManualSelection, setHasManualSelection] = useState(false);
+  const [urlSlotWidth, setUrlSlotWidth] = useState(0);
   const [remoteSuggestions, setRemoteSuggestions] = useState<OmniboxSuggestion[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [bookmarkPopoverOpen, setBookmarkPopoverOpen] = useState(false);
   const [bmTitle, setBmTitle] = useState('');
-  const [bmFolder, setBmFolder] = useState('Bookmarks Bar');
+  const [bmFolder, setBmFolder] = useState(BOOKMARKS_BAR_FOLDER_ID);
   const [dropdownPos, setDropdownPos] = useState<{
     top: number;
     left: number;
@@ -99,8 +102,8 @@ export const Omnibox: React.FC<{
   const isBookmarked = Boolean(existingBookmark);
 
   const bookmarkFolders = useMemo(() => {
-    const set = new Set<string>(['Bookmarks Bar']);
-    for (const b of bookmarks) set.add(b.folder || 'Bookmarks Bar');
+    const set = new Set<string>([BOOKMARKS_BAR_FOLDER_ID]);
+    for (const b of bookmarks) set.add(b.folder || BOOKMARKS_BAR_FOLDER_ID);
     return Array.from(set);
   }, [bookmarks]);
 
@@ -199,6 +202,23 @@ export const Omnibox: React.FC<{
     [cancelPendingFocus, cancelPendingBlur]
   );
 
+  useLayoutEffect(() => {
+    const el = urlSlotRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const sync = () => {
+      const w = el.clientWidth;
+      setUrlSlotWidth((prev) => (prev === w ? prev : w));
+    };
+    sync();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', sync);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, []);
+
   const prevTabIdRef = useRef<string | null>(null);
   useEffect(() => {
     const url = activeTab?.url ?? '';
@@ -213,6 +233,8 @@ export const Omnibox: React.FC<{
       setInputValue('');
       setOmniboxDropdownOpen(false);
       setIsEditing(false);
+      setIsComposing(false);
+      setHasManualSelection(false);
       return;
     }
 
@@ -222,6 +244,8 @@ export const Omnibox: React.FC<{
       suppressInlineRef.current = false;
       isComposingRef.current = false;
       hasManualSelectionRef.current = false;
+      setIsComposing(false);
+      setHasManualSelection(false);
       lastSyncedUrlRef.current = url;
       setInputValue(isNewTab ? '' : url);
       if (isNewTab) {
@@ -257,14 +281,11 @@ export const Omnibox: React.FC<{
   useEffect(() => {
     if (!omniboxDropdownOpen) return;
     const q = inputValue.trim();
-    if (!q || q.startsWith('?')) {
+    if (!q || q.startsWith('?') || !shouldFetchRemoteOmniboxSuggestions(q)) {
       remoteSuggestSeqRef.current += 1;
       latestRemoteQueryRef.current = '';
       setRemoteSuggestions([]);
       return;
-    }
-    if (latestRemoteQueryRef.current !== q) {
-      setRemoteSuggestions([]);
     }
     const seq = ++remoteSuggestSeqRef.current;
     const timer = window.setTimeout(async () => {
@@ -325,6 +346,8 @@ export const Omnibox: React.FC<{
     if (
       !isEditing ||
       !isDirtyRef.current ||
+      isComposing ||
+      hasManualSelection ||
       suppressInlineRef.current ||
       q.trim() !== q ||
       q.length < 2 ||
@@ -348,7 +371,7 @@ export const Omnibox: React.FC<{
       host: cleanHost,
       url: top.url,
     };
-  }, [inputValue, isEditing, suggestions]);
+  }, [inputValue, isEditing, isComposing, hasManualSelection, suggestions]);
 
   const inlineDisplayValue = useMemo(() => {
     if (!inlineAutofill) return inputValue;
@@ -381,9 +404,10 @@ export const Omnibox: React.FC<{
       const rect = el.getBoundingClientRect();
       const vw = window.innerWidth || 1280;
       const maxAllowedWidth = Math.max(160, vw - 24);
-      const desiredWidth = sidebarEmbedded
-        ? Math.min(440, Math.floor(vw * 0.82), maxAllowedWidth)
-        : Math.min(maxAllowedWidth, Math.max(rect.width, Math.min(360, maxAllowedWidth)));
+      const desiredWidth = Math.min(
+        maxAllowedWidth,
+        Math.max(rect.width, Math.min(360, maxAllowedWidth))
+      );
       const clampedLeft = Math.max(12, Math.min(rect.left, vw - desiredWidth - 12));
       const next = {
         top: Math.round(rect.bottom + 6),
@@ -411,11 +435,12 @@ export const Omnibox: React.FC<{
       window.removeEventListener('resize', updateBox);
       window.removeEventListener('scroll', updateBox, true);
     };
-  }, [sidebarEmbedded, omniboxDropdownOpen, suggestions.length, isEditing]);
+  }, [omniboxDropdownOpen, suggestions.length, isEditing]);
 
   useEffect(() => {
     setSelectedIndex(0);
     hasManualSelectionRef.current = false;
+    setHasManualSelection(false);
   }, [suggestions.length, inputValue]);
 
   const safeSelectedIndex =
@@ -426,6 +451,8 @@ export const Omnibox: React.FC<{
     isDirtyRef.current = false;
     suppressInlineRef.current = false;
     hasManualSelectionRef.current = false;
+    setHasManualSelection(false);
+    setIsComposing(false);
     setOmniboxDropdownOpen(false);
     setIsEditing(false);
     inputRef.current?.blur();
@@ -604,11 +631,18 @@ export const Omnibox: React.FC<{
         setOmniboxDropdownOpen(true);
       }
       hasManualSelectionRef.current = true;
+      setHasManualSelection(true);
       setSelectedIndex((i) => Math.min(i + 1, Math.max(0, suggestions.length - 1)));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       hasManualSelectionRef.current = true;
-      setSelectedIndex((i) => Math.max(i - 1, 0));
+      setHasManualSelection(true);
+      if (!omniboxDropdownOpen) {
+        setOmniboxDropdownOpen(true);
+        setSelectedIndex(Math.max(0, suggestions.length - 1));
+      } else {
+        setSelectedIndex((i) => Math.max(i - 1, 0));
+      }
     } else if (
       e.key === 'ArrowRight' &&
       inlineAutofill &&
@@ -648,6 +682,8 @@ export const Omnibox: React.FC<{
       suppressInlineRef.current = false;
       isComposingRef.current = false;
       hasManualSelectionRef.current = false;
+      setIsComposing(false);
+      setHasManualSelection(false);
       const url = activeTabUrlRef.current;
       lastSyncedUrlRef.current = url;
       setInputValue(url === 'aether://newtab' ? '' : url);
@@ -680,7 +716,7 @@ export const Omnibox: React.FC<{
     if (!activeTab || !isWebPage) return;
     if (existingBookmark) {
       setBmTitle(existingBookmark.title);
-      setBmFolder(existingBookmark.folder || 'Bookmarks Bar');
+      setBmFolder(existingBookmark.folder || BOOKMARKS_BAR_FOLDER_ID);
       setBookmarkPopoverOpen(true);
       return;
     }
@@ -690,11 +726,11 @@ export const Omnibox: React.FC<{
         title: defaultTitle,
         url: activeTab.url,
         favicon: activeTab.favicon,
-        folder: 'Bookmarks Bar',
+        folder: BOOKMARKS_BAR_FOLDER_ID,
       });
       await refreshBookmarks();
       setBmTitle(defaultTitle);
-      setBmFolder('Bookmarks Bar');
+      setBmFolder(BOOKMARKS_BAR_FOLDER_ID);
       setBookmarkPopoverOpen(true);
       showToast(t('toolbar.bookmarkPage'), 'success');
     } catch {
@@ -736,7 +772,7 @@ export const Omnibox: React.FC<{
       setBookmarkPopoverOpen(false);
       return;
     }
-    const targetFolder = (folderOverride ?? bmFolder).trim() || 'Bookmarks Bar';
+    const targetFolder = (folderOverride ?? bmFolder).trim() || BOOKMARKS_BAR_FOLDER_ID;
     try {
       await api.bookmarks.update(existingBookmark.id, {
         title: bmTitle.trim() || existingBookmark.title,
@@ -783,7 +819,20 @@ export const Omnibox: React.FC<{
   };
 
   const displayedInputValue = !activeTab && !isEditing ? '' : isEditing ? inlineDisplayValue : inputValue;
-  const displayParts = !isEditing ? splitUrlForDisplay(displayedInputValue) : null;
+  const rawDisplayParts = !isEditing ? splitUrlForDisplay(displayedInputValue) : null;
+  const maxHostChars =
+    urlSlotWidth > 0
+      ? Math.max(18, Math.floor((urlSlotWidth - (rawDisplayParts?.rest ? 48 : 12)) / 7.5))
+      : 0;
+  const displayParts = rawDisplayParts
+    ? {
+        ...rawDisplayParts,
+        host:
+          maxHostChars > 0
+            ? elideHostPreservingRegistrableDomain(rawDisplayParts.host, maxHostChars)
+            : rawDisplayParts.host,
+      }
+    : null;
   const isCaptionPopoverOpen =
     activePopover === 'site-info' ||
     activePopover === 'shield' ||
@@ -796,53 +845,68 @@ export const Omnibox: React.FC<{
     omniboxDropdownOpen ||
     bookmarkPopoverOpen ||
     isCaptionPopoverOpen;
+  const captionIdleHost = displayParts?.host ?? '';
   const captionIdleText = !isInternalTab
-    ? displayParts?.host || displayedInputValue
+    ? captionIdleHost || displayedInputValue
     : !activeTab?.url || activeTab.url === 'aether://newtab'
       ? t('omnibox.placeholder')
       : activeTab.url;
+
+  const scheduleBlurCheck = () => {
+    selectAllOnMouseUpRef.current = false;
+    isComposingRef.current = false;
+    setIsComposing(false);
+    cancelPendingBlur();
+    blurTimerRef.current = window.setTimeout(() => {
+      blurTimerRef.current = null;
+      const activeEl = document.activeElement;
+      if (activeEl === inputRef.current || urlSlotRef.current?.contains(activeEl)) return;
+      setOmniboxDropdownOpen(false);
+      const liveValue = inputRef.current?.value ?? '';
+      if (!isDirtyRef.current || liveValue.trim() === '') {
+        isDirtyRef.current = false;
+        suppressInlineRef.current = false;
+        const url = activeTabUrlRef.current;
+        setInputValue(!url || url === 'aether://newtab' ? '' : url);
+        setIsEditing(false);
+      }
+    }, 140);
+  };
 
   return (
     <div
       ref={omniboxContainerRef}
       className={
         captionInline
-          ? `relative min-w-0 shrink transition-[width] duration-150 ${
-              isCaptionActive
-                ? 'w-[clamp(240px,46vw,560px)] max-w-full'
-                : 'max-w-[clamp(160px,30vw,340px)]'
+          ? `relative flex-1 min-w-0 transition-[max-width] duration-150 ${
+              isCaptionActive ? 'max-w-[520px]' : 'max-w-[320px]'
             }`
-          : sidebarEmbedded
-            ? 'relative w-full min-w-0'
-            : compactIsland
-              ? 'relative w-full min-w-0 transition-[width] duration-150'
-              : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
+          : compactIsland
+            ? 'relative w-full min-w-0 transition-[width] duration-150'
+            : 'relative flex-1 min-w-0 max-w-3xl mx-auto'
       }
     >
       <form
         onSubmit={handleSubmit}
         data-private-mode={isPrivateMode ? 'true' : undefined}
+        data-caption-inline={captionInline ? 'true' : undefined}
         className={`aether-omnibox app-no-drag flex items-center rounded-full border transition-[background-color,border-color,box-shadow] duration-150 ${
           captionInline
             ? isCaptionActive
               ? isPrivateMode
-                ? 'h-[28px] px-2.5 gap-1.5 border-violet-400/60 bg-chrome-surface shadow-[0_0_0_2px_rgba(139,92,246,0.28)]'
+                ? 'h-[28px] px-2.5 gap-1.5 border-[var(--aether-private-border)] bg-chrome-surface shadow-[0_0_0_2px_rgba(139,92,246,0.28)]'
                 : 'h-[28px] px-2.5 gap-1.5 border-accent bg-chrome-surface shadow-[0_0_0_2px_var(--aether-accent-ring)]'
               : isPrivateMode
-                ? 'group h-[26px] px-2 gap-1.5 border-violet-400/30 bg-violet-500/10 hover:bg-violet-500/15'
+                ? 'group h-[26px] px-2 gap-1.5 border-[var(--aether-private-border)] bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)]'
                 : 'group h-[26px] px-2 gap-1.5 border-transparent bg-transparent hover:bg-chrome-hover/70'
-            : `${sidebarEmbedded ? 'h-[36px] aether-glass-capsule' : 'h-[34px]'} px-2.5 gap-1.5 ${
+            : `h-[34px] px-2.5 gap-1.5 ${
                 omniboxDropdownOpen || isEditing
                   ? isPrivateMode
-                    ? 'border-violet-400/65 shadow-[0_0_0_3px_rgba(139,92,246,0.25)] bg-chrome-surface'
+                    ? 'border-[var(--aether-private-border)] shadow-[0_0_0_3px_rgba(139,92,246,0.25)] bg-chrome-surface'
                     : 'border-accent shadow-[0_0_0_3px_var(--aether-accent-ring)] bg-chrome-surface'
-                  : sidebarEmbedded
-                    ? isPrivateMode
-                      ? 'border-violet-400/35 hover:border-violet-400/55'
-                      : 'border-chrome hover:border-chrome-strong'
-                    : isPrivateMode
-                      ? 'bg-chrome-input border-violet-400/35 hover:border-violet-400/55 shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
-                      : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
+                  : isPrivateMode
+                    ? 'bg-chrome-input border-[var(--aether-private-border)] hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
+                    : 'bg-chrome-input border-chrome hover:border-chrome-strong shadow-[inset_0_1px_1px_rgba(0,0,0,0.05)]'
               }`
         }`}
       >
@@ -851,13 +915,13 @@ export const Omnibox: React.FC<{
             data-omnibox-private-pill="true"
             title={t('private.badge')}
             aria-label={t('private.badge')}
-            className={`inline-flex items-center justify-center rounded-full bg-violet-500/20 text-violet-200 border border-violet-400/35 shrink-0 ${
+            className={`inline-flex items-center justify-center rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] shrink-0 ${
               captionInline || compactIsland
                 ? 'w-5 h-5'
                 : 'gap-1 h-5 px-2 text-[10.5px] font-semibold'
             }`}
           >
-            <EyeOff className="w-3 h-3 text-violet-300 shrink-0" />
+            <EyeOff className="w-3 h-3 text-[var(--aether-private-fg)] shrink-0" />
             {!captionInline && !compactIsland && <span>{t('private.badge')}</span>}
           </span>
         )}
@@ -887,6 +951,7 @@ export const Omnibox: React.FC<{
         )}
 
         <div
+          ref={urlSlotRef}
           className="relative flex-1 min-w-0 h-full flex items-center cursor-text"
           onClick={() => {
             setIsEditing(true);
@@ -895,6 +960,8 @@ export const Omnibox: React.FC<{
         >
           {captionInline && !isCaptionActive ? (
             <span
+              dir="ltr"
+              style={{ unicodeBidi: 'isolate' }}
               title={activeTab?.url || undefined}
               className={`text-[12px] truncate select-none leading-none ${
                 !isInternalTab
@@ -908,6 +975,8 @@ export const Omnibox: React.FC<{
             displayParts && (
               <div
                 aria-hidden="true"
+                dir="ltr"
+                style={{ unicodeBidi: 'isolate' }}
                 className="pointer-events-none absolute inset-0 flex items-center text-[13px] truncate select-none"
               >
                 <span className="text-chrome-muted/65">{displayParts.protocol}</span>
@@ -919,6 +988,8 @@ export const Omnibox: React.FC<{
           <input
             ref={inputRef}
             type="text"
+            dir="ltr"
+            style={{ unicodeBidi: 'isolate' }}
             role="combobox"
             aria-autocomplete="list"
             aria-expanded={omniboxDropdownOpen && suggestions.length > 0}
@@ -932,18 +1003,24 @@ export const Omnibox: React.FC<{
             value={displayedInputValue}
             onChange={(e) => {
               isDirtyRef.current = true;
+              hasManualSelectionRef.current = false;
+              setHasManualSelection(false);
               setInputValue(e.target.value);
               if (!omniboxDropdownOpen) setOmniboxDropdownOpen(true);
             }}
             onCompositionStart={() => {
               isComposingRef.current = true;
+              setIsComposing(true);
             }}
             onCompositionEnd={() => {
               isComposingRef.current = false;
+              setIsComposing(false);
             }}
             onPaste={() => {
               isDirtyRef.current = true;
               suppressInlineRef.current = true;
+              hasManualSelectionRef.current = false;
+              setHasManualSelection(false);
               setIsEditing(true);
               setOmniboxDropdownOpen(true);
             }}
@@ -983,24 +1060,7 @@ export const Omnibox: React.FC<{
                 selectAllOnMouseUpRef.current = false;
               }
             }}
-            onBlur={() => {
-              selectAllOnMouseUpRef.current = false;
-              isComposingRef.current = false;
-              cancelPendingBlur();
-              blurTimerRef.current = window.setTimeout(() => {
-                blurTimerRef.current = null;
-                if (document.activeElement === inputRef.current) return;
-                setOmniboxDropdownOpen(false);
-                const liveValue = inputRef.current?.value ?? '';
-                if (!isDirtyRef.current || liveValue.trim() === '') {
-                  isDirtyRef.current = false;
-                  suppressInlineRef.current = false;
-                  const url = activeTabUrlRef.current;
-                  setInputValue(!url || url === 'aether://newtab' ? '' : url);
-                  setIsEditing(false);
-                }
-              }, 140);
-            }}
+            onBlur={scheduleBlurCheck}
             onKeyDown={handleKeyDown}
             placeholder={t('omnibox.placeholder')}
             className={
@@ -1016,18 +1076,22 @@ export const Omnibox: React.FC<{
           {isEditing && inputValue.length > 0 && (
             <button
               type="button"
-              tabIndex={-1}
               aria-label={t('common.clear')}
               title={t('common.clear')}
               onMouseDown={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
                 isDirtyRef.current = true;
                 suppressInlineRef.current = true;
+                hasManualSelectionRef.current = false;
+                setHasManualSelection(false);
                 setInputValue('');
                 inputRef.current?.focus();
               }}
-              onClick={(e) => e.stopPropagation()}
+              onBlur={scheduleBlurCheck}
               className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
             >
               <X className="w-3.5 h-3.5" />
@@ -1036,7 +1100,6 @@ export const Omnibox: React.FC<{
           {isEditing && (
             <button
               type="button"
-              tabIndex={-1}
               aria-label={t('omnibox.pasteAndGo')}
               title={t('omnibox.pasteAndGo')}
               onMouseDown={(e) => {
@@ -1047,6 +1110,7 @@ export const Omnibox: React.FC<{
                 e.stopPropagation();
                 void handlePasteAndGo();
               }}
+              onBlur={scheduleBlurCheck}
               className="flex items-center justify-center w-6 h-6 rounded-full text-chrome-muted hover:text-accent hover:bg-chrome-hover shrink-0"
             >
               <ClipboardPaste className="w-3.5 h-3.5" />
@@ -1058,7 +1122,7 @@ export const Omnibox: React.FC<{
           <OmniboxActions
             activeTab={activeTab}
             activeWorkspace={activeWorkspace}
-            hideWorkspaceBadge={compactIsland || sidebarEmbedded || captionInline}
+            hideWorkspaceBadge={compactIsland || captionInline}
             isWebPage={isWebPage}
             isBookmarked={isBookmarked}
             isTranslated={isTranslated}

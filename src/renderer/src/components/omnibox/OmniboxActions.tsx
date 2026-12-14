@@ -22,7 +22,7 @@ import { MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
 import type { Bookmark, Tab, Workspace } from '@shared/types';
 import {
   useApi,
-  useOverlay,
+  useAutofillOverlay,
   useOverlayCore,
   useSettingsCore,
   useShieldStats,
@@ -111,10 +111,9 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
     setActivePopover,
     setQrModalOpen,
     readerContent,
-    passwordPrompt,
-    autofillState,
     registerDismissHandler,
-  } = useOverlay();
+  } = useOverlayCore();
+  const { passwordPrompt, autofillState } = useAutofillOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
   const [pageActionsOpen, setPageActionsOpen] = useState(false);
@@ -129,6 +128,8 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
     return registerDismissHandler(() => setPageActionsOpen(false));
   }, [registerDismissHandler]);
 
+  const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+
   const activeWorkspaceHex = activeWorkspace
     ? normalizeHexColor(activeWorkspace.accentOverride) ?? getGroupColorHex(activeWorkspace.color)
     : '#6366f1';
@@ -137,15 +138,19 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
     const effectiveTheme =
       activeWorkspace?.themeOverride ||
       (settings.themeScheduleEnabled ? resolveScheduledTheme(settings) : settings.theme);
-    const darkPolarity = resolveThemePolarity(effectiveTheme) === 'dark';
-    const surfaceHex = getEffectiveSurfaceHex(effectiveTheme, Boolean(settings.highContrast));
+    const darkPolarity = isPrivateMode ? true : resolveThemePolarity(effectiveTheme) === 'dark';
+    const surfaceHex = isPrivateMode
+      ? settings.highContrast
+        ? '#120e1f'
+        : '#1b162a'
+      : getEffectiveSurfaceHex(effectiveTheme, Boolean(settings.highContrast));
     return computeAccessibleAccentText(
       activeWorkspaceHex,
       darkPolarity,
       surfaceHex,
       settings.highContrast ? 7.0 : 4.5
     );
-  }, [activeWorkspaceHex, activeWorkspace?.themeOverride, settings]);
+  }, [activeWorkspaceHex, activeWorkspace?.themeOverride, isPrivateMode, settings]);
 
   const blockedOnPage = activeTab?.blockedCount ?? 0;
   const showPasswordKey =
@@ -202,6 +207,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
           </button>
           <button
             type="button"
+            aria-label={`${t('menu.zoom')} 100%`}
             onClick={async () => {
               await api.tabs.setZoom(activeTab.id, 1);
               showToast(`${t('menu.zoom')} 100%`, 'info');
@@ -465,11 +471,19 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
   onClose,
 }) => {
   const { t } = useI18n();
+  const { registerDismissHandler } = useOverlayCore();
   const titleInputRef = useRef<HTMLInputElement>(null);
   const newFolderInputRef = useRef<HTMLInputElement>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [localFolders, setLocalFolders] = useState<string[]>([]);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!registerDismissHandler) return;
+    return registerDismissHandler(() => onCloseRef.current());
+  }, [registerDismissHandler]);
 
   const mergedFolders = useMemo(() => {
     const set = new Set<string>([...folders, ...localFolders]);
@@ -520,7 +534,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               ref={titleInputRef}
               value={title}
               onChange={(e) => onChangeTitle(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] text-chrome outline-none focus:border-accent"
+              className="w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] text-chrome focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
           </label>
 
@@ -550,7 +564,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
               id="aether-bm-folder-select"
               value={folder}
               onChange={(e) => onChangeFolder(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] text-chrome outline-none focus:border-accent"
+              className="w-full px-2.5 py-1.5 rounded-xl bg-chrome-bg border border-chrome text-[12px] text-chrome focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               {mergedFolders.map((f) => (
                 <option key={f} value={f}>
@@ -578,7 +592,7 @@ export const BookmarkEditPopover: React.FC<BookmarkEditPopoverProps> = ({
                     }
                   }}
                   placeholder={t('bookmarks.folderPlaceholder')}
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-chrome-bg border border-accent text-[12px] text-chrome outline-none"
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded-xl bg-chrome-bg border border-accent text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 />
                 <button
                   type="button"

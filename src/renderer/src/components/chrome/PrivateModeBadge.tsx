@@ -93,20 +93,20 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
               : badgeLabel
           }
           onClick={() => setOpen((prev) => !prev)}
-          className={`app-no-drag inline-flex items-center justify-center rounded-full bg-violet-500/20 text-violet-200 border border-violet-400/35 hover:bg-violet-500/30 transition-colors shrink-0 ${
+          className={`app-no-drag inline-flex items-center justify-center rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] hover:bg-[var(--aether-private-bg-hover)] transition-colors shrink-0 ${
             isCompact
               ? 'w-7 h-7 p-0'
               : 'gap-1.5 h-6 px-2.5 text-[11px] font-semibold'
           } ${className}`}
         >
-          <VenetianMask className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+          <VenetianMask className="w-3.5 h-3.5 text-[var(--aether-private-fg)] shrink-0" />
           {!isCompact && (
             <>
               <span className="leading-none">{badgeLabel}</span>
               {privateTabCount > 1 && (
                 <span
                   data-private-tab-count="true"
-                  className="px-1.5 py-0.5 rounded-full bg-violet-400/25 text-violet-100 text-[10px] font-bold tabular-nums leading-none"
+                  className="px-1.5 py-0.5 rounded-full bg-[var(--aether-private-badge-bg)] text-[var(--aether-private-fg)] text-[10px] font-bold tabular-nums leading-none"
                 >
                   {privateTabCount}
                 </span>
@@ -123,18 +123,18 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
           side={side}
           ariaLabel={t('newtab.privateBannerTitle')}
           widthClassName="w-80 max-w-[calc(100vw-16px)]"
-          className="!border-violet-400/35"
+          className="!border-[var(--aether-private-border)]"
         >
           <div className="p-4 space-y-3.5 text-[12px]">
             <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-full bg-violet-500/20 border border-violet-400/35 text-violet-200 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-full bg-[var(--aether-private-bg)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] flex items-center justify-center shrink-0">
                 <VenetianMask className="w-5 h-5" />
               </div>
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="text-[13.5px] font-semibold text-chrome leading-tight">
                   {t('newtab.privateBannerTitle')}
                 </div>
-                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-200 border border-violet-400/30 text-[10.5px] font-semibold tabular-nums">
+                <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--aether-private-bg)] text-[var(--aether-private-fg)] border border-[var(--aether-private-border)] text-[10.5px] font-semibold tabular-nums">
                   {t('private.tabsCount', { count: displayTabCount })}
                 </div>
               </div>
@@ -148,7 +148,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
               <button
                 type="button"
                 onClick={() => void handleNewPrivateTab()}
-                className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-xl bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/35 text-violet-100 text-[12px] font-semibold transition-colors"
+                className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-xl bg-[var(--aether-private-bg)] hover:bg-[var(--aether-private-bg-hover)] border border-[var(--aether-private-border)] text-[var(--aether-private-fg)] text-[12px] font-semibold transition-colors"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('private.newPrivateTab')}</span>
@@ -156,7 +156,7 @@ export const PrivateModeBadge: React.FC<PrivateModeBadgeProps> = React.memo(
               <button
                 type="button"
                 onClick={() => void handleClosePrivateSession()}
-                className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-xl bg-chrome-bg hover:bg-rose-500/15 border border-chrome hover:border-rose-400/40 text-chrome-secondary hover:text-rose-200 text-[12px] font-medium transition-colors"
+                className="inline-flex items-center justify-center gap-1.5 w-full h-8 px-3 rounded-xl bg-chrome-bg hover:bg-[var(--aether-danger-bg)] border border-chrome hover:border-[var(--aether-danger-border)] text-chrome-secondary hover:text-[var(--aether-danger-fg)] text-[12px] font-medium transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>{t('private.closePrivateSession')}</span>

@@ -415,6 +415,12 @@ export const FindBar: React.FC = () => {
       findResult.tabId === activeTabId &&
       findResult.matches === 0;
 
+  const canStepMatches = Boolean(query) &&
+    !hasNoMatches &&
+    (isInternal
+      ? internalState.total > 0
+      : Boolean(findResult && findResult.tabId === activeTabId && findResult.matches > 0));
+
   const countText = isInternal
     ? query
       ? `${internalState.active}/${internalState.total}`
@@ -431,6 +437,14 @@ export const FindBar: React.FC = () => {
     <div
       role="search"
       aria-label={t('find.placeholder')}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          handleClose();
+        }
+      }}
       className="flex items-center justify-end h-[38px] px-3 gap-1.5 bg-chrome-surface border-t border-chrome shrink-0 select-none"
     >
       <div
@@ -451,25 +465,27 @@ export const FindBar: React.FC = () => {
             if (e.key === 'Enter') {
               e.preventDefault();
               findNext(!e.shiftKey);
-            } else if (e.key === 'Escape') {
-              e.preventDefault();
-              handleClose();
             }
           }}
           placeholder={t('find.placeholder')}
           aria-label={t('find.placeholder')}
           className="w-36 sm:w-56 min-w-0 bg-transparent text-[12px] text-chrome outline-none placeholder:text-chrome-muted"
         />
-        {countText && (
-          <span
-            title={hasNoMatches ? t('find.noMatches') : undefined}
-            className={`text-[11px] font-mono px-1 tabular-nums ${
-              hasNoMatches ? 'text-[var(--aether-danger-fg)] font-semibold' : 'text-chrome-muted'
-            }`}
-          >
-            {countText}
-          </span>
-        )}
+        <span
+          aria-live="polite"
+          aria-atomic="true"
+          title={hasNoMatches ? t('find.noMatches') : undefined}
+          className={
+            countText
+              ? `text-[11px] font-mono px-1 tabular-nums ${
+                  hasNoMatches ? 'text-[var(--aether-danger-fg)] font-semibold' : 'text-chrome-muted'
+                }`
+              : 'sr-only'
+          }
+        >
+          {countText}
+          {hasNoMatches ? <span className="sr-only"> — {t('find.noMatches')}</span> : null}
+        </span>
       </div>
 
       <button
@@ -487,6 +503,7 @@ export const FindBar: React.FC = () => {
 
       <button
         type="button"
+        disabled={!canStepMatches}
         aria-label={t('find.prevMatch')}
         title={t('find.prevMatch')}
         onClick={() => findNext(false)}
@@ -497,6 +514,7 @@ export const FindBar: React.FC = () => {
 
       <button
         type="button"
+        disabled={!canStepMatches}
         aria-label={t('find.nextMatch')}
         title={t('find.nextMatch')}
         onClick={() => findNext(true)}

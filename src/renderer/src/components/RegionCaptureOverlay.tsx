@@ -1,7 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Crop, Download, Loader2, RotateCcw, X } from 'lucide-react';
 import type { ScreenshotClip } from '@shared/types';
-import { useApi, useOverlay, useTabsCore, useToast } from '../store/useBrowserStore';
+import {
+  useApi,
+  useAutofillOverlay,
+  useOverlayCore,
+  useTabsCore,
+  useToast,
+} from '../store/useBrowserStore';
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { isInternalUrl } from '../utils/format';
@@ -70,8 +76,8 @@ export const RegionCaptureOverlay: React.FC<{
 }> = ({ viewportRef }) => {
   const api = useApi();
   const { activeTab, activeTabId } = useTabsCore();
-  const { regionCaptureOpen, setRegionCaptureOpen, setLastScreenshot, setActivePopover } =
-    useOverlay();
+  const { regionCaptureOpen, setRegionCaptureOpen, setActivePopover } = useOverlayCore();
+  const { setLastScreenshot } = useAutofillOverlay();
   const { showToast } = useToast();
   const { t } = useI18n();
 
@@ -79,9 +85,11 @@ export const RegionCaptureOverlay: React.FC<{
   const [completedRect, setCompletedRect] = useState<SelectionBox | null>(null);
   const [backdropUrl, setBackdropUrl] = useState<string | null>(null);
   const [backdropRect, setBackdropRect] = useState<RectLike | null>(null);
+  const [toolbarWidth, setToolbarWidth] = useState(280);
   const [busyAction, setBusyAction] = useState<'copy' | 'save' | null>(null);
   const [hidingForCapture, setHidingForCapture] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const capturingRef = useRef(false);
   const dragRef = useRef<DragState | null>(null);
@@ -185,15 +193,36 @@ export const RegionCaptureOverlay: React.FC<{
     return completedRect;
   }, [drag, completedRect]);
 
+  useLayoutEffect(() => {
+    if (!completedRect || drag) return;
+    const w = toolbarRef.current?.offsetWidth;
+    if (w && w > 0 && w !== toolbarWidth) {
+      setToolbarWidth(w);
+    }
+  }, [completedRect, drag, toolbarWidth]);
+
   if (!regionCaptureOpen) return null;
+
+  const clampPointerPoint = (x: number, y: number): { x: number; y: number } => {
+    const bounds = backdropRect ?? measureContentRect();
+    const minX = bounds ? bounds.left : 0;
+    const minY = bounds ? bounds.top : 0;
+    const maxX = bounds ? bounds.right : typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const maxY = bounds ? bounds.bottom : typeof window !== 'undefined' ? window.innerHeight : 800;
+    return {
+      x: Math.max(minX, Math.min(maxX, x)),
+      y: Math.max(minY, Math.min(maxY, y)),
+    };
+  };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || capturingRef.current || busyAction !== null || hidingForCapture) return;
     e.preventDefault();
     dragCleanupRef.current?.();
 
-    const startX = e.clientX;
-    const startY = e.clientY;
+    const startPt = clampPointerPoint(e.clientX, e.clientY);
+    const startX = startPt.x;
+    const startY = startPt.y;
     const initialDrag: DragState = {
       startX,
       startY,
@@ -230,11 +259,12 @@ export const RegionCaptureOverlay: React.FC<{
     };
 
     const onPointerMove = (ev: PointerEvent) => {
+      const pt = clampPointerPoint(ev.clientX, ev.clientY);
       const next: DragState = {
         startX,
         startY,
-        currentX: ev.clientX,
-        currentY: ev.clientY,
+        currentX: pt.x,
+        currentY: pt.y,
       };
       dragRef.current = next;
       setDrag(next);
@@ -344,14 +374,14 @@ export const RegionCaptureOverlay: React.FC<{
   const toolbarStyle = (() => {
     if (!completedRect) return undefined;
     const toolbarHeight = 40;
-    const toolbarWidth = 280;
+    const measuredW = Math.min(toolbarWidth, Math.max(180, vw - 16));
     const spaceBelow = vh - (completedRect.top + completedRect.height);
     const top =
       spaceBelow >= toolbarHeight + 16
         ? completedRect.top + completedRect.height + 10
         : Math.max(56, completedRect.top - toolbarHeight - 10);
-    const preferredLeft = completedRect.left + completedRect.width - toolbarWidth;
-    const left = Math.max(8, Math.min(vw - toolbarWidth - 8, preferredLeft));
+    const preferredLeft = completedRect.left + completedRect.width - measuredW;
+    const left = Math.max(8, Math.min(vw - measuredW - 8, preferredLeft));
     return { top: `${Math.round(top)}px`, left: `${Math.round(left)}px` };
   })();
 
@@ -439,9 +469,10 @@ export const RegionCaptureOverlay: React.FC<{
       {/* Post-selection floating Copy / Save / Retake / Cancel toolbar */}
       {completedRect && !drag && toolbarStyle && (
         <div
+          ref={toolbarRef}
           onPointerDown={(e) => e.stopPropagation()}
           style={toolbarStyle}
-          className="fixed z-30 flex items-center gap-1 p-1.5 rounded-xl bg-chrome-surface border border-chrome shadow-lg cursor-default"
+          className="fixed z-30 flex items-center gap-1 p-1.5 rounded-xl bg-chrome-surface border border-chrome shadow-lg cursor-default max-w-[calc(100vw-16px)]"
         >
           <button
             type="button"

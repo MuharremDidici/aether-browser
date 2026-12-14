@@ -86,6 +86,71 @@ export function splitUrlForDisplay(url: string): SplitUrlDisplay | null {
   }
 }
 
+const TWO_LEVEL_CCTLD_PREFIXES = new Set([
+  'co',
+  'com',
+  'org',
+  'net',
+  'gov',
+  'edu',
+  'ac',
+  'gen',
+  'biz',
+  'info',
+  'web',
+  'bel',
+  'pol',
+  'mil',
+  'nom',
+]);
+
+/**
+ * Elides leading subdomain labels on narrow widths while preserving the registrable eTLD+1
+ * (and optional port) so attackers cannot spoof origins via long subdomains.
+ */
+export function elideHostPreservingRegistrableDomain(host: string, maxChars: number): string {
+  if (!host || maxChars <= 0 || host.length <= maxChars) return host;
+  if (host.startsWith('[')) return host; // IPv6 literal
+
+  const colonIdx = host.lastIndexOf(':');
+  const hasPort = colonIdx > 0 && /^\d+$/.test(host.slice(colonIdx + 1));
+  const hostName = hasPort ? host.slice(0, colonIdx) : host;
+  const portSuffix = hasPort ? host.slice(colonIdx) : '';
+
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(hostName)) return host; // IPv4
+
+  const labels = hostName.split('.').filter(Boolean);
+  if (labels.length <= 2) return host;
+
+  const last = labels[labels.length - 1]!.toLowerCase();
+  const secondLast = labels[labels.length - 2]!.toLowerCase();
+  const registrableCount =
+    labels.length >= 3 && last.length === 2 && TWO_LEVEL_CCTLD_PREFIXES.has(secondLast) ? 3 : 2;
+
+  if (labels.length <= registrableCount) return host;
+
+  const registrable = `${labels.slice(-registrableCount).join('.')}${portSuffix}`;
+  const subLabels = labels.slice(0, -registrableCount);
+  const keptSubs: string[] = [];
+  let usedLen = 2 + registrable.length; // "…." + registrable
+
+  for (let i = subLabels.length - 1; i >= 0; i--) {
+    const label = subLabels[i]!;
+    const added = label.length + 1;
+    if (usedLen + added <= maxChars) {
+      keptSubs.unshift(label);
+      usedLen += added;
+    } else {
+      break;
+    }
+  }
+
+  if (keptSubs.length === subLabels.length) return host;
+  return keptSubs.length > 0
+    ? `…${keptSubs.join('.')}.${registrable}`
+    : `….${registrable}`;
+}
+
 export function normalizeUrlKey(raw: string): string {
   try {
     const u = new URL(raw);

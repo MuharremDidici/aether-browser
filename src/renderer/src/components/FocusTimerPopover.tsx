@@ -218,7 +218,7 @@ export const FocusTimerPopover: React.FC = () => {
                 setCustomMinutes(String(p.min));
                 setFocusTimerPreset(p.min);
               }}
-              className={`py-1.5 px-1.5 rounded-xl border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              className={`min-w-0 truncate py-1.5 px-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
                 focusTimer.presetMinutes === p.min
                   ? 'border-accent bg-accent-soft text-accent'
                   : 'border-chrome bg-chrome-bg text-chrome-secondary hover:text-chrome hover:border-chrome-strong'

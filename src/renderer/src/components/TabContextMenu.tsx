@@ -1,5 +1,4 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AppWindow,
   Columns2,
@@ -19,7 +18,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { TAB_GROUP_COLORS } from '@shared/constants';
+import { BOOKMARKS_BAR_FOLDER_ID, TAB_GROUP_COLORS } from '@shared/constants';
 import type { TabGroupColor } from '@shared/types';
 import {
   useApi,
@@ -32,13 +31,19 @@ import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { getDisplayTabTitle, isInternalUrl } from '../utils/format';
 import { getGroupColorHex } from '../utils/theme';
+import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { clearTabSelection, getLocalizedWorkspaceName, useSelectedTabIds } from './TabItem';
 
-function renderInFloatingLayer(node: React.ReactNode): React.ReactNode {
-  if (typeof document === 'undefined') return node;
-  const host = document.getElementById('aether-floating-layer');
-  return host ? createPortal(node, host) : node;
-}
+const GROUP_COLOR_I18N_KEYS: Record<TabGroupColor, string> = {
+  indigo: 'groups.colorIndigo',
+  emerald: 'groups.colorEmerald',
+  amber: 'groups.colorAmber',
+  rose: 'groups.colorRose',
+  cyan: 'groups.colorCyan',
+  violet: 'groups.colorViolet',
+  orange: 'groups.colorOrange',
+  slate: 'groups.colorSlate',
+};
 
 export const TabContextMenu: React.FC = () => {
   const api = useApi();
@@ -141,7 +146,7 @@ export const TabContextMenu: React.FC = () => {
           title: tab.title || tab.url,
           url: tab.url,
           favicon: tab.favicon,
-          folder: 'Bookmarks Bar',
+          folder: BOOKMARKS_BAR_FOLDER_ID,
         });
         showToast(t('toolbar.bookmarkPage'), 'success');
       }
@@ -250,8 +255,10 @@ export const TabContextMenu: React.FC = () => {
   };
 
   const closableSelectedIds = targetTabs.filter((x) => !x.isPinned).map((x) => x.id);
+  const itemRole = creatingGroup ? undefined : 'menuitem';
 
-  return renderInFloatingLayer(
+  return (
+    <FloatingLayerPortal>
     <div
       className="fixed inset-0 z-50"
       onMouseDown={(e) => {
@@ -269,7 +276,7 @@ export const TabContextMenu: React.FC = () => {
         aria-label={getDisplayTabTitle(tab, t)}
         data-aether-cutout="true"
         data-cutout-interactive="true"
-        className="aether-pop-in surface-popover fixed w-64 max-h-[82vh] overflow-y-auto rounded-xl bg-chrome-surface border border-chrome-strong py-1.5 text-[12px] text-chrome"
+        className="aether-pop-in surface-popover fixed w-64 max-h-[82vh] overflow-y-auto rounded-xl bg-chrome-surface border border-chrome-strong py-1.5 text-[12px] text-chrome focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         style={{ left: Math.max(8, menuX), top: Math.max(8, menuY) }}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleMenuKeyDown}
@@ -279,7 +286,7 @@ export const TabContextMenu: React.FC = () => {
             <span>{targetTabs.length} {t('tabs.openTabs')}</span>
             <button
               type="button"
-              role={creatingGroup ? undefined : 'menuitem'}
+              role={itemRole}
               onClick={() => {
                 clearTabSelection();
                 close();
@@ -294,6 +301,7 @@ export const TabContextMenu: React.FC = () => {
         <MenuItem
           icon={<RotateCw className="w-3.5 h-3.5" />}
           label={t('ctx.reloadTab')}
+          role={itemRole}
           onClick={() => {
             void Promise.all(
               targetTabs.map((item) => Promise.resolve(api.tabs.reload(item.id, false)))
@@ -311,6 +319,7 @@ export const TabContextMenu: React.FC = () => {
               />
             }
             label={t('ctx.bookmarkTab')}
+            role={itemRole}
             disabled={!canBookmark}
             onClick={() => void handleBookmarkTab()}
           />
@@ -319,6 +328,7 @@ export const TabContextMenu: React.FC = () => {
           <MenuItem
             icon={<Copy className="w-3.5 h-3.5" />}
             label={t('tabs.duplicate')}
+            role={itemRole}
             onClick={() => {
               void Promise.resolve(api.tabs.duplicate(tab.id)).catch(() =>
                 showToast(t('common.actionFailed'), 'error')
@@ -330,6 +340,7 @@ export const TabContextMenu: React.FC = () => {
         <MenuItem
           icon={<Pin className="w-3.5 h-3.5" />}
           label={tab.isPinned ? t('tabs.unpin') : t('tabs.pin')}
+          role={itemRole}
           onClick={() => {
             void Promise.all(
               targetTabs.map((item) => Promise.resolve(api.tabs.togglePin(item.id)))
@@ -347,6 +358,7 @@ export const TabContextMenu: React.FC = () => {
             )
           }
           label={tab.isMuted ? t('tabs.unmute') : t('tabs.mute')}
+          role={itemRole}
           onClick={() => {
             void Promise.all(
               targetTabs.map((item) => Promise.resolve(api.tabs.toggleMute(item.id)))
@@ -363,6 +375,7 @@ export const TabContextMenu: React.FC = () => {
             )
           }
           label={tab.isHibernated ? t('tabs.wake') : t('tabs.hibernate')}
+          role={itemRole}
           onClick={() => {
             void Promise.all(
               targetTabs.map((item) =>
@@ -378,6 +391,7 @@ export const TabContextMenu: React.FC = () => {
           <MenuItem
             icon={<Columns2 className="w-3.5 h-3.5" />}
             label={t('tabs.openSplit')}
+            role={itemRole}
             onClick={() => {
               void Promise.resolve(api.splitView.enable(undefined, tab.id)).catch(() =>
                 showToast(t('common.actionFailed'), 'error')
@@ -390,6 +404,7 @@ export const TabContextMenu: React.FC = () => {
           <MenuItem
             icon={<AppWindow className="w-3.5 h-3.5" />}
             label={t('tabs.moveToNewWindow')}
+            role={itemRole}
             disabled={tabs.length <= 1}
             onClick={async () => {
               try {
@@ -405,6 +420,7 @@ export const TabContextMenu: React.FC = () => {
           <MenuItem
             icon={<Link2 className="w-3.5 h-3.5" />}
             label={t('tabs.copyUrl')}
+            role={itemRole}
             disabled={!canBookmark}
             onClick={async () => {
               try {
@@ -424,7 +440,7 @@ export const TabContextMenu: React.FC = () => {
             <div className="my-1 border-t border-chrome" />
             <button
               type="button"
-              role="menuitem"
+              role={itemRole}
               aria-expanded={showContainers}
               onClick={() => setShowContainers((s) => !s)}
               className="w-full flex items-center justify-between gap-2 px-3 py-1.5 hover:bg-chrome-hover text-left"
@@ -448,7 +464,7 @@ export const TabContextMenu: React.FC = () => {
                   >
                     <button
                       type="button"
-                      role="menuitem"
+                      role={itemRole}
                       onClick={async () => {
                         try {
                           await Promise.all(
@@ -472,7 +488,7 @@ export const TabContextMenu: React.FC = () => {
                     {!isMultiSelect && (
                       <button
                         type="button"
-                        role={creatingGroup ? undefined : 'menuitem'}
+                        role={itemRole}
                         aria-label={`${t('common.open')} → ${wsLabel}`}
                         title={`${t('common.open')} → ${wsLabel}`}
                         onClick={async () => {
@@ -512,7 +528,7 @@ export const TabContextMenu: React.FC = () => {
           <button
             key={g.id}
             type="button"
-            role="menuitem"
+            role={itemRole}
             onClick={() => {
               const nextGroupId = !isMultiSelect && tab.groupId === g.id ? null : g.id;
               void Promise.all(
@@ -538,6 +554,7 @@ export const TabContextMenu: React.FC = () => {
           <MenuItem
             icon={<XCircle className="w-3.5 h-3.5" />}
             label={t('tabs.removeFromGroup')}
+            role={itemRole}
             onClick={() => {
               void Promise.all(
                 targetTabs.map((item) => Promise.resolve(api.tabs.setGroup(item.id, null)))
@@ -552,6 +569,7 @@ export const TabContextMenu: React.FC = () => {
           <MenuItem
             icon={<FolderPlus className="w-3.5 h-3.5" />}
             label={t('tabs.newGroup')}
+            role={itemRole}
             onClick={() => setCreatingGroup(true)}
           />
         ) : (
@@ -569,23 +587,24 @@ export const TabContextMenu: React.FC = () => {
                 }
               }}
               placeholder={t('tabs.groupNamePlaceholder')}
-              className="w-full px-2 py-1 rounded bg-chrome-bg border border-chrome text-[12px] outline-none focus:border-accent"
+              className="w-full px-2 py-1 rounded bg-chrome-bg border border-chrome text-[12px] focus:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             />
             <div className="flex items-center gap-1.5 flex-wrap">
               {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
-                const colorInfo = TAB_GROUP_COLORS[c];
+                const colorLabel = t(GROUP_COLOR_I18N_KEYS[c]) || TAB_GROUP_COLORS[c]?.label || c;
                 const hex = getGroupColorHex(c);
                 return (
                   <button
                     key={c}
                     type="button"
-                    aria-label={colorInfo?.label ?? c}
+                    aria-label={colorLabel}
+                    aria-pressed={groupColor === c}
                     onClick={() => setGroupColor(c)}
                     className={`w-4 h-4 rounded-full ${
                       groupColor === c ? 'ring-2 ring-[var(--aether-text)] scale-110' : ''
                     }`}
                     style={{ backgroundColor: hex }}
-                    title={colorInfo?.label ?? c}
+                    title={colorLabel}
                   />
                 );
               })}
@@ -604,6 +623,7 @@ export const TabContextMenu: React.FC = () => {
         <MenuItem
           icon={<RotateCcw className="w-3.5 h-3.5" />}
           label={t('tabs.reopenClosed')}
+          role={itemRole}
           onClick={() => {
             void Promise.resolve(api.tabs.reopenClosed()).catch(() =>
               showToast(t('common.actionFailed'), 'error')
@@ -616,18 +636,21 @@ export const TabContextMenu: React.FC = () => {
             <MenuItem
               icon={<X className="w-3.5 h-3.5" />}
               label={t('tabs.closeLeft')}
+              role={itemRole}
               disabled={leftClosableIds.length === 0}
               onClick={() => void handleCloseToLeft()}
             />
             <MenuItem
               icon={<X className="w-3.5 h-3.5" />}
               label={t('tabs.closeToRight')}
+              role={itemRole}
               disabled={!hasTabsToRight}
               onClick={() => void handleCloseToRight()}
             />
             <MenuItem
               icon={<X className="w-3.5 h-3.5" />}
               label={t('tabs.closeOthers')}
+              role={itemRole}
               disabled={
                 workspaceTabs.length <= 1 ||
                 workspaceTabs.every((x) => targetTabs.some((sel) => sel.id === x.id) || x.isPinned)
@@ -637,6 +660,7 @@ export const TabContextMenu: React.FC = () => {
             <MenuItem
               icon={<Copy className="w-3.5 h-3.5" />}
               label={t('tabs.closeDuplicates')}
+              role={itemRole}
               disabled={duplicateTabIds.length === 0}
               onClick={() => void handleCloseDuplicates()}
             />
@@ -650,6 +674,7 @@ export const TabContextMenu: React.FC = () => {
                 ? `${t('tabs.closeTab')} (${closableSelectedIds.length})`
                 : t('tabs.closeTab')
             }
+            role={itemRole}
             onClick={async () => {
               try {
                 if (closableSelectedIds.length === 1) {
@@ -667,18 +692,20 @@ export const TabContextMenu: React.FC = () => {
         )}
       </div>
     </div>
+    </FloatingLayerPortal>
   );
 };
 
 const MenuItem: React.FC<{
   icon: React.ReactNode;
   label: string;
+  role?: 'menuitem';
   disabled?: boolean;
   onClick: () => void;
-}> = ({ icon, label, disabled = false, onClick }) => (
+}> = ({ icon, label, role = 'menuitem', disabled = false, onClick }) => (
   <button
     type="button"
-    role="menuitem"
+    role={role}
     disabled={disabled}
     onClick={onClick}
     className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-left transition-colors ${
