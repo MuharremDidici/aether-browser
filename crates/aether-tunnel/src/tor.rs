@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use arti_client::config::{BoolOrAuto, TorClientConfigBuilder};
-use arti_client::{BootstrapBehavior, CountryCode, DataStream, IsolationToken, StreamPrefs, TorClient};
+use arti_client::{
+    BootstrapBehavior, CountryCode, DataStream, IsolationToken, StreamPrefs, TorClient,
+};
 use futures::StreamExt;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
@@ -220,7 +222,12 @@ impl TorEngine {
 
         // If a previous attempt ended in error while unready, discard the failed client instance
         // so Arti starts with a clean handle.
-        let had_error = self.last_error.read().ok().and_then(|e| e.clone()).is_some();
+        let had_error = self
+            .last_error
+            .read()
+            .ok()
+            .and_then(|e| e.clone())
+            .is_some();
         if had_error {
             if let Ok(mut guard) = self.client.write() {
                 *guard = None;
@@ -251,24 +258,33 @@ impl TorEngine {
         let existing_client = self.client.read().ok().and_then(|g| g.clone());
         let client = match existing_client {
             Some(c) => c,
-            None => match self.create_unbootstrapped_client() {
-                Ok(arc_c) => {
-                    if self.is_stale_or_shutdown(gen) {
-                        return;
-                    }
-                    if let Ok(mut guard) = self.client.write() {
+            None => {
+                let data_dir = self.data_dir.clone();
+                let init_res = tokio::task::spawn_blocking(move || {
+                    create_unbootstrapped_client_for(&data_dir)
+                })
+                .await
+                .map_err(|e| format!("Tor initialization task panicked: {e}"))
+                .and_then(|r| r);
+                match init_res {
+                    Ok(arc_c) => {
                         if self.is_stale_or_shutdown(gen) {
                             return;
                         }
-                        *guard = Some(Arc::clone(&arc_c));
+                        if let Ok(mut guard) = self.client.write() {
+                            if self.is_stale_or_shutdown(gen) {
+                                return;
+                            }
+                            *guard = Some(Arc::clone(&arc_c));
+                        }
+                        arc_c
                     }
-                    arc_c
+                    Err(err_msg) => {
+                        self.record_error(gen, err_msg, &on_change);
+                        return;
+                    }
                 }
-                Err(err_msg) => {
-                    self.record_error(gen, err_msg, &on_change);
-                    return;
-                }
-            },
+            }
         };
 
         let mut events = client.bootstrap_events();
@@ -373,28 +389,6 @@ impl TorEngine {
         }
     }
 
-    fn create_unbootstrapped_client(&self) -> Result<Arc<TorClient<PreferredRuntime>>, String> {
-        let (state_dir, cache_dir) =
-            prepare_tor_dirs(&self.data_dir).map_err(|e| e.to_string())?;
-
-        let mut cfg_builder = TorClientConfigBuilder::from_directories(state_dir, cache_dir);
-        // Never allow local address connections or local DNS resolution in Arti config.
-        cfg_builder
-            .address_filter()
-            .allow_local_addrs(false)
-            .allow_resolving_local_addrs(false);
-
-        let tor_config = cfg_builder
-            .build()
-            .map_err(|e| format!("failed to build Tor configuration: {e}"))?;
-
-        TorClient::builder()
-            .config(tor_config)
-            .bootstrap_behavior(BootstrapBehavior::Manual)
-            .create_unbootstrapped()
-            .map_err(|e| format!("failed to initialize Tor client: {e}"))
-    }
-
     fn record_error(&self, gen: u64, err_msg: String, on_change: &Arc<dyn Fn() + Send + Sync>) {
         if self.is_stale_or_shutdown(gen) {
             return;
@@ -411,8 +405,7 @@ impl TorEngine {
     }
 
     fn is_stale_or_shutdown(&self, gen: u64) -> bool {
-        self.shutdown_flag.load(Ordering::Acquire)
-            || self.generation.load(Ordering::Acquire) != gen
+        self.shutdown_flag.load(Ordering::Acquire) || self.generation.load(Ordering::Acquire) != gen
     }
 
     /// Connects strictly over Tor (`(host, port)` passed directly to Arti for 100% remote DNS).
@@ -460,10 +453,9 @@ impl TorEngine {
                     prefs.exit_country(cc);
                 }
             }
-            if block_lan_in_tor {
-                prefs.connect_to_local_addrs(BoolOrAuto::Explicit(false));
-                prefs.resolve_local_addrs(BoolOrAuto::Explicit(false));
-            }
+            let allow_local = !block_lan_in_tor;
+            prefs.connect_to_local_addrs(BoolOrAuto::Explicit(allow_local));
+            prefs.resolve_local_addrs(BoolOrAuto::Explicit(allow_local));
 
             let per_attempt_timeout = if attempt == 0 {
                 Duration::from_secs(15)
@@ -497,7 +489,8 @@ impl TorEngine {
             }
         }
 
-        Err(last_err.unwrap_or_else(|| TorConnectError::ConnectFailed("Tor stream connect failed".into())))
+        Err(last_err
+            .unwrap_or_else(|| TorConnectError::ConnectFailed("Tor stream connect failed".into())))
     }
 
     fn clear_bootstrap_abort(&self, gen: u64) {
@@ -547,6 +540,30 @@ impl TorEngine {
             *guard = None;
         }
     }
+}
+
+fn create_unbootstrapped_client_for(
+    data_dir: &Path,
+) -> Result<Arc<TorClient<PreferredRuntime>>, String> {
+    let (state_dir, cache_dir) = prepare_tor_dirs(data_dir).map_err(|e| e.to_string())?;
+
+    let mut cfg_builder = TorClientConfigBuilder::from_directories(state_dir, cache_dir);
+    // Default-deny local address connections & local DNS resolution in Arti config
+    // (per-stream `StreamPrefs` overrides explicitly when `block_lan_in_tor == false`).
+    cfg_builder
+        .address_filter()
+        .allow_local_addrs(false)
+        .allow_resolving_local_addrs(false);
+
+    let tor_config = cfg_builder
+        .build()
+        .map_err(|e| format!("failed to build Tor configuration: {e}"))?;
+
+    TorClient::builder()
+        .config(tor_config)
+        .bootstrap_behavior(BootstrapBehavior::Manual)
+        .create_unbootstrapped()
+        .map_err(|e| format!("failed to initialize Tor client: {e}"))
 }
 
 fn sanitize_exit_country(raw: &str) -> String {

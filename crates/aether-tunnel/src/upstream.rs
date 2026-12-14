@@ -6,14 +6,17 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf,
+};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 
 use crate::doh::{build_strict_tls_connector, DohResolver};
-use crate::proxy::connect_ips_happy_eyeballs;
+use crate::proxy::connect_ips_happy_eyeballs_ports;
 use crate::security::{
-    check_resolved_socket_addr, is_lan_or_local_host, is_self_loop_target, is_valid_hostname,
+    check_resolved_socket_addr_ports, is_lan_or_local_host, is_self_loop_target_ports,
+    is_valid_hostname,
 };
 
 const UPSTREAM_IO_TIMEOUT: Duration = Duration::from_secs(12);
@@ -95,7 +98,12 @@ impl UpstreamProxyConfig {
 
     /// Returns `true` when pointing at Aether's own local switchboard port to prevent recursion.
     pub fn is_self_loop(&self, local_proxy_port: u16) -> bool {
-        is_self_loop_target(&self.host, self.port, local_proxy_port)
+        is_self_loop_target_ports(&self.host, self.port, &[local_proxy_port])
+    }
+
+    /// Returns `true` when pointing at any of Aether's bound local switchboard ports.
+    pub fn is_self_loop_ports(&self, local_proxy_ports: &[u16]) -> bool {
+        is_self_loop_target_ports(&self.host, self.port, local_proxy_ports)
     }
 }
 
@@ -280,7 +288,17 @@ pub async fn connect_via_upstream(
     doh: &DohResolver,
     local_proxy_port: u16,
 ) -> Result<UpstreamStream, String> {
-    if cfg.is_self_loop(local_proxy_port) {
+    connect_via_upstream_ports(cfg, target_host, target_port, doh, &[local_proxy_port]).await
+}
+
+pub async fn connect_via_upstream_ports(
+    cfg: &UpstreamProxyConfig,
+    target_host: &str,
+    target_port: u16,
+    doh: &DohResolver,
+    local_proxy_ports: &[u16],
+) -> Result<UpstreamStream, String> {
+    if cfg.is_self_loop_ports(local_proxy_ports) {
         return Err("Upstream proxy cannot point to Aether's local proxy port".into());
     }
 
@@ -300,16 +318,17 @@ pub async fn connect_via_upstream(
         return Err("Invalid tunnel target hostname".into());
     }
 
-    let tcp = connect_proxy_tcp(cfg, doh, local_proxy_port).await?;
+    let tcp = connect_proxy_tcp(cfg, doh, local_proxy_ports).await?;
     let mut stream = match cfg.scheme {
         UpstreamProxyScheme::Https => {
             let connector = build_strict_tls_connector();
             let server_name = ServerName::try_from(cfg.host.clone())
                 .map_err(|_| "Invalid TLS server name for HTTPS proxy".to_string())?;
-            let tls = tokio::time::timeout(UPSTREAM_IO_TIMEOUT, connector.connect(server_name, tcp))
-                .await
-                .map_err(|_| "HTTPS proxy TLS handshake timeout".to_string())?
-                .map_err(|e| format!("HTTPS proxy TLS handshake failed: {e}"))?;
+            let tls =
+                tokio::time::timeout(UPSTREAM_IO_TIMEOUT, connector.connect(server_name, tcp))
+                    .await
+                    .map_err(|_| "HTTPS proxy TLS handshake timeout".to_string())?
+                    .map_err(|e| format!("HTTPS proxy TLS handshake failed: {e}"))?;
             UpstreamStream::tls(tls)
         }
         UpstreamProxyScheme::Socks5 | UpstreamProxyScheme::Http => UpstreamStream::plain(tcp),
@@ -334,11 +353,11 @@ pub async fn connect_via_upstream(
 async fn connect_proxy_tcp(
     cfg: &UpstreamProxyConfig,
     doh: &DohResolver,
-    local_proxy_port: u16,
+    local_proxy_ports: &[u16],
 ) -> Result<TcpStream, String> {
     if let Ok(ip) = cfg.host.parse::<IpAddr>() {
         let addr = SocketAddr::new(ip, cfg.port);
-        check_resolved_socket_addr(addr, local_proxy_port)
+        check_resolved_socket_addr_ports(addr, local_proxy_ports)
             .map_err(|e| format!("Upstream proxy target blocked: {e}"))?;
         let stream = tokio::time::timeout(UPSTREAM_IO_TIMEOUT, TcpStream::connect(addr))
             .await
@@ -367,7 +386,7 @@ async fn connect_proxy_tcp(
         if ips.is_empty() {
             return Err("Resolution returned no IPs for upstream proxy".into());
         }
-        let stream = connect_ips_happy_eyeballs(&ips, cfg.port, local_proxy_port)
+        let stream = connect_ips_happy_eyeballs_ports(&ips, cfg.port, local_proxy_ports)
             .await
             .map_err(|e| format!("Upstream proxy connect failed: {e}"))?;
         let _ = stream.set_nodelay(true);
@@ -387,7 +406,7 @@ async fn connect_proxy_tcp(
     }
     let mut last_err = String::from("Upstream proxy connect failed");
     for addr in addrs {
-        check_resolved_socket_addr(addr, local_proxy_port)
+        check_resolved_socket_addr_ports(addr, local_proxy_ports)
             .map_err(|e| format!("Upstream proxy target blocked: {e}"))?;
         match tokio::time::timeout(UPSTREAM_IO_TIMEOUT, TcpStream::connect(addr)).await {
             Ok(Ok(stream)) => {
@@ -435,6 +454,12 @@ async fn socks5_handshake(
     match method_reply[1] {
         0x00 => {}
         0x02 => {
+            if !has_auth {
+                return Err(
+                    "SOCKS5 proxy requested authentication when no credentials were configured"
+                        .into(),
+                );
+            }
             let user = cfg.username.as_deref().unwrap_or("").as_bytes();
             let pass = cfg.password.as_deref().unwrap_or("").as_bytes();
             if user.len() > 255 || pass.len() > 255 {
@@ -458,7 +483,7 @@ async fn socks5_handshake(
                 .read_exact(&mut auth_reply)
                 .await
                 .map_err(|e| format!("SOCKS5 auth reply failed: {e}"))?;
-            if auth_reply[1] != 0x00 {
+            if auth_reply[0] != 0x01 || auth_reply[1] != 0x00 {
                 return Err("SOCKS5 authentication rejected".into());
             }
         }
@@ -541,16 +566,24 @@ async fn http_connect_handshake(
         format!("{target_host}:{target_port}")
     };
 
-    let mut req = format!(
-        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: Keep-Alive\r\n"
-    );
+    let mut req = String::with_capacity(128 + authority.len() * 2);
+    req.push_str("CONNECT ");
+    req.push_str(&authority);
+    req.push_str(" HTTP/1.1\r\nHost: ");
+    req.push_str(&authority);
+    req.push_str("\r\nProxy-Connection: Keep-Alive\r\n");
     if cfg.username.is_some() || cfg.password.is_some() {
         let user = cfg.username.as_deref().unwrap_or("");
         let pass = cfg.password.as_deref().unwrap_or("");
-        let mut creds = format!("{user}:{pass}");
+        let mut creds = String::with_capacity(user.len() + 1 + pass.len());
+        creds.push_str(user);
+        creds.push(':');
+        creds.push_str(pass);
         let mut encoded = encode_base64(creds.as_bytes());
         zeroize_string(&mut creds);
-        req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+        req.push_str("Proxy-Authorization: Basic ");
+        req.push_str(&encoded);
+        req.push_str("\r\n");
         zeroize_string(&mut encoded);
     }
     req.push_str("\r\n");
@@ -813,11 +846,15 @@ mod tests {
     #[tokio::test]
     async fn upstream_config_redacts_debug_fails_closed_on_doh_and_buffers_connect_reply() {
         // 1. Debug output redacts username & password
-        let cfg = parse_upstream_proxy_url("socks5://alice:SuperSecret!@proxy.example:1080").unwrap();
+        let cfg =
+            parse_upstream_proxy_url("socks5://alice:SuperSecret!@proxy.example:1080").unwrap();
         let dbg = format!("{cfg:?}");
         assert!(dbg.contains("<redacted>"), "expected redacted debug: {dbg}");
         assert!(!dbg.contains("alice"), "username leaked in debug: {dbg}");
-        assert!(!dbg.contains("SuperSecret!"), "password leaked in debug: {dbg}");
+        assert!(
+            !dbg.contains("SuperSecret!"),
+            "password leaked in debug: {dbg}"
+        );
 
         // 2. Buffered HTTP CONNECT preserves pipelined bytes sent in the same TCP segment
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -844,7 +881,8 @@ mod tests {
         let bad_doh = DohResolver::new("custom", "https://nonexistent.invalid/dns-query");
         // Point custom DoH bootstrap cache at a closed local port? No, custom DoH host itself
         // fails DoH bootstrap; either way `resolve_host` fails and `connect_proxy_tcp` must fail closed.
-        let public_cfg = parse_upstream_proxy_url("socks5://proxy.nonexistent.invalid:1080").unwrap();
+        let public_cfg =
+            parse_upstream_proxy_url("socks5://proxy.nonexistent.invalid:1080").unwrap();
         let err = connect_via_upstream(&public_cfg, "example.com", 443, &bad_doh, 47189)
             .await
             .err()
@@ -861,9 +899,16 @@ mod tests {
                 .await
                 .err()
                 .expect("metadata IP upstream proxy must be blocked");
-            assert!(err.contains("blocked"), "expected blocked error, got: {err}");
+            assert!(
+                err.contains("blocked"),
+                "expected blocked error, got: {err}"
+            );
         }
         let self_cfg = parse_upstream_proxy_url("http://127.0.0.1:47189").unwrap();
-        assert!(connect_via_upstream(&self_cfg, "example.com", 443, &doh, 47189).await.is_err());
+        assert!(
+            connect_via_upstream(&self_cfg, "example.com", 443, &doh, 47189)
+                .await
+                .is_err()
+        );
     }
 }

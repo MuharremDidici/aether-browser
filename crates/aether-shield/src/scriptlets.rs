@@ -164,7 +164,12 @@ pub fn standard_ubo_scriptlets() -> Vec<Resource> {
         ),
         js_scriptlet(
             "noeval-silent.js",
-            &["noeval-silent", "noeval.js", "noeval", "ubo-noeval-silent.js"],
+            &[
+                "noeval-silent",
+                "noeval.js",
+                "noeval",
+                "ubo-noeval-silent.js",
+            ],
             NOEVAL_SILENT_JS,
         ),
         js_scriptlet(
@@ -237,7 +242,12 @@ pub fn standard_ubo_scriptlets() -> Vec<Resource> {
         ),
         js_scriptlet(
             "prevent-raf-if.js",
-            &["prevent-raf-if", "no-requestAnimationFrame-if.js", "norafif.js", "norafif"],
+            &[
+                "prevent-raf-if",
+                "no-requestAnimationFrame-if.js",
+                "norafif.js",
+                "norafif",
+            ],
             PREVENT_RAF_IF_JS,
         ),
         js_scriptlet(
@@ -293,10 +303,16 @@ pub fn standard_ubo_scriptlets() -> Vec<Resource> {
             &["href-sanitizer", "ubo-href-sanitizer.js"],
             HREF_SANITIZER_JS,
         ),
-        // --- 27..37: DOM, Cookie, Storage, Overlay & YouTube Cleaners ---
-        js_scriptlet(
+        // --- 27..38: DOM, Cookie, Storage, Overlay & YouTube Cleaners ---
+        js_trusted_scriptlet(
             "set-attr.js",
-            &["set-attr", "ubo-set-attr.js", "ubo-set-attr"],
+            &[
+                "set-attr",
+                "ubo-set-attr.js",
+                "ubo-set-attr",
+                "trusted-set-attr.js",
+                "trusted-set-attr",
+            ],
             SET_ATTR_JS,
         ),
         js_scriptlet(
@@ -321,19 +337,47 @@ pub fn standard_ubo_scriptlets() -> Vec<Resource> {
                 "remove-cookie.js",
                 "remove-cookie",
                 "rcookie.js",
-                "set-cookie.js",
-                "set-cookie",
             ],
             COOKIE_REMOVER_JS,
         ),
-        js_scriptlet(
+        js_trusted_scriptlet(
+            "set-cookie.js",
+            &[
+                "set-cookie",
+                "ubo-set-cookie.js",
+                "ubo-set-cookie",
+                "trusted-set-cookie.js",
+                "trusted-set-cookie",
+            ],
+            SET_COOKIE_JS,
+        ),
+        js_trusted_scriptlet(
             "set-local-storage-item.js",
-            &["set-local-storage-item", "set-session-storage-item.js"],
-            SET_STORAGE_ITEM_JS,
+            &[
+                "set-local-storage-item",
+                "ubo-set-local-storage-item.js",
+                "ubo-set-local-storage-item",
+                "trusted-set-local-storage-item.js",
+            ],
+            SET_LOCAL_STORAGE_ITEM_JS,
+        ),
+        js_trusted_scriptlet(
+            "set-session-storage-item.js",
+            &[
+                "set-session-storage-item",
+                "ubo-set-session-storage-item.js",
+                "ubo-set-session-storage-item",
+                "trusted-set-session-storage-item.js",
+            ],
+            SET_SESSION_STORAGE_ITEM_JS,
         ),
         js_scriptlet(
             "overlay-buster.js",
-            &["overlay-buster", "disable-scroll-lock.js", "unlock-scroll.js"],
+            &[
+                "overlay-buster",
+                "disable-scroll-lock.js",
+                "unlock-scroll.js",
+            ],
             OVERLAY_BUSTER_JS,
         ),
         js_scriptlet(
@@ -348,7 +392,11 @@ pub fn standard_ubo_scriptlets() -> Vec<Resource> {
         ),
         js_scriptlet(
             "yt-ad-cleaner.js",
-            &["yt-ad-cleaner", "youtube-ssap-cleaner.js", "youtube-ad-cleaner"],
+            &[
+                "yt-ad-cleaner",
+                "youtube-ssap-cleaner.js",
+                "youtube-ad-cleaner",
+            ],
             YT_AD_CLEANER_JS,
         ),
         js_scriptlet(
@@ -391,12 +439,7 @@ pub fn standard_redirect_surrogates() -> Vec<Resource> {
             MimeType::TextHtml,
             b"<!DOCTYPE html><html><head></head><body></body></html>",
         ),
-        redirect_resource(
-            "noopjson",
-            &["noop.json"],
-            MimeType::ApplicationJson,
-            b"{}",
-        ),
+        redirect_resource("noopjson", &["noop.json"], MimeType::ApplicationJson, b"{}"),
         redirect_resource(
             "1x1.gif",
             &["1x1-transparent.gif", "noopgif", "2x2.png"],
@@ -447,31 +490,31 @@ pub fn standard_redirect_surrogates() -> Vec<Resource> {
 
 /// Resolves a built-in surrogate payload directly by resource type and URL when a blocked request
 /// didn't specify an explicit `$redirect=` option, preventing anti-adblock detection & site breakage.
-pub fn fallback_surrogate_for_request(
-    url: &str,
-    resource_type: &str,
-) -> Option<(String, Vec<u8>)> {
-    let lower = url.to_ascii_lowercase();
+pub fn fallback_surrogate_for_request(url: &str, resource_type: &str) -> Option<(String, Vec<u8>)> {
     if resource_type == "script" {
-        if lower.contains("adsbygoogle") {
+        if crate::contains_ascii_ignore_case(url, "adsbygoogle") {
             return Some((
                 "application/javascript; charset=utf-8".into(),
                 SURROGATE_ADSBYGOOGLE_JS.as_bytes().to_vec(),
             ));
         }
-        if lower.contains("ima3.js") {
+        if crate::contains_ascii_ignore_case(url, "ima3.js") {
             return Some((
                 "application/javascript; charset=utf-8".into(),
                 SURROGATE_IMA3_JS.as_bytes().to_vec(),
             ));
         }
-        if lower.contains("google-analytics.com") || lower.contains("googletagmanager.com") {
+        if crate::contains_ascii_ignore_case(url, "google-analytics.com")
+            || crate::contains_ascii_ignore_case(url, "googletagmanager.com")
+        {
             return Some((
                 "application/javascript; charset=utf-8".into(),
                 SURROGATE_GOOGLE_ANALYTICS_JS.as_bytes().to_vec(),
             ));
         }
-        if lower.contains("gpt.js") || lower.contains("googletagservices.com") {
+        if crate::contains_ascii_ignore_case(url, "gpt.js")
+            || crate::contains_ascii_ignore_case(url, "googletagservices.com")
+        {
             return Some((
                 "application/javascript; charset=utf-8".into(),
                 SURROGATE_GPT_JS.as_bytes().to_vec(),
@@ -1218,8 +1261,9 @@ const SET_CONSTANT_JS: &str = r#"
 function aetherSetConstant(propPath, rawValue) {
   try {
     if (!propPath) return;
+    var rawStr = String(rawValue === undefined ? '' : rawValue).trim();
     var val;
-    switch (String(rawValue)) {
+    switch (rawStr) {
       case 'undefined': val = undefined; break;
       case 'true': val = true; break;
       case 'false': val = false; break;
@@ -1231,15 +1275,27 @@ function aetherSetConstant(propPath, rawValue) {
       case 'emptyArr': val = []; break;
       case 'emptyStr': case '': val = ''; break;
       default:
-        var num = Number(rawValue);
-        val = !isNaN(num) && String(rawValue).trim() !== '' ? num : String(rawValue);
+        if (/^-?\d+(?:\.\d+)?$/.test(rawStr)) {
+          var num = Number(rawStr);
+          if (!isFinite(num)) return;
+          val = num;
+        } else {
+          return;
+        }
     }
     var parts = String(propPath).split('.');
+    for (var p = 0; p < parts.length; p++) {
+      var seg = parts[p];
+      if (!seg || seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return;
+    }
     var owner = window;
     for (var i = 0; i < parts.length - 1; i++) {
       var k = parts[i];
-      if (!owner[k] || typeof owner[k] !== 'object') owner[k] = {};
+      if (!Object.prototype.hasOwnProperty.call(owner, k) || !owner[k] || typeof owner[k] !== 'object') {
+        owner[k] = {};
+      }
       owner = owner[k];
+      if (!owner || owner === Object.prototype || owner === Function.prototype || owner === Array.prototype) return;
     }
     var leaf = parts[parts.length - 1];
     Object.defineProperty(owner, leaf, {
@@ -1631,11 +1687,16 @@ const SET_ATTR_JS: &str = r#"
 function aetherSetAttr(selector, attr, value) {
   try {
     if (!selector || !attr) return;
+    var attrName = String(attr).trim();
+    var attrLc = attrName.toLowerCase();
+    if (!attrName || /^on/.test(attrLc) || attrLc === 'src' || attrLc === 'srcdoc' || attrLc === 'href' || attrLc === 'xlink:href' || attrLc === 'action' || attrLc === 'formaction' || attrLc === 'style' || attrLc === 'data') {
+      return;
+    }
     var val = value === undefined ? '' : String(value);
     var apply = function() {
       try {
         var nodes = document.querySelectorAll(selector);
-        for (var i = 0; i < nodes.length; i++) nodes[i].setAttribute(attr, val);
+        for (var i = 0; i < nodes.length; i++) nodes[i].setAttribute(attrName, val);
       } catch (_) {}
     };
     apply();
@@ -1735,13 +1796,9 @@ function aetherRemoveNodeText(nodeName, needle) {
 "#;
 
 const COOKIE_REMOVER_JS: &str = r#"
-function aetherCookieRemover(nameNeedle, value) {
+function aetherCookieRemover(nameNeedle) {
   try {
     if (!nameNeedle) return;
-    if (value !== undefined && value !== '') {
-      document.cookie = String(nameNeedle) + '=' + String(value) + '; path=/; SameSite=Lax';
-      return;
-    }
     var n = String(nameNeedle);
     var parts = document.cookie.split(';');
     for (var i = 0; i < parts.length; i++) {
@@ -1755,12 +1812,49 @@ function aetherCookieRemover(nameNeedle, value) {
 }
 "#;
 
-const SET_STORAGE_ITEM_JS: &str = r#"
-function aetherSetStorageItem(key, val) {
+const SET_COOKIE_JS: &str = r#"
+function aetherSetCookie(name, value, path) {
+  try {
+    if (!name || value === undefined) return;
+    var n = String(name).trim();
+    if (!n || /[;=]/.test(n) || /[\x00-\x1f\x7f\s]/.test(n)) return;
+    var rawVal = String(value);
+    if (rawVal === '$now$' || rawVal === '$currentDate$') {
+      rawVal = new Date().toISOString();
+    }
+    if (/[\x00-\x1f\x7f;]/.test(rawVal)) return;
+    var safeConsent = /^(?:true|false|yes|no|ok|accept|accepted|reject|rejected|deny|denied|dismiss|dismissed|all|none|essential|necessary|on|off|[A-Za-z0-9_.,:-]{0,128})$/i;
+    if (!safeConsent.test(rawVal)) return;
+    var cookiePath = '/';
+    if (path !== undefined && path !== '') {
+      var p = String(path).trim();
+      if (/^\/[^\x00-\x1f\x7f;]*$/.test(p)) cookiePath = p;
+    }
+    document.cookie = n + '=' + rawVal + '; path=' + cookiePath + '; SameSite=Lax';
+  } catch (_) {}
+}
+"#;
+
+const SET_LOCAL_STORAGE_ITEM_JS: &str = r#"
+function aetherSetLocalStorageItem(key, val) {
   try {
     if (!key) return;
-    if (val === '$remove$') window.localStorage.removeItem(String(key));
-    else window.localStorage.setItem(String(key), String(val || ''));
+    var k = String(key);
+    if (/[\x00-\x1f\x7f]/.test(k)) return;
+    if (val === '$remove$') window.localStorage.removeItem(k);
+    else window.localStorage.setItem(k, String(val === undefined ? '' : val));
+  } catch (_) {}
+}
+"#;
+
+const SET_SESSION_STORAGE_ITEM_JS: &str = r#"
+function aetherSetSessionStorageItem(key, val) {
+  try {
+    if (!key) return;
+    var k = String(key);
+    if (/[\x00-\x1f\x7f]/.test(k)) return;
+    if (val === '$remove$') window.sessionStorage.removeItem(k);
+    else window.sessionStorage.setItem(k, String(val === undefined ? '' : val));
   } catch (_) {}
 }
 "#;
@@ -1942,6 +2036,10 @@ mod tests {
         for trusted_name in [
             "trusted-replace-fetch-response.js",
             "trusted-replace-xhr-response.js",
+            "set-attr.js",
+            "set-cookie.js",
+            "set-local-storage-item.js",
+            "set-session-storage-item.js",
         ] {
             let res = resources
                 .iter()
@@ -1953,14 +2051,172 @@ mod tests {
                 "{trusted_name} must require TRUSTED_SCRIPTLET_PERMISSION"
             );
             assert!(!res.permission.is_injectable_by(PermissionMask::default()));
-            assert!(res.permission.is_injectable_by(TRUSTED_SCRIPTLET_PERMISSION));
+            assert!(res
+                .permission
+                .is_injectable_by(TRUSTED_SCRIPTLET_PERMISSION));
         }
 
-        let benign = resources
-            .iter()
-            .find(|r| r.name == "set-constant.js")
-            .unwrap();
-        assert_eq!(benign.permission.to_bits(), PermissionMask::default().to_bits());
+        for untrusted_name in ["set-constant.js", "cookie-remover.js"] {
+            let benign = resources.iter().find(|r| r.name == untrusted_name).unwrap();
+            assert_eq!(
+                benign.permission.to_bits(),
+                PermissionMask::default().to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn untrusted_lists_cannot_inject_privileged_scriptlets_and_session_storage_is_split() {
+        use adblock::lists::{FilterSet, ParseOptions};
+        use adblock::Engine;
+
+        let resources = standard_ubo_scriptlets();
+        let mut untrusted_set = FilterSet::new(true);
+        untrusted_set.add_filter_list(
+            [
+                "example.com##+js(set-attr, img, onload, alert(1))",
+                "example.com##+js(set-cookie, session, evil)",
+                "example.com##+js(set-local-storage-item, token, evil)",
+                "example.com##+js(set-session-storage-item, token, evil)",
+            ]
+            .join("\n"),
+            ParseOptions::default(),
+        );
+        let mut untrusted_engine = Engine::new_with_filter_set(untrusted_set);
+        untrusted_engine.use_resources(resources.clone());
+        let untrusted_res = untrusted_engine.url_cosmetic_resources("https://example.com/");
+        assert!(!untrusted_res.injected_script.contains("aetherSetAttr"));
+        assert!(!untrusted_res.injected_script.contains("aetherSetCookie"));
+        assert!(!untrusted_res
+            .injected_script
+            .contains("aetherSetLocalStorageItem"));
+        assert!(!untrusted_res
+            .injected_script
+            .contains("aetherSetSessionStorageItem"));
+
+        // Cookie remover stays available to untrusted lists and has NO cookie-setting path
+        let mut remover_set = FilterSet::new(true);
+        remover_set.add_filter_list(
+            "example.com##+js(cookie-remover, _ga, injected)".to_string(),
+            ParseOptions::default(),
+        );
+        let mut remover_engine = Engine::new_with_filter_set(remover_set);
+        remover_engine.use_resources(resources.clone());
+        let remover_res = remover_engine.url_cosmetic_resources("https://example.com/");
+        assert!(remover_res.injected_script.contains("aetherCookieRemover"));
+        assert!(!COOKIE_REMOVER_JS.contains("SameSite"));
+        assert!(!COOKIE_REMOVER_JS.contains("String(nameNeedle) + '=' + String(value)"));
+
+        // Trusted lists CAN inject set-session-storage-item (using window.sessionStorage, not localStorage)
+        let mut trusted_set = FilterSet::new(true);
+        trusted_set.add_filter_list(
+            "example.com##+js(set-session-storage-item, consent, true)".to_string(),
+            ParseOptions {
+                permissions: TRUSTED_SCRIPTLET_PERMISSION,
+                ..ParseOptions::default()
+            },
+        );
+        let mut trusted_engine = Engine::new_with_filter_set(trusted_set);
+        trusted_engine.use_resources(resources);
+        let trusted_res = trusted_engine.url_cosmetic_resources("https://example.com/");
+        assert!(trusted_res
+            .injected_script
+            .contains("aetherSetSessionStorageItem"));
+        assert!(trusted_res
+            .injected_script
+            .contains("window.sessionStorage"));
+        assert!(!trusted_res.injected_script.contains("window.localStorage"));
+    }
+
+    #[test]
+    fn hardened_scriptlet_js_blocks_proto_pollution_dangerous_attrs_and_cookie_injection() {
+        // Static checks on hardened JS payloads
+        assert!(SET_CONSTANT_JS.contains("__proto__"));
+        assert!(SET_CONSTANT_JS.contains("constructor"));
+        assert!(SET_CONSTANT_JS.contains("prototype"));
+        assert!(SET_ATTR_JS.contains("srcdoc"));
+        assert!(SET_ATTR_JS.contains("xlink:href"));
+        assert!(SET_ATTR_JS.contains("formaction"));
+
+        // Optional behavioral & syntax verification with Node.js if installed
+        let Ok(check) = std::process::Command::new("node").arg("--version").output() else {
+            return;
+        };
+        if !check.status.success() {
+            return;
+        }
+
+        let probe_script = format!(
+            r#"
+const assert = require('assert');
+const window = {{
+  localStorage: {{ store: {{}}, setItem(k,v){{ this.store[k]=v; }}, removeItem(k){{ delete this.store[k]; }} }},
+  sessionStorage: {{ store: {{}}, setItem(k,v){{ this.store[k]=v; }}, removeItem(k){{ delete this.store[k]; }} }}
+}};
+const document = {{
+  cookie: '',
+  documentElement: null,
+  querySelectorAll: () => [{{ attrs: {{}}, setAttribute(k, v) {{ this.attrs[k] = v; }} }}]
+}};
+const elCapture = [];
+document.querySelectorAll = () => [{{ setAttribute(k, v) {{ elCapture.push([k, v]); }} }}];
+
+{SET_CONSTANT_JS}
+{SET_ATTR_JS}
+{SET_COOKIE_JS}
+{COOKIE_REMOVER_JS}
+{SET_LOCAL_STORAGE_ITEM_JS}
+{SET_SESSION_STORAGE_ITEM_JS}
+
+// 1. set-constant blocks __proto__/constructor/prototype and arbitrary untrusted strings
+aetherSetConstant('__proto__.polluted', 'true');
+aetherSetConstant('foo.constructor.prototype.polluted', 'true');
+aetherSetConstant('safe.arbitraryStr', 'alert(1)');
+assert.strictEqual(({{}}).polluted, undefined);
+assert.strictEqual(window.safe, undefined);
+aetherSetConstant('safe.flag', 'true');
+aetherSetConstant('safe.count', '42');
+assert.strictEqual(window.safe.flag, true);
+assert.strictEqual(window.safe.count, 42);
+
+// 2. set-attr blocks on*, src, srcdoc, href, xlink:href, action, formaction, style, data
+for (const badAttr of ['onload', 'ONCLICK', 'src', 'srcdoc', 'href', 'xlink:href', 'action', 'formaction', 'style', 'data']) {{
+  aetherSetAttr('div', badAttr, 'x');
+}}
+assert.strictEqual(elCapture.length, 0);
+aetherSetAttr('div', 'aria-hidden', 'true');
+assert.deepStrictEqual(elCapture, [['aria-hidden', 'true']]);
+
+// 3. set-cookie rejects semicolons, control chars, '=' in name, and unsafe payloads
+aetherSetCookie('evil;Path=/', '1');
+aetherSetCookie('ok', '1; Secure');
+aetherSetCookie('ok', 'val\r\nSet-Cookie: x=1');
+aetherSetCookie('ok', '<script>alert(1)</script>');
+assert.strictEqual(document.cookie, '');
+aetherSetCookie('consent', 'accepted');
+assert.ok(document.cookie.startsWith('consent=accepted;'));
+
+// 4. localStorage & sessionStorage operate on their own distinct stores
+aetherSetLocalStorageItem('k1', 'v1');
+aetherSetSessionStorageItem('k2', 'v2');
+assert.strictEqual(window.localStorage.store.k1, 'v1');
+assert.strictEqual(window.localStorage.store.k2, undefined);
+assert.strictEqual(window.sessionStorage.store.k2, 'v2');
+assert.strictEqual(window.sessionStorage.store.k1, undefined);
+"#
+        );
+
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&probe_script)
+            .output()
+            .expect("node execution");
+        assert!(
+            output.status.success(),
+            "Node.js scriptlet verification failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -1970,6 +2226,8 @@ mod tests {
         assert!(js.contains("ancestorOrigins[location.ancestorOrigins.length - 1]"));
         assert!(js.contains("document.referrer"));
         assert!(js.contains("window !== window.top && !topHost"));
-        assert!(js.contains("'opaque-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)"));
+        assert!(js.contains(
+            "'opaque-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)"
+        ));
     }
 }

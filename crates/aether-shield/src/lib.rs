@@ -10,6 +10,7 @@ pub mod snapshot;
 pub mod threat;
 pub mod updater;
 
+use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, Hasher};
@@ -88,10 +89,10 @@ pub(crate) struct OriginBlockEntry {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ParsedUrlParts {
-    pub(crate) scheme: String,
-    pub(crate) host: String,
-    pub(crate) path: String,
+pub(crate) struct ParsedUrlParts<'a> {
+    pub(crate) scheme: Cow<'a, str>,
+    pub(crate) host: Cow<'a, str>,
+    pub(crate) path: Cow<'a, str>,
 }
 
 pub struct ShieldEngine {
@@ -286,7 +287,10 @@ impl ShieldEngine {
     }
 
     /// Sets or updates a per-site Shield override keyed by normalized hostname.
-    pub fn set_site_override(&mut self, mut site_override: SiteShieldOverride) -> SiteShieldOverride {
+    pub fn set_site_override(
+        &mut self,
+        mut site_override: SiteShieldOverride,
+    ) -> SiteShieldOverride {
         let host = normalize_hostname(&site_override.host);
         site_override.host = host.clone();
         if !host.is_empty() {
@@ -449,33 +453,34 @@ impl ShieldEngine {
             return allow_decision();
         }
 
-        // Extract source host via zero-Url::parse fast path when HTTP(S); otherwise fall back to whitelist check.
+        // Extract source host via zero-allocation Cow fast path when HTTP(S); otherwise fall back to whitelist check.
         let source_is_http =
             source_url.starts_with("http://") || source_url.starts_with("https://");
-        let (parsed_source_host, source_whitelisted): (Option<String>, bool) = if source_is_http {
-            let src_host = extract_host_fast(source_url)
-                .unwrap_or_else(|| normalize_hostname(source_url));
-            let wl = self.is_whitelisted_host(&src_host);
-            (Some(src_host), wl)
-        } else {
-            let wl = !source_url.is_empty() && self.is_whitelisted(source_url);
-            (None, wl)
-        };
+        let (parsed_source_host, source_whitelisted): (Option<Cow<'_, str>>, bool) =
+            if source_is_http {
+                let src_host = extract_host_fast_cow(source_url)
+                    .unwrap_or_else(|| Cow::Owned(normalize_hostname(source_url)));
+                let wl = self.is_whitelisted_host(src_host.as_ref());
+                (Some(src_host), wl)
+            } else {
+                let wl = !source_url.is_empty() && self.is_whitelisted(source_url);
+                (None, wl)
+            };
 
         // Parse request URL once into scheme/host/path parts used across whitelist, exemption, and policy checks.
         let Some(req_parts) = parse_url_parts(url) else {
             return allow_decision();
         };
-        if !matches!(req_parts.scheme.as_str(), "http" | "https" | "ws" | "wss")
+        if !matches!(req_parts.scheme.as_ref(), "http" | "https" | "ws" | "wss")
             || req_parts.host.is_empty()
-            || is_local_host(&req_parts.host)
+            || is_local_host(req_parts.host.as_ref())
         {
             return allow_decision();
         }
 
         let (effective_source, effective_source_host) = match parsed_source_host.as_deref() {
             Some(src_host) => (source_url, src_host),
-            None => ("", req_parts.host.as_str()),
+            None => ("", req_parts.host.as_ref()),
         };
 
         let policy = self.effective_policy_for_host(effective_source_host);
@@ -516,8 +521,8 @@ impl ShieldEngine {
         if should_check_malware {
             let res = self.malware_engine.check_network_request(&request);
             if res.should_block() {
-                let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
-                let cat = if is_cryptominer(url, matched_rule.as_deref()) {
+                let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.as_deref());
+                let cat = if is_cryptominer(url, matched_rule) {
                     "cryptominer"
                 } else {
                     "malware"
@@ -530,7 +535,7 @@ impl ShieldEngine {
                     self.record_block(cat, tab_id, effective_source_host, false);
                     return build_block_decision(
                         cat,
-                        matched_rule,
+                        matched_rule.map(str::to_string),
                         res.redirect.as_deref(),
                         url,
                         normalized_type,
@@ -546,8 +551,8 @@ impl ShieldEngine {
 
         // Strict path-only exemption for standard ACME/OIDC `.well-known`, WAF challenges & SSO
         if is_exempt_infrastructure_path_parts(
-            &req_parts.host,
-            &req_parts.path,
+            req_parts.host.as_ref(),
+            req_parts.path.as_ref(),
             parsed_source_host.as_deref().unwrap_or(""),
             normalized_type,
         ) {
@@ -597,8 +602,8 @@ impl ShieldEngine {
         if policy.block_annoyances || policy.block_cookie_banners {
             let res = self.annoyance_engine.check_network_request(&request);
             if res.should_block() {
-                let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.clone());
-                let is_cookie_cmp = is_cookie_banner_request(url, matched_rule.as_deref());
+                let matched_rule = res.filter.as_ref().and_then(|f| f.raw_line.as_deref());
+                let is_cookie_cmp = is_cookie_banner_request(url, matched_rule);
                 let should_enforce = if is_cookie_cmp {
                     policy.block_cookie_banners
                 } else {
@@ -609,7 +614,7 @@ impl ShieldEngine {
                     self.record_block(cat, tab_id, effective_source_host, is_cookie_cmp);
                     return build_block_decision(
                         cat,
-                        matched_rule,
+                        matched_rule.map(str::to_string),
                         res.redirect.as_deref(),
                         url,
                         normalized_type,
@@ -827,9 +832,31 @@ pub(crate) fn host_matches_domain(host: &str, domain: &str) -> bool {
     matches!(prefix_len, Some(idx) if host.as_bytes().get(idx) == Some(&b'.') && host.ends_with(domain))
 }
 
+pub(crate) fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if hb.len() < nb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+#[inline]
+fn ascii_lowercase_cow(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(s.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
 /// Fast, zero-`Url::parse` host extractor for ASCII `http(s)://` and `ws(s)://` URLs.
-/// Falls back to `None` when userinfo (`@`), IPv6 brackets, or non-ASCII IDNA are present.
-pub(crate) fn extract_host_fast(raw_url: &str) -> Option<String> {
+/// Borrows directly when already lowercase ASCII and falls back to `None` when userinfo (`@`),
+/// IPv6 brackets, or non-ASCII IDNA are present.
+pub(crate) fn extract_host_fast_cow<'a>(raw_url: &'a str) -> Option<Cow<'a, str>> {
     let trimmed = raw_url.trim();
     if !trimmed.is_ascii() {
         return None;
@@ -852,10 +879,15 @@ pub(crate) fn extract_host_fast(raw_url: &str) -> Option<String> {
     if host.is_empty() {
         return None;
     }
-    Some(host.to_ascii_lowercase())
+    Some(ascii_lowercase_cow(host))
 }
 
-pub(crate) fn parse_url_parts(raw_url: &str) -> Option<ParsedUrlParts> {
+#[cfg(test)]
+pub(crate) fn extract_host_fast(raw_url: &str) -> Option<String> {
+    extract_host_fast_cow(raw_url).map(Cow::into_owned)
+}
+
+pub(crate) fn parse_url_parts<'a>(raw_url: &'a str) -> Option<ParsedUrlParts<'a>> {
     let trimmed = raw_url.trim();
     if trimmed.is_ascii() {
         let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
@@ -887,13 +919,13 @@ pub(crate) fn parse_url_parts(raw_url: &str) -> Option<ParsedUrlParts> {
                     let path_end = after_auth.find(['?', '#']).unwrap_or(after_auth.len());
                     let raw_path = &after_auth[..path_end];
                     let path = if raw_path.is_empty() {
-                        "/".to_string()
+                        Cow::Borrowed("/")
                     } else {
-                        raw_path.to_ascii_lowercase()
+                        ascii_lowercase_cow(raw_path)
                     };
                     return Some(ParsedUrlParts {
-                        scheme: scheme.to_string(),
-                        host: host.to_ascii_lowercase(),
+                        scheme: Cow::Borrowed(scheme),
+                        host: ascii_lowercase_cow(host),
                         path,
                     });
                 }
@@ -902,12 +934,14 @@ pub(crate) fn parse_url_parts(raw_url: &str) -> Option<ParsedUrlParts> {
     }
 
     let parsed = url::Url::parse(raw_url).ok()?;
-    let scheme = parsed.scheme().to_ascii_lowercase();
-    let host = parsed
-        .host_str()
-        .map(normalize_host_str)
-        .unwrap_or_default();
-    let path = parsed.path().to_ascii_lowercase();
+    let scheme = Cow::Owned(parsed.scheme().to_ascii_lowercase());
+    let host = Cow::Owned(
+        parsed
+            .host_str()
+            .map(normalize_host_str)
+            .unwrap_or_default(),
+    );
+    let path = Cow::Owned(parsed.path().to_ascii_lowercase());
     Some(ParsedUrlParts { scheme, host, path })
 }
 
@@ -956,8 +990,8 @@ pub(crate) fn normalize_host_str(host: &str) -> String {
 }
 
 pub(crate) fn normalize_hostname(input: &str) -> String {
-    if let Some(fast) = extract_host_fast(input) {
-        return fast;
+    if let Some(fast) = extract_host_fast_cow(input) {
+        return fast.into_owned();
     }
     let trimmed = input.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
@@ -1082,8 +1116,7 @@ pub fn is_private_or_local_ip(ip: std::net::IpAddr) -> bool {
             // Deprecated site-local (fec0::/10)
             let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
             // Discard-only (100::/64)
-            let is_discard =
-                segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+            let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
 
             v6.is_loopback()
                 || v6.is_unspecified()
@@ -1120,19 +1153,40 @@ pub(crate) fn matches_domain_set(hostname: &str, set: &HashSet<String>) -> bool 
 }
 
 fn normalize_resource_type(raw: &str) -> &'static str {
-    match raw.to_ascii_lowercase().as_str() {
-        "mainframe" | "main_frame" | "document" => "document",
-        "subframe" | "sub_frame" | "subdocument" | "iframe" => "subdocument",
-        "script" => "script",
-        "stylesheet" | "css" => "stylesheet",
-        "image" | "img" => "image",
-        "font" => "font",
-        "xhr" | "fetch" | "xmlhttprequest" => "xmlhttprequest",
-        "media" => "media",
-        "websocket" => "websocket",
-        "ping" | "beacon" => "ping",
-        "object" => "object",
-        _ => "other",
+    if raw.eq_ignore_ascii_case("mainframe")
+        || raw.eq_ignore_ascii_case("main_frame")
+        || raw.eq_ignore_ascii_case("document")
+    {
+        "document"
+    } else if raw.eq_ignore_ascii_case("subframe")
+        || raw.eq_ignore_ascii_case("sub_frame")
+        || raw.eq_ignore_ascii_case("subdocument")
+        || raw.eq_ignore_ascii_case("iframe")
+    {
+        "subdocument"
+    } else if raw.eq_ignore_ascii_case("script") {
+        "script"
+    } else if raw.eq_ignore_ascii_case("stylesheet") || raw.eq_ignore_ascii_case("css") {
+        "stylesheet"
+    } else if raw.eq_ignore_ascii_case("image") || raw.eq_ignore_ascii_case("img") {
+        "image"
+    } else if raw.eq_ignore_ascii_case("font") {
+        "font"
+    } else if raw.eq_ignore_ascii_case("xhr")
+        || raw.eq_ignore_ascii_case("fetch")
+        || raw.eq_ignore_ascii_case("xmlhttprequest")
+    {
+        "xmlhttprequest"
+    } else if raw.eq_ignore_ascii_case("media") {
+        "media"
+    } else if raw.eq_ignore_ascii_case("websocket") {
+        "websocket"
+    } else if raw.eq_ignore_ascii_case("ping") || raw.eq_ignore_ascii_case("beacon") {
+        "ping"
+    } else if raw.eq_ignore_ascii_case("object") {
+        "object"
+    } else {
+        "other"
     }
 }
 
@@ -1329,11 +1383,9 @@ mod tests {
                 )
                 .blocked
         );
-        assert!(
-            restored
-                .check_main_frame_threat("https://malware-test.aether.invalid/")
-                .is_some()
-        );
+        assert!(restored
+            .check_main_frame_threat("https://malware-test.aether.invalid/")
+            .is_some());
     }
 
     #[test]
@@ -1428,16 +1480,27 @@ mod tests {
         assert!(!shield.is_url_allowed("about:srcdoc"));
 
         // view-source: only allowed when wrapping a valid single http(s):// URL
-        assert!(is_valid_view_source_url("view-source:https://example.com/page"));
+        assert!(is_valid_view_source_url(
+            "view-source:https://example.com/page"
+        ));
         assert!(shield.is_url_allowed("view-source:https://example.com/page"));
         assert!(shield.is_url_allowed("view-source:http://localhost:8080/"));
         assert!(!is_valid_view_source_url("view-source:javascript:alert(1)"));
-        assert!(!is_valid_view_source_url("view-source:file:///C:/Windows/win.ini"));
-        assert!(!is_valid_view_source_url("view-source:data:text/html,<h1>x</h1>"));
-        assert!(!is_valid_view_source_url("view-source:view-source:https://example.com"));
+        assert!(!is_valid_view_source_url(
+            "view-source:file:///C:/Windows/win.ini"
+        ));
+        assert!(!is_valid_view_source_url(
+            "view-source:data:text/html,<h1>x</h1>"
+        ));
+        assert!(!is_valid_view_source_url(
+            "view-source:view-source:https://example.com"
+        ));
         assert!(!shield.is_url_allowed("view-source:javascript:alert(1)"));
         assert!(!shield.is_url_allowed("view-source:view-source:https://example.com"));
-        assert_eq!(shield.sanitize_url("view-source:javascript:alert(1)"), "about:blank");
+        assert_eq!(
+            shield.sanitize_url("view-source:javascript:alert(1)"),
+            "about:blank"
+        );
 
         // Local safe file URL helper allows viewable docs/images while is_url_allowed keeps file:// blocked
         assert!(is_safe_local_file_url("file:///C:/Users/demo/report.pdf"));
@@ -1445,10 +1508,18 @@ mod tests {
         assert!(is_safe_local_file_url("file:///C:/Users/demo/photo.webp"));
         assert!(is_safe_local_file_url("file:///C:/Users/demo/notes.txt"));
         assert!(!is_safe_local_file_url("file:///C:/Users/demo/evil.exe"));
-        assert!(!is_safe_local_file_url("file://smb-server/share/report.pdf"));
-        assert!(!is_safe_local_file_url("file:///C:/Users/demo/../secret.txt"));
-        assert!(!is_safe_local_file_url("file:///C:/Users/demo%2f..%2fsecret.txt"));
-        assert!(!is_safe_local_file_url("file:///C:/Users/demo%5c..%5csecret.txt"));
+        assert!(!is_safe_local_file_url(
+            "file://smb-server/share/report.pdf"
+        ));
+        assert!(!is_safe_local_file_url(
+            "file:///C:/Users/demo/../secret.txt"
+        ));
+        assert!(!is_safe_local_file_url(
+            "file:///C:/Users/demo%2f..%2fsecret.txt"
+        ));
+        assert!(!is_safe_local_file_url(
+            "file:///C:/Users/demo%5c..%5csecret.txt"
+        ));
         assert!(!shield.is_url_allowed("file:///C:/Users/demo/report.pdf"));
 
         // Tracking param stripping returns accurate count and preserves OAuth / non-share params
@@ -1620,7 +1691,8 @@ mod tests {
     #[test]
     fn gpc_and_anti_fp_respect_auth_hosts_and_user_whitelist() {
         let mut cfg = ShieldConfig::default();
-        cfg.custom_whitelist.push("custom-bypass.example".to_string());
+        cfg.custom_whitelist
+            .push("custom-bypass.example".to_string());
         let shield = ShieldEngine::new(cfg);
 
         assert!(!shield.should_send_gpc_for("https://x.com/i/flow/login"));
@@ -1649,7 +1721,7 @@ mod tests {
         assert_eq!(src_parts.host, "sub.whitelisted.example");
         assert_eq!(src_parts.path, "/article");
         assert_eq!(
-            src_parts.host,
+            src_parts.host.as_ref(),
             normalize_hostname("HTTPS://Sub.Whitelisted.Example./article?a=1")
         );
         assert!(shield.is_whitelisted_host(&src_parts.host));
@@ -1756,9 +1828,10 @@ mod tests {
             "High-hit origin should be retained over 1-hit entries"
         );
         assert!(
-            shield
-                .per_origin_blocked
-                .contains_key(&format!("origin-{}.example", MAX_PER_ORIGIN_BLOCKED_ENTRIES + 449)),
+            shield.per_origin_blocked.contains_key(&format!(
+                "origin-{}.example",
+                MAX_PER_ORIGIN_BLOCKED_ENTRIES + 449
+            )),
             "Most recent origin should be present"
         );
     }
@@ -1773,8 +1846,12 @@ mod tests {
         shield.toggle_whitelist("safe.example.org");
         let updated_wildcard = shield.cosmetic_script("*");
         assert!(updated_wildcard.contains("safe.example.org"));
-        assert!(shield.cosmetic_script("https://safe.example.org/").is_empty());
-        assert!(shield.site_cosmetic_delta_script("https://safe.example.org/").is_empty());
+        assert!(shield
+            .cosmetic_script("https://safe.example.org/")
+            .is_empty());
+        assert!(shield
+            .site_cosmetic_delta_script("https://safe.example.org/")
+            .is_empty());
 
         let yt_delta = shield.site_cosmetic_delta_script("https://www.youtube.com/watch?v=abc");
         assert!(!yt_delta.is_empty());
@@ -1862,11 +1939,13 @@ mod tests {
                     id: "urlhaus-malware".to_string(),
                     category: updater::FilterCategory::Malware,
                     content: "||test.malware.test^".to_string(),
+                    is_trusted: true,
                 },
                 updater::CategorizedRuleList {
                     id: "easyprivacy".to_string(),
                     category: updater::FilterCategory::Tracker,
                     content: "||cross-exempt.example^".to_string(),
+                    is_trusted: true,
                 },
             ],
             vec![
@@ -1933,6 +2012,7 @@ mod tests {
                 id: "urlhaus-malware".to_string(),
                 category: updater::FilterCategory::Malware,
                 content: "||test.malware.test^".to_string(),
+                is_trusted: true,
             }],
             vec![FilterListStatus {
                 id: "urlhaus-malware".to_string(),
@@ -2025,7 +2105,14 @@ mod tests {
             );
         }
 
-        for allowed in ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700:4700::1111", "2001:4860:4860::8888", "::ffff:1.1.1.1"] {
+        for allowed in [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.216.34",
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+            "::ffff:1.1.1.1",
+        ] {
             let ip: std::net::IpAddr = allowed.parse().unwrap();
             assert!(
                 !is_private_or_local_ip(ip),
@@ -2259,7 +2346,11 @@ mod tests {
             aether_core::models::now_millis()
         ));
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("easylist.txt"), "||third-party-only.example^$third-party\n").unwrap();
+        fs::write(
+            dir.join("easylist.txt"),
+            "||third-party-only.example^$third-party\n",
+        )
+        .unwrap();
         fs::write(dir.join("easyprivacy.txt"), "||disabled-tracker.example^\n").unwrap();
 
         let mut cfg = ShieldConfig {

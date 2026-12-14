@@ -11,12 +11,12 @@ use tokio::task::JoinSet;
 use crate::doh::DohResolver;
 use crate::dpi::{read_tls_client_hello, write_initial_flight, write_initial_http_request};
 use crate::security::{
-    check_resolved_socket_addr, is_cloud_metadata_target, is_lan_or_local_host,
-    is_self_loop_target, parse_connect_target, parse_http_proxy_target, SecurityError,
-    MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_BYTES,
+    check_resolved_socket_addr_ports, is_blocked_ip, is_cloud_metadata_target,
+    is_lan_or_local_host, is_self_loop_target_ports, parse_connect_target, parse_http_proxy_target,
+    SecurityError, MAX_CONCURRENT_CONNECTIONS, MAX_HEADER_BYTES,
 };
 use crate::tor::{TorConnectError, TorEngine};
-use crate::upstream::{connect_via_upstream, parse_upstream_proxy_url};
+use crate::upstream::{connect_via_upstream_ports, parse_upstream_proxy_url};
 use crate::{TunnelMode, TunnelRuntimeConfig};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -24,6 +24,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
 const MAX_CONNECT_CANDIDATES: usize = 6;
 const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+const MAX_OVERLOAD_RESPONDER_TASKS: usize = 32;
 
 /// Shared runtime state read by the local loopback HTTP/1.1 switchboard proxy.
 pub struct ProxySharedState {
@@ -38,6 +39,7 @@ pub struct ProxySharedState {
     pub mode_epoch: AtomicU64,
     pub mode_epoch_tx: watch::Sender<u64>,
     pub local_proxy_port: AtomicU16,
+    pub bound_proxy_ports: RwLock<Vec<u16>>,
     pub proxy_auth_token: RwLock<Option<String>>,
     pub proxy_config_error: RwLock<Option<String>>,
 }
@@ -51,10 +53,7 @@ impl ProxySharedState {
     }
 
     pub fn current_config(&self) -> TunnelRuntimeConfig {
-        self.config
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.config.read().map(|g| g.clone()).unwrap_or_default()
     }
 
     pub fn current_proxy_auth_token(&self) -> Option<String> {
@@ -72,10 +71,7 @@ impl ProxySharedState {
     }
 
     pub fn current_proxy_config_error(&self) -> Option<String> {
-        self.proxy_config_error
-            .read()
-            .ok()
-            .and_then(|g| g.clone())
+        self.proxy_config_error.read().ok().and_then(|g| g.clone())
     }
 
     pub fn set_proxy_config_error(&self, err: Option<String>) {
@@ -92,6 +88,30 @@ impl ProxySharedState {
 
     pub fn subscribe_mode_epoch(&self) -> watch::Receiver<u64> {
         self.mode_epoch_tx.subscribe()
+    }
+
+    pub fn add_bound_proxy_port(&self, port: u16) {
+        if port == 0 {
+            return;
+        }
+        if let Ok(mut guard) = self.bound_proxy_ports.write() {
+            if !guard.contains(&port) {
+                guard.push(port);
+            }
+        }
+    }
+
+    pub fn bound_proxy_ports_snapshot(&self) -> Vec<u16> {
+        let mut ports = self
+            .bound_proxy_ports
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let primary = self.local_proxy_port.load(Ordering::Acquire);
+        if primary != 0 && !ports.contains(&primary) {
+            ports.push(primary);
+        }
+        ports
     }
 }
 
@@ -142,6 +162,7 @@ pub fn spawn_listener_accept_loop(
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+    let overload_semaphore = Arc::new(Semaphore::new(MAX_OVERLOAD_RESPONDER_TASKS));
 
     tokio::spawn(async move {
         loop {
@@ -153,19 +174,24 @@ pub fn spawn_listener_accept_loop(
                     match accept_res {
                         Ok((stream, _peer)) => {
                             let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
-                                tokio::spawn(async move {
-                                    let mut s = stream;
-                                    let _ = tokio::time::timeout(
-                                        Duration::from_secs(2),
-                                        write_http_error(
-                                            &mut s,
-                                            503,
-                                            "Service Unavailable",
-                                            "Too many concurrent connections",
-                                        ),
-                                    )
-                                    .await;
-                                });
+                                if let Ok(overload_permit) =
+                                    Arc::clone(&overload_semaphore).try_acquire_owned()
+                                {
+                                    tokio::spawn(async move {
+                                        let _overload_permit = overload_permit;
+                                        let mut s = stream;
+                                        let _ = tokio::time::timeout(
+                                            Duration::from_secs(2),
+                                            write_http_error(
+                                                &mut s,
+                                                503,
+                                                "Service Unavailable",
+                                                "Too many concurrent connections",
+                                            ),
+                                        )
+                                        .await;
+                                    });
+                                }
                                 continue;
                             };
 
@@ -293,10 +319,7 @@ pub async fn start_loopback_proxy_with_preferred_port(
     Ok(port)
 }
 
-async fn handle_client(
-    mut client: TcpStream,
-    state: Arc<ProxySharedState>,
-) -> std::io::Result<()> {
+async fn handle_client(mut client: TcpStream, state: Arc<ProxySharedState>) -> std::io::Result<()> {
     let _ = client.set_nodelay(true);
 
     let (head_bytes, leftover) = match read_http_head(&mut client).await {
@@ -339,8 +362,17 @@ async fn handle_client(
         }
     };
 
-    if request_line.chars().any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control()) {
-        write_http_error(&mut client, 400, "Bad Request", "Malformed HTTP request line").await?;
+    if request_line
+        .chars()
+        .any(|c| c == '\r' || c == '\n' || c == '\0' || c.is_control())
+    {
+        write_http_error(
+            &mut client,
+            400,
+            "Bad Request",
+            "Malformed HTTP request line",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -367,7 +399,8 @@ async fn handle_client(
     }
 
     if method.eq_ignore_ascii_case("CONNECT") {
-        handle_connect(client, target, leftover, state).await
+        let strict_no_lan = has_strict_no_lan_header(&header_lines);
+        handle_connect(client, target, leftover, state, strict_no_lan).await
     } else {
         handle_plain_http(
             client,
@@ -403,23 +436,33 @@ enum TunnelConnectErr {
     Connect(ConnectError),
 }
 
+fn has_strict_no_lan_header(header_lines: &[&str]) -> bool {
+    header_lines.iter().any(|line| {
+        line.split_once(':').is_some_and(|(name, val)| {
+            name.trim().eq_ignore_ascii_case("x-aether-no-lan")
+                && matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true")
+        })
+    })
+}
+
 async fn connect_doh_or_direct(
     host: &str,
     port: u16,
-    local_port: u16,
+    local_ports: &[u16],
     doh: &DohResolver,
     use_doh_if_public: bool,
+    block_private_ips: bool,
 ) -> Result<TcpStream, TunnelConnectErr> {
     if use_doh_if_public && !is_lan_or_local_host(host) {
         let ips = doh
             .resolve_host(host)
             .await
             .map_err(|_| TunnelConnectErr::DohFailed)?;
-        connect_via_addrs(&ips, port, local_port)
+        connect_via_addrs(&ips, port, local_ports, block_private_ips)
             .await
             .map_err(TunnelConnectErr::Connect)
     } else {
-        connect_direct(host, port, local_port)
+        connect_direct(host, port, local_ports, block_private_ips)
             .await
             .map_err(TunnelConnectErr::Connect)
     }
@@ -451,7 +494,12 @@ async fn write_with_handshake_timeout<W: AsyncWrite + Unpin>(
         Ok::<(), std::io::Error>(())
     })
     .await
-    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy handshake write timeout"))?
+    .map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "proxy handshake write timeout",
+        )
+    })?
 }
 
 async fn handle_connect(
@@ -459,6 +507,7 @@ async fn handle_connect(
     target: &str,
     leftover: Vec<u8>,
     state: Arc<ProxySharedState>,
+    strict_no_lan: bool,
 ) -> std::io::Result<()> {
     let (host, port) = match parse_connect_target(target) {
         Ok(parsed) => parsed,
@@ -467,14 +516,26 @@ async fn handle_connect(
             return Ok(());
         }
     };
-    if is_cloud_metadata_target(&host) {
+    if is_cloud_metadata_target(&host) || (strict_no_lan && is_lan_or_local_host(&host)) {
         state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-        write_http_error(&mut client, 403, "Forbidden", "Cloud metadata target blocked").await?;
+        write_http_error(
+            &mut client,
+            403,
+            "Forbidden",
+            "Cloud metadata target blocked",
+        )
+        .await?;
         return Ok(());
     }
-    let local_port = state.local_proxy_port.load(Ordering::Acquire);
-    if is_self_loop_target(&host, port, local_port) {
-        write_http_error(&mut client, 403, "Forbidden", "Self-referential proxy loop blocked").await?;
+    let local_ports = state.bound_proxy_ports_snapshot();
+    if is_self_loop_target_ports(&host, port, &local_ports) {
+        write_http_error(
+            &mut client,
+            403,
+            "Forbidden",
+            "Self-referential proxy loop blocked",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -485,7 +546,8 @@ async fn handle_connect(
 
     match mode {
         TunnelMode::Off => {
-            let mut upstream = match connect_direct(&host, port, local_port).await {
+            let mut upstream = match connect_direct(&host, port, &local_ports, strict_no_lan).await
+            {
                 Ok(s) => s,
                 Err(e) => {
                     write_connect_error(&mut client, &state, e).await?;
@@ -515,14 +577,22 @@ async fn handle_connect(
             .await
         }
         TunnelMode::Doh => {
-            let mut upstream =
-                match connect_doh_or_direct(&host, port, local_port, &state.doh, true).await {
-                    Ok(s) => s,
-                    Err(e) => {
-                        write_tunnel_connect_error(&mut client, &state, e).await?;
-                        return Ok(());
-                    }
-                };
+            let mut upstream = match connect_doh_or_direct(
+                &host,
+                port,
+                &local_ports,
+                &state.doh,
+                true,
+                strict_no_lan,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    write_tunnel_connect_error(&mut client, &state, e).await?;
+                    return Ok(());
+                }
+            };
             write_with_handshake_timeout(
                 &mut client,
                 b"HTTP/1.1 200 Connection Established\r\n\r\n",
@@ -549,9 +619,10 @@ async fn handle_connect(
             let mut upstream = match connect_doh_or_direct(
                 &host,
                 port,
-                local_port,
+                &local_ports,
                 &state.doh,
                 state.doh.is_enabled(),
+                strict_no_lan,
             )
             .await
             {
@@ -617,7 +688,11 @@ async fn handle_connect(
             let mut circuit_rx = state.tor.subscribe_circuit_epoch();
             let initial_circuit_epoch = *circuit_rx.borrow();
             // Fail-closed: NEVER resolve locally or fall back to direct/DoH/FastDpi.
-            let mut tor_stream = match state.tor.connect(&host, port, cfg.block_lan_in_tor).await {
+            let mut tor_stream = match state
+                .tor
+                .connect(&host, port, cfg.block_lan_in_tor || strict_no_lan)
+                .await
+            {
                 Ok(s) => s,
                 Err(TorConnectError::BlockedTarget(_)) => {
                     state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
@@ -685,7 +760,9 @@ async fn handle_connect(
                 .await?;
                 return Ok(());
             };
-            if is_cloud_metadata_target(&upstream_cfg.host) {
+            if is_cloud_metadata_target(&upstream_cfg.host)
+                || (strict_no_lan && is_lan_or_local_host(&upstream_cfg.host))
+            {
                 state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
                 write_http_error(
                     &mut client,
@@ -696,13 +773,13 @@ async fn handle_connect(
                 .await?;
                 return Ok(());
             }
-            let local_port = state.local_proxy_port.load(Ordering::Acquire);
-            let mut upstream = match connect_via_upstream(
+            let local_ports = state.bound_proxy_ports_snapshot();
+            let mut upstream = match connect_via_upstream_ports(
                 &upstream_cfg,
                 &host,
                 port,
                 &state.doh,
-                local_port,
+                &local_ports,
             )
             .await
             {
@@ -753,6 +830,7 @@ async fn handle_plain_http(
     leftover: Vec<u8>,
     state: Arc<ProxySharedState>,
 ) -> std::io::Result<()> {
+    let strict_no_lan = has_strict_no_lan_header(header_lines);
     if !method.bytes().all(|b| b.is_ascii_alphabetic()) {
         write_http_error(&mut client, 400, "Bad Request", "Invalid HTTP method").await?;
         return Ok(());
@@ -765,19 +843,39 @@ async fn handle_plain_http(
             return Ok(());
         }
     };
-    if is_cloud_metadata_target(&parsed.host) {
+    if is_cloud_metadata_target(&parsed.host)
+        || (strict_no_lan && is_lan_or_local_host(&parsed.host))
+    {
         state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-        write_http_error(&mut client, 403, "Forbidden", "Cloud metadata target blocked").await?;
+        write_http_error(
+            &mut client,
+            403,
+            "Forbidden",
+            "Cloud metadata target blocked",
+        )
+        .await?;
         return Ok(());
     }
-    let local_port = state.local_proxy_port.load(Ordering::Acquire);
-    if is_self_loop_target(&parsed.host, parsed.port, local_port) {
-        write_http_error(&mut client, 403, "Forbidden", "Self-referential proxy loop blocked").await?;
+    let local_ports = state.bound_proxy_ports_snapshot();
+    if is_self_loop_target_ports(&parsed.host, parsed.port, &local_ports) {
+        write_http_error(
+            &mut client,
+            403,
+            "Forbidden",
+            "Self-referential proxy loop blocked",
+        )
+        .await?;
         return Ok(());
     }
 
     if validate_forwarded_headers(version, header_lines).is_err() {
-        write_http_error(&mut client, 400, "Bad Request", "Malformed or smuggled HTTP headers").await?;
+        write_http_error(
+            &mut client,
+            400,
+            "Bad Request",
+            "Malformed or smuggled HTTP headers",
+        )
+        .await?;
         return Ok(());
     }
 
@@ -797,7 +895,14 @@ async fn handle_plain_http(
 
     match mode {
         TunnelMode::Off => {
-            let mut upstream = match connect_direct(&parsed.host, parsed.port, local_port).await {
+            let mut upstream = match connect_direct(
+                &parsed.host,
+                parsed.port,
+                &local_ports,
+                strict_no_lan,
+            )
+            .await
+            {
                 Ok(s) => s,
                 Err(e) => {
                     write_connect_error(&mut client, &state, e).await?;
@@ -823,16 +928,22 @@ async fn handle_plain_http(
             .await
         }
         TunnelMode::Doh => {
-            let mut upstream =
-                match connect_doh_or_direct(&parsed.host, parsed.port, local_port, &state.doh, true)
-                    .await
-                {
-                    Ok(s) => s,
-                    Err(e) => {
-                        write_tunnel_connect_error(&mut client, &state, e).await?;
-                        return Ok(());
-                    }
-                };
+            let mut upstream = match connect_doh_or_direct(
+                &parsed.host,
+                parsed.port,
+                &local_ports,
+                &state.doh,
+                true,
+                strict_no_lan,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err(e) => {
+                    write_tunnel_connect_error(&mut client, &state, e).await?;
+                    return Ok(());
+                }
+            };
             write_with_handshake_timeout(&mut upstream, outgoing_req.as_bytes(), false).await?;
             if !leftover.is_empty() {
                 write_with_handshake_timeout(&mut upstream, &leftover, false).await?;
@@ -855,9 +966,10 @@ async fn handle_plain_http(
             let mut upstream = match connect_doh_or_direct(
                 &parsed.host,
                 parsed.port,
-                local_port,
+                &local_ports,
                 &state.doh,
                 state.doh.is_enabled(),
+                strict_no_lan,
             )
             .await
             {
@@ -903,46 +1015,54 @@ async fn handle_plain_http(
         TunnelMode::Tor => {
             let mut circuit_rx = state.tor.subscribe_circuit_epoch();
             let initial_circuit_epoch = *circuit_rx.borrow();
-            let mut tor_stream =
-                match state
-                    .tor
-                    .connect(&parsed.host, parsed.port, cfg.block_lan_in_tor)
-                    .await
-                {
-                    Ok(s) => s,
-                    Err(TorConnectError::BlockedTarget(_)) => {
-                        state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
-                        write_http_error(
-                            &mut client,
-                            403,
-                            "Forbidden",
-                            "Target blocked by Tor LAN/SSRF protection",
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                    Err(TorConnectError::NotReady(_)) => {
-                        write_http_error(
-                            &mut client,
-                            503,
-                            "Service Unavailable",
-                            "Tor is unavailable or still bootstrapping (fail-closed)",
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                    Err(TorConnectError::ConnectFailed(_)) => {
-                        write_http_error(
-                            &mut client,
-                            502,
-                            "Bad Gateway",
-                            "Tor exit stream connection failed",
-                        )
-                        .await?;
-                        return Ok(());
-                    }
-                };
-            write_with_handshake_timeout(&mut tor_stream, outgoing_req.as_bytes(), leftover.is_empty()).await?;
+            let mut tor_stream = match state
+                .tor
+                .connect(
+                    &parsed.host,
+                    parsed.port,
+                    cfg.block_lan_in_tor || strict_no_lan,
+                )
+                .await
+            {
+                Ok(s) => s,
+                Err(TorConnectError::BlockedTarget(_)) => {
+                    state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
+                    write_http_error(
+                        &mut client,
+                        403,
+                        "Forbidden",
+                        "Target blocked by Tor LAN/SSRF protection",
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                Err(TorConnectError::NotReady(_)) => {
+                    write_http_error(
+                        &mut client,
+                        503,
+                        "Service Unavailable",
+                        "Tor is unavailable or still bootstrapping (fail-closed)",
+                    )
+                    .await?;
+                    return Ok(());
+                }
+                Err(TorConnectError::ConnectFailed(_)) => {
+                    write_http_error(
+                        &mut client,
+                        502,
+                        "Bad Gateway",
+                        "Tor exit stream connection failed",
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            };
+            write_with_handshake_timeout(
+                &mut tor_stream,
+                outgoing_req.as_bytes(),
+                leftover.is_empty(),
+            )
+            .await?;
             if !leftover.is_empty() {
                 write_with_handshake_timeout(&mut tor_stream, &leftover, true).await?;
             }
@@ -971,7 +1091,9 @@ async fn handle_plain_http(
                 .await?;
                 return Ok(());
             };
-            if is_cloud_metadata_target(&upstream_cfg.host) {
+            if is_cloud_metadata_target(&upstream_cfg.host)
+                || (strict_no_lan && is_lan_or_local_host(&upstream_cfg.host))
+            {
                 state.blocked_leaks.fetch_add(1, Ordering::Relaxed);
                 write_http_error(
                     &mut client,
@@ -982,13 +1104,13 @@ async fn handle_plain_http(
                 .await?;
                 return Ok(());
             }
-            let local_port = state.local_proxy_port.load(Ordering::Acquire);
-            let mut upstream = match connect_via_upstream(
+            let local_ports = state.bound_proxy_ports_snapshot();
+            let mut upstream = match connect_via_upstream_ports(
                 &upstream_cfg,
                 &parsed.host,
                 parsed.port,
                 &state.doh,
-                local_port,
+                &local_ports,
             )
             .await
             {
@@ -1004,7 +1126,12 @@ async fn handle_plain_http(
                     return Ok(());
                 }
             };
-            write_with_handshake_timeout(&mut upstream, outgoing_req.as_bytes(), leftover.is_empty()).await?;
+            write_with_handshake_timeout(
+                &mut upstream,
+                outgoing_req.as_bytes(),
+                leftover.is_empty(),
+            )
+            .await?;
             if !leftover.is_empty() {
                 write_with_handshake_timeout(&mut upstream, &leftover, true).await?;
             }
@@ -1029,7 +1156,6 @@ async fn handle_plain_http(
 mod win_sock_exclusive {
     use std::net::TcpListener;
     use std::os::windows::io::{FromRawSocket, RawSocket};
-    use std::sync::Once;
 
     const AF_INET: i32 = 2;
     const SOCK_STREAM: i32 = 1;
@@ -1064,18 +1190,27 @@ mod win_sock_exclusive {
         fn WSAGetLastError() -> i32;
     }
 
-    pub(super) fn ensure_winsock_init() {
-        static INIT: Once = Once::new();
-        INIT.call_once(|| unsafe {
+    pub(super) fn ensure_winsock_init() -> std::io::Result<()> {
+        static INIT: std::sync::OnceLock<Result<(), i32>> = std::sync::OnceLock::new();
+        let res = INIT.get_or_init(|| unsafe {
             let mut data = WsaData { _buf: [0u64; 64] };
-            let _ = WSAStartup(0x0202, &mut data);
+            let rc = WSAStartup(0x0202, &mut data);
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(rc)
+            }
         });
+        match res {
+            Ok(()) => Ok(()),
+            Err(rc) => Err(std::io::Error::from_raw_os_error(*rc)),
+        }
     }
 
     /// Binds a `127.0.0.1:port` TCP listener with `SO_EXCLUSIVEADDRUSE` set before `bind()`
     /// so no unprivileged local process can hijack or co-bind the loopback proxy port.
     pub(super) fn bind_exclusive_loopback(port: u16) -> std::io::Result<TcpListener> {
-        ensure_winsock_init();
+        ensure_winsock_init()?;
         unsafe {
             let sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if sock == INVALID_SOCKET {
@@ -1122,9 +1257,11 @@ mod win_sock_exclusive {
 
 #[cfg(target_os = "windows")]
 mod win_dns {
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+    const AF_UNSPEC: i32 = 0;
     const AF_INET: i32 = 2;
+    const AF_INET6: i32 = 23;
     const SOCK_STREAM: i32 = 1;
     const IPPROTO_TCP: i32 = 6;
 
@@ -1137,6 +1274,15 @@ mod win_dns {
     }
 
     #[repr(C)]
+    struct SockAddrIn6 {
+        sin6_family: u16,
+        sin6_port: u16,
+        sin6_flowinfo: u32,
+        sin6_addr: [u8; 16],
+        sin6_scope_id: u32,
+    }
+
+    #[repr(C)]
     struct AddrInfoW {
         ai_flags: i32,
         ai_family: i32,
@@ -1144,7 +1290,7 @@ mod win_dns {
         ai_protocol: i32,
         ai_addrlen: usize,
         ai_canonname: *mut u16,
-        ai_addr: *mut SockAddrIn,
+        ai_addr: *const u8,
         ai_next: *mut AddrInfoW,
     }
 
@@ -1159,19 +1305,19 @@ mod win_dns {
         fn FreeAddrInfoW(p_addr_info: *mut AddrInfoW);
     }
 
-    pub(super) fn resolve_af_inet_ips(host: &str) -> std::io::Result<Vec<IpAddr>> {
-        super::win_sock_exclusive::ensure_winsock_init();
+    pub(super) fn resolve_ipv4_first_ips(host: &str) -> std::io::Result<Vec<IpAddr>> {
+        super::win_sock_exclusive::ensure_winsock_init()?;
         let mut wide_host: Vec<u16> = host.encode_utf16().collect();
         wide_host.push(0);
 
         let hints = AddrInfoW {
             ai_flags: 0,
-            ai_family: AF_INET,
+            ai_family: AF_UNSPEC,
             ai_socktype: SOCK_STREAM,
             ai_protocol: IPPROTO_TCP,
             ai_addrlen: 0,
             ai_canonname: std::ptr::null_mut(),
-            ai_addr: std::ptr::null_mut(),
+            ai_addr: std::ptr::null(),
             ai_next: std::ptr::null_mut(),
         };
 
@@ -1179,11 +1325,12 @@ mod win_dns {
         let rc = unsafe { GetAddrInfoW(wide_host.as_ptr(), std::ptr::null(), &hints, &mut res) };
         if rc != 0 {
             return Err(std::io::Error::other(format!(
-                "GetAddrInfoW(AF_INET) failed with Winsock error {rc}"
+                "GetAddrInfoW(AF_UNSPEC) failed with Winsock error {rc}"
             )));
         }
 
-        let mut ips = Vec::new();
+        let mut v4_ips = Vec::new();
+        let mut v6_ips = Vec::new();
         unsafe {
             let mut cur = res;
             while !cur.is_null() {
@@ -1192,10 +1339,19 @@ mod win_dns {
                     && !info.ai_addr.is_null()
                     && info.ai_addrlen >= std::mem::size_of::<SockAddrIn>()
                 {
-                    let sa = &*info.ai_addr;
+                    let sa = std::ptr::read_unaligned(info.ai_addr.cast::<SockAddrIn>());
                     let ip = IpAddr::V4(Ipv4Addr::from(sa.sin_addr));
-                    if !ips.contains(&ip) {
-                        ips.push(ip);
+                    if !v4_ips.contains(&ip) {
+                        v4_ips.push(ip);
+                    }
+                } else if info.ai_family == AF_INET6
+                    && !info.ai_addr.is_null()
+                    && info.ai_addrlen >= std::mem::size_of::<SockAddrIn6>()
+                {
+                    let sa6 = std::ptr::read_unaligned(info.ai_addr.cast::<SockAddrIn6>());
+                    let ip = IpAddr::V6(Ipv6Addr::from(sa6.sin6_addr));
+                    if !v6_ips.contains(&ip) {
+                        v6_ips.push(ip);
                     }
                 }
                 cur = info.ai_next;
@@ -1204,7 +1360,8 @@ mod win_dns {
                 FreeAddrInfoW(res);
             }
         }
-        Ok(ips)
+        v4_ips.extend(v6_ips);
+        Ok(v4_ips)
     }
 }
 
@@ -1223,14 +1380,14 @@ pub(crate) async fn resolve_host_ipv4_first(host: &str, port: u16) -> std::io::R
     #[cfg(target_os = "windows")]
     {
         let host_owned = trimmed.to_string();
-        if let Ok(Ok(Ok(v4_ips))) = tokio::time::timeout(
+        if let Ok(Ok(Ok(ips))) = tokio::time::timeout(
             CONNECT_TIMEOUT,
-            tokio::task::spawn_blocking(move || win_dns::resolve_af_inet_ips(&host_owned)),
+            tokio::task::spawn_blocking(move || win_dns::resolve_ipv4_first_ips(&host_owned)),
         )
         .await
         {
-            if !v4_ips.is_empty() {
-                return Ok(v4_ips);
+            if !ips.is_empty() {
+                return Ok(ips);
             }
         }
     }
@@ -1238,14 +1395,26 @@ pub(crate) async fn resolve_host_ipv4_first(host: &str, port: u16) -> std::io::R
     let addrs = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((trimmed, port)))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "DNS lookup timeout"))??;
-    let ips: Vec<IpAddr> = addrs.map(|sa| sa.ip()).collect();
-    if ips.is_empty() {
+    let mut v4_ips = Vec::new();
+    let mut v6_ips = Vec::new();
+    for sa in addrs {
+        let ip = sa.ip();
+        if ip.is_ipv4() {
+            if !v4_ips.contains(&ip) {
+                v4_ips.push(ip);
+            }
+        } else if !v6_ips.contains(&ip) {
+            v6_ips.push(ip);
+        }
+    }
+    v4_ips.extend(v6_ips);
+    if v4_ips.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AddrNotAvailable,
             "no IPs resolved",
         ));
     }
-    Ok(ips)
+    Ok(v4_ips)
 }
 
 enum ConnectError {
@@ -1256,10 +1425,17 @@ enum ConnectError {
 fn validate_resolved_ips(
     ips: &[IpAddr],
     port: u16,
-    local_proxy_port: u16,
+    local_proxy_ports: &[u16],
+    block_private_ips: bool,
 ) -> Result<(), SecurityError> {
     for &ip in ips {
-        check_resolved_socket_addr(SocketAddr::new(ip, port), local_proxy_port)?;
+        check_resolved_socket_addr_ports(SocketAddr::new(ip, port), local_proxy_ports)?;
+        if block_private_ips && is_blocked_ip(ip) {
+            return Err(SecurityError::BlockedTarget(format!(
+                "private/local resolved IP {} blocked by strict no-LAN policy",
+                ip
+            )));
+        }
     }
     Ok(())
 }
@@ -1267,21 +1443,24 @@ fn validate_resolved_ips(
 async fn connect_direct(
     host: &str,
     port: u16,
-    local_proxy_port: u16,
+    local_proxy_ports: &[u16],
+    block_private_ips: bool,
 ) -> Result<TcpStream, ConnectError> {
     let ips = resolve_host_ipv4_first(host, port)
         .await
         .map_err(ConnectError::Io)?;
-    connect_via_addrs(&ips, port, local_proxy_port).await
+    connect_via_addrs(&ips, port, local_proxy_ports, block_private_ips).await
 }
 
 async fn connect_via_addrs(
     ips: &[IpAddr],
     port: u16,
-    local_proxy_port: u16,
+    local_proxy_ports: &[u16],
+    block_private_ips: bool,
 ) -> Result<TcpStream, ConnectError> {
-    validate_resolved_ips(ips, port, local_proxy_port).map_err(ConnectError::Security)?;
-    connect_ips_happy_eyeballs_checked(ips, port, local_proxy_port).await
+    validate_resolved_ips(ips, port, local_proxy_ports, block_private_ips)
+        .map_err(ConnectError::Security)?;
+    connect_ips_happy_eyeballs_checked(ips, port, local_proxy_ports).await
 }
 
 /// Orders IP addresses for RFC 8305 Happy Eyeballs: interleaves IPv4 and IPv6
@@ -1307,12 +1486,12 @@ pub(crate) fn interleave_happy_eyeballs_ips(ips: &[IpAddr]) -> Vec<IpAddr> {
 }
 
 /// Connects to the first reachable address in `ips` using RFC 8305 staggered Happy Eyeballs racing.
-pub(crate) async fn connect_ips_happy_eyeballs(
+pub(crate) async fn connect_ips_happy_eyeballs_ports(
     ips: &[IpAddr],
     port: u16,
-    local_proxy_port: u16,
+    local_proxy_ports: &[u16],
 ) -> std::io::Result<TcpStream> {
-    connect_via_addrs(ips, port, local_proxy_port)
+    connect_via_addrs(ips, port, local_proxy_ports, false)
         .await
         .map_err(|e| match e {
             ConnectError::Security(sec) => {
@@ -1325,7 +1504,7 @@ pub(crate) async fn connect_ips_happy_eyeballs(
 async fn connect_ips_happy_eyeballs_checked(
     ips: &[IpAddr],
     port: u16,
-    local_proxy_port: u16,
+    local_proxy_ports: &[u16],
 ) -> Result<TcpStream, ConnectError> {
     let candidates = interleave_happy_eyeballs_ips(ips);
     if candidates.is_empty() {
@@ -1337,7 +1516,8 @@ async fn connect_ips_happy_eyeballs_checked(
 
     if candidates.len() == 1 {
         let addr = SocketAddr::new(candidates[0], port);
-        check_resolved_socket_addr(addr, local_proxy_port).map_err(ConnectError::Security)?;
+        check_resolved_socket_addr_ports(addr, local_proxy_ports)
+            .map_err(ConnectError::Security)?;
         let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
             .await
             .map_err(|_| {
@@ -1361,7 +1541,8 @@ async fn connect_ips_happy_eyeballs_checked(
     loop {
         if idx < candidates.len() {
             let addr = SocketAddr::new(candidates[idx], port);
-            check_resolved_socket_addr(addr, local_proxy_port).map_err(ConnectError::Security)?;
+            check_resolved_socket_addr_ports(addr, local_proxy_ports)
+                .map_err(ConnectError::Security)?;
             idx += 1;
             set.spawn(async move {
                 let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
@@ -1413,6 +1594,9 @@ async fn copy_half_with_idle<R, W>(
     reader: &mut R,
     writer: &mut W,
     bytes_counter: &AtomicU64,
+    epoch: std::time::Instant,
+    last_activity_ms: &Arc<AtomicU64>,
+    idle_timeout: Duration,
 ) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -1420,21 +1604,35 @@ where
 {
     let mut buf = [0u8; 16 * 1024];
     loop {
-        let n = match tokio::time::timeout(RELAY_IDLE_TIMEOUT, reader.read(&mut buf)).await {
-            Ok(Ok(0)) => {
-                let _ = writer.shutdown().await;
-                return Ok(());
-            }
-            Ok(Ok(n)) => n,
-            Ok(Err(e)) => return Err(e),
-            Err(_) => {
+        let n = loop {
+            let now_ms = epoch.elapsed().as_millis() as u64;
+            let last_ms = last_activity_ms.load(Ordering::Acquire);
+            let idle_elapsed = Duration::from_millis(now_ms.saturating_sub(last_ms));
+            if idle_elapsed >= idle_timeout {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "proxy relay idle timeout",
                 ));
             }
+            let remaining = idle_timeout.saturating_sub(idle_elapsed);
+            match tokio::time::timeout(remaining, reader.read(&mut buf)).await {
+                Ok(Ok(0)) => {
+                    let _ = writer.shutdown().await;
+                    return Ok(());
+                }
+                Ok(Ok(n)) => {
+                    last_activity_ms.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
+                    break n;
+                }
+                Ok(Err(e)) => return Err(e),
+                Err(_) => {
+                    // Re-check shared `last_activity_ms`: the opposite direction may have
+                    // transferred data recently (e.g. long >180s download or upload).
+                    continue;
+                }
+            }
         };
-        tokio::time::timeout(RELAY_IDLE_TIMEOUT, async {
+        tokio::time::timeout(idle_timeout, async {
             writer.write_all(&buf[..n]).await?;
             // Flushing ensures buffered streams like Arti Tor DataStream transmit cells immediately.
             writer.flush().await
@@ -1443,6 +1641,7 @@ where
         .map_err(|_| {
             std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy relay write timeout")
         })??;
+        last_activity_ms.store(epoch.elapsed().as_millis() as u64, Ordering::Release);
         bytes_counter.fetch_add(n as u64, Ordering::Relaxed);
     }
 }
@@ -1485,11 +1684,42 @@ where
     A: AsyncRead + AsyncWrite + Unpin,
     B: AsyncRead + AsyncWrite + Unpin,
 {
+    relay_bidirectional_with_timeout(client, upstream, bytes_counter, RELAY_IDLE_TIMEOUT).await
+}
+
+/// Relays bytes bidirectionally using a single shared `Arc<AtomicU64>` last-activity
+/// timestamp across both halves so active asymmetric downloads/uploads never time out.
+pub async fn relay_bidirectional_with_timeout<A, B>(
+    client: &mut A,
+    upstream: &mut B,
+    bytes_counter: &AtomicU64,
+    idle_timeout: Duration,
+) -> std::io::Result<()>
+where
+    A: AsyncRead + AsyncWrite + Unpin,
+    B: AsyncRead + AsyncWrite + Unpin,
+{
+    let epoch = std::time::Instant::now();
+    let last_activity_ms = Arc::new(AtomicU64::new(0));
     let (mut c_read, mut c_write) = tokio::io::split(client);
     let (mut u_read, mut u_write) = tokio::io::split(upstream);
     let res = tokio::try_join!(
-        copy_half_with_idle(&mut c_read, &mut u_write, bytes_counter),
-        copy_half_with_idle(&mut u_read, &mut c_write, bytes_counter),
+        copy_half_with_idle(
+            &mut c_read,
+            &mut u_write,
+            bytes_counter,
+            epoch,
+            &last_activity_ms,
+            idle_timeout,
+        ),
+        copy_half_with_idle(
+            &mut u_read,
+            &mut c_write,
+            bytes_counter,
+            epoch,
+            &last_activity_ms,
+            idle_timeout,
+        ),
     );
     match res {
         Ok(_) => Ok(()),
@@ -1761,7 +1991,9 @@ pub(crate) fn validate_forwarded_headers(
             if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
                 return Err("invalid Content-Length");
             }
-            let parsed_len = trimmed.parse::<u64>().map_err(|_| "Content-Length overflow")?;
+            let parsed_len = trimmed
+                .parse::<u64>()
+                .map_err(|_| "Content-Length overflow")?;
             if let Some(prev) = content_length {
                 if prev != parsed_len {
                     return Err("conflicting Content-Length headers");
@@ -1840,6 +2072,7 @@ pub(crate) fn build_forwarded_http_request(
                         | "proxy-authenticate"
                         | "te"
                         | "trailer"
+                        | "x-aether-no-lan"
                 )
                 || hop_by_hop.iter().any(|h| h == &name_lc)
             {
@@ -1909,14 +2142,8 @@ mod tests {
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
             "Sec-WebSocket-Version: 13",
         ];
-        let req = build_forwarded_http_request(
-            "GET",
-            "/ws",
-            "HTTP/1.1",
-            "2001:db8::1",
-            8080,
-            &headers,
-        );
+        let req =
+            build_forwarded_http_request("GET", "/ws", "HTTP/1.1", "2001:db8::1", 8080, &headers);
         assert!(req.contains("Host: [2001:db8::1]:8080\r\n"));
         assert!(req.contains("Upgrade: websocket\r\n"));
         assert!(req.ends_with("Connection: Upgrade\r\n\r\n"));
@@ -1975,7 +2202,8 @@ mod tests {
             "X-Drop: bye",
         ];
         assert!(validate_forwarded_headers("HTTP/1.1", &headers).is_ok());
-        let out = build_forwarded_http_request("POST", "/api", "HTTP/1.1", "example.com", 80, &headers);
+        let out =
+            build_forwarded_http_request("POST", "/api", "HTTP/1.1", "example.com", 80, &headers);
         assert!(out.contains("Host: example.com\r\n"));
         assert!(out.contains("Content-Length: 4\r\n"));
         assert!(!out.contains("X-Drop"));
@@ -1995,6 +2223,15 @@ mod tests {
         assert!(!local.is_empty());
         assert!(local[0].is_ipv4());
         assert!(resolve_host_ipv4_first("", 80).await.is_err());
+
+        // Strict no-LAN resolved IP validation blocks private IPs when requested
+        assert!(
+            validate_resolved_ips(&["127.0.0.1".parse().unwrap()], 80, &[47189], true).is_err()
+        );
+        assert!(
+            validate_resolved_ips(&["192.168.1.1".parse().unwrap()], 80, &[47189], true).is_err()
+        );
+        assert!(validate_resolved_ips(&["1.1.1.1".parse().unwrap()], 443, &[47189], true).is_ok());
     }
 
     #[test]
@@ -2032,12 +2269,12 @@ mod tests {
 
     #[tokio::test]
     async fn connect_via_addrs_blocks_resolved_self_loop_and_metadata_ips() {
-        let err = connect_via_addrs(&["127.0.0.1".parse().unwrap()], 47189, 47189)
+        let err = connect_via_addrs(&["127.0.0.1".parse().unwrap()], 47189, &[47189], false)
             .await
             .unwrap_err();
         assert!(matches!(err, ConnectError::Security(_)));
 
-        let err_v6 = connect_via_addrs(&["::1".parse().unwrap()], 47189, 47189)
+        let err_v6 = connect_via_addrs(&["::1".parse().unwrap()], 47189, &[47189], false)
             .await
             .unwrap_err();
         assert!(matches!(err_v6, ConnectError::Security(_)));
@@ -2048,15 +2285,17 @@ mod tests {
                 "169.254.169.254".parse().unwrap(),
             ],
             80,
-            47189,
+            &[47189],
+            false,
         )
         .await
         .unwrap_err();
         assert!(matches!(err_meta, ConnectError::Security(_)));
 
-        let err_meta_v6 = connect_via_addrs(&["fd00:ec2::254".parse().unwrap()], 80, 47189)
-            .await
-            .unwrap_err();
+        let err_meta_v6 =
+            connect_via_addrs(&["fd00:ec2::254".parse().unwrap()], 80, &[47189], false)
+                .await
+                .unwrap_err();
         assert!(matches!(err_meta_v6, ConnectError::Security(_)));
     }
 

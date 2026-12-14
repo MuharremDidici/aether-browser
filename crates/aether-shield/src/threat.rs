@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use aether_core::models::{CertificateSummary, SiteSecurityInfo};
 
 use crate::{
-    host_matches_domain, is_local_host, matches_domain_set, normalize_host_str,
-    normalize_hostname, ShieldEngine,
+    host_matches_domain, is_local_host, matches_domain_set, normalize_host_str, normalize_hostname,
+    ShieldEngine,
 };
 
 const CRYPTOMINER_MARKERS: &[&str] = &[
@@ -198,7 +198,10 @@ impl ShieldEngine {
         if scheme != "http" && scheme != "https" {
             return None;
         }
-        let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+        let host = parsed
+            .host_str()?
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
         if host.is_empty() || is_local_host(&host) {
             return None;
         }
@@ -206,9 +209,7 @@ impl ShieldEngine {
         // 1. Deceptive userinfo credential-in-URL phishing (e.g. https://google.com@evil.xyz)
         if !parsed.username().is_empty() {
             let user_lower = parsed.username().to_ascii_lowercase();
-            if user_lower.contains('.')
-                || PROTECTED_BRANDS.iter().any(|b| user_lower.contains(b))
-            {
+            if user_lower.contains('.') || PROTECTED_BRANDS.iter().any(|b| user_lower.contains(b)) {
                 return Some(ThreatInfo {
                     kind: "phishing".to_string(),
                     reason: format!(
@@ -400,43 +401,44 @@ impl ShieldEngine {
             };
         }
 
-        let candidate = if cleaned.contains("://")
-            || lower.starts_with("about:")
-            || lower.starts_with("blob:")
-        {
-            cleaned
-        } else {
-            let head = cleaned.split(['/', '?', '#']).next().unwrap_or("");
-            let mut host_part = head;
-            if !head.starts_with('[') {
-                if let Some((before_colon, _)) = head.split_once(':') {
-                    if !before_colon.eq_ignore_ascii_case("localhost") && !before_colon.contains('.') {
-                        return ("about:blank".to_string(), 0);
-                    }
-                    host_part = before_colon;
-                }
-            } else if let Some(end_bracket) = head.find(']') {
-                host_part = &head[..=end_bracket];
-            }
-            let norm_host = host_part
-                .trim_matches(['[', ']'])
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
-            let default_scheme = if norm_host == "localhost"
-                || norm_host.ends_with(".localhost")
-                || norm_host == "127.0.0.1"
-                || norm_host == "::1"
-                || norm_host
-                    .parse::<std::net::IpAddr>()
-                    .map(|ip| ip.is_loopback())
-                    .unwrap_or(false)
+        let candidate =
+            if cleaned.contains("://") || lower.starts_with("about:") || lower.starts_with("blob:")
             {
-                "http"
+                cleaned
             } else {
-                "https"
+                let head = cleaned.split(['/', '?', '#']).next().unwrap_or("");
+                let mut host_part = head;
+                if !head.starts_with('[') {
+                    if let Some((before_colon, _)) = head.split_once(':') {
+                        if !before_colon.eq_ignore_ascii_case("localhost")
+                            && !before_colon.contains('.')
+                        {
+                            return ("about:blank".to_string(), 0);
+                        }
+                        host_part = before_colon;
+                    }
+                } else if let Some(end_bracket) = head.find(']') {
+                    host_part = &head[..=end_bracket];
+                }
+                let norm_host = host_part
+                    .trim_matches(['[', ']'])
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                let default_scheme = if norm_host == "localhost"
+                    || norm_host.ends_with(".localhost")
+                    || norm_host == "127.0.0.1"
+                    || norm_host == "::1"
+                    || norm_host
+                        .parse::<std::net::IpAddr>()
+                        .map(|ip| ip.is_loopback())
+                        .unwrap_or(false)
+                {
+                    "http"
+                } else {
+                    "https"
+                };
+                format!("{default_scheme}://{cleaned}")
             };
-            format!("{default_scheme}://{cleaned}")
-        };
 
         if !self.is_url_allowed(&candidate) {
             return ("about:blank".to_string(), 0);
@@ -538,13 +540,11 @@ pub fn is_valid_view_source_url(raw_url: &str) -> bool {
 }
 
 /// Validates a user-initiated local `file://` URL for safe viewable document/image extensions
-/// (`.html`, `.htm`, `.pdf`, `.svg`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.txt`),
-/// rejecting remote UNC/SMB hosts, path traversal (`..`), and executable file types.
+/// (`.html`, `.htm`, `.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.txt`),
+/// rejecting remote UNC/SMB hosts, path traversal (`..`), SVG scripts, and executable file types.
 /// Note: Web-initiated `file://` navigations remain unconditionally blocked by `is_url_allowed`.
 pub fn is_safe_local_file_url(raw_url: &str) -> bool {
-    const SAFE_EXTS: &[&str] = &[
-        "html", "htm", "pdf", "svg", "png", "jpg", "jpeg", "webp", "txt",
-    ];
+    const SAFE_EXTS: &[&str] = &["html", "htm", "pdf", "png", "jpg", "jpeg", "webp", "txt"];
     let trimmed = raw_url.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
         return false;
@@ -553,10 +553,12 @@ pub fn is_safe_local_file_url(raw_url: &str) -> bool {
     if lower_trimmed.contains("%2f") || lower_trimmed.contains("%5c") {
         return false;
     }
-    if trimmed
-        .split(['/', '\\'])
-        .any(|seg| seg == ".." || seg.eq_ignore_ascii_case("%2e%2e") || seg.eq_ignore_ascii_case("%2e.") || seg.eq_ignore_ascii_case(".%2e"))
-    {
+    if trimmed.split(['/', '\\']).any(|seg| {
+        seg == ".."
+            || seg.eq_ignore_ascii_case("%2e%2e")
+            || seg.eq_ignore_ascii_case("%2e.")
+            || seg.eq_ignore_ascii_case(".%2e")
+    }) {
         return false;
     }
     let Ok(parsed) = url::Url::parse(trimmed) else {
@@ -586,7 +588,9 @@ pub fn is_safe_local_file_url(raw_url: &str) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    SAFE_EXTS.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed))
+    SAFE_EXTS
+        .iter()
+        .any(|allowed| ext.eq_ignore_ascii_case(allowed))
 }
 
 pub(crate) fn is_tracking_query_param(lower_key: &str) -> bool {
@@ -660,14 +664,15 @@ pub(crate) fn is_exempt_infrastructure_path_parts(
     resource_type: &str,
 ) -> bool {
     let is_first_party = is_first_party_origin(host, source_host);
-    let rtype = resource_type.to_ascii_lowercase();
+    let is_script = resource_type.eq_ignore_ascii_case("script");
+    let is_document = resource_type.eq_ignore_ascii_case("document");
 
     if path.starts_with("/.well-known/") {
         if !is_standard_well_known_path(path) {
             return false;
         }
         // Standard read-only metadata paths: exempt on first-party non-script origins, or top-level document navigations
-        return (is_first_party && rtype != "script") || rtype == "document";
+        return (is_first_party && !is_script) || is_document;
     }
 
     if path.starts_with("/cdn-cgi/challenge-platform/")
@@ -740,19 +745,17 @@ pub(crate) fn is_exempt_infrastructure_path_parts(
 }
 
 pub(crate) fn is_cryptominer(url: &str, matched_rule: Option<&str>) -> bool {
-    let lower_url = url.to_ascii_lowercase();
-    let lower_rule = matched_rule.unwrap_or("").to_ascii_lowercase();
-    CRYPTOMINER_MARKERS
-        .iter()
-        .any(|m| lower_url.contains(m) || lower_rule.contains(m))
+    let rule = matched_rule.unwrap_or("");
+    CRYPTOMINER_MARKERS.iter().any(|m| {
+        crate::contains_ascii_ignore_case(url, m) || crate::contains_ascii_ignore_case(rule, m)
+    })
 }
 
 pub(crate) fn is_cookie_banner_request(url: &str, matched_rule: Option<&str>) -> bool {
-    let lower_url = url.to_ascii_lowercase();
-    let lower_rule = matched_rule.unwrap_or("").to_ascii_lowercase();
-    COOKIE_CMP_MARKERS
-        .iter()
-        .any(|m| lower_url.contains(m) || lower_rule.contains(m))
+    let rule = matched_rule.unwrap_or("");
+    COOKIE_CMP_MARKERS.iter().any(|m| {
+        crate::contains_ascii_ignore_case(url, m) || crate::contains_ascii_ignore_case(rule, m)
+    })
 }
 
 // ============================================================================
@@ -845,16 +848,30 @@ fn has_mixed_confusable_scripts(label: &str) -> bool {
     let mut has_latin = false;
     let mut has_cyrillic = false;
     let mut has_greek = false;
+    let mut has_confusable_latin = false;
     for ch in label.chars() {
         if ch.is_ascii_alphabetic() {
             has_latin = true;
-        } else if ('\u{0400}'..='\u{04FF}').contains(&ch) {
+        } else if matches!(
+            ch,
+            '\u{0400}'..='\u{04FF}'
+                | '\u{0500}'..='\u{052F}'
+                | '\u{1C80}'..='\u{1C8F}'
+                | '\u{2DE0}'..='\u{2DFF}'
+                | '\u{A640}'..='\u{A69F}'
+                | '\u{1E030}'..='\u{1E08F}'
+        ) {
             has_cyrillic = true;
-        } else if ('\u{0370}'..='\u{03FF}').contains(&ch) {
+        } else if matches!(ch, '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}') {
             has_greek = true;
+        } else if matches!(ch, 'ı' | 'ɡ' | 'ⅼ') {
+            has_confusable_latin = true;
         }
     }
-    (has_latin && has_cyrillic) || (has_latin && has_greek) || (has_cyrillic && has_greek)
+    (has_latin && has_cyrillic)
+        || (has_latin && has_greek)
+        || (has_cyrillic && has_greek)
+        || (has_confusable_latin && (has_latin || has_cyrillic || has_greek))
 }
 
 fn confusable_skeleton(label: &str) -> String {
@@ -1010,19 +1027,39 @@ mod tests {
             "/.well-known/webfinger",
         ] {
             assert!(
-                is_exempt_infrastructure_path_parts("example.org", path, "example.org", "xmlhttprequest"),
+                is_exempt_infrastructure_path_parts(
+                    "example.org",
+                    path,
+                    "example.org",
+                    "xmlhttprequest"
+                ),
                 "expected first-party standard metadata path to be exempt: {path}"
             );
             assert!(
-                is_exempt_infrastructure_path_parts("example.org", path, "publisher.org", "document"),
+                is_exempt_infrastructure_path_parts(
+                    "example.org",
+                    path,
+                    "publisher.org",
+                    "document"
+                ),
                 "expected document navigation to standard metadata path to be exempt: {path}"
             );
             assert!(
-                !is_exempt_infrastructure_path_parts("doubleclick.net", path, "publisher.org", "script"),
+                !is_exempt_infrastructure_path_parts(
+                    "doubleclick.net",
+                    path,
+                    "publisher.org",
+                    "script"
+                ),
                 "third-party script on standard .well-known must NOT be exempt: {path}"
             );
             assert!(
-                !is_exempt_infrastructure_path_parts("doubleclick.net", path, "publisher.org", "xmlhttprequest"),
+                !is_exempt_infrastructure_path_parts(
+                    "doubleclick.net",
+                    path,
+                    "publisher.org",
+                    "xmlhttprequest"
+                ),
                 "third-party XHR on .well-known must NOT be exempt: {path}"
             );
         }
@@ -1053,7 +1090,12 @@ mod tests {
             "/cdn-cgi/turnstile/v0/api.js",
             "/cdn-cgi/l/chk_captcha",
         ] {
-            assert!(is_exempt_infrastructure_path_parts("example.org", path, "example.org", "script"));
+            assert!(is_exempt_infrastructure_path_parts(
+                "example.org",
+                path,
+                "example.org",
+                "script"
+            ));
             assert!(is_exempt_infrastructure_path_parts(
                 "challenges.cloudflare.com",
                 path,
@@ -1092,6 +1134,22 @@ mod tests {
 
         // Legitimate hyphenated IDN with ASCII brand + localized word must NOT false-positive
         assert!(detect_idn_homograph("example.com", "https://turkiye-şubesi.com/").is_none());
+
+        // Cyrillic Supplement (U+0500..=U+052F), Cyrillic Extended, Greek Extended, and confusable Latin/IPA
+        assert!(has_mixed_confusable_scripts("ԁiscord")); // U+0501 Cyrillic Supplement
+        assert!(has_mixed_confusable_scripts("tԝitter")); // U+051D Cyrillic Supplement
+        assert!(has_mixed_confusable_scripts("g\u{A641}ogle")); // Cyrillic Extended-B
+        assert!(has_mixed_confusable_scripts("g\u{1F00}ogle")); // Greek Extended
+        assert!(has_mixed_confusable_scripts("mıcrosoft")); // U+0131 dotless i
+        assert!(has_mixed_confusable_scripts("ɡoogle")); // U+0261 IPA script g
+        assert!(has_mixed_confusable_scripts("appⅼe")); // U+217C small roman numeral fifty
+        assert!(detect_idn_homograph("example.com", "https://ɡoogle.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://appⅼe.com/").is_some());
+        assert!(detect_idn_homograph("example.com", "https://ԁiscord.com/").is_some());
+
+        // Local SVG file URLs must be rejected
+        assert!(!is_safe_local_file_url("file:///C:/Users/demo/diagram.svg"));
+        assert!(!is_safe_local_file_url("file:///C:/Users/demo/diagram.SVG"));
     }
 
     #[test]

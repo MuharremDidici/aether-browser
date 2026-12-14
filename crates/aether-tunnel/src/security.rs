@@ -53,7 +53,10 @@ fn is_numeric_or_hex_label(label: &str) -> bool {
     if label.bytes().all(|b| b.is_ascii_digit()) {
         return true;
     }
-    if let Some(rest) = label.strip_prefix("0x").or_else(|| label.strip_prefix("0X")) {
+    if let Some(rest) = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"))
+    {
         return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_hexdigit());
     }
     false
@@ -276,12 +279,7 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
     }
     let segs = v6.segments();
     // IPv4-compatible IPv6 (::a.b.c.d)
-    if segs[0] == 0
-        && segs[1] == 0
-        && segs[2] == 0
-        && segs[3] == 0
-        && segs[4] == 0
-        && segs[5] == 0
+    if segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0
     {
         // Covers :: (unspecified), ::1 (loopback), and ::a.b.c.d
         if let Some(v4) = v6.to_ipv4() {
@@ -347,12 +345,14 @@ fn is_blocked_ipv6(v6: Ipv6Addr) -> bool {
         || (segs[0] & 0xffc0) == 0xfec0
         // Documentation 2001:db8::/32
         || (segs[0] == 0x2001 && segs[1] == 0x0db8)
+        // Teredo tunneling 2001:0000::/32 (RFC 4380)
+        || (segs[0] == 0x2001 && segs[1] == 0x0000)
         // Discard-only 100::/64 (RFC 6666)
         || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0)
 }
 
 /// Extracts an embedded IPv4 address from IPv4-mapped, IPv4-compatible, IPv4-translated,
-/// NAT64 (`64:ff9b::/96`), or 6to4 (`2002::/16`) IPv6 addresses.
+/// NAT64 (`64:ff9b::/96`), 6to4 (`2002::/16`), or Teredo (`2001:0000::/32`) IPv6 addresses.
 fn extract_embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(mapped) = v6.to_ipv4_mapped() {
         return Some(mapped);
@@ -391,6 +391,17 @@ fn extract_embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
             (segs[1] & 0xff) as u8,
             (segs[2] >> 8) as u8,
             (segs[2] & 0xff) as u8,
+        ));
+    }
+    // Teredo (2001:0000::/32, RFC 4380): client IPv4 is bitwise-inverted in segs[6..8]
+    if segs[0] == 0x2001 && segs[1] == 0x0000 {
+        let hi = !segs[6];
+        let lo = !segs[7];
+        return Some(Ipv4Addr::new(
+            (hi >> 8) as u8,
+            (hi & 0xff) as u8,
+            (lo >> 8) as u8,
+            (lo & 0xff) as u8,
         ));
     }
     None
@@ -456,10 +467,10 @@ pub fn is_loopback_or_unspecified(ip: IpAddr) -> bool {
 }
 
 /// Validates a resolved `SocketAddr` right before opening an outbound TCP socket,
-/// blocking cloud metadata IPs and self-referential local proxy loops.
-pub fn check_resolved_socket_addr(
+/// blocking cloud metadata IPs and self-referential local proxy loops across all bound ports.
+pub fn check_resolved_socket_addr_ports(
     addr: SocketAddr,
-    local_proxy_port: u16,
+    local_proxy_ports: &[u16],
 ) -> Result<(), SecurityError> {
     if is_cloud_metadata_ip(addr.ip()) {
         return Err(SecurityError::BlockedTarget(format!(
@@ -467,8 +478,9 @@ pub fn check_resolved_socket_addr(
             addr.ip()
         )));
     }
-    if local_proxy_port != 0
-        && addr.port() == local_proxy_port
+    if local_proxy_ports
+        .iter()
+        .any(|&p| p != 0 && p == addr.port())
         && is_loopback_or_unspecified(addr.ip())
     {
         return Err(SecurityError::BlockedTarget(format!(
@@ -477,6 +489,15 @@ pub fn check_resolved_socket_addr(
         )));
     }
     Ok(())
+}
+
+/// Validates a resolved `SocketAddr` right before opening an outbound TCP socket,
+/// blocking cloud metadata IPs and self-referential local proxy loops.
+pub fn check_resolved_socket_addr(
+    addr: SocketAddr,
+    local_proxy_port: u16,
+) -> Result<(), SecurityError> {
+    check_resolved_socket_addr_ports(addr, &[local_proxy_port])
 }
 
 /// Returns true if the host is a loopback, private, link-local, or local/internal domain name.
@@ -531,10 +552,10 @@ pub fn is_lan_or_local_host(host: &str) -> bool {
     false
 }
 
-/// Returns true if `(host, port)` targets Aether's own local loopback proxy port,
-/// or uses an ambiguous numeric/octal/hex host at `local_proxy_port`.
-pub fn is_self_loop_target(host: &str, port: u16, local_proxy_port: u16) -> bool {
-    if local_proxy_port == 0 || port != local_proxy_port {
+/// Returns true if `(host, port)` targets any of Aether's bound local loopback proxy ports,
+/// or uses an ambiguous numeric/octal/hex host at any bound proxy port.
+pub fn is_self_loop_target_ports(host: &str, port: u16, local_proxy_ports: &[u16]) -> bool {
+    if port == 0 || !local_proxy_ports.iter().any(|&p| p != 0 && p == port) {
         return false;
     }
     let h = host
@@ -557,6 +578,12 @@ pub fn is_self_loop_target(host: &str, port: u16, local_proxy_port: u16) -> bool
     is_ambiguous_numeric_host(&h) || !is_valid_hostname(&h)
 }
 
+/// Returns true if `(host, port)` targets Aether's own local loopback proxy port,
+/// or uses an ambiguous numeric/octal/hex host at `local_proxy_port`.
+pub fn is_self_loop_target(host: &str, port: u16, local_proxy_port: u16) -> bool {
+    is_self_loop_target_ports(host, port, &[local_proxy_port])
+}
+
 /// Validates a target `(host, port)` before sending over Tor.
 pub fn validate_tor_target(
     host: &str,
@@ -571,6 +598,11 @@ pub fn validate_tor_target(
     }
     if host.parse::<IpAddr>().is_err() && !is_valid_hostname(host) {
         return Err(SecurityError::InvalidTarget("invalid hostname".into()));
+    }
+    if is_cloud_metadata_target(host) {
+        return Err(SecurityError::BlockedTarget(
+            "cloud metadata targets are blocked in Tor mode".into(),
+        ));
     }
     if block_lan_in_tor && is_lan_or_local_host(host) {
         return Err(SecurityError::BlockedTarget(
@@ -779,6 +811,9 @@ mod tests {
         assert!(is_blocked_ip("64:ff9b::169.254.169.254".parse().unwrap()));
         assert!(is_blocked_ip("::ffff:0:10.0.0.1".parse().unwrap()));
         assert!(is_blocked_ip("2002:7f00:0001::1".parse().unwrap()));
+        assert!(is_blocked_ip(
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2".parse().unwrap()
+        ));
 
         // Allowed public IPv6 & NAT64 to public IPv4
         assert!(!is_blocked_ip("2606:4700:4700::1111".parse().unwrap()));
@@ -827,10 +862,8 @@ mod tests {
 
     #[test]
     fn tor_dir_containment_creates_subdirectories() {
-        let tmp = std::env::temp_dir().join(format!(
-            "aether-tunnel-sec-test-{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("aether-tunnel-sec-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let (state, cache) = prepare_tor_dirs(&tmp).unwrap();
         assert!(state.ends_with("tor-state"));
@@ -916,5 +949,45 @@ mod tests {
         assert!(check_resolved_socket_addr("127.0.0.1:47189".parse().unwrap(), 47189).is_err());
         assert!(check_resolved_socket_addr("127.0.0.1:8080".parse().unwrap(), 47189).is_ok());
         assert!(check_resolved_socket_addr("1.1.1.1:443".parse().unwrap(), 47189).is_ok());
+
+        // Teredo (2001:0000::/32) embedding inverted 169.254.169.254 (0x5601:5601)
+        let teredo_meta: IpAddr = "2001:0000:4136:e378:8000:63bf:5601:5601".parse().unwrap();
+        assert!(is_blocked_ip(teredo_meta));
+        assert!(is_cloud_metadata_ip(teredo_meta));
+        assert!(check_resolved_socket_addr(SocketAddr::new(teredo_meta, 80), 47189).is_err());
+
+        // Teredo embedding inverted 127.0.0.1 (0x80ff:fffe)
+        let teredo_loopback: IpAddr = "2001:0000:4136:e378:8000:63bf:80ff:fffe".parse().unwrap();
+        assert!(is_loopback_or_unspecified(teredo_loopback));
+        assert!(
+            check_resolved_socket_addr(SocketAddr::new(teredo_loopback, 47189), 47189).is_err()
+        );
+
+        // Multi-port self-loop checks
+        assert!(is_self_loop_target_ports(
+            "127.0.0.1",
+            50001,
+            &[50001, 47189]
+        ));
+        assert!(is_self_loop_target_ports(
+            "localhost",
+            47189,
+            &[50001, 47189]
+        ));
+        assert!(!is_self_loop_target_ports(
+            "127.0.0.1",
+            8080,
+            &[50001, 47189]
+        ));
+        assert!(check_resolved_socket_addr_ports(
+            "127.0.0.1:50001".parse().unwrap(),
+            &[50001, 47189]
+        )
+        .is_err());
+
+        // Cloud metadata remains blocked in Tor even when block_lan_in_tor == false
+        assert!(validate_tor_target("169.254.169.254", 80, false).is_err());
+        assert!(validate_tor_target("metadata.google.internal", 80, false).is_err());
+        assert!(validate_tor_target("192.168.1.10", 80, false).is_ok());
     }
 }

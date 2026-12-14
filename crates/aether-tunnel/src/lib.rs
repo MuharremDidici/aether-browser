@@ -17,6 +17,7 @@ use tokio::sync::watch;
 
 use crate::doh::{
     build_strict_tls_connector, decode_chunked_body, ensure_rustls_ring_provider, DohResolver,
+    IncrementalChunkedTracker,
 };
 use crate::proxy::{
     bind_std_loopback_listener, spawn_listener_accept_loop, spawn_standby_port_adoption,
@@ -426,6 +427,11 @@ impl TunnelManager {
             mode_epoch: AtomicU64::new(1),
             mode_epoch_tx,
             local_proxy_port: AtomicU16::new(bound_port),
+            bound_proxy_ports: RwLock::new(if bound_port != 0 {
+                vec![bound_port]
+            } else {
+                Vec::new()
+            }),
             proxy_auth_token: RwLock::new(None),
             proxy_config_error: RwLock::new(proxy_config_err),
         });
@@ -494,6 +500,7 @@ impl TunnelManager {
             state,
             shutdown_rx,
             Arc::new(move |adopted_port| {
+                state_cb.add_bound_proxy_port(adopted_port);
                 state_cb
                     .local_proxy_port
                     .store(adopted_port, Ordering::Release);
@@ -1018,19 +1025,12 @@ impl TunnelManager {
                 };
                 let started = Instant::now();
                 let local_port = state.local_proxy_port.load(Ordering::Acquire);
-                if let Ok(stream) = connect_via_upstream(
-                    &upstream_cfg,
-                    "ipwho.is",
-                    443,
-                    &state.doh,
-                    local_port,
-                )
-                .await
+                if let Ok(stream) =
+                    connect_via_upstream(&upstream_cfg, "ipwho.is", 443, &state.doh, local_port)
+                        .await
                 {
                     if let Some(tls) = connect_tls_probe(stream, "ipwho.is").await {
-                        if let Some((ip, cc, name)) =
-                            probe_geo_stream(tls, "ipwho.is", "/").await
-                        {
+                        if let Some((ip, cc, name)) = probe_geo_stream(tls, "ipwho.is", "/").await {
                             let ms = started.elapsed().as_millis() as u64;
                             let msg = match (cc, name) {
                                 (Some(c), Some(n)) => format!("Proxy exit: {ip} ({c} · {n})"),
@@ -1171,19 +1171,19 @@ impl Drop for TunnelManager {
     }
 }
 
-async fn connect_tls_probe<S>(
-    stream: S,
-    host: &str,
-) -> Option<tokio_rustls::client::TlsStream<S>>
+async fn connect_tls_probe<S>(stream: S, host: &str) -> Option<tokio_rustls::client::TlsStream<S>>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let connector = build_strict_tls_connector();
     let server_name = ServerName::try_from(host.to_string()).ok()?;
-    tokio::time::timeout(Duration::from_secs(8), connector.connect(server_name, stream))
-        .await
-        .ok()?
-        .ok()
+    tokio::time::timeout(
+        Duration::from_secs(8),
+        connector.connect(server_name, stream),
+    )
+    .await
+    .ok()?
+    .ok()
 }
 
 async fn read_https_200_body<S>(
@@ -1215,6 +1215,7 @@ where
         let mut header_end_opt: Option<usize> = None;
         let mut content_len_opt: Option<usize> = None;
         let mut is_chunked = false;
+        let mut chunked_tracker = IncrementalChunkedTracker::new(max_bytes);
         while buf.len() < max_bytes {
             let n = stream.read(&mut chunk).await?;
             if n == 0 {
@@ -1249,8 +1250,11 @@ where
                     if buf.len().saturating_sub(body_start) >= len {
                         break;
                     }
-                } else if is_chunked && decode_chunked_body(&buf[body_start..]).is_ok() {
-                    break;
+                } else if is_chunked {
+                    match chunked_tracker.advance(&buf[body_start..]) {
+                        Ok(true) | Err(_) => break,
+                        Ok(false) => {}
+                    }
                 }
             }
         }
@@ -1332,11 +1336,7 @@ fn parse_geo_probe_json(body: &str) -> Option<(String, Option<String>, Option<St
     if val.get("success").and_then(|v| v.as_bool()) == Some(false) {
         return None;
     }
-    let query = val
-        .get("ip")
-        .or_else(|| val.get("query"))?
-        .as_str()?
-        .trim();
+    let query = val.get("ip").or_else(|| val.get("query"))?.as_str()?.trim();
     let ip = query.parse::<IpAddr>().ok()?.to_string();
     let cc = val
         .get("country_code")
@@ -1378,16 +1378,21 @@ mod tests {
     fn https_probe_parsers_require_http_200_and_handle_chunked() {
         // Non-200 HTTP responses must be rejected
         assert!(parse_http_200_body(b"HTTP/1.1 403 Forbidden\r\n\r\n1.2.3.4").is_none());
-        assert!(parse_http_200_body(b"HTTP/1.1 502 Bad Gateway\r\n\r\n{\"ip\":\"1.2.3.4\"}").is_none());
+        assert!(
+            parse_http_200_body(b"HTTP/1.1 502 Bad Gateway\r\n\r\n{\"ip\":\"1.2.3.4\"}").is_none()
+        );
 
         // Chunked 200 OK response decodes cleanly
-        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n1.2.3.4\r\n0\r\n\r\n";
+        let chunked =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n1.2.3.4\r\n0\r\n\r\n";
         let body = parse_http_200_body(chunked).unwrap();
         assert_eq!(body, "1.2.3.4");
 
         // Geo JSON parser handles ipwho.is & ip-api schemas and rejects success:false
         assert_eq!(
-            parse_geo_probe_json(r#"{"ip":"93.184.216.34","success":true,"country_code":"us","country":"United States"}"#),
+            parse_geo_probe_json(
+                r#"{"ip":"93.184.216.34","success":true,"country_code":"us","country":"United States"}"#
+            ),
             Some((
                 "93.184.216.34".to_string(),
                 Some("US".to_string()),

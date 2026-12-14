@@ -1,23 +1,44 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aether_tunnel::doh::decode_chunked_body;
 use aether_tunnel::dpi::reassemble_tls_handshake_records;
+use aether_tunnel::proxy::relay_bidirectional_with_timeout;
+use aether_tunnel::security::{is_blocked_ip, is_cloud_metadata_ip};
+use aether_tunnel::upstream::{connect_via_upstream, parse_upstream_proxy_url};
 use aether_tunnel::{
     TunnelConnectionState, TunnelManager, TunnelMode, TunnelRuntimeConfig, TunnelStatus,
 };
 
-fn unique_temp_dir(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    std::env::temp_dir().join(format!(
-        "aether-tunnel-it-{label}-{}-{nanos}",
-        std::process::id()
-    ))
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        Self(std::env::temp_dir().join(format!(
+            "aether-tunnel-it-{label}-{}-{nanos}",
+            std::process::id()
+        )))
+    }
+}
+
+impl AsRef<Path> for TempDirGuard {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn build_test_client_hello(hostname: &str) -> Vec<u8> {
@@ -75,7 +96,7 @@ fn read_http_response_head(stream: &mut TcpStream) -> String {
 
 #[test]
 fn loopback_proxy_off_mode_round_trip_connect_and_plain_http() {
-    let data_dir = unique_temp_dir("off");
+    let data_dir = TempDirGuard::new("off");
     let statuses: Arc<Mutex<Vec<TunnelStatus>>> = Arc::new(Mutex::new(Vec::new()));
     let statuses_cb = Arc::clone(&statuses);
 
@@ -111,8 +132,11 @@ fn loopback_proxy_off_mode_round_trip_connect_and_plain_http() {
     client
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    write!(client, "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n")
-        .unwrap();
+    write!(
+        client,
+        "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n"
+    )
+    .unwrap();
     let head = read_http_response_head(&mut client);
     assert!(head.starts_with("HTTP/1.1 200 "), "unexpected head: {head}");
 
@@ -157,12 +181,11 @@ fn loopback_proxy_off_mode_round_trip_connect_and_plain_http() {
 
     assert!(mgr.status().bytes_proxied > 0);
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn loopback_proxy_fast_dpi_splits_tls_sni_and_round_trips() {
-    let data_dir = unique_temp_dir("fast-dpi");
+    let data_dir = TempDirGuard::new("fast-dpi");
     let cfg = TunnelRuntimeConfig {
         mode: "fast-dpi".into(),
         auto_connect_on_start: false,
@@ -243,12 +266,11 @@ fn loopback_proxy_fast_dpi_splits_tls_sni_and_round_trips() {
 
     server_handle.join().unwrap();
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn tor_mode_enforces_fail_closed_503_and_blocks_lan_ssrf_targets() {
-    let data_dir = unique_temp_dir("tor-fail-closed");
+    let data_dir = TempDirGuard::new("tor-fail-closed");
 
     let mgr = TunnelManager::start(
         &data_dir,
@@ -285,7 +307,11 @@ fn tor_mode_enforces_fail_closed_503_and_blocks_lan_ssrf_targets() {
         client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        write!(client, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").unwrap();
+        write!(
+            client,
+            "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"
+        )
+        .unwrap();
         let head = read_http_response_head(&mut client);
         assert!(
             head.starts_with("HTTP/1.1 403 "),
@@ -320,12 +346,11 @@ fn tor_mode_enforces_fail_closed_503_and_blocks_lan_ssrf_targets() {
 
     drop(lan_listener);
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn proxy_hardening_rejects_oversized_headers_and_invalid_connect() {
-    let data_dir = unique_temp_dir("hardening");
+    let data_dir = TempDirGuard::new("hardening");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Off,
@@ -371,7 +396,9 @@ fn proxy_hardening_rejects_oversized_headers_and_invalid_connect() {
     assert!(big_head.starts_with("HTTP/1.1 431 "), "got: {big_head}");
 
     // Validate custom DoH rejection via update_doh
-    assert!(mgr.update_doh("custom", "http://insecure.example/dns-query").is_err());
+    assert!(mgr
+        .update_doh("custom", "http://insecure.example/dns-query")
+        .is_err());
     assert!(mgr
         .update_doh("custom", "https://dns.example.org/dns-query")
         .is_ok());
@@ -405,12 +432,11 @@ fn proxy_hardening_rejects_oversized_headers_and_invalid_connect() {
     assert!(smug_head.starts_with("HTTP/1.1 400 "), "got: {smug_head}");
 
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn tunnel_shutdown_completes_quickly_while_keepalive_connection_is_open() {
-    let data_dir = unique_temp_dir("fast-shutdown");
+    let data_dir = TempDirGuard::new("fast-shutdown");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Off,
@@ -421,12 +447,13 @@ fn tunnel_shutdown_completes_quickly_while_keepalive_connection_is_open() {
     )
     .expect("TunnelManager::start");
 
-    // Simulate a silent upstream server holding an active CONNECT tunnel open indefinitely
+    // Simulate a silent upstream server holding an active CONNECT tunnel open until signaled
     let silent_upstream = TcpListener::bind("127.0.0.1:0").unwrap();
     let up_port = silent_upstream.local_addr().unwrap().port();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let hold_thread = std::thread::spawn(move || {
         if let Ok((_sock, _)) = silent_upstream.accept() {
-            std::thread::sleep(Duration::from_secs(10));
+            let _ = stop_rx.recv_timeout(Duration::from_secs(5));
         }
     });
 
@@ -453,13 +480,13 @@ fn tunnel_shutdown_completes_quickly_while_keepalive_connection_is_open() {
     );
 
     drop(client);
-    drop(hold_thread);
-    let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = stop_tx.send(());
+    hold_thread.join().unwrap();
 }
 
 #[test]
 fn doh_mode_connects_without_dpi_splitting_and_reports_accurate_telemetry() {
-    let data_dir = unique_temp_dir("doh-mode");
+    let data_dir = TempDirGuard::new("doh-mode");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Doh,
@@ -516,12 +543,11 @@ fn doh_mode_connects_without_dpi_splitting_and_reports_accurate_telemetry() {
 
     server_handle.join().unwrap();
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn runtime_mode_switch_closes_stale_pooled_tunnel_and_tracks_tor_telemetry() {
-    let data_dir = unique_temp_dir("mode-switch");
+    let data_dir = TempDirGuard::new("mode-switch");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Off,
@@ -538,9 +564,10 @@ fn runtime_mode_switch_closes_stale_pooled_tunnel_and_tracks_tor_telemetry() {
     // Open a persistent keep-alive CONNECT tunnel in Off mode
     let silent_upstream = TcpListener::bind("127.0.0.1:0").unwrap();
     let up_port = silent_upstream.local_addr().unwrap().port();
-    let _hold_thread = std::thread::spawn(move || {
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let hold_thread = std::thread::spawn(move || {
         if let Ok((_sock, _)) = silent_upstream.accept() {
-            std::thread::sleep(Duration::from_secs(10));
+            let _ = stop_rx.recv_timeout(Duration::from_secs(5));
         }
     });
 
@@ -588,12 +615,13 @@ fn runtime_mode_switch_closes_stale_pooled_tunnel_and_tracks_tor_telemetry() {
     assert_eq!(mgr.status().tor_circuit_generation, gen_after);
 
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = stop_tx.send(());
+    hold_thread.join().unwrap();
 }
 
 #[test]
 fn fast_dpi_skips_splitting_when_disabled_or_localhost_sni() {
-    let data_dir = unique_temp_dir("dpi-skip");
+    let data_dir = TempDirGuard::new("dpi-skip");
     let cfg = TunnelRuntimeConfig {
         mode: "fast-dpi".into(),
         auto_connect_on_start: false,
@@ -650,12 +678,11 @@ fn fast_dpi_skips_splitting_when_disabled_or_localhost_sni() {
 
     server_handle.join().unwrap();
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn proxy_mode_routes_through_socks5_and_fails_closed_when_unconfigured() {
-    let data_dir = unique_temp_dir("custom-proxy");
+    let data_dir = TempDirGuard::new("custom-proxy");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Proxy,
@@ -756,12 +783,11 @@ fn proxy_mode_routes_through_socks5_and_fails_closed_when_unconfigured() {
     socks_handle.join().unwrap();
     target_handle.join().unwrap();
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn blocks_cloud_metadata_and_self_loop_variants_across_off_doh_and_fast_dpi_modes() {
-    let data_dir = unique_temp_dir("metadata-blocking");
+    let data_dir = TempDirGuard::new("metadata-blocking");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Off,
@@ -799,7 +825,9 @@ fn blocks_cloud_metadata_and_self_loop_variants_across_off_doh_and_fast_dpi_mode
 
         // Plain HTTP proxy request to cloud metadata endpoint must also return 403
         let mut plain = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
-        plain.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        plain
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         write!(
             plain,
             "GET http://169.254.169.254/latest/meta-data/ HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n"
@@ -831,12 +859,11 @@ fn blocks_cloud_metadata_and_self_loop_variants_across_off_doh_and_fast_dpi_mode
 
     assert!(mgr.status().blocked_leaks >= 24);
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn proxy_auth_token_enforces_407_and_accepts_valid_basic_credentials() {
-    let data_dir = unique_temp_dir("proxy-auth");
+    let data_dir = TempDirGuard::new("proxy-auth");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Off,
@@ -865,7 +892,9 @@ fn proxy_auth_token_enforces_407_and_accepts_valid_basic_credentials() {
 
     // 1. Missing Proxy-Authorization -> 407 Proxy Authentication Required
     let mut unauth = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
-    unauth.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    unauth
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     write!(
         unauth,
         "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\n\r\n"
@@ -903,7 +932,9 @@ fn proxy_auth_token_enforces_407_and_accepts_valid_basic_credentials() {
 
     // 3. Valid Basic credentials ("aether:aether-secret" -> "YWV0aGVyOmFldGhlci1zZWNyZXQ=") -> 200
     let mut authed = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
-    authed.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    authed
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     write!(
         authed,
         "CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: 127.0.0.1:{echo_port}\r\nProxy-Authorization: Basic YWV0aGVyOmFldGhlci1zZWNyZXQ=\r\n\r\n"
@@ -919,12 +950,11 @@ fn proxy_auth_token_enforces_407_and_accepts_valid_basic_credentials() {
 
     echo_handle.join().unwrap();
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn doh_and_fast_dpi_route_lan_hosts_directly_without_external_doh() {
-    let data_dir = unique_temp_dir("lan-doh-bypass");
+    let data_dir = TempDirGuard::new("lan-doh-bypass");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Doh,
@@ -973,12 +1003,11 @@ fn doh_and_fast_dpi_route_lan_hosts_directly_without_external_doh() {
     assert_eq!(mgr.status().doh_queries_total, 0);
 
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn plain_http_proxy_rewrites_mismatched_host_and_rejects_http10_transfer_encoding() {
-    let data_dir = unique_temp_dir("host-te-check");
+    let data_dir = TempDirGuard::new("host-te-check");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Off,
@@ -1034,12 +1063,11 @@ fn plain_http_proxy_rewrites_mismatched_host_and_rejects_http10_transfer_encodin
     assert!(head.starts_with("HTTP/1.1 400 "), "got: {head}");
 
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
 }
 
 #[test]
 fn test_connection_safe_inside_and_outside_tokio_runtime() {
-    let data_dir = unique_temp_dir("test-conn-runtime-safe");
+    let data_dir = TempDirGuard::new("test-conn-runtime-safe");
     let mgr = TunnelManager::start(
         &data_dir,
         TunnelMode::Off,
@@ -1071,5 +1099,254 @@ fn test_connection_safe_inside_and_outside_tokio_runtime() {
     });
 
     mgr.shutdown();
-    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn shared_bidirectional_timeout_keeps_asymmetric_stream_alive_and_closes_when_both_idle() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        // 1. Asymmetric active download > idle_timeout: client sends nothing while upstream
+        // streams 6 chunks spaced 45ms apart (270ms > 120ms idle_timeout).
+        let (mut client_app, mut client_proxy) = tokio::io::duplex(1024);
+        let (mut upstream_proxy, mut upstream_app) = tokio::io::duplex(1024);
+        let bytes = Arc::new(AtomicU64::new(0));
+        let bytes_ref = Arc::clone(&bytes);
+
+        let relay_task = tokio::spawn(async move {
+            relay_bidirectional_with_timeout(
+                &mut client_proxy,
+                &mut upstream_proxy,
+                &bytes_ref,
+                Duration::from_millis(120),
+            )
+            .await
+        });
+
+        let sender_task = tokio::spawn(async move {
+            for i in 0..6u8 {
+                tokio::time::sleep(Duration::from_millis(45)).await;
+                upstream_app.write_all(&[b'A' + i; 16]).await.unwrap();
+                upstream_app.flush().await.unwrap();
+            }
+            drop(upstream_app);
+        });
+
+        let mut received = Vec::new();
+        client_app.read_to_end(&mut received).await.unwrap();
+        sender_task.await.unwrap();
+        relay_task.await.unwrap().unwrap();
+        assert_eq!(received.len(), 96);
+        assert_eq!(bytes.load(Ordering::Relaxed), 96);
+
+        // 2. Both directions silent -> closes cleanly around idle_timeout
+        let (client_app2, mut client_proxy2) = tokio::io::duplex(256);
+        let (mut upstream_proxy2, _upstream_app2) = tokio::io::duplex(256);
+        let bytes2 = AtomicU64::new(0);
+        let started = std::time::Instant::now();
+        relay_bidirectional_with_timeout(
+            &mut client_proxy2,
+            &mut upstream_proxy2,
+            &bytes2,
+            Duration::from_millis(90),
+        )
+        .await
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(75));
+        assert!(elapsed < Duration::from_secs(1));
+        drop(client_app2);
+    });
+}
+
+#[test]
+fn standby_adopted_port_and_initial_port_both_block_self_loops() {
+    let data_dir = TempDirGuard::new("standby-self-loop");
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let standby_port = occupied.local_addr().unwrap().port();
+
+    let mgr = TunnelManager::start_with_preferred_port(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+        Some(standby_port),
+    )
+    .expect("TunnelManager::start_with_preferred_port");
+    let initial_port = mgr.proxy_port();
+    assert_ne!(initial_port, standby_port);
+
+    let (adopted_tx, adopted_rx) = mpsc::channel::<u16>();
+    mgr.adopt_port_when_free(
+        standby_port,
+        Arc::new(move |p| {
+            let _ = adopted_tx.send(p);
+        }),
+    );
+
+    // Free standby_port so TunnelManager adopts it while keeping initial_port bound
+    drop(occupied);
+    let adopted = adopted_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("standby port should be adopted");
+    assert_eq!(adopted, standby_port);
+
+    for (connect_port, target_port) in [
+        (standby_port, initial_port),
+        (initial_port, standby_port),
+        (standby_port, standby_port),
+        (initial_port, initial_port),
+    ] {
+        let mut s = TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], connect_port))).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(
+            s,
+            "CONNECT 127.0.0.1:{target_port} HTTP/1.1\r\nHost: 127.0.0.1:{target_port}\r\n\r\n"
+        )
+        .unwrap();
+        let head = read_http_response_head(&mut s);
+        assert!(
+            head.starts_with("HTTP/1.1 403 "),
+            "expected 403 self-loop block for {connect_port} -> {target_port}, got: {head}"
+        );
+    }
+
+    mgr.shutdown();
+}
+
+#[test]
+fn blocks_teredo_ipv6_and_strict_no_lan_header() {
+    let teredo_generic: std::net::IpAddr =
+        "2001:0000:4136:e378:8000:63bf:3fff:fdd2".parse().unwrap();
+    let teredo_metadata: std::net::IpAddr =
+        "2001:0000:4136:e378:8000:63bf:5601:5601".parse().unwrap();
+    assert!(is_blocked_ip(teredo_generic));
+    assert!(is_blocked_ip(teredo_metadata));
+    assert!(is_cloud_metadata_ip(teredo_metadata));
+
+    let data_dir = TempDirGuard::new("teredo-nolan");
+    let mgr = TunnelManager::start(
+        &data_dir,
+        TunnelMode::Off,
+        TunnelRuntimeConfig::default(),
+        "cloudflare",
+        "",
+        Arc::new(|_| {}),
+    )
+    .unwrap();
+    let proxy_port = mgr.proxy_port();
+
+    // Teredo-encoded cloud metadata is blocked by proxy
+    let mut teredo_conn =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    teredo_conn
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        teredo_conn,
+        "CONNECT [2001:0000:4136:e378:8000:63bf:5601:5601]:80 HTTP/1.1\r\nHost: [2001:0000:4136:e378:8000:63bf:5601:5601]:80\r\n\r\n"
+    )
+    .unwrap();
+    let teredo_head = read_http_response_head(&mut teredo_conn);
+    assert!(
+        teredo_head.starts_with("HTTP/1.1 403 "),
+        "got: {teredo_head}"
+    );
+
+    // Strict X-Aether-No-Lan: 1 blocks loopback/LAN targets on plain HTTP and CONNECT
+    let lan_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let lan_port = lan_listener.local_addr().unwrap().port();
+    let mut nolan_conn =
+        TcpStream::connect(SocketAddr::from(([127, 0, 0, 1], proxy_port))).unwrap();
+    nolan_conn
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        nolan_conn,
+        "GET http://127.0.0.1:{lan_port}/secret HTTP/1.1\r\nHost: 127.0.0.1:{lan_port}\r\nX-Aether-No-Lan: 1\r\n\r\n"
+    )
+    .unwrap();
+    let nolan_head = read_http_response_head(&mut nolan_conn);
+    assert!(nolan_head.starts_with("HTTP/1.1 403 "), "got: {nolan_head}");
+
+    drop(lan_listener);
+    mgr.shutdown();
+}
+
+#[test]
+fn socks5_client_rejects_unrequested_auth_method_and_invalid_auth_version() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let doh = aether_tunnel::doh::DohResolver::new("cloudflare", "");
+
+        // 1. Server replies auth method 0x02 when client offered only 0x00 (no credentials)
+        let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p1 = l1.local_addr().unwrap().port();
+        let h1 = tokio::spawn(async move {
+            let (mut sock, _) = l1.accept().await.unwrap();
+            let mut greet = [0u8; 3];
+            sock.read_exact(&mut greet).await.unwrap();
+            assert_eq!(greet, [0x05, 0x01, 0x00]);
+            sock.write_all(&[0x05, 0x02]).await.unwrap();
+        });
+        let cfg1 = parse_upstream_proxy_url(&format!("socks5://127.0.0.1:{p1}")).unwrap();
+        let err1 = connect_via_upstream(&cfg1, "example.com", 443, &doh, 47189)
+            .await
+            .err()
+            .expect("must reject 0x02 when no credentials configured");
+        assert!(err1.contains("no credentials"), "got: {err1}");
+        h1.await.unwrap();
+
+        // 2. Server replies invalid RFC 1929 subnegotiation version (0x02 != 0x01)
+        let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p2 = l2.local_addr().unwrap().port();
+        let h2 = tokio::spawn(async move {
+            let (mut sock, _) = l2.accept().await.unwrap();
+            let mut greet = [0u8; 4];
+            sock.read_exact(&mut greet).await.unwrap();
+            sock.write_all(&[0x05, 0x02]).await.unwrap();
+            let mut hdr = [0u8; 2];
+            sock.read_exact(&mut hdr).await.unwrap();
+            let mut rest = vec![0u8; hdr[1] as usize + 1];
+            sock.read_exact(&mut rest).await.unwrap();
+            let pass_len = *rest.last().unwrap() as usize;
+            let mut pass = vec![0u8; pass_len];
+            sock.read_exact(&mut pass).await.unwrap();
+            // Wrong version 0x02 even though status is 0x00
+            sock.write_all(&[0x02, 0x00]).await.unwrap();
+        });
+        let cfg2 = parse_upstream_proxy_url(&format!("socks5://u1:p2@127.0.0.1:{p2}")).unwrap();
+        let err2 = connect_via_upstream(&cfg2, "example.com", 443, &doh, 47189)
+            .await
+            .err()
+            .expect("must reject auth_reply[0] != 0x01");
+        assert!(err2.contains("rejected"), "got: {err2}");
+        h2.await.unwrap();
+    });
+}
+
+#[test]
+fn chunked_decoder_supports_http_trailers_and_rejects_missing_chunk_crlf() {
+    assert_eq!(
+        decode_chunked_body(
+            b"5\r\nhello\r\n6\r\n world\r\n0\r\nX-Checksum: abc123\r\nX-Trace: 1\r\n\r\n"
+        )
+        .unwrap(),
+        b"hello world"
+    );
+    assert!(decode_chunked_body(b"5\r\nhelloXX0\r\n\r\n").is_err());
+    assert!(decode_chunked_body(b"5\r\nhello\r\n0\r\nX-Checksum: abc123\r\n").is_err());
 }
