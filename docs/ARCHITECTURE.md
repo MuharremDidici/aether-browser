@@ -27,7 +27,7 @@ flowchart TB
         end
 
         subgraph ChromeWV["Chrome UI WebView2 (Privileged aether://localhost Origin)"]
-            REACT["React 19 + Tailwind Aura Glass + Eco UI<br/>26 Granular Split Contexts + Win32 OverlayCutoutSync"]
+            REACT["React 19 + Tailwind Aura Glass + Eco UI<br/>27 Granular Split Contexts + Win32 OverlayCutoutSync"]
             CLIENT["aetherClient.ts<br/>Native WebView2 JSON-RPC Bridge (window.ipc)"]
             REACT <--> CLIENT
         end
@@ -143,7 +143,7 @@ aether-browser/
 │       └── src/
 │           ├── App.tsx                       # Shell, shortcuts, mouse gestures, OverlayCutoutSync, conditional overlays
 │           ├── index.css                     # Aura Glass + Eco theme tokens, glass surfaces & reduced-motion fallbacks
-│           ├── store/                        # 26 granular React contexts (contexts.ts, auxiliaryProviders.tsx, useBrowserStore.tsx, tabIslands.ts)
+│           ├── store/                        # 27 granular React contexts (contexts.ts, auxiliaryProviders.tsx, useBrowserStore.tsx, tabIslands.ts)
 │           ├── services/aetherClient.ts      # WebView2 JSON-RPC bridge + dev/test preview fallback
 │           ├── i18n/                         # 5-locale (TR/EN/DE/FR/ES) instant localization
 │           └── components/
@@ -194,13 +194,13 @@ aether-browser/
 | `boosts:*` / `reading-list:*` / `notes:*` / `sessions:*` / `session:*` | `boosts:list/save/delete`, `reading-list:list/add/toggle-read/delete`, `notes:get`, `notes:save`, `sessions:list/save/restore/delete`, `session:restore-crash` |
 | `importer:*` / `media:*` / `ai:*` | `importer:detect`, `importer:run`, `media:list`, `media:control`, `ai:chat`, `ai:summarize-tab`, `ai:list-models` |
 
-### 3.3 26 Granular Split React Contexts (`src/renderer/src/store/`)
-To prevent high-frequency telemetry ticks, status-bar hover updates, or omnibox/cutout ticks from re-rendering unrelated UI subtrees, renderer state is split across **26 granular React contexts** (plus `ApiContext`, `I18nContext`, and legacy compatibility `SettingsContext` / `OverlayContext`; there is **no** monolithic `TelemetryContext`):
+### 3.3 27 Granular Split React Contexts (`src/renderer/src/store/`)
+To prevent high-frequency telemetry ticks, status-bar hover updates, or omnibox/cutout ticks from re-rendering unrelated UI subtrees, renderer state is split across **27 granular React contexts** (plus `ApiContext`, `I18nContext`, and legacy compatibility `SettingsContext` / `OverlayContext`; there is **no** monolithic `TelemetryContext`):
 
 - **Settings Slice (3):** `SettingsCoreContext`, `BoostsContext`, `SettingsDispatchContext` (composed by `useSettings()`, `useSettingsCore()`, `useBoosts()`, `useSettingsDispatch()`).
 - **Telemetry & Notifications Slice (7):** `MetricsContext`, `ShieldStatsContext`, `ToastActionsContext`, `ToastListContext`, `FocusTimerContext`, `StatusBarContext`, `TelemetryDispatchContext` (composed lazily by `useTelemetry()` or consumed individually via `useMetrics()`, `useShieldStats()`, `useStatusBar()`, etc.).
 - **Overlay & Cutouts Slice (6):** `OmniboxOverlayContext`, `OmniboxOverlayDispatchContext`, `CutoutVersionContext`, `AutofillOverlayContext`, `OverlayCoreContext`, `OverlayDispatchContext`.
-- **Tabs & Auxiliary Slices (10):** `DownloadsContext`, `WindowStateContext`, `SiteSecurityContext`, `BookmarksContext`, `FindResultContext`, `TranslateStatesContext`, `TabsCoreContext`, `PermissionPromptContext`, `AppUpdateContext`, `TunnelContext`.
+- **Tabs & Auxiliary Slices (11):** `DownloadsContext`, `WindowStateContext`, `SiteSecurityContext`, `BookmarksContext`, `FindResultContext`, `TranslateStatesContext`, `TabsCoreContext`, `TabsRefContext`, `PermissionPromptContext`, `AppUpdateContext`, `TunnelContext`.
 
 ---
 
