@@ -81,6 +81,7 @@ interface OmniboxActionsProps {
   activeTab: Tab | null;
   activeWorkspace?: Workspace | null;
   hideWorkspaceBadge?: boolean;
+  compact?: boolean;
   isWebPage: boolean;
   isBookmarked: boolean;
   isTranslated: boolean;
@@ -95,6 +96,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
   activeTab,
   activeWorkspace,
   hideWorkspaceBadge = false,
+  compact = false,
   isWebPage,
   isBookmarked,
   isTranslated,
@@ -189,22 +191,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
       )}
 
       {activeTab && Math.abs(activeTab.zoomFactor - 1) > 0.01 && (
-        <div className="inline-flex items-center h-6 rounded-full bg-chrome-elevated border border-chrome text-[10px] font-mono tabular-nums shrink-0 overflow-hidden">
-          <button
-            type="button"
-            aria-label={`${t('menu.zoom')} -`}
-            title={`${t('menu.zoom')} -`}
-            onClick={async () => {
-              const next = Math.max(
-                MIN_ZOOM_FACTOR,
-                Number((activeTab.zoomFactor - 0.1).toFixed(2))
-              );
-              await api.tabs.setZoom(activeTab.id, next);
-            }}
-            className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
-          >
-            <Minus className="w-2.5 h-2.5" />
-          </button>
+        compact ? (
           <button
             type="button"
             aria-label={`${t('menu.zoom')} 100%`}
@@ -213,29 +200,59 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
               showToast(`${t('menu.zoom')} 100%`, 'info');
             }}
             title={`${t('menu.zoom')} 100%`}
-            className="px-1.5 h-6 text-chrome-muted hover:text-chrome hover:bg-chrome-hover border-x border-chrome"
+            className="inline-flex items-center h-6 px-1.5 rounded-full bg-chrome-elevated border border-chrome text-[10px] font-mono tabular-nums text-chrome-muted hover:text-chrome hover:bg-chrome-hover shrink-0"
           >
             {Math.round(activeTab.zoomFactor * 100)}%
           </button>
-          <button
-            type="button"
-            aria-label={`${t('menu.zoom')} +`}
-            title={`${t('menu.zoom')} +`}
-            onClick={async () => {
-              const next = Math.min(
-                MAX_ZOOM_FACTOR,
-                Number((activeTab.zoomFactor + 0.1).toFixed(2))
-              );
-              await api.tabs.setZoom(activeTab.id, next);
-            }}
-            className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
-          >
-            <Plus className="w-2.5 h-2.5" />
-          </button>
-        </div>
+        ) : (
+          <div className="inline-flex items-center h-6 rounded-full bg-chrome-elevated border border-chrome text-[10px] font-mono tabular-nums shrink-0 overflow-hidden">
+            <button
+              type="button"
+              aria-label={`${t('menu.zoom')} -`}
+              title={`${t('menu.zoom')} -`}
+              onClick={async () => {
+                const next = Math.max(
+                  MIN_ZOOM_FACTOR,
+                  Number((activeTab.zoomFactor - 0.1).toFixed(2))
+                );
+                await api.tabs.setZoom(activeTab.id, next);
+              }}
+              className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+            >
+              <Minus className="w-2.5 h-2.5" />
+            </button>
+            <button
+              type="button"
+              aria-label={`${t('menu.zoom')} 100%`}
+              onClick={async () => {
+                await api.tabs.setZoom(activeTab.id, 1);
+                showToast(`${t('menu.zoom')} 100%`, 'info');
+              }}
+              title={`${t('menu.zoom')} 100%`}
+              className="px-1.5 h-6 text-chrome-muted hover:text-chrome hover:bg-chrome-hover border-x border-chrome"
+            >
+              {Math.round(activeTab.zoomFactor * 100)}%
+            </button>
+            <button
+              type="button"
+              aria-label={`${t('menu.zoom')} +`}
+              title={`${t('menu.zoom')} +`}
+              onClick={async () => {
+                const next = Math.min(
+                  MAX_ZOOM_FACTOR,
+                  Number((activeTab.zoomFactor + 0.1).toFixed(2))
+                );
+                await api.tabs.setZoom(activeTab.id, next);
+              }}
+              className="w-5 h-6 flex items-center justify-center text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
+            >
+              <Plus className="w-2.5 h-2.5" />
+            </button>
+          </div>
+        )
       )}
 
-      {showBoostInline && (
+      {!compact && showBoostInline && (
         <button
           type="button"
           aria-label={t('boost.title')}
@@ -248,7 +265,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         </button>
       )}
 
-      {showTranslateInline && (
+      {!compact && showTranslateInline && (
         <button
           type="button"
           aria-label={t('toolbar.translate')}
@@ -261,7 +278,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         </button>
       )}
 
-      {showReaderInline && (
+      {!compact && showReaderInline && (
         <button
           type="button"
           aria-label={t('toolbar.readerMode')}
@@ -333,7 +350,7 @@ export const OmniboxActions: React.FC<OmniboxActionsProps> = ({
         </button>
       )}
 
-      {isWebPage && (
+      {isWebPage && !compact && (
         <span aria-hidden="true" className="w-px h-3.5 bg-[var(--aether-border-strong)] mx-0.5 opacity-60 shrink-0" />
       )}
       <ShieldOmniboxButton blockedOnPage={blockedOnPage} />

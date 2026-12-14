@@ -25,13 +25,19 @@ export function popoverTriggerSelector(trigger: string): string {
 export type ControlCenterAnchorSource = 'vertical' | 'caption' | 'toolbar' | 'island' | 'zen' | null;
 
 let lastControlCenterAnchorSource: ControlCenterAnchorSource = null;
+let controlCenterAnchorVersion = 0;
 
 export function setControlCenterAnchorSource(source: ControlCenterAnchorSource): void {
   lastControlCenterAnchorSource = source;
+  controlCenterAnchorVersion += 1;
 }
 
 export function getControlCenterAnchorSource(): ControlCenterAnchorSource {
   return lastControlCenterAnchorSource;
+}
+
+export function getControlCenterAnchorSourceVersion(): number {
+  return controlCenterAnchorVersion;
 }
 
 /**

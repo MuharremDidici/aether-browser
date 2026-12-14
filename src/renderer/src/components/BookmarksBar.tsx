@@ -84,6 +84,7 @@ export const BookmarksBar: React.FC = React.memo(() => {
   const openFolderRef = useRef<HTMLElement | null>(null);
   const folderBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const ctxMenuRef = useRef<HTMLDivElement>(null);
+  const ctxActionBusyRef = useRef(false);
 
   useFocusTrap(Boolean(ctxMenu), ctxMenuRef, {
     onEscape: () => setCtxMenu(null),
@@ -380,13 +381,18 @@ export const BookmarksBar: React.FC = React.memo(() => {
               role="menuitem"
               tabIndex={-1}
               onClick={async () => {
+                if (ctxActionBusyRef.current) return;
+                const url = ctxMenu.bm.url;
+                setCtxMenu(null);
+                ctxActionBusyRef.current = true;
                 try {
-                  await navigator.clipboard.writeText(ctxMenu.bm.url);
+                  await navigator.clipboard.writeText(url);
                   showToast(t('bookmarks.copyUrl'), 'info');
                 } catch {
                   showToast(t('common.actionFailed'), 'error');
+                } finally {
+                  ctxActionBusyRef.current = false;
                 }
-                setCtxMenu(null);
               }}
               className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-chrome-hover focus-visible:bg-chrome-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-left"
             >
@@ -399,14 +405,19 @@ export const BookmarksBar: React.FC = React.memo(() => {
               role="menuitem"
               tabIndex={-1}
               onClick={async () => {
+                if (ctxActionBusyRef.current) return;
+                const bmId = ctxMenu.bm.id;
+                setCtxMenu(null);
+                ctxActionBusyRef.current = true;
                 try {
-                  await api.bookmarks.remove(ctxMenu.bm.id);
+                  await api.bookmarks.remove(bmId);
                   await refreshBookmarks();
                   showToast(t('bookmarks.deleteBookmark'), 'info');
                 } catch {
                   showToast(t('common.actionFailed'), 'error');
+                } finally {
+                  ctxActionBusyRef.current = false;
                 }
-                setCtxMenu(null);
               }}
               className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-[var(--aether-danger-bg)] focus-visible:bg-[var(--aether-danger-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent text-[var(--aether-danger-fg)] text-left"
             >

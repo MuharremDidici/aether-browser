@@ -338,6 +338,7 @@ export const RegionCaptureOverlay: React.FC<{
           setActivePopover('screenshot');
           showToast(t('screenshot.savedToast'), 'success');
         }
+        setRegionCaptureOpen(false);
       } else {
         showToast(t('common.actionFailed'), 'error');
       }
@@ -349,7 +350,6 @@ export const RegionCaptureOverlay: React.FC<{
         setBusyAction(null);
         setHidingForCapture(false);
       }
-      setRegionCaptureOpen(false);
     }
   };
 
@@ -439,18 +439,59 @@ export const RegionCaptureOverlay: React.FC<{
         </button>
       </div>
 
-      {/* Live selection spotlight cutout + border */}
+      {/* Live selection spotlight cutout (4 lightweight scrim rects + crisp border) */}
       {hasSpotlight && activeSelection && (
-        <div
-          className="pointer-events-none fixed z-10 border-2 border-[var(--aether-accent)]"
-          style={{
-            left: activeSelection.left,
-            top: activeSelection.top,
-            width: activeSelection.width,
-            height: activeSelection.height,
-            boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.48)',
-          }}
-        />
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed z-10 bg-black/[0.48]"
+            style={{
+              left: 0,
+              top: 0,
+              right: 0,
+              height: Math.max(0, activeSelection.top),
+            }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed z-10 bg-black/[0.48]"
+            style={{
+              left: 0,
+              top: activeSelection.top + activeSelection.height,
+              right: 0,
+              bottom: 0,
+            }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed z-10 bg-black/[0.48]"
+            style={{
+              left: 0,
+              top: activeSelection.top,
+              width: Math.max(0, activeSelection.left),
+              height: activeSelection.height,
+            }}
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed z-10 bg-black/[0.48]"
+            style={{
+              left: activeSelection.left + activeSelection.width,
+              top: activeSelection.top,
+              right: 0,
+              height: activeSelection.height,
+            }}
+          />
+          <div
+            className="pointer-events-none fixed z-10 border-2 border-[var(--aether-accent)]"
+            style={{
+              left: activeSelection.left,
+              top: activeSelection.top,
+              width: activeSelection.width,
+              height: activeSelection.height,
+            }}
+          />
+        </>
       )}
 
       {/* Edge-safe dimension pill */}

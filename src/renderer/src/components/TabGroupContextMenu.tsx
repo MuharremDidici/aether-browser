@@ -6,18 +6,8 @@ import { useApi, useOverlayCore, useTabsCore, useToast } from '../store/useBrows
 import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { getGroupColorHex } from '../utils/theme';
+import { GROUP_COLOR_I18N_KEYS } from '../utils/workspace';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
-
-const GROUP_COLOR_I18N_KEYS: Record<TabGroupColor, string> = {
-  indigo: 'groups.colorIndigo',
-  emerald: 'groups.colorEmerald',
-  amber: 'groups.colorAmber',
-  rose: 'groups.colorRose',
-  cyan: 'groups.colorCyan',
-  violet: 'groups.colorViolet',
-  orange: 'groups.colorOrange',
-  slate: 'groups.colorSlate',
-};
 
 export interface GroupContextMenuState {
   group: TabGroup;

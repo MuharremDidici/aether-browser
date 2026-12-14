@@ -55,6 +55,7 @@ import { fuzzyMatch, isInternalUrl } from '../utils/format';
 import { resolveScheduledTheme, resolveThemePolarity, THEME_DEFINITIONS } from '../utils/theme';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
 import { SiteFavicon } from './chrome/SiteFavicon';
+import { setControlCenterAnchorSource } from './popovers/usePopoverAnchor';
 
 interface PaletteAction {
   id: string;
@@ -154,7 +155,10 @@ export const CommandPalette: React.FC = () => {
         subtitle: t('controlCenter.subtitle'),
         category: cmdCat,
         icon: <SlidersHorizontal className="w-4 h-4 text-accent" />,
-        run: () => setActivePopover('control-center'),
+        run: () => {
+          setControlCenterAnchorSource(null);
+          setActivePopover('control-center');
+        },
       },
       {
         id: 'cmd-toggle-theme',
@@ -624,41 +628,7 @@ export const CommandPalette: React.FC = () => {
       },
     }));
 
-    const bmActions: PaletteAction[] = bookmarks.slice(0, 30).map((b) => ({
-      id: `bm-${b.id}`,
-      label: b.title,
-      subtitle: b.url,
-      category: t('bookmarks.title'),
-      icon: (
-        <PaletteFavicon
-          src={b.favicon}
-          fallback={<BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
-        />
-      ),
-      run: () =>
-        activeTabId
-          ? api.tabs.navigate(activeTabId, b.url)
-          : api.tabs.create({ url: b.url, activate: true }),
-    }));
-
-    const histActions: PaletteAction[] = historyItems.slice(0, 20).map((h) => ({
-      id: `hist-${h.id}`,
-      label: h.title || h.url,
-      subtitle: h.url,
-      category: t('history.title'),
-      icon: (
-        <PaletteFavicon
-          src={h.favicon}
-          fallback={<History className="w-4 h-4 text-chrome-muted" />}
-        />
-      ),
-      run: () =>
-        activeTabId
-          ? api.tabs.navigate(activeTabId, h.url)
-          : api.tabs.create({ url: h.url, activate: true }),
-    }));
-
-    return [...cmds, ...tabActions, ...bmActions, ...histActions];
+    return [...cmds, ...tabActions];
   }, [
     api,
     tabs,
@@ -667,8 +637,6 @@ export const CommandPalette: React.FC = () => {
     activeTabId,
     activeWorkspaceId,
     isStrictContext,
-    bookmarks,
-    historyItems,
     settings.tabLayout,
     settings.chromeStyle,
     settings.framedCanvas,
@@ -695,9 +663,50 @@ export const CommandPalette: React.FC = () => {
 
   const actions = useMemo<PaletteAction[]>(() => {
     const trimmed = query.trim();
-    if (!trimmed) return allActions.slice(0, 14);
 
-    return allActions
+    const toBookmarkAction = (b: (typeof bookmarks)[number]): PaletteAction => ({
+      id: `bm-${b.id}`,
+      label: b.title,
+      subtitle: b.url,
+      category: t('bookmarks.title'),
+      icon: (
+        <PaletteFavicon
+          src={b.favicon}
+          fallback={<BookmarkIcon className="w-4 h-4 text-[var(--aether-warning-fg)]" />}
+        />
+      ),
+      run: () =>
+        activeTabId
+          ? api.tabs.navigate(activeTabId, b.url)
+          : api.tabs.create({ url: b.url, activate: true }),
+    });
+
+    const toHistoryAction = (h: HistoryEntry): PaletteAction => ({
+      id: `hist-${h.id}`,
+      label: h.title || h.url,
+      subtitle: h.url,
+      category: t('history.title'),
+      icon: (
+        <PaletteFavicon
+          src={h.favicon}
+          fallback={<History className="w-4 h-4 text-chrome-muted" />}
+        />
+      ),
+      run: () =>
+        activeTabId
+          ? api.tabs.navigate(activeTabId, h.url)
+          : api.tabs.create({ url: h.url, activate: true }),
+    });
+
+    if (!trimmed) {
+      return [
+        ...allActions,
+        ...bookmarks.slice(0, 30).map(toBookmarkAction),
+        ...historyItems.slice(0, 20).map(toHistoryAction),
+      ].slice(0, 14);
+    }
+
+    const scoredBase = allActions
       .map((item) => ({
         item,
         score: Math.max(
@@ -705,11 +714,36 @@ export const CommandPalette: React.FC = () => {
           item.subtitle ? fuzzyMatch(trimmed, item.subtitle) * 0.8 : 0
         ),
       }))
+      .filter((x) => x.score > 0);
+
+    const scoredBookmarks = bookmarks
+      .map((b) => ({
+        b,
+        score: Math.max(fuzzyMatch(trimmed, b.title), fuzzyMatch(trimmed, b.url) * 0.8),
+      }))
       .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 30)
+      .map((x) => ({ item: toBookmarkAction(x.b), score: x.score }));
+
+    const scoredHistory = historyItems
+      .map((h) => ({
+        h,
+        score: Math.max(
+          fuzzyMatch(trimmed, h.title || h.url),
+          fuzzyMatch(trimmed, h.url) * 0.8
+        ),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 20)
+      .map((x) => ({ item: toHistoryAction(x.h), score: x.score }));
+
+    return [...scoredBase, ...scoredBookmarks, ...scoredHistory]
       .sort((a, b) => b.score - a.score)
       .slice(0, 14)
       .map((x) => x.item);
-  }, [allActions, query]);
+  }, [allActions, bookmarks, historyItems, query, activeTabId, api, t]);
 
   useEffect(() => {
     setSelectedIdx(0);

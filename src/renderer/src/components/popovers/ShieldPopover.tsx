@@ -233,7 +233,7 @@ export const ShieldPopover: React.FC = () => {
           type="button"
           disabled={burning}
           onClick={() => void handlePanicBurn()}
-          className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-[var(--aether-danger-fg)] text-[var(--aether-accent-fg)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50"
+          className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg bg-[#dc2626] text-white text-[11.5px] font-semibold hover:bg-[#b91c1c] disabled:opacity-50 transition-colors"
         >
           <Flame className="w-3.5 h-3.5" />
           {burning ? t('panic.burning') : t('panic.button')}
