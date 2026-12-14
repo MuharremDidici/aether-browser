@@ -51,11 +51,19 @@ export function useWindowDragHandle({
     dragCleanupRef.current?.();
 
     const cleanup = () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', cleanup);
+      window.removeEventListener('mousemove', onMouseMove, true);
+      window.removeEventListener('mouseup', cleanup, true);
+      window.removeEventListener('pointercancel', cleanup, true);
       window.removeEventListener('blur', cleanup);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (dragCleanupRef.current === cleanup) {
         dragCleanupRef.current = null;
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        cleanup();
       }
     };
 
@@ -71,8 +79,10 @@ export function useWindowDragHandle({
     };
 
     dragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', cleanup);
+    window.addEventListener('mousemove', onMouseMove, true);
+    window.addEventListener('mouseup', cleanup, true);
+    window.addEventListener('pointercancel', cleanup, true);
     window.addEventListener('blur', cleanup);
+    document.addEventListener('visibilitychange', onVisibilityChange);
   }, []);
 }

@@ -85,6 +85,7 @@ export interface SettingsCoreContextValue {
   setAccentId: (id: string) => void;
   customAccentHex: string;
   setCustomAccentHex: (hex: string) => void;
+  hydrated?: boolean;
 }
 
 export interface BoostsContextValue {
@@ -107,7 +108,7 @@ export interface SettingsInternalDispatch {
     workspaceColor?: TabGroupColor
   ) => void;
   markSettingsHydrated?: () => void;
-  langRef: React.RefObject<LanguageCode>;
+  langRef: React.MutableRefObject<LanguageCode>;
   settingsPushedSeqRef?: React.MutableRefObject<number>;
   boostsEpochRef?: React.MutableRefObject<number>;
 }

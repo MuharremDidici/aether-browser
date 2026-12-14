@@ -38,6 +38,9 @@ function isProtectedContentPropertyPrefix(emitted: string): boolean {
   return /(?:^|[{};\s])content\s*:\s*$/i.test(emitted);
 }
 
+const ALLOWED_RASTER_DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|ico);/i;
+
 function isBlockedCssUrlTarget(rawInner: string): boolean {
   const decoded = decodeCssEscapes(rawInner)
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -46,26 +49,105 @@ function isBlockedCssUrlTarget(rawInner: string): boolean {
     .trim();
   const compact = decoded.replace(/[\u0000-\u0020\u007f]+/g, '').toLowerCase();
   if (!compact) return false;
-  if (
-    compact.startsWith('http:') ||
-    compact.startsWith('https:') ||
-    compact.startsWith('//') ||
-    compact.startsWith('javascript:') ||
-    compact.startsWith('vbscript:')
-  ) {
-    return true;
+  if (compact.startsWith('#')) return false;
+  if (ALLOWED_RASTER_DATA_IMAGE_RE.test(compact)) return false;
+  return true;
+}
+
+function sanitizeImageSetArguments(args: string): string {
+  let out = '';
+  let i = 0;
+  while (i < args.length) {
+    const ch = args[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < args.length) {
+        const c = args[i]!;
+        if (c === '\\' && i + 1 < args.length) {
+          i += 2;
+          continue;
+        }
+        if (c === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      const literal = args.slice(start, i);
+      const inner = literal.slice(1, -1);
+      // Only neutralize bare string image candidates (url(...) arguments were already sanitized)
+      const trimmedBefore = out.trimEnd();
+      const insideUrlCall = /\burl\s*\(\s*$/i.test(trimmedBefore);
+      out += !insideUrlCall && isBlockedCssUrlTarget(inner) ? '""' : literal;
+      continue;
+    }
+    out += ch;
+    i += 1;
   }
-  if (compact.startsWith('data:') && !compact.startsWith('data:image/')) {
-    return true;
+  return out;
+}
+
+function neutralizeImageSetCalls(css: string): string {
+  const re = /(?:-webkit-)?image-set\s*\(/gi;
+  let result = '';
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = re.exec(css)) !== null) {
+    const openParenIdx = match.index + match[0].length - 1;
+    result += css.slice(lastIndex, openParenIdx + 1);
+
+    let depth = 1;
+    let i = openParenIdx + 1;
+    while (i < css.length && depth > 0) {
+      const ch = css[i]!;
+      if (ch === '"' || ch === "'") {
+        const quote = ch;
+        i += 1;
+        while (i < css.length) {
+          const c = css[i]!;
+          if (c === '\\' && i + 1 < css.length) {
+            i += 2;
+            continue;
+          }
+          if (c === quote) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '(') depth += 1;
+      else if (ch === ')') depth -= 1;
+      i += 1;
+    }
+
+    const closeIdx = depth === 0 ? i - 1 : css.length;
+    const inner = css.slice(openParenIdx + 1, closeIdx);
+    result += sanitizeImageSetArguments(inner);
+    if (depth === 0) {
+      result += ')';
+      lastIndex = closeIdx + 1;
+      re.lastIndex = lastIndex;
+    } else {
+      lastIndex = css.length;
+      break;
+    }
   }
-  return false;
+
+  result += css.slice(lastIndex);
+  return result;
 }
 
 function neutralizeUnsafeCssUrls(css: string): string {
-  return css.replace(
+  const afterUrls = css.replace(
     /\burl\s*\(\s*((?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[^)]*))\)/gi,
     (full, inner: string) => (isBlockedCssUrlTarget(inner) ? 'url("")' : full)
   );
+  return neutralizeImageSetCalls(afterUrls);
 }
 
 /** Sanitizes user-supplied Boost CSS using a converged multi-pass neutralization loop. */

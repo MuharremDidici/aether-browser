@@ -76,6 +76,7 @@ export interface Tab {
   islandId?: string | null;
   isSuspended?: boolean;
   mediaPaused?: boolean;
+  isPip?: boolean;
 }
 
 export interface ClosedTabEntry {
@@ -380,6 +381,7 @@ export interface ImportResult {
   skippedDuplicates: number;
   historyImported: number;
   passwordsImported: number;
+  passwordsRequireCsv?: boolean;
   errors?: string[];
 }
 

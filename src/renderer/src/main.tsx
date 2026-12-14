@@ -1,25 +1,16 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { DEFAULT_SETTINGS } from '@shared/constants';
 import type { ThemeMode } from '@shared/types';
 import { App } from './App';
 import { loadLocale, normalizeLang } from './i18n/localeCache';
 import {
+  VALID_THEMES,
   applyThemeToDocument,
   getSavedAccentId,
   getSavedCustomAccentHex,
 } from './utils/theme';
 import './index.css';
-
-const VALID_THEMES = new Set<ThemeMode>([
-  'dark',
-  'light',
-  'midnight',
-  'system',
-  'nord',
-  'rose-pine',
-  'forest',
-  'paper',
-]);
 
 function applyInitialTheme(): void {
   try {
@@ -27,8 +18,9 @@ function applyInitialTheme(): void {
     const theme: ThemeMode =
       storedTheme && VALID_THEMES.has(storedTheme as ThemeMode)
         ? (storedTheme as ThemeMode)
-        : 'system';
-    applyThemeToDocument(theme, getSavedAccentId(), false, getSavedCustomAccentHex());
+        : DEFAULT_SETTINGS.theme;
+    const highContrast = localStorage.getItem('aether.highContrast') === 'true';
+    applyThemeToDocument(theme, getSavedAccentId(), false, getSavedCustomAccentHex(), highContrast);
   } catch {
     if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
       document.documentElement.classList.add('dark');
@@ -51,7 +43,9 @@ async function bootstrapRenderer(): Promise<void> {
   try {
     await loadLocale(initialLang);
   } catch {
-    // fall back to preloaded English dictionary on chunk load failure
+    if (initialLang !== 'en') {
+      await loadLocale('en').catch(() => {});
+    }
   }
 
   ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(

@@ -1,6 +1,11 @@
 import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, RotateCcw, X } from 'lucide-react';
-import { INTERNAL_NEW_TAB_URL, MAX_ZOOM_FACTOR, MIN_ZOOM_FACTOR } from '@shared/constants';
+import {
+  BOOKMARKS_BAR_FOLDER_ID,
+  INTERNAL_NEW_TAB_URL,
+  MAX_ZOOM_FACTOR,
+  MIN_ZOOM_FACTOR,
+} from '@shared/constants';
 import {
   eventToKeyCombo,
   resolveEffectiveShortcuts,
@@ -11,7 +16,6 @@ import {
   useApi,
   useAppUpdate,
   useAutofillOverlay,
-  useBookmarks,
   useCutoutVersion,
   useOmniboxOverlay,
   useOmniboxOverlayDispatch,
@@ -567,11 +571,12 @@ const BrowserShell: React.FC = () => {
     activeWorkspaceId,
     splitView,
     uncleanShutdown,
+    bootstrapError,
+    retryBootstrap,
     dismissCrashBanner,
     toggleReaderMode,
     openInternalPage,
   } = useTabsCore();
-  const { bookmarks, refreshBookmarks } = useBookmarks();
   const { omniboxDropdownOpenRef } = useOmniboxOverlayDispatch();
   const {
     sidebarPanel,
@@ -613,6 +618,10 @@ const BrowserShell: React.FC = () => {
   const verticalRegionRef = useRef<HTMLDivElement>(null);
   const bookmarksRegionRef = useRef<HTMLDivElement>(null);
   const radiusCacheRef = useRef(new WeakMap<HTMLElement, number>());
+  const [viewportLeft, setViewportLeft] = useState(0);
+  const viewportLeftRef = useRef(0);
+  const lastInsetsSigRef = useRef<string>('');
+  const [unresponsiveTabIds, setUnresponsiveTabIds] = useState<string[]>([]);
   const [gestureHud, setGestureHud] = useState<string | null>(null);
   const gestureRef = useRef<{
     active: boolean;
@@ -639,6 +648,14 @@ const BrowserShell: React.FC = () => {
   const syncInsets = useCallback(() => {
     if (isFullScreenRef.current) {
       document.documentElement?.style?.setProperty?.('--aether-chrome-top', '0px');
+      document.documentElement?.style?.setProperty?.('--aether-left-offset', '0px');
+      if (viewportLeftRef.current !== 0) {
+        viewportLeftRef.current = 0;
+        setViewportLeft(0);
+      }
+      const fsSig = '0,0,0,0,0,none';
+      if (lastInsetsSigRef.current === fsSig) return;
+      lastInsetsSigRef.current = fsSig;
       const fsPayload: ChromeLayoutInsets = {
         top: 0,
         left: 0,
@@ -656,8 +673,13 @@ const BrowserShell: React.FC = () => {
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const top = Math.round(rect.top);
-    document.documentElement?.style?.setProperty?.('--aether-chrome-top', `${top}px`);
     const left = Math.round(rect.left);
+    document.documentElement?.style?.setProperty?.('--aether-chrome-top', `${top}px`);
+    document.documentElement?.style?.setProperty?.('--aether-left-offset', `${left}px`);
+    if (viewportLeftRef.current !== left) {
+      viewportLeftRef.current = left;
+      setViewportLeft(left);
+    }
     const right = Math.max(0, Math.round(window.innerWidth - rect.right));
     const bottom = Math.max(0, Math.round(window.innerHeight - rect.bottom));
     const cornerRadius = useFramedCanvasRef.current ? 12 : 0;
@@ -675,6 +697,13 @@ const BrowserShell: React.FC = () => {
         break;
       }
     }
+    const sig = `${top},${left},${right},${bottom},${cornerRadius},${
+      maxButtonRect
+        ? `${maxButtonRect.x},${maxButtonRect.y},${maxButtonRect.width},${maxButtonRect.height}`
+        : 'none'
+    }`;
+    if (sig === lastInsetsSigRef.current) return;
+    lastInsetsSigRef.current = sig;
     const payload: ChromeLayoutInsets = {
       top,
       left,
@@ -715,6 +744,10 @@ const BrowserShell: React.FC = () => {
     };
   }, [syncInsets, viewportEl]);
 
+  const showHungTabBanner = Boolean(
+    !edgeToEdge && activeTab && unresponsiveTabIds.includes(activeTab.id)
+  );
+
   useEffect(() => {
     scheduleSyncInsetsRef.current();
   }, [
@@ -731,6 +764,8 @@ const BrowserShell: React.FC = () => {
     findBarOpen,
     zenMode,
     uncleanShutdown,
+    bootstrapError,
+    showHungTabBanner,
     windowState.isFullScreen,
     windowState.isMaximized,
   ]);
@@ -768,7 +803,6 @@ const BrowserShell: React.FC = () => {
     tabLayout: settings.tabLayout,
     showBookmarksBar: settings.showBookmarksBar,
     homepageUrl: settings.homepageUrl,
-    bookmarks,
     hasStaticOverlay,
     glassDrawerOpen,
     sidebarPanel,
@@ -786,7 +820,6 @@ const BrowserShell: React.FC = () => {
     tabLayout: settings.tabLayout,
     showBookmarksBar: settings.showBookmarksBar,
     homepageUrl: settings.homepageUrl,
-    bookmarks,
     hasStaticOverlay,
     glassDrawerOpen,
     sidebarPanel,
@@ -1005,15 +1038,14 @@ const BrowserShell: React.FC = () => {
             const ev = new CustomEvent('aether:open-bookmark-popover', { cancelable: true });
             window.dispatchEvent(ev);
             if (!ev.defaultPrevented) {
-              const existing = s.bookmarks.find((b) => b.url === s.activeTab!.url);
-              if (!existing) {
+              const alreadyBookmarked = await api.bookmarks.isBookmarked(s.activeTab.url);
+              if (!alreadyBookmarked) {
                 await api.bookmarks.add({
                   title: s.activeTab.title || s.activeTab.url,
                   url: s.activeTab.url,
                   favicon: s.activeTab.favicon,
-                  folder: 'Bookmarks Bar',
+                  folder: BOOKMARKS_BAR_FOLDER_ID,
                 });
-                await refreshBookmarks();
                 showToast(tr('toolbar.bookmarkPage'), 'success');
               }
             }
@@ -1074,7 +1106,6 @@ const BrowserShell: React.FC = () => {
       setSidebarPanel,
       toggleReaderMode,
       openInternalPage,
-      refreshBookmarks,
       closeAllOverlays,
       respondPermissionPrompt,
       showToast,
@@ -1095,6 +1126,30 @@ const BrowserShell: React.FC = () => {
     hasSidebar: sidebarPanel !== 'none',
     isLoading: Boolean(activeTab?.isLoading),
   };
+
+  // Subscribe to hung-tab notifications from native Rust WebView2
+  useEffect(() => {
+    return api.on.tabUnresponsive((payload) => {
+      if (!payload?.tabId) return;
+      setUnresponsiveTabIds((prev) => {
+        if (payload.unresponsive === false) {
+          return prev.includes(payload.tabId)
+            ? prev.filter((id) => id !== payload.tabId)
+            : prev;
+        }
+        return prev.includes(payload.tabId) ? prev : [...prev, payload.tabId];
+      });
+    });
+  }, [api]);
+
+  useEffect(() => {
+    setUnresponsiveTabIds((prev) => {
+      if (prev.length === 0) return prev;
+      const openIds = new Set(tabs.map((tab) => tab.id));
+      const next = prev.filter((id) => openIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [tabs]);
 
   // Subscribe to shortcuts forwarded by native Rust WebView2 (bound once per api)
   useEffect(() => {
@@ -1245,6 +1300,13 @@ const BrowserShell: React.FC = () => {
     }
 
     const THRESHOLD = 48;
+    let suppressResetTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearSuppressTimer = () => {
+      if (suppressResetTimer !== null) {
+        clearTimeout(suppressResetTimer);
+        suppressResetTimer = null;
+      }
+    };
     const labelForSeq = (seq: string): string | null => {
       if (seq === 'L') return tRef.current('gestures.back');
       if (seq === 'R') return tRef.current('gestures.forward');
@@ -1254,6 +1316,7 @@ const BrowserShell: React.FC = () => {
     };
 
     const resetGesture = () => {
+      clearSuppressTimer();
       const g = gestureRef.current;
       if (!g.active && !g.suppressContext && !g.seq) return;
       g.active = false;
@@ -1264,6 +1327,7 @@ const BrowserShell: React.FC = () => {
 
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 2) return;
+      clearSuppressTimer();
       gestureRef.current = {
         active: true,
         startX: e.clientX,
@@ -1305,6 +1369,14 @@ const BrowserShell: React.FC = () => {
       g.seq = '';
       setGestureHud(null);
 
+      if (g.suppressContext) {
+        clearSuppressTimer();
+        suppressResetTimer = setTimeout(() => {
+          gestureRef.current.suppressContext = false;
+          suppressResetTimer = null;
+        }, 250);
+      }
+
       if (seq === 'L') void runShortcutRef.current('nav.back');
       else if (seq === 'R') void runShortcutRef.current('nav.forward');
       else if (seq === 'U') void runShortcutRef.current('tab.new');
@@ -1314,6 +1386,7 @@ const BrowserShell: React.FC = () => {
     const onContextMenu = (e: MouseEvent) => {
       if (gestureRef.current.suppressContext) {
         e.preventDefault();
+        clearSuppressTimer();
         gestureRef.current.suppressContext = false;
       }
     };
@@ -1389,7 +1462,7 @@ const BrowserShell: React.FC = () => {
     (glassDrawerOpen && !isFullScreen);
 
   useEffect(() => {
-    api.perf.setTelemetryActive(isPerfOpen).catch(() => {});
+    api.performance.setTelemetryActive(isPerfOpen).catch(() => {});
   }, [api, isPerfOpen]);
 
   // Reset cached border-radius values when theme or density mode changes
@@ -1411,6 +1484,77 @@ const BrowserShell: React.FC = () => {
     gestureHud !== null;
 
   const splitRatio = splitView.ratio;
+
+  const handleWaitHungTab = (tabId: string) => {
+    setUnresponsiveTabIds((prev) => prev.filter((id) => id !== tabId));
+  };
+
+  const handleKillHungTab = async (tabId: string) => {
+    setUnresponsiveTabIds((prev) => prev.filter((id) => id !== tabId));
+    try {
+      await api.performance.killTab(tabId);
+    } catch {
+      showToast(t('common.actionFailed'), 'error');
+    }
+  };
+
+  const bootstrapErrorBanner = bootstrapError && (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-danger-fg)] bg-[var(--aether-danger-bg)] border-t border-rose-500/35 text-[12px] shrink-0"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <AlertTriangle className="w-4 h-4 text-[var(--aether-danger-fg)] shrink-0" />
+        <span className="font-semibold text-[var(--aether-danger-fg)] truncate">
+          {t('bootstrap.errorTitle')}
+        </span>
+        <span className="hidden md:inline text-chrome-muted truncate">{bootstrapError}</span>
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => retryBootstrap?.()}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[11px] font-semibold hover:opacity-90"
+        >
+          <RotateCcw className="w-3 h-3" />
+          {t('bootstrap.retry')}
+        </button>
+      </div>
+    </div>
+  );
+
+  const hungTabBanner = showHungTabBanner && activeTab && (
+    <div
+      role="alert"
+      className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <AlertTriangle className="w-4 h-4 text-[var(--aether-warning-fg)] shrink-0" />
+        <span className="font-semibold text-[var(--aether-warning-fg)] truncate">
+          {t('tabs.unresponsiveTitle')}
+        </span>
+        <span className="hidden md:inline text-chrome-muted truncate">
+          {t('tabs.unresponsiveDesc', { title: activeTab.title || activeTab.url })}
+        </span>
+      </div>
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => handleWaitHungTab(activeTab.id)}
+          className="px-2.5 py-1 rounded-lg bg-chrome-surface border border-chrome text-chrome text-[11px] font-medium hover:bg-chrome-hover"
+        >
+          {t('tabs.unresponsiveWait')}
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleKillHungTab(activeTab.id)}
+          className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-semibold hover:opacity-90"
+        >
+          {t('tabs.unresponsiveKill')}
+        </button>
+      </div>
+    </div>
+  );
 
   const crashRecoveryBanner = !edgeToEdge && uncleanShutdown && (
     <div className="flex items-center justify-between gap-3 px-3 py-1.5 text-[var(--aether-warning-fg)] bg-[var(--aether-warning-bg)] border-t border-amber-500/35 text-[12px] shrink-0">
@@ -1556,6 +1700,8 @@ const BrowserShell: React.FC = () => {
               if (e.button !== 0) return;
               const vp = viewportRef.current;
               if (!vp) return;
+              const cachedRect = vp.getBoundingClientRect();
+              if (cachedRect.width <= 0) return;
               e.preventDefault();
               splitDragCleanupRef.current?.();
               const dividerEl = e.currentTarget;
@@ -1575,9 +1721,8 @@ const BrowserShell: React.FC = () => {
                 dividerEl.setAttribute('aria-valuenow', String(Math.round(pendingRatio * 100)));
               };
               const onMove = (ev: PointerEvent) => {
-                const rect = vp.getBoundingClientRect();
-                if (rect.width <= 0) return;
-                const raw = (ev.clientX - rect.left) / rect.width;
+                if (ev.pointerId !== pointerId) return;
+                const raw = (ev.clientX - cachedRect.left) / cachedRect.width;
                 const nextRatio = Math.max(0.2, Math.min(0.8, Number(raw.toFixed(3))));
                 if (nextRatio !== pendingRatio) {
                   moved = true;
@@ -1607,7 +1752,8 @@ const BrowserShell: React.FC = () => {
                   splitDragCleanupRef.current = null;
                 }
               };
-              const onUp = () => {
+              const onUp = (ev: PointerEvent) => {
+                if (ev.pointerId !== pointerId) return;
                 const finalR = pendingRatio;
                 const didMove = moved && finalR !== initialRatio;
                 cleanup();
@@ -1620,7 +1766,10 @@ const BrowserShell: React.FC = () => {
                   dividerEl.setAttribute('aria-valuenow', String(Math.round(initialRatio * 100)));
                 }
               };
-              const onCancel = () => {
+              const onCancel = (ev?: Event) => {
+                if (ev && 'pointerId' in ev && (ev as PointerEvent).pointerId !== pointerId) {
+                  return;
+                }
                 cleanup();
                 vp.style.setProperty('--split-ratio', String(initialRatio));
                 dividerEl.setAttribute('aria-valuenow', String(Math.round(initialRatio * 100)));
@@ -1648,6 +1797,7 @@ const BrowserShell: React.FC = () => {
 
   return (
     <div
+      style={{ '--aether-left-offset': `${viewportLeft}px` } as React.CSSProperties}
       className={`unified-frame flex flex-col w-full h-full text-chrome overflow-hidden ${
         settings.compactMode ? 'compact-mode' : ''
       }`}
@@ -1710,12 +1860,10 @@ const BrowserShell: React.FC = () => {
                   <UnifiedIslandBar />
                 </div>
               ) : (
-                <>
+                <div ref={toolbarRegionRef} className="contents">
                   <Titlebar />
-                  <div ref={toolbarRegionRef} className="contents">
-                    <Toolbar />
-                  </div>
-                </>
+                  <Toolbar />
+                </div>
               )}
               {settings.showBookmarksBar && (
                 <div ref={bookmarksRegionRef} className="contents">
@@ -1727,6 +1875,8 @@ const BrowserShell: React.FC = () => {
             </>
           )}
 
+          {bootstrapErrorBanner}
+          {hungTabBanner}
           {crashRecoveryBanner}
 
           {/* Main Content Area: Toggleable Glass Drawer / Vertical Rail + Framed Rounded Stage + Companion Sidebar */}

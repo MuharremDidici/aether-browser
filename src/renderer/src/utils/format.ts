@@ -86,23 +86,64 @@ export interface RelativeTimeLabels {
   hoursAgo: (count: number) => string;
 }
 
+export function normalizeTimestampMs(ts: number): number {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return 0;
+  return ts < 1_000_000_000_000 ? ts * 1000 : ts;
+}
+
 export function formatRelativeTime(
   timestamp: number,
   labels?: RelativeTimeLabels,
   locale?: string
 ): string {
   if (!Number.isFinite(timestamp)) return '';
-  const diff = Date.now() - timestamp;
-  if (diff < 60_000) return labels?.justNow ?? 'Just now';
+  const tsMs = timestamp > 0 ? normalizeTimestampMs(timestamp) : timestamp;
+  const diff = Date.now() - tsMs;
+  if (diff < 60_000) {
+    if (labels) return labels.justNow;
+    if (locale) {
+      try {
+        return new Intl.RelativeTimeFormat(resolveIntlLocale(locale), {
+          numeric: 'auto',
+          style: 'narrow',
+        }).format(0, 'second');
+      } catch {
+        // fallback below
+      }
+    }
+    return 'Just now';
+  }
   if (diff < 3_600_000) {
     const mins = Math.floor(diff / 60_000);
-    return labels ? labels.minutesAgo(mins) : `${mins}m ago`;
+    if (labels) return labels.minutesAgo(mins);
+    if (locale) {
+      try {
+        return new Intl.RelativeTimeFormat(resolveIntlLocale(locale), {
+          numeric: 'always',
+          style: 'narrow',
+        }).format(-mins, 'minute');
+      } catch {
+        // fallback below
+      }
+    }
+    return `${mins}m ago`;
   }
   if (diff < 86_400_000) {
     const hours = Math.floor(diff / 3_600_000);
-    return labels ? labels.hoursAgo(hours) : `${hours}h ago`;
+    if (labels) return labels.hoursAgo(hours);
+    if (locale) {
+      try {
+        return new Intl.RelativeTimeFormat(resolveIntlLocale(locale), {
+          numeric: 'always',
+          style: 'narrow',
+        }).format(-hours, 'hour');
+      } catch {
+        // fallback below
+      }
+    }
+    return `${hours}h ago`;
   }
-  return formatDate(timestamp, locale);
+  return formatDate(tsMs, locale);
 }
 
 export function getHostname(url: string): string {
@@ -289,12 +330,12 @@ function parseAddSub(tokens: MathToken[], s: { pos: number }): number {
 }
 
 function parseMulDiv(tokens: MathToken[], s: { pos: number }): number {
-  let left = parsePow(tokens, s);
+  let left = parseUnary(tokens, s);
   while (s.pos < tokens.length) {
     const t = tokens[s.pos];
     if (t && t.type === 'op' && (t.val === '*' || t.val === '/' || t.val === '%')) {
       s.pos++;
-      const right = parsePow(tokens, s);
+      const right = parseUnary(tokens, s);
       if (t.val === '*') left *= right;
       else if (t.val === '/') {
         if (right === 0) throw new Error('div0');
@@ -307,19 +348,6 @@ function parseMulDiv(tokens: MathToken[], s: { pos: number }): number {
   return left;
 }
 
-function parsePow(tokens: MathToken[], s: { pos: number }): number {
-  let base = parseUnary(tokens, s);
-  if (s.pos < tokens.length) {
-    const t = tokens[s.pos];
-    if (t && t.type === 'op' && t.val === '^') {
-      s.pos++;
-      const exp = parsePow(tokens, s);
-      base = Math.pow(base, exp);
-    }
-  }
-  return base;
-}
-
 function parseUnary(tokens: MathToken[], s: { pos: number }): number {
   const t = tokens[s.pos];
   if (t && t.type === 'op' && (t.val === '+' || t.val === '-')) {
@@ -327,7 +355,20 @@ function parseUnary(tokens: MathToken[], s: { pos: number }): number {
     const val = parseUnary(tokens, s);
     return t.val === '-' ? -val : val;
   }
-  return parsePrimary(tokens, s);
+  return parsePow(tokens, s);
+}
+
+function parsePow(tokens: MathToken[], s: { pos: number }): number {
+  let base = parsePrimary(tokens, s);
+  if (s.pos < tokens.length) {
+    const t = tokens[s.pos];
+    if (t && t.type === 'op' && t.val === '^') {
+      s.pos++;
+      const exp = parseUnary(tokens, s);
+      base = Math.pow(base, exp);
+    }
+  }
+  return base;
 }
 
 function parsePrimary(tokens: MathToken[], s: { pos: number }): number {

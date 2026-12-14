@@ -336,9 +336,6 @@ export function writeStorageJson(key: string, value: unknown): void {
   }
 }
 
-let nativeInvokeRef: (<T>(channel: string, ...args: unknown[]) => Promise<T>) | null = null;
-let nativeSubscribeRef: (<T>(channel: string, cb: (payload: T) => void) => () => void) | null = null;
-
 // Track attached WebView2 message listeners and pending cleanup handlers per window so re-initializing never leaks.
 const attachedWebViewListeners = new WeakMap<
   object,
@@ -356,21 +353,7 @@ function generateClientNonce(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
-export function getNativeInvokeRef():
-  | (<T>(channel: string, ...args: unknown[]) => Promise<T>)
-  | null {
-  return nativeInvokeRef;
-}
-
-export function getNativeSubscribeRef():
-  | (<T>(channel: string, cb: (payload: T) => void) => () => void)
-  | null {
-  return nativeSubscribeRef;
-}
-
 export function resetNativeTransportRefs(): void {
-  nativeInvokeRef = null;
-  nativeSubscribeRef = null;
   registerNativeClipboardBridge(null);
   for (const ref of trackedTransportWindows) {
     const win = ref.deref();
@@ -435,6 +418,11 @@ export function createNativeRustAPI(
     eventListeners.clear();
   };
   if (targetWindow && typeof targetWindow === 'object') {
+    for (const ref of trackedTransportWindows) {
+      if (!ref.deref()) {
+        trackedTransportWindows.delete(ref);
+      }
+    }
     activeTransportCleanups.set(targetWindow as object, disposePending);
     trackedTransportWindows.add(new WeakRef(targetWindow as object));
   }
@@ -557,9 +545,6 @@ export function createNativeRustAPI(
       }
     };
   }
-
-  nativeInvokeRef = invoke;
-  nativeSubscribeRef = subscribe;
 
   const clipboardApi = {
     writeSensitive: async (text: string): Promise<boolean> => {
@@ -1284,7 +1269,8 @@ export function createNativeRustAPI(
         }),
       statusBarText: (cb) =>
         subscribe<{ text: string; tabId?: string }>(IPC_EVENTS.STATUS_BAR_TEXT, cb),
-      dismissOverlays: (cb) => subscribe<void>(IPC_EVENTS.DISMISS_OVERLAYS, cb),
+      dismissOverlays: (cb) =>
+        subscribe<{ keepPersistent?: boolean } | void>(IPC_EVENTS.DISMISS_OVERLAYS, cb),
       translateState: (cb) => subscribe<TranslateStatePayload>(IPC_EVENTS.TRANSLATE_STATE, cb),
       vaultStatus: (cb) => subscribe<VaultStatus>(IPC_EVENTS.VAULT_STATUS, cb),
       vaultPasswordPrompt: (cb) =>
@@ -1299,6 +1285,8 @@ export function createNativeRustAPI(
         subscribe<TunnelStatus>(IPC_EVENTS.TUNNEL_STATUS_CHANGED, cb),
       tabDropPreview: (cb) =>
         subscribe<{ active: boolean; ratio?: number }>(IPC_EVENTS.TAB_DROP_PREVIEW, cb),
+      tabUnresponsive: (cb) =>
+        subscribe<{ tabId: string; unresponsive?: boolean }>(IPC_EVENTS.TAB_UNRESPONSIVE, cb),
     },
   };
 }

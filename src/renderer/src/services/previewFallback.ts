@@ -1,6 +1,7 @@
 import type { AetherAPI, CreateTabOptions } from '@shared/ipc';
 import {
   APP_VERSION,
+  BOOKMARKS_BAR_FOLDER_ID,
   DEFAULT_SETTINGS,
   DEFAULT_SHIELD_CONFIG,
   DEFAULT_WORKSPACES,
@@ -63,6 +64,7 @@ import type {
   VaultCommitPromptResult,
   VaultEntry,
   VaultEntrySummary,
+  VaultHealthIssue,
   VaultHealthReport,
   VaultStatus,
 } from '@shared/security-types';
@@ -229,14 +231,14 @@ export function createPreviewFallbackAPI(): AetherAPI {
       id: 'bm-1',
       title: 'GitHub',
       url: 'https://github.com',
-      folder: 'Bookmarks Bar',
+      folder: BOOKMARKS_BAR_FOLDER_ID,
       createdAt: Date.now() - 86400000,
     },
     {
       id: 'bm-2',
       title: 'MDN Web Docs',
       url: 'https://developer.mozilla.org',
-      folder: 'Bookmarks Bar',
+      folder: BOOKMARKS_BAR_FOLDER_ID,
       createdAt: Date.now() - 43200000,
     },
   ];
@@ -1413,13 +1415,15 @@ export function createPreviewFallbackAPI(): AetherAPI {
       },
       async setTelemetryActive(active: boolean) {
         telemetryActive = Boolean(active);
-        return telemetryActive;
+        void telemetryActive;
+        return true;
       },
     },
     perf: {
       async setTelemetryActive(active: boolean) {
         telemetryActive = Boolean(active);
-        return telemetryActive;
+        void telemetryActive;
+        return true;
       },
     },
     security: {
@@ -1760,9 +1764,24 @@ export function createPreviewFallbackAPI(): AetherAPI {
         vaultUnlocked = true;
         return { ok: true };
       },
-      async list(): Promise<VaultEntrySummary[]> {
+      async list(origin?: string): Promise<VaultEntrySummary[]> {
         if (!vaultUnlocked) return [];
-        return vaultEntries.map(({ password: _p, totpSecret, ...rest }) => ({
+        const rawOrigin = origin?.trim() ?? '';
+        let filtered = vaultEntries;
+        if (rawOrigin) {
+          const targetHost = normalizeForgetfulDomain(rawOrigin);
+          filtered = vaultEntries.filter((e) => {
+            if (e.origin === rawOrigin) return true;
+            if (!targetHost) return false;
+            const entryHost = normalizeForgetfulDomain(e.origin);
+            return (
+              entryHost === targetHost ||
+              entryHost.endsWith(`.${targetHost}`) ||
+              targetHost.endsWith(`.${entryHost}`)
+            );
+          });
+        }
+        return filtered.map(({ password: _p, totpSecret, ...rest }) => ({
           ...rest,
           hasTotp: Boolean(totpSecret),
         }));
@@ -1777,10 +1796,22 @@ export function createPreviewFallbackAPI(): AetherAPI {
         }
         const now = Date.now();
         if (entry.id) {
-          vaultEntries = vaultEntries.map((e) =>
-            e.id === entry.id ? { ...e, ...entry, updatedAt: now } : e
-          );
-          const updated = vaultEntries.find((e) => e.id === entry.id)!;
+          const existing = vaultEntries.find((e) => e.id === entry.id);
+          if (!existing) {
+            throw new Error('Vault entry not found');
+          }
+          const updated: VaultEntry = {
+            ...existing,
+            ...entry,
+            id: existing.id,
+            createdAt: existing.createdAt,
+            updatedAt: now,
+            passwordUpdatedAt:
+              entry.password !== existing.password
+                ? now
+                : (existing.passwordUpdatedAt ?? existing.updatedAt),
+          };
+          vaultEntries = vaultEntries.map((e) => (e.id === entry.id ? updated : e));
           const { password: _p, totpSecret, ...summary } = updated;
           return { ...summary, hasTotp: Boolean(totpSecret) };
         }
@@ -1841,6 +1872,23 @@ export function createPreviewFallbackAPI(): AetherAPI {
         };
       },
       async getHealth(): Promise<VaultHealthReport> {
+        if (!vaultUnlocked) {
+          return {
+            score: 100,
+            totalEntries: 0,
+            weakCount: 0,
+            shortCount: 0,
+            reusedCount: 0,
+            oldCount: 0,
+            missingTotpCount: 0,
+            weakIds: [],
+            shortIds: [],
+            reusedIds: [],
+            oldIds: [],
+            totpEnabledCount: 0,
+            issues: [],
+          };
+        }
         const totpCount = vaultEntries.filter((e) => Boolean(e.totpSecret)).length;
         const pwdCounts = new Map<string, number>();
         for (const e of vaultEntries) {
@@ -1851,9 +1899,10 @@ export function createPreviewFallbackAPI(): AetherAPI {
         const now = Date.now();
         const oldCutoffMs = 180 * 24 * 60 * 60 * 1000;
         const weakIds: string[] = [];
+        const shortIds: string[] = [];
         const reusedIds: string[] = [];
         const oldIds: string[] = [];
-        let shortCount = 0;
+        const issues: VaultHealthIssue[] = [];
 
         for (const e of vaultEntries) {
           const pwd = e.password ?? '';
@@ -1863,18 +1912,48 @@ export function createPreviewFallbackAPI(): AetherAPI {
             (/[0-9]/.test(pwd) ? 1 : 0) +
             (/[^a-zA-Z0-9]/.test(pwd) ? 1 : 0);
           const isShort = pwd.length < 12;
-          if (isShort) shortCount++;
+          if (isShort) shortIds.push(e.id);
           const isWeak =
             pwd.length < 10 ||
             classes < 3 ||
             /^(password|123456|qwerty|admin|letmein)/i.test(pwd);
-          if (isWeak) weakIds.push(e.id);
-          if ((pwdCounts.get(pwd) ?? 0) > 1) reusedIds.push(e.id);
-          if (now - e.updatedAt > oldCutoffMs) oldIds.push(e.id);
+          if (isWeak) {
+            weakIds.push(e.id);
+            issues.push({
+              entryId: e.id,
+              title: e.title,
+              origin: e.origin,
+              username: e.username,
+              issue: 'weak',
+            });
+          }
+          if ((pwdCounts.get(pwd) ?? 0) > 1) {
+            reusedIds.push(e.id);
+            issues.push({
+              entryId: e.id,
+              title: e.title,
+              origin: e.origin,
+              username: e.username,
+              issue: 'reused',
+            });
+          }
+          const pwdTs = e.passwordUpdatedAt ?? e.updatedAt;
+          if (now - pwdTs > oldCutoffMs) {
+            oldIds.push(e.id);
+            issues.push({
+              entryId: e.id,
+              title: e.title,
+              origin: e.origin,
+              username: e.username,
+              issue: 'old',
+            });
+          }
         }
 
         const total = vaultEntries.length;
-        const penalty = weakIds.length * 18 + shortCount * 8 + reusedIds.length * 14 + oldIds.length * 6;
+        const shortCount = shortIds.length;
+        const penalty =
+          weakIds.length * 18 + shortCount * 8 + reusedIds.length * 14 + oldIds.length * 6;
         const score = total === 0 ? 100 : Math.max(0, Math.min(100, 100 - penalty));
 
         return {
@@ -1886,10 +1965,11 @@ export function createPreviewFallbackAPI(): AetherAPI {
           oldCount: oldIds.length,
           missingTotpCount: Math.max(0, total - totpCount),
           weakIds,
+          shortIds,
           reusedIds,
           oldIds,
           totpEnabledCount: totpCount,
-          issues: [],
+          issues,
         };
       },
       async checkBreaches(): Promise<VaultBreachReport> {
@@ -2426,6 +2506,7 @@ export function createPreviewFallbackAPI(): AetherAPI {
         return () => listeners.tunnelStatus.delete(cb);
       },
       tabDropPreview: noopUnsub,
+      tabUnresponsive: noopUnsub,
     },
   };
 }

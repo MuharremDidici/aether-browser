@@ -1,9 +1,11 @@
 import { createContext, useCallback, useContext, useMemo } from 'react';
+import type React from 'react';
 import { APP_VERSION } from '@shared/constants';
 import type {
   AppUpdateState,
   BrowserSettings,
   SiteBoostConfig,
+  Tab,
   ThemeMode,
   Workspace,
 } from '@shared/types';
@@ -161,6 +163,7 @@ export const BookmarksContext = createContext<BookmarksContextValue | null>(null
 export const FindResultContext = createContext<FindResultContextValue | null>(null);
 export const TranslateStatesContext = createContext<TranslateStatesContextValue | null>(null);
 export const TabsCoreContext = createContext<TabsCoreContextValue | null>(null);
+export const TabsRefContext = createContext<React.RefObject<Tab[]> | null>(null);
 
 export const PermissionPromptContext = createContext<PermissionPromptContextValue | null>(null);
 export const AppUpdateContext = createContext<AppUpdateContextValue | null>(null);

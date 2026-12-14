@@ -28,14 +28,6 @@ export interface SitePermissionRecord {
   updatedAt: number;
 }
 
-/** Canonical Rust Wave 1 permission entry shape (`crates/aether-core/src/models.rs`) */
-export interface SitePermissionEntry {
-  origin: string;
-  permission: PermissionType | string;
-  setting: PermissionDecision | string;
-  updatedAt: number;
-}
-
 export interface SiteShieldOverride {
   host: string;
   enabled: boolean;
@@ -234,6 +226,7 @@ export interface VaultHealthReport {
   oldCount: number;
   missingTotpCount: number;
   weakIds: string[];
+  shortIds?: string[];
   reusedIds: string[];
   oldIds: string[];
   totpEnabledCount?: number;

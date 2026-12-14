@@ -1,6 +1,17 @@
 import type { BrowserSettings, TabGroupColor, ThemeMode } from '@shared/types';
 import { TAB_GROUP_COLORS } from '@shared/constants';
 
+export const VALID_THEMES: ReadonlySet<ThemeMode> = new Set<ThemeMode>([
+  'dark',
+  'light',
+  'midnight',
+  'system',
+  'nord',
+  'rose-pine',
+  'forest',
+  'paper',
+]);
+
 export interface AccentPreset {
   id: string;
   label: string;
