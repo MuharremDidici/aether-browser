@@ -7,8 +7,8 @@ license.workspace = true
 [dependencies]
 adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 aether-core = { path = "../aether-core" }
-base64 = "0.22"
+base64 = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
-ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+ureq = { workspace = true, features = ["tls", "gzip"] }
 url.workspace = true
