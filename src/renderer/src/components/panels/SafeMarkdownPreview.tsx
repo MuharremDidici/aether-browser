@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckSquare, Copy, Square } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { translateCached } from '../../i18n/localeCache';
+import { isSafeHttpUrl as normalizeSafeHttpUrl } from '../../utils/navigation';
 
 function useOptionalI18n() {
   try {
@@ -12,24 +13,27 @@ function useOptionalI18n() {
 }
 
 export function isSafeHttpUrl(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return normalizeSafeHttpUrl(rawUrl) !== null;
 }
 
 const WORD_CHAR_RE = /[\p{L}\p{N}]/u;
 
-function findClosingDelimiter(text: string, fromIdx: number, delim: string): number {
+function findClosingDelimiter(
+  text: string,
+  fromIdx: number,
+  delim: string,
+  noCloseMap?: Map<string, number>
+): number {
+  const lineEndIdx = text.indexOf('\n', fromIdx);
+  const searchEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
+  const cachedFailEnd = noCloseMap?.get(delim);
+  if (cachedFailEnd !== undefined && fromIdx <= cachedFailEnd && searchEnd === cachedFailEnd) {
+    return -1;
+  }
+
   const isUnderscore = delim[0] === '_';
   let idx = text.indexOf(delim, fromIdx);
-  while (idx !== -1) {
-    const inner = text.slice(fromIdx, idx);
-    if (inner.includes('\n')) return -1;
+  while (idx !== -1 && idx + delim.length <= searchEnd) {
     if (isUnderscore) {
       const nextChar = text[idx + delim.length] ?? '';
       if (nextChar && WORD_CHAR_RE.test(nextChar)) {
@@ -39,6 +43,7 @@ function findClosingDelimiter(text: string, fromIdx: number, delim: string): num
     }
     return idx;
   }
+  noCloseMap?.set(delim, searchEnd);
   return -1;
 }
 
@@ -95,9 +100,11 @@ function parseMarkdownLinkAt(
 export function renderInlineMarkdown(
   text: string,
   onOpenLink?: (url: string) => void,
-  depth = 0
+  depth = 0,
+  insideLink = false
 ): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
+  const noCloseMap = new Map<string, number>();
   let plainStart = 0;
   let i = 0;
   let keyIdx = 0;
@@ -112,8 +119,8 @@ export function renderInlineMarkdown(
     const ch = text[i];
 
     if (ch === '`') {
-      const endTick = text.indexOf('`', i + 1);
-      if (endTick > i + 1 && !text.slice(i + 1, endTick).includes('\n')) {
+      const endTick = findClosingDelimiter(text, i + 1, '`', noCloseMap);
+      if (endTick > i + 1) {
         flushPlain(i);
         nodes.push(
           <code
@@ -133,23 +140,32 @@ export function renderInlineMarkdown(
       const link = parseMarkdownLinkAt(text, i);
       if (link) {
         flushPlain(i);
-        if (isSafeHttpUrl(link.url)) {
+        const safeHref = !insideLink ? normalizeSafeHttpUrl(link.url) : null;
+        if (safeHref) {
           nodes.push(
             <a
               key={`lnk-${keyIdx++}`}
-              href={link.url}
+              href={safeHref}
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => {
                 if (onOpenLink) {
                   e.preventDefault();
-                  onOpenLink(link.url);
+                  onOpenLink(safeHref);
                 }
               }}
               className="text-accent underline underline-offset-2 hover:opacity-85 break-all"
             >
-              {depth < 4 ? renderInlineMarkdown(link.label, undefined, depth + 1) : link.label}
+              {depth < 4
+                ? renderInlineMarkdown(link.label, undefined, depth + 1, true)
+                : link.label}
             </a>
+          );
+        } else if (insideLink) {
+          nodes.push(
+            depth < 4
+              ? renderInlineMarkdown(link.label, undefined, depth + 1, true)
+              : link.label
           );
         } else {
           nodes.push(text.slice(i, link.end));
@@ -165,13 +181,13 @@ export function renderInlineMarkdown(
       (ch === '_' && text[i + 1] === '_' && (i === 0 || !WORD_CHAR_RE.test(text[i - 1] ?? '')))
     ) {
       const delim = ch + ch;
-      const closeIdx = findClosingDelimiter(text, i + 2, delim);
+      const closeIdx = findClosingDelimiter(text, i + 2, delim, noCloseMap);
       if (closeIdx > i + 2) {
         flushPlain(i);
         const inner = text.slice(i + 2, closeIdx);
         nodes.push(
           <strong key={`b-${keyIdx++}`} className="font-semibold text-chrome">
-            {depth < 4 ? renderInlineMarkdown(inner, onOpenLink, depth + 1) : inner}
+            {depth < 4 ? renderInlineMarkdown(inner, onOpenLink, depth + 1, insideLink) : inner}
           </strong>
         );
         i = closeIdx + 2;
@@ -181,13 +197,13 @@ export function renderInlineMarkdown(
     }
 
     if (ch === '~' && text[i + 1] === '~') {
-      const closeIdx = text.indexOf('~~', i + 2);
-      if (closeIdx > i + 2 && !text.slice(i + 2, closeIdx).includes('\n')) {
+      const closeIdx = findClosingDelimiter(text, i + 2, '~~', noCloseMap);
+      if (closeIdx > i + 2) {
         flushPlain(i);
         const inner = text.slice(i + 2, closeIdx);
         nodes.push(
           <del key={`del-${keyIdx++}`} className="line-through opacity-75">
-            {depth < 4 ? renderInlineMarkdown(inner, onOpenLink, depth + 1) : inner}
+            {depth < 4 ? renderInlineMarkdown(inner, onOpenLink, depth + 1, insideLink) : inner}
           </del>
         );
         i = closeIdx + 2;
@@ -197,13 +213,13 @@ export function renderInlineMarkdown(
     }
 
     if (ch === '*' || (ch === '_' && (i === 0 || !WORD_CHAR_RE.test(text[i - 1] ?? '')))) {
-      const closeIdx = findClosingDelimiter(text, i + 1, ch);
+      const closeIdx = findClosingDelimiter(text, i + 1, ch, noCloseMap);
       if (closeIdx > i + 1) {
         flushPlain(i);
         const inner = text.slice(i + 1, closeIdx);
         nodes.push(
           <em key={`i-${keyIdx++}`} className="italic">
-            {depth < 4 ? renderInlineMarkdown(inner, onOpenLink, depth + 1) : inner}
+            {depth < 4 ? renderInlineMarkdown(inner, onOpenLink, depth + 1, insideLink) : inner}
           </em>
         );
         i = closeIdx + 1;

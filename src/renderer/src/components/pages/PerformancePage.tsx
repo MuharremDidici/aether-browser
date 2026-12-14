@@ -30,6 +30,7 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { formatKB, formatMB } from '../../utils/format';
+import { useVirtualList } from '../../hooks/useVirtualList';
 import { ToggleSwitch } from '../ToggleSwitch';
 
 type SortColumn = 'name' | 'cpu' | 'memory';
@@ -541,6 +542,39 @@ const LiveTaskManager: React.FC<{
     );
   };
 
+  const getAriaSort = (col: SortColumn): 'ascending' | 'descending' | 'none' => {
+    if (sortCol !== col) return 'none';
+    return sortDir === 'asc' ? 'ascending' : 'descending';
+  };
+
+  const taskRows = useMemo(
+    () => [
+      ...sortedCoreProcesses.map((proc) => ({
+        kind: 'core' as const,
+        key: `proc-${proc.pid}`,
+        proc,
+      })),
+      ...sortedTabs.map((item) => ({
+        kind: 'tab' as const,
+        key: item.tab.id,
+        item,
+      })),
+    ],
+    [sortedCoreProcesses, sortedTabs]
+  );
+
+  const TASK_ROW_HEIGHT = 44;
+  const taskVirtual = useVirtualList({
+    items: taskRows,
+    itemHeight: TASK_ROW_HEIGHT,
+    overscan: 6,
+  });
+  const topSpacerHeight = taskVirtual.offsetY;
+  const bottomSpacerHeight = Math.max(
+    0,
+    taskVirtual.totalHeight - taskVirtual.offsetY - taskVirtual.visibleItems.length * TASK_ROW_HEIGHT
+  );
+
   return (
     <div className="surface-specular rounded-2xl bg-chrome-surface border border-chrome overflow-hidden">
       <div className="px-4 py-3 border-b border-chrome space-y-2.5">
@@ -598,11 +632,15 @@ const LiveTaskManager: React.FC<{
           ))}
         </div>
       </div>
-      <div className="overflow-x-auto">
+      <div
+        ref={taskVirtual.containerRef}
+        onScroll={taskVirtual.onScroll}
+        className="overflow-x-auto overflow-y-auto max-h-[420px]"
+      >
         <table className="w-full text-left text-[12px]">
-          <thead className="bg-chrome-elevated text-chrome-muted text-[11px] uppercase">
+          <thead className="bg-chrome-elevated text-chrome-muted text-[11px] uppercase sticky top-0 z-10">
             <tr>
-              <th className="px-4 py-2">
+              <th aria-sort={getAriaSort('name')} className="px-4 py-2">
                 <button
                   type="button"
                   onClick={() => toggleSort('name')}
@@ -613,7 +651,7 @@ const LiveTaskManager: React.FC<{
                 </button>
               </th>
               {!compact && <th className="px-3 py-2">{t('perf.colType')}</th>}
-              <th className="px-3 py-2 text-right">
+              <th aria-sort={getAriaSort('cpu')} className="px-3 py-2 text-right">
                 <button
                   type="button"
                   onClick={() => toggleSort('cpu')}
@@ -623,7 +661,7 @@ const LiveTaskManager: React.FC<{
                   {renderSortIcon('cpu')}
                 </button>
               </th>
-              <th className="px-3 py-2 text-right">
+              <th aria-sort={getAriaSort('memory')} className="px-3 py-2 text-right">
                 <button
                   type="button"
                   onClick={() => toggleSort('memory')}
@@ -637,7 +675,7 @@ const LiveTaskManager: React.FC<{
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--aether-border)]">
-            {sortedCoreProcesses.length === 0 && sortedTabs.length === 0 ? (
+            {taskRows.length === 0 ? (
               <tr>
                 <td
                   colSpan={compact ? 4 : 5}
@@ -648,32 +686,44 @@ const LiveTaskManager: React.FC<{
               </tr>
             ) : (
               <>
-                {sortedCoreProcesses.map((proc) => (
-                  <CoreProcessRow key={`proc-${proc.pid}`} proc={proc} compact={compact} />
-                ))}
-
-                {sortedTabs.map(({ tab, proc, cpuVal, memKB, tabLabel }) => (
-                  <TabTaskRow
-                    key={tab.id}
-                    tabId={tab.id}
-                    isHibernated={Boolean(tab.isHibernated)}
-                    isSuspended={Boolean(tab.isSuspended)}
-                    isPinned={Boolean(tab.isPinned)}
-                    pid={proc?.pid}
-                    cpuVal={cpuVal}
-                    memKB={memKB}
-                    maxTaskMemKB={maxTaskMemKB}
-                    tabLabel={tabLabel}
-                    compact={compact}
-                    confirmingKill={confirmKillTabId === tab.id}
-                    onActivate={handleActivateTab}
-                    onToggleHibernate={handleToggleHibernate}
-                    onRequestKill={handleRequestKill}
-                    onCancelKill={handleCancelKill}
-                    onConfirmKill={handleConfirmKill}
-                    onCloseTab={handleCloseTab}
-                  />
-                ))}
+                {topSpacerHeight > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={compact ? 4 : 5} style={{ height: topSpacerHeight, padding: 0, border: 0 }} />
+                  </tr>
+                )}
+                {taskVirtual.visibleItems.map(({ item: row }) => {
+                  if (row.kind === 'core') {
+                    return <CoreProcessRow key={row.key} proc={row.proc} compact={compact} />;
+                  }
+                  const { tab, proc, cpuVal, memKB, tabLabel } = row.item;
+                  return (
+                    <TabTaskRow
+                      key={row.key}
+                      tabId={tab.id}
+                      isHibernated={Boolean(tab.isHibernated)}
+                      isSuspended={Boolean(tab.isSuspended)}
+                      isPinned={Boolean(tab.isPinned)}
+                      pid={proc?.pid}
+                      cpuVal={cpuVal}
+                      memKB={memKB}
+                      maxTaskMemKB={maxTaskMemKB}
+                      tabLabel={tabLabel}
+                      compact={compact}
+                      confirmingKill={confirmKillTabId === tab.id}
+                      onActivate={handleActivateTab}
+                      onToggleHibernate={handleToggleHibernate}
+                      onRequestKill={handleRequestKill}
+                      onCancelKill={handleCancelKill}
+                      onConfirmKill={handleConfirmKill}
+                      onCloseTab={handleCloseTab}
+                    />
+                  );
+                })}
+                {bottomSpacerHeight > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={compact ? 4 : 5} style={{ height: bottomSpacerHeight, padding: 0, border: 0 }} />
+                  </tr>
+                )}
               </>
             )}
           </tbody>
@@ -699,6 +749,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
   const limiterTimerRef = useRef<number | null>(null);
   const pendingPatchRef = useRef<Partial<ResourceLimiterConfig>>({});
   const inFlightCountRef = useRef(0);
+  const limiterReqSeqRef = useRef(0);
 
   useEffect(() => {
     if (Object.keys(pendingPatchRef.current).length === 0 && inFlightCountRef.current === 0) {
@@ -731,6 +782,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
       window.clearTimeout(limiterTimerRef.current);
       limiterTimerRef.current = null;
     }
+    const seq = ++limiterReqSeqRef.current;
     const mergedPatch = { ...pendingPatchRef.current, ...patch };
     pendingPatchRef.current = {};
     setLimiter((prev) => ({ ...prev, ...mergedPatch }));
@@ -738,7 +790,9 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
     try {
       await api.performance.updateLimiter(mergedPatch);
     } catch (err) {
-      setLimiter(remoteLimiterRef.current);
+      if (limiterReqSeqRef.current === seq) {
+        setLimiter(remoteLimiterRef.current);
+      }
       showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
     } finally {
       inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
@@ -746,6 +800,7 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
   };
 
   const scheduleLimiterUpdate = (patch: Partial<ResourceLimiterConfig>) => {
+    const seq = ++limiterReqSeqRef.current;
     pendingPatchRef.current = { ...pendingPatchRef.current, ...patch };
     setLimiter((prev) => ({ ...prev, ...patch }));
     if (limiterTimerRef.current !== null) {
@@ -760,7 +815,9 @@ export const PerformancePage: React.FC<{ compact?: boolean }> = ({ compact = fal
       api.performance
         .updateLimiter(toSend)
         .catch((err) => {
-          setLimiter(remoteLimiterRef.current);
+          if (limiterReqSeqRef.current === seq) {
+            setLimiter(remoteLimiterRef.current);
+          }
           showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
         })
         .finally(() => {

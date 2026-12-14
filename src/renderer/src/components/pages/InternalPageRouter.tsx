@@ -68,7 +68,7 @@ export const InternalPageRouter: React.FC<{ url: string; tabId?: string | null }
         content = <DownloadsPage />;
         break;
       case 'vault':
-        content = <VaultPage />;
+        content = <VaultPage url={url} />;
         break;
       case 'settings':
         content = <SettingsPage url={url} initialSection={parseSettingsSection(url)} />;

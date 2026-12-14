@@ -56,6 +56,7 @@ import {
   isInternalUrl,
   isSafeChromeImageSrc,
 } from '../../utils/format';
+import { openUrlInBrowser } from '../../utils/navigation';
 import { getGroupColorHex } from '../../utils/theme';
 import {
   createNotesSaveController,
@@ -270,6 +271,9 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
     return () => {
       active = false;
       window.removeEventListener('aether:notes-updated', onNotesUpdated);
+      if (notesLoadedRef.current) {
+        void notesSaverRef.current.flush();
+      }
     };
   }, [api, widgets.showNotes, isPrivateMode]);
 
@@ -388,7 +392,7 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
       .sort((a, b) => b.score - a.score)
       .slice(0, 6)
       .map((x) => x.tab);
-  }, [nexusMode, query, tabs, activeTabId]);
+  }, [nexusMode, query, tabs, resolvedTabId]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -518,10 +522,10 @@ export const NewTabPage: React.FC<{ tabId?: string | null }> = ({ tabId }) => {
 
   const openUrl = useCallback(
     (url: string) => {
-      const op = resolvedTabId
-        ? apiRef.current.tabs.navigate(resolvedTabId, url)
-        : apiRef.current.tabs.create({ url, activate: true });
-      void op.catch(() => showToastRef.current(tRef.current('common.actionFailed'), 'error'));
+      void openUrlInBrowser(apiRef.current, url, {
+        activeTabId: resolvedTabId,
+        onError: () => showToastRef.current(tRef.current('common.actionFailed'), 'error'),
+      });
     },
     [resolvedTabId]
   );

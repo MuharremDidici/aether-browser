@@ -23,21 +23,31 @@ import {
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
 import { getHostname, isInternalUrl, isSafeNavigationUrl } from '../../utils/format';
+import { isSafeHttpUrl } from '../../utils/navigation';
 import { Checkbox } from '../Checkbox';
 import { SafeMarkdownPreview } from './SafeMarkdownPreview';
 
 const AI_CHAT_STORAGE_KEY = 'aether.ai.chatHistory';
 const AI_PENDING_PROMPT_KEY = 'aether.ai.pendingPrompt';
 
-let privatePendingPrompt = '';
+let privatePendingPrompt: { text: string; tabId?: string | null } | null = null;
 
-export function setPrivatePendingAiPrompt(prompt: string): void {
-  privatePendingPrompt = prompt.trim();
+export function setPrivatePendingAiPrompt(prompt: string, tabId?: string | null): void {
+  const trimmed = prompt.trim();
+  privatePendingPrompt = trimmed ? { text: trimmed, tabId } : null;
 }
 
-function consumePrivatePendingAiPrompt(): string {
-  const val = privatePendingPrompt;
-  privatePendingPrompt = '';
+function consumePrivatePendingAiPrompt(currentTabId?: string | null): string {
+  if (!privatePendingPrompt) return '';
+  if (
+    privatePendingPrompt.tabId != null &&
+    currentTabId != null &&
+    privatePendingPrompt.tabId !== currentTabId
+  ) {
+    return '';
+  }
+  const val = privatePendingPrompt.text;
+  privatePendingPrompt = null;
   return val;
 }
 
@@ -102,16 +112,45 @@ export const AiAssistantPanel: React.FC = () => {
   const { t, lang } = useI18n();
 
   const isPrivateMode = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+  const privateSessionKey = activeWorkspace?.isPrivate
+    ? `private:ws:${activeWorkspace.id}`
+    : `private:tab:${activeTabId ?? 'default'}`;
+  const sessionKey = isPrivateMode ? privateSessionKey : 'normal';
+  const sessionKeyRef = useRef(sessionKey);
+  sessionKeyRef.current = sessionKey;
   const isPrivateModeRef = useRef(isPrivateMode);
   isPrivateModeRef.current = isPrivateMode;
-  const prevPrivateModeRef = useRef(isPrivateMode);
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
 
-  const [messages, setMessages] = useState<PanelChatMessage[]>(() =>
-    isPrivateMode ? [] : loadSavedMessages()
+  const [normalMessages, setNormalMessages] = useState<PanelChatMessage[]>(() => loadSavedMessages());
+  const [privateChats, setPrivateChats] = useState<Record<string, PanelChatMessage[]>>({});
+  const messages = isPrivateMode ? (privateChats[privateSessionKey] ?? []) : normalMessages;
+
+  const setSessionMessages = useCallback(
+    (
+      targetSessionKey: string,
+      updater: PanelChatMessage[] | ((prev: PanelChatMessage[]) => PanelChatMessage[])
+    ) => {
+      if (targetSessionKey === 'normal') {
+        setNormalMessages((prev) =>
+          typeof updater === 'function' ? updater(prev) : updater
+        );
+      } else {
+        setPrivateChats((prev) => {
+          const current = prev[targetSessionKey] ?? [];
+          const next = typeof updater === 'function' ? updater(current) : updater;
+          return { ...prev, [targetSessionKey]: next };
+        });
+      }
+    },
+    []
   );
+
   const [input, setInput] = useState('');
   const [includeContext, setIncludeContext] = useState(true);
-  const [loading, setLoading] = useState(false);
+  const [loadingBySession, setLoadingBySession] = useState<Record<string, boolean>>({});
+  const loading = Boolean(loadingBySession[sessionKey]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [stoppedNotice, setStoppedNotice] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -119,29 +158,30 @@ export const AiAssistantPanel: React.FC = () => {
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const requestSeqRef = useRef(0);
+  const requestSeqBySessionRef = useRef<Record<string, number>>({});
+  const activeRequestIdBySessionRef = useRef<Record<string, string | undefined>>({});
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (prevPrivateModeRef.current === isPrivateMode) return;
-    prevPrivateModeRef.current = isPrivateMode;
-    requestSeqRef.current += 1;
-    setLoading(false);
-    setInput('');
     setErrorBanner(null);
     setStoppedNotice(false);
     setConfirmClear(false);
-    setMessages(isPrivateMode ? [] : loadSavedMessages());
-  }, [isPrivateMode]);
+    setCopiedIdx(null);
+    if (isPrivateMode) {
+      const pending = consumePrivatePendingAiPrompt(activeTabId);
+      if (pending) {
+        setInput(pending);
+      }
+    }
+  }, [sessionKey, isPrivateMode, activeTabId]);
 
   useEffect(() => {
-    if (isPrivateMode) return;
     try {
-      sessionStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-50)));
+      sessionStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(normalMessages.slice(-50)));
     } catch {
       // ignore storage errors
     }
-  }, [messages, isPrivateMode]);
+  }, [normalMessages]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -159,9 +199,9 @@ export const AiAssistantPanel: React.FC = () => {
       let text = incoming?.trim() ?? '';
       if (isPrivateModeRef.current) {
         if (!text) {
-          text = consumePrivatePendingAiPrompt();
+          text = consumePrivatePendingAiPrompt(activeTabIdRef.current);
         } else {
-          consumePrivatePendingAiPrompt();
+          consumePrivatePendingAiPrompt(activeTabIdRef.current);
         }
       } else if (!text) {
         try {
@@ -191,6 +231,7 @@ export const AiAssistantPanel: React.FC = () => {
     window.addEventListener('aether:ai-prefill', onPrefill);
     return () => {
       window.removeEventListener('aether:ai-prefill', onPrefill);
+      privatePendingPrompt = null;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
@@ -198,11 +239,14 @@ export const AiAssistantPanel: React.FC = () => {
   }, []);
 
   const isWebPage = Boolean(activeTab && !isInternalUrl(activeTab.url));
-  const activeHost = isWebPage && activeTab ? getHostname(activeTab.url) : '';
+  const canUsePageContext = isWebPage && !isPrivateMode;
+  const activeHost = canUsePageContext && activeTab ? getHostname(activeTab.url) : '';
   const provider = settings.aiProvider || 'ollama';
   const model = settings.aiModel || 'llama3.2';
   const hasApiKey = Boolean(settings.aiApiKeyConfigured);
   const needsKey = provider !== 'ollama' && provider !== 'custom' && !hasApiKey;
+  const needsEndpoint = provider === 'custom' && !isSafeHttpUrl(settings.aiEndpoint);
+  const configIncomplete = needsKey || needsEndpoint;
 
   const providerLabel =
     provider === 'openai'
@@ -214,74 +258,93 @@ export const AiAssistantPanel: React.FC = () => {
           : t('ai.providerOllama');
 
   const runChatRequest = useCallback(
-    async (historyToSend: PanelChatMessage[]) => {
-      const seq = ++requestSeqRef.current;
-      setLoading(true);
+    async (historyToSend: PanelChatMessage[], targetSessionKey: string, isTargetPrivate: boolean) => {
+      const seq = (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
+      requestSeqBySessionRef.current[targetSessionKey] = seq;
+      const requestId = `ai-${Date.now()}-${seq}`;
+      activeRequestIdBySessionRef.current[targetSessionKey] = requestId;
+      setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: true }));
       setErrorBanner(null);
       setStoppedNotice(false);
+      const allowContext = !isTargetPrivate && includeContext && isWebPage;
       try {
         const res = await api.ai.chat(normalizeChatHistoryForApi(historyToSend), {
-          tabId: includeContext && isWebPage ? (activeTabId ?? undefined) : undefined,
-          includePageContext: includeContext && isWebPage,
+          tabId: allowContext ? (activeTabId ?? undefined) : undefined,
+          includePageContext: allowContext,
+          requestId,
         });
-        if (requestSeqRef.current !== seq) return;
+        if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
         if (!res.ok) {
           const errMsg = res.error || res.message || t('ai.unavailable');
-          setErrorBanner(errMsg);
+          if (sessionKeyRef.current === targetSessionKey) {
+            setErrorBanner(errMsg);
+          }
           showToast(errMsg, 'error');
           return;
         }
-        setMessages((prev) => [
+        setSessionMessages(targetSessionKey, (prev) => [
           ...prev,
           { role: 'assistant', content: res.message, timestamp: Date.now() },
         ]);
       } catch (err) {
-        if (requestSeqRef.current !== seq) return;
+        if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
         const msg = err instanceof Error ? err.message : t('ai.requestFailed');
-        setErrorBanner(msg);
+        if (sessionKeyRef.current === targetSessionKey) {
+          setErrorBanner(msg);
+        }
         showToast(msg, 'error');
       } finally {
-        if (requestSeqRef.current === seq) {
-          setLoading(false);
+        if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+          delete activeRequestIdBySessionRef.current[targetSessionKey];
+        }
+        if (requestSeqBySessionRef.current[targetSessionKey] === seq) {
+          setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
         }
       }
     },
-    [api, includeContext, isWebPage, activeTabId, t, showToast]
+    [api, includeContext, isWebPage, activeTabId, t, showToast, setSessionMessages]
   );
 
   const handleSend = async (e?: React.FormEvent, overrideText?: string) => {
     e?.preventDefault();
     const text = (overrideText ?? input).trim();
-    if (!text || loading || needsKey) return;
+    if (!text || loading || configIncomplete) return;
 
+    const targetSessionKey = sessionKey;
+    const isTargetPrivate = isPrivateMode;
     const userMsg: PanelChatMessage = {
       role: 'user',
       content: text,
       timestamp: Date.now(),
     };
     const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
+    setSessionMessages(targetSessionKey, nextHistory);
     if (!overrideText) setInput('');
     setConfirmClear(false);
-    await runChatRequest(nextHistory);
+    await runChatRequest(nextHistory, targetSessionKey, isTargetPrivate);
   };
 
   const runSummarizeRequest = useCallback(
-    async (targetTabId: string, targetLang: string) => {
-      const seq = ++requestSeqRef.current;
-      setLoading(true);
+    async (targetTabId: string, targetLang: string, targetSessionKey: string) => {
+      const seq = (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
+      requestSeqBySessionRef.current[targetSessionKey] = seq;
+      const requestId = `ai-sum-${Date.now()}-${seq}`;
+      activeRequestIdBySessionRef.current[targetSessionKey] = requestId;
+      setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: true }));
       setErrorBanner(null);
       setStoppedNotice(false);
       try {
         const res = await api.ai.summarizeTab(targetTabId, targetLang);
-        if (requestSeqRef.current !== seq) return;
+        if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
         if (!res.ok) {
           const errMsg = res.error || res.message || t('ai.summarizeFailed');
-          setErrorBanner(errMsg);
+          if (sessionKeyRef.current === targetSessionKey) {
+            setErrorBanner(errMsg);
+          }
           showToast(errMsg, 'error');
           return;
         }
-        setMessages((prev) => [
+        setSessionMessages(targetSessionKey, (prev) => [
           ...prev,
           {
             role: 'assistant',
@@ -293,21 +356,27 @@ export const AiAssistantPanel: React.FC = () => {
           },
         ]);
       } catch (err) {
-        if (requestSeqRef.current !== seq) return;
+        if (requestSeqBySessionRef.current[targetSessionKey] !== seq) return;
         const msg = err instanceof Error ? err.message : t('ai.summarizeFailed');
-        setErrorBanner(msg);
+        if (sessionKeyRef.current === targetSessionKey) {
+          setErrorBanner(msg);
+        }
         showToast(msg, 'error');
       } finally {
-        if (requestSeqRef.current === seq) {
-          setLoading(false);
+        if (activeRequestIdBySessionRef.current[targetSessionKey] === requestId) {
+          delete activeRequestIdBySessionRef.current[targetSessionKey];
+        }
+        if (requestSeqBySessionRef.current[targetSessionKey] === seq) {
+          setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
         }
       }
     },
-    [api, t, showToast]
+    [api, t, showToast, setSessionMessages]
   );
 
   const handleSummarize = async () => {
-    if (!activeTabId || !isWebPage || loading || needsKey) return;
+    if (!activeTabId || !canUsePageContext || loading || configIncomplete) return;
+    const targetSessionKey = sessionKey;
     const promptMsg: PanelChatMessage = {
       role: 'user',
       content: `${t('ai.summarizePage')}: ${activeTab?.title || activeTab?.url}`,
@@ -316,21 +385,30 @@ export const AiAssistantPanel: React.FC = () => {
       summarizeTabId: activeTabId,
       summarizeLang: lang,
     };
-    setMessages((prev) => [...prev, promptMsg]);
+    setSessionMessages(targetSessionKey, (prev) => [...prev, promptMsg]);
     setConfirmClear(false);
-    await runSummarizeRequest(activeTabId, lang);
+    await runSummarizeRequest(activeTabId, lang, targetSessionKey);
   };
 
   const handleStop = (showNotice = true) => {
-    requestSeqRef.current += 1;
-    setLoading(false);
+    const targetSessionKey = sessionKey;
+    const activeRequestId = activeRequestIdBySessionRef.current[targetSessionKey];
+    delete activeRequestIdBySessionRef.current[targetSessionKey];
+    requestSeqBySessionRef.current[targetSessionKey] =
+      (requestSeqBySessionRef.current[targetSessionKey] ?? 0) + 1;
+    setLoadingBySession((prev) => ({ ...prev, [targetSessionKey]: false }));
+    if (activeRequestId) {
+      void api.ai.cancel?.(activeRequestId).catch(() => {});
+    }
     if (showNotice) {
       setStoppedNotice(true);
     }
   };
 
   const handleRegenerate = async (assistantIdx: number) => {
-    if (loading || needsKey) return;
+    if (loading || configIncomplete) return;
+    const targetSessionKey = sessionKey;
+    const isTargetPrivate = isPrivateMode;
     const assistantMsg = messages[assistantIdx];
     let cutIdx = assistantIdx - 1;
     while (cutIdx >= 0 && messages[cutIdx]?.role !== 'user') {
@@ -339,7 +417,7 @@ export const AiAssistantPanel: React.FC = () => {
     if (cutIdx < 0) return;
     const userTrigger = messages[cutIdx];
     const baseHistory = messages.slice(0, cutIdx + 1);
-    setMessages(baseHistory);
+    setSessionMessages(targetSessionKey, baseHistory);
     const summarizeTabId =
       assistantMsg?.kind === 'summarize'
         ? (assistantMsg.summarizeTabId ?? activeTabId)
@@ -350,12 +428,13 @@ export const AiAssistantPanel: React.FC = () => {
       assistantMsg?.summarizeLang ?? userTrigger?.summarizeLang ?? lang;
     if (
       (assistantMsg?.kind === 'summarize' || userTrigger?.kind === 'summarize') &&
-      summarizeTabId
+      summarizeTabId &&
+      !isTargetPrivate
     ) {
-      await runSummarizeRequest(summarizeTabId, summarizeLang);
+      await runSummarizeRequest(summarizeTabId, summarizeLang, targetSessionKey);
       return;
     }
-    await runChatRequest(baseHistory);
+    await runChatRequest(baseHistory, targetSessionKey, isTargetPrivate);
   };
 
   const handleCopyMessage = async (idx: number, content: string) => {
@@ -376,12 +455,12 @@ export const AiAssistantPanel: React.FC = () => {
   };
 
   const starterChips: Array<{ label: string; onClick: () => void; disabled?: boolean }> = [
-    ...(isWebPage
+    ...(canUsePageContext
       ? [
           {
             label: t('ai.summarizePage'),
             onClick: () => void handleSummarize(),
-            disabled: needsKey,
+            disabled: configIncomplete,
           },
           {
             label: t('ai.starterBullets'),
@@ -392,7 +471,7 @@ export const AiAssistantPanel: React.FC = () => {
                   page: activeTab?.title || activeTab?.url || '',
                 })
               ),
-            disabled: needsKey,
+            disabled: configIncomplete,
           },
         ]
       : []),
@@ -401,9 +480,9 @@ export const AiAssistantPanel: React.FC = () => {
       onClick: () =>
         void handleSend(
           undefined,
-          isWebPage ? t('ai.starterExplainPagePrompt') : t('ai.starterHelpPrompt')
+          canUsePageContext ? t('ai.starterExplainPagePrompt') : t('ai.starterHelpPrompt')
         ),
-      disabled: needsKey,
+      disabled: configIncomplete,
     },
   ];
 
@@ -452,7 +531,7 @@ export const AiAssistantPanel: React.FC = () => {
                 type="button"
                 onClick={() => {
                   handleStop(false);
-                  setMessages([]);
+                  setSessionMessages(sessionKey, []);
                   setErrorBanner(null);
                   setStoppedNotice(false);
                   setConfirmClear(false);
@@ -481,8 +560,8 @@ export const AiAssistantPanel: React.FC = () => {
           </span>
           <button
             type="button"
-            disabled={!isWebPage || loading || needsKey}
-            title={isWebPage ? t('ai.summarizePage') : t('ai.placeholder')}
+            disabled={!canUsePageContext || loading || configIncomplete}
+            title={canUsePageContext ? t('ai.summarizePage') : t('ai.placeholder')}
             onClick={() => void handleSummarize()}
             className="aether-btn-primary py-1 px-2.5 text-[11px] shrink-0"
           >
@@ -498,6 +577,16 @@ export const AiAssistantPanel: React.FC = () => {
             className="w-full text-left px-2.5 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] font-medium text-[var(--aether-warning-fg)] hover:opacity-90 transition-opacity"
           >
             {t('ai.apiKey')} → {t('settings.title')}
+          </button>
+        )}
+
+        {needsEndpoint && (
+          <button
+            type="button"
+            onClick={() => void openInternalPage('settings?section=ai')}
+            className="w-full text-left px-2.5 py-2 rounded-xl bg-[var(--aether-warning-bg)] border border-[var(--aether-warning-border)] text-[11px] font-medium text-[var(--aether-warning-fg)] hover:opacity-90 transition-opacity"
+          >
+            {t('ai.endpoint')} → {t('settings.title')}
           </button>
         )}
 
@@ -606,7 +695,7 @@ export const AiAssistantPanel: React.FC = () => {
                       {isLastAssistant && (
                         <button
                           type="button"
-                          disabled={loading || needsKey}
+                          disabled={loading || configIncomplete}
                           aria-label={t('ai.regenerate')}
                           title={t('ai.regenerate')}
                           onClick={() => void handleRegenerate(idx)}
@@ -649,7 +738,7 @@ export const AiAssistantPanel: React.FC = () => {
         onSubmit={(e) => void handleSend(e)}
         className="p-3 border-t border-chrome bg-chrome-surface space-y-2 shrink-0"
       >
-        {isWebPage && (
+        {canUsePageContext && (
           <div className="flex items-center justify-between gap-2">
             <Checkbox
               checked={includeContext}
@@ -673,7 +762,7 @@ export const AiAssistantPanel: React.FC = () => {
             ref={textareaRef}
             rows={2}
             value={input}
-            disabled={needsKey}
+            disabled={configIncomplete}
             aria-label={t('ai.placeholder')}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
@@ -698,7 +787,7 @@ export const AiAssistantPanel: React.FC = () => {
           ) : (
             <button
               type="submit"
-              disabled={!input.trim() || needsKey}
+              disabled={!input.trim() || configIncomplete}
               aria-label={t('ai.send')}
               title={t('ai.send')}
               className="aether-btn-primary p-2.5 shrink-0"

@@ -8,12 +8,18 @@ import {
   useToast,
 } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { formatTime, getHostname, isInternalUrl, isSafeChromeImageSrc, isSafeNavigationUrl } from '../../utils/format';
+import { formatTime, getHostname, isInternalUrl, isSafeChromeImageSrc } from '../../utils/format';
+import { openUrlInBrowser } from '../../utils/navigation';
+import { useVirtualList } from '../../hooks/useVirtualList';
 import { getGroupColorHex } from '../../utils/theme';
 import { Checkbox } from '../Checkbox';
 import { getLocalizedWorkspaceName } from '../TabItem';
 
 const HISTORY_PAGE_SIZE = 50;
+
+type HistoryVirtualRow =
+  | { kind: 'header'; key: string; label: string; count: number }
+  | { kind: 'entry'; key: string; entry: HistoryEntry };
 
 export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
   const api = useApi();
@@ -26,9 +32,9 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedScope, setSelectedScope] = useState<string>(activeWorkspaceId);
-  const [queryLimit, setQueryLimit] = useState(HISTORY_PAGE_SIZE);
   const [confirmClearWs, setConfirmClearWs] = useState(false);
   const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -36,6 +42,14 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
   const [failedFavicons, setFailedFavicons] = useState<Record<string, boolean>>({});
   const wasClearModalOpenRef = useRef(false);
   const querySeqRef = useRef(0);
+  const loadedLimitRef = useRef(HISTORY_PAGE_SIZE);
+  const entriesRef = useRef<HistoryEntry[]>(entries);
+  entriesRef.current = entries;
+  const prevTabLoadingRef = useRef<{ id: string | null; isLoading: boolean; url: string }>({
+    id: activeTab?.id ?? null,
+    isLoading: Boolean(activeTab?.isLoading),
+    url: activeTab?.url ?? '',
+  });
 
   const isLockedToActive = Boolean(activeWorkspace?.strictIsolation || activeWorkspace?.isPrivate);
 
@@ -64,13 +78,18 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
 
   const load = useCallback(async () => {
     const seq = ++querySeqRef.current;
+    loadedLimitRef.current = HISTORY_PAGE_SIZE;
     setLoadError(false);
     try {
       const wsParam = effectiveScope === 'all' ? null : effectiveScope;
-      const list = await api.history.query(search.trim() || undefined, queryLimit + 1, wsParam);
+      const list = await api.history.query(
+        search.trim() || undefined,
+        HISTORY_PAGE_SIZE + 1,
+        wsParam
+      );
       if (querySeqRef.current !== seq) return;
-      setHasMore(list.length > queryLimit);
-      const trimmed = list.slice(0, queryLimit);
+      setHasMore(list.length > HISTORY_PAGE_SIZE);
+      const trimmed = list.slice(0, HISTORY_PAGE_SIZE);
       setEntries(trimmed);
       const validIds = new Set(trimmed.map((item) => item.id));
       setSelectedIds((prev) => {
@@ -92,10 +111,48 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
         setLoading(false);
       }
     }
-  }, [api, search, effectiveScope, queryLimit]);
+  }, [api, search, effectiveScope]);
+
+  const handleLoadMore = useCallback(async () => {
+    if (loadingMore || !hasMore) return;
+    const seq = querySeqRef.current;
+    const nextLimit = loadedLimitRef.current + HISTORY_PAGE_SIZE;
+    setLoadingMore(true);
+    try {
+      const wsParam = effectiveScope === 'all' ? null : effectiveScope;
+      const list = await api.history.query(search.trim() || undefined, nextLimit + 1, wsParam);
+      if (querySeqRef.current !== seq) return;
+      loadedLimitRef.current = nextLimit;
+      setHasMore(list.length > nextLimit);
+      const trimmed = list.slice(0, nextLimit);
+      setEntries((prev) => {
+        const existingById = new Map(prev.map((item) => [item.id, item]));
+        const next: HistoryEntry[] = [];
+        for (const item of trimmed) {
+          const existing = existingById.get(item.id);
+          if (
+            existing &&
+            existing.lastVisitedAt === item.lastVisitedAt &&
+            existing.visitCount === item.visitCount &&
+            existing.title === item.title
+          ) {
+            next.push(existing);
+          } else {
+            next.push(item);
+          }
+        }
+        return next;
+      });
+    } catch {
+      if (querySeqRef.current === seq) {
+        showToast(t('common.actionFailed'), 'error');
+      }
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [api, effectiveScope, hasMore, loadingMore, search, showToast, t]);
 
   useEffect(() => {
-    setQueryLimit(HISTORY_PAGE_SIZE);
     setConfirmDeleteSelected(false);
   }, [search, effectiveScope]);
 
@@ -104,13 +161,44 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
     return () => window.clearTimeout(timer);
   }, [load]);
 
-  // Live refresh on navigation completion
+  // Incremental live refresh ONLY when a tab finishes loading a non-internal URL (not on tab switches)
   useEffect(() => {
-    if (!activeTab?.url || activeTab.isLoading) return;
-    if (isInternalUrl(activeTab.url)) return;
-    const timer = window.setTimeout(() => void load(), 250);
+    const prev = prevTabLoadingRef.current;
+    const curId = activeTab?.id ?? null;
+    const curLoading = Boolean(activeTab?.isLoading);
+    const curUrl = activeTab?.url ?? '';
+    prevTabLoadingRef.current = { id: curId, isLoading: curLoading, url: curUrl };
+
+    const finishedLoadingSameTab =
+      curId !== null &&
+      prev.id === curId &&
+      prev.isLoading &&
+      !curLoading &&
+      Boolean(curUrl) &&
+      !isInternalUrl(curUrl);
+    if (!finishedLoadingSameTab) return;
+
+    const seq = querySeqRef.current;
+    const timer = window.setTimeout(async () => {
+      try {
+        const wsParam = effectiveScope === 'all' ? null : effectiveScope;
+        const recent = await api.history.query(
+          search.trim() || undefined,
+          HISTORY_PAGE_SIZE,
+          wsParam
+        );
+        if (querySeqRef.current !== seq) return;
+        setEntries((current) => {
+          const recentIds = new Set(recent.map((r) => r.id));
+          const tail = current.filter((item) => !recentIds.has(item.id));
+          return [...recent, ...tail];
+        });
+      } catch {
+        // ignore background live-refresh failure
+      }
+    }, 250);
     return () => window.clearTimeout(timer);
-  }, [activeTab?.url, activeTab?.isLoading, load]);
+  }, [activeTab?.id, activeTab?.url, activeTab?.isLoading, api, effectiveScope, search]);
 
   // Refresh history right after the unified ClearDataModal closes
   useEffect(() => {
@@ -140,26 +228,29 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
     return [todayGroup, yesterdayGroup, weekGroup, olderGroup].filter((g) => g.items.length > 0);
   }, [entries, t]);
 
+  const virtualRows = useMemo<HistoryVirtualRow[]>(() => {
+    const rows: HistoryVirtualRow[] = [];
+    for (const g of grouped) {
+      rows.push({ kind: 'header', key: `hdr-${g.label}`, label: g.label, count: g.items.length });
+      for (const entry of g.items) {
+        rows.push({ kind: 'entry', key: entry.id, entry });
+      }
+    }
+    return rows;
+  }, [grouped]);
+
+  const historyVirtual = useVirtualList<HistoryVirtualRow>({
+    items: virtualRows,
+    itemHeight: 56,
+    overscan: 6,
+  });
+
   const openUrl = (url: string, background = false) => {
-    if (!isSafeNavigationUrl(url)) {
-      showToast(t('common.actionFailed'), 'error');
-      return;
-    }
-    if (background) {
-      void api.tabs.create({ url, activate: false }).catch(() => {
-        showToast(t('common.actionFailed'), 'error');
-      });
-      return;
-    }
-    if (activeTabId) {
-      void api.tabs.navigate(activeTabId, url).catch(() => {
-        showToast(t('common.actionFailed'), 'error');
-      });
-    } else {
-      void api.tabs.create({ url, activate: true }).catch(() => {
-        showToast(t('common.actionFailed'), 'error');
-      });
-    }
+    void openUrlInBrowser(api, url, {
+      activeTabId,
+      background,
+      onError: () => showToast(t('common.actionFailed'), 'error'),
+    });
   };
 
   const copyUrl = async (url: string) => {
@@ -420,7 +511,11 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto space-y-5 min-h-0">
+        <div
+          ref={historyVirtual.containerRef}
+          onScroll={historyVirtual.onScroll}
+          className="flex-1 overflow-y-auto min-h-0"
+        >
           {loading ? (
             <div className="space-y-2" aria-busy="true">
               {[0, 1, 2, 3, 4].map((idx) => (
@@ -456,13 +551,24 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
             </div>
           ) : (
             <>
-              {grouped.map((g) => (
-                <div key={g.label} className="space-y-1.5">
-                  <div className="sticky top-0 z-10 py-1 bg-chrome-bg text-[11px] font-semibold uppercase tracking-wider text-chrome-muted px-1 flex items-center justify-between">
-                    <span>{g.label}</span>
-                    <span className="font-mono tabular-nums opacity-70">{g.items.length}</span>
-                  </div>
-                  {g.items.map((item) => {
+              <div style={{ height: historyVirtual.totalHeight, position: 'relative' }}>
+                <div
+                  style={{ transform: `translateY(${historyVirtual.offsetY}px)` }}
+                  className="space-y-1.5"
+                >
+                  {historyVirtual.visibleItems.map(({ item: row }) => {
+                    if (row.kind === 'header') {
+                      return (
+                        <div
+                          key={row.key}
+                          className="py-1.5 pt-3 bg-chrome-bg text-[11px] font-semibold uppercase tracking-wider text-chrome-muted px-1 flex items-center justify-between"
+                        >
+                          <span>{row.label}</span>
+                          <span className="font-mono tabular-nums opacity-70">{row.count}</span>
+                        </div>
+                      );
+                    }
+                    const item = row.entry;
                     const host = isInternalUrl(item.url) ? '' : getHostname(item.url).toLowerCase();
                     const isChecked = selectedIds.has(item.id);
                     const isConfirmingDomain = confirmDomainKey === item.id;
@@ -628,13 +734,14 @@ export const HistoryPage: React.FC<{ compact?: boolean }> = ({ compact = false }
                     );
                   })}
                 </div>
-              ))}
+              </div>
               {hasMore && (
-                <div className="flex justify-center pt-2">
+                <div className="flex justify-center pt-3 pb-1">
                   <button
                     type="button"
-                    onClick={() => setQueryLimit((c) => c + HISTORY_PAGE_SIZE)}
-                    className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
+                    disabled={loadingMore}
+                    onClick={() => void handleLoadMore()}
+                    className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome disabled:opacity-50"
                   >
                     {t('common.loadMore')}
                   </button>

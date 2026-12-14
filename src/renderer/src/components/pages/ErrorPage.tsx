@@ -161,14 +161,12 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
     }
   }, [kind, t]);
 
+  const canRetry = Boolean(resolvedTabId && isRetryableTargetUrl(targetUrl));
+
   const handleRetry = async () => {
-    if (!resolvedTabId) return;
+    if (!resolvedTabId || !isRetryableTargetUrl(targetUrl)) return;
     try {
-      if (isRetryableTargetUrl(targetUrl)) {
-        await api.tabs.navigate(resolvedTabId, targetUrl);
-      } else {
-        await api.tabs.reload(resolvedTabId, true);
-      }
+      await api.tabs.navigate(resolvedTabId, targetUrl);
     } catch {
       showToast(t('common.actionFailed'), 'error');
     }
@@ -184,7 +182,8 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
   };
 
   const handleGoHome = async () => {
-    const home = settings.homepageUrl || INTERNAL_NEW_TAB_URL;
+    const rawHome = settings.homepageUrl?.trim() ?? '';
+    const home = rawHome && isSafeNavigationUrl(rawHome) ? rawHome : INTERNAL_NEW_TAB_URL;
     try {
       if (resolvedTabId) {
         await api.tabs.navigate(resolvedTabId, home);
@@ -296,8 +295,11 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
             </h1>
             <p className="text-[13px] leading-relaxed text-chrome-secondary">{meta.desc}</p>
             {targetUrl && (
-              <p className="text-[12px] font-mono text-chrome-muted break-all pt-1">
-                {targetUrl}
+              <p
+                title={targetUrl.slice(0, 1024)}
+                className="text-[12px] font-mono text-chrome-muted break-all pt-1 max-h-24 overflow-y-auto"
+              >
+                {targetUrl.length > 512 ? `${targetUrl.slice(0, 512)}…` : targetUrl}
               </p>
             )}
           </div>
@@ -418,7 +420,7 @@ export const ErrorPage: React.FC<{ url?: string; tabId?: string | null }> = ({ u
           <button
             type="button"
             onClick={() => void handleRetry()}
-            disabled={!resolvedTabId}
+            disabled={!canRetry}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[13px] font-semibold hover:opacity-90 disabled:opacity-50 shadow-sm"
           >
             <RotateCw className="w-4 h-4" />

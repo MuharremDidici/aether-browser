@@ -120,6 +120,7 @@ export const PrivacySecuritySection: React.FC<{
   const [chunkSizeDraft, setChunkSizeDraft] = useState<number>(tunnelConfig.dpiChunkSize ?? 2);
   const [neverSaveOrigins, setNeverSaveOrigins] = useState<string[]>(() => loadNeverSaveOrigins());
   const chunkTimerRef = useRef<number | null>(null);
+  const pendingChunkSizeRef = useRef<number | null>(null);
   const updateTunnelConfigRef = useRef(updateTunnelConfig);
   updateTunnelConfigRef.current = updateTunnelConfig;
 
@@ -176,12 +177,22 @@ export const PrivacySecuritySection: React.FC<{
       active = false;
       window.removeEventListener(NEVER_SAVE_CHANGED_EVENT, syncNeverSave);
       window.removeEventListener('storage', syncNeverSave);
+    };
+  }, [api, showToast, t]);
+
+  useEffect(() => {
+    return () => {
       if (chunkTimerRef.current !== null) {
         window.clearTimeout(chunkTimerRef.current);
         chunkTimerRef.current = null;
+        if (pendingChunkSizeRef.current !== null) {
+          const pending = pendingChunkSizeRef.current;
+          pendingChunkSizeRef.current = null;
+          void updateTunnelConfigRef.current({ dpiChunkSize: pending });
+        }
       }
     };
-  }, [api, showToast, t]);
+  }, []);
 
   const updateShieldSafe = async (patch: Partial<ShieldConfig>) => {
     try {
@@ -401,6 +412,24 @@ export const PrivacySecuritySection: React.FC<{
 
   const handleSaveCustomProxy = async (skipConfirm = false) => {
     const trimmed = customProxyDraft.trim();
+    if (!trimmed) {
+      setCustomProxyError('');
+      setConfirmProxySwitch(false);
+      if (!tunnelConfig.customProxyUrl) {
+        return;
+      }
+      try {
+        await updateTunnelConfig({
+          customProxyUrl: '',
+          ...(tunnelStatus.mode === 'proxy' ? { mode: 'off' as const } : {}),
+        });
+        onSettingSaved?.();
+        showToast(t('tunnel.saveCustomProxy'), 'shield');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
+      }
+      return;
+    }
     if (!isValidCustomProxyUrl(trimmed)) {
       const msg = t('tunnel.invalidProxyUrl');
       setCustomProxyError(msg);
@@ -732,11 +761,13 @@ export const PrivacySecuritySection: React.FC<{
                   onChange={(e) => {
                     const nextVal = Number(e.target.value);
                     setChunkSizeDraft(nextVal);
+                    pendingChunkSizeRef.current = nextVal;
                     if (chunkTimerRef.current !== null) {
                       window.clearTimeout(chunkTimerRef.current);
                     }
                     chunkTimerRef.current = window.setTimeout(() => {
                       chunkTimerRef.current = null;
+                      pendingChunkSizeRef.current = null;
                       void updateTunnelConfigRef.current({ dpiChunkSize: nextVal });
                     }, 180);
                   }}
@@ -820,7 +851,7 @@ export const PrivacySecuritySection: React.FC<{
                 />
                 <button
                   type="submit"
-                  disabled={!customProxyDraft.trim()}
+                  disabled={!customProxyDraft.trim() && !tunnelConfig.customProxyUrl}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-accent text-[var(--aether-accent-fg)] text-[11.5px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0"
                 >
                   <Check className="w-3 h-3" />
@@ -1118,7 +1149,7 @@ export const PrivacySecuritySection: React.FC<{
                 type="button"
                 disabled={burning}
                 onClick={() => void handlePanicBurn()}
-                className="px-3 py-1.5 rounded-xl bg-[var(--aether-danger-fg)] text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+                className="px-3 py-1.5 rounded-xl bg-[#dc2626] text-white hover:bg-[#b91c1c] text-[12px] font-semibold disabled:opacity-50"
               >
                 {burning ? t('panic.burning') : t('panic.button')}
               </button>

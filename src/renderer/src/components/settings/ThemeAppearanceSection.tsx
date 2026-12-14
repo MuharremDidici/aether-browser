@@ -192,13 +192,14 @@ export const ThemeAppearanceSection: React.FC<{
       ? t('settings.contrastBadgeAaa')
       : t('settings.contrastBadge');
 
-  const updateSetting = (patch: Partial<BrowserSettings>) => {
+  const updateSetting = (patch: Partial<BrowserSettings>, onRollback?: () => void) => {
     void api.settings
       .update(patch)
       .then(() => {
         onSettingSaved?.();
       })
       .catch((err) => {
+        onRollback?.();
         showToast(err instanceof Error ? err.message : t('common.actionFailed'), 'error');
       });
   };
@@ -212,6 +213,8 @@ export const ThemeAppearanceSection: React.FC<{
       window.cancelAnimationFrame(colorPickerRafRef.current);
       colorPickerRafRef.current = null;
     }
+    const prevAccentId = accentId;
+    const prevCustomHex = effectiveCustomHex;
     setHexError('');
     saveAccentId(id);
     saveCustomAccentHex('');
@@ -220,7 +223,21 @@ export const ThemeAppearanceSection: React.FC<{
     if (!wsAccentOverride) {
       applyThemeToDocument(displayedTheme, id, ecoReduced, '', highContrast);
     }
-    updateSetting({ accentId: id, customAccentHex: '' });
+    updateSetting({ accentId: id, customAccentHex: '' }, () => {
+      saveAccentId(prevAccentId);
+      saveCustomAccentHex(prevCustomHex);
+      setAccentId(prevAccentId);
+      setCustomAccentHex(prevCustomHex);
+      if (!wsAccentOverride) {
+        applyThemeToDocument(
+          displayedTheme,
+          prevAccentId,
+          ecoReduced,
+          prevCustomHex,
+          highContrast
+        );
+      }
+    });
   };
 
   const handleApplyCustomHex = (raw: string, immediate = true) => {
@@ -229,6 +246,8 @@ export const ThemeAppearanceSection: React.FC<{
       setHexError(t('workspace.invalidHex'));
       return;
     }
+    const prevAccentId = accentId;
+    const prevCustomHex = effectiveCustomHex;
     setHexError('');
     saveAccentId('custom');
     saveCustomAccentHex(normalized);
@@ -256,12 +275,28 @@ export const ThemeAppearanceSection: React.FC<{
       window.clearTimeout(colorPickerTimerRef.current);
       colorPickerTimerRef.current = null;
     }
+    const rollback = () => {
+      saveAccentId(prevAccentId);
+      saveCustomAccentHex(prevCustomHex);
+      setAccentId(prevAccentId);
+      setCustomAccentHex(prevCustomHex);
+      setHexInput(resolveActiveAccent(prevAccentId, prevCustomHex).hex);
+      if (!wsAccentOverride) {
+        applyThemeToDocument(
+          displayedTheme,
+          prevAccentId,
+          ecoReduced,
+          prevCustomHex,
+          highContrast
+        );
+      }
+    };
     if (immediate) {
-      updateSetting({ accentId: 'custom', customAccentHex: normalized });
+      updateSetting({ accentId: 'custom', customAccentHex: normalized }, rollback);
     } else {
       colorPickerTimerRef.current = window.setTimeout(() => {
         colorPickerTimerRef.current = null;
-        updateSetting({ accentId: 'custom', customAccentHex: normalized });
+        updateSetting({ accentId: 'custom', customAccentHex: normalized }, rollback);
       }, 150);
     }
   };
@@ -608,6 +643,7 @@ export const ThemeAppearanceSection: React.FC<{
             ariaLabel={t('settings.highContrast')}
             checked={highContrast}
             onChange={(v) => {
+              const prevHighContrast = highContrast;
               applyThemeToDocument(
                 displayedTheme,
                 effectivePreviewAccentId,
@@ -615,7 +651,15 @@ export const ThemeAppearanceSection: React.FC<{
                 effectivePreviewCustomHex,
                 v
               );
-              updateSetting({ highContrast: v });
+              updateSetting({ highContrast: v }, () => {
+                applyThemeToDocument(
+                  displayedTheme,
+                  effectivePreviewAccentId,
+                  ecoReduced,
+                  effectivePreviewCustomHex,
+                  prevHighContrast
+                );
+              });
             }}
           />
         </div>
@@ -725,8 +769,10 @@ export const ThemeAppearanceSection: React.FC<{
               <button
                 key={p.id}
                 type="button"
+                data-skip-hex-blur="true"
                 aria-label={accentLabel}
                 aria-pressed={active}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => handleSelectPresetAccent(p.id)}
                 title={accentLabel}
                 className="group flex flex-col items-center gap-1.5"
@@ -777,9 +823,18 @@ export const ThemeAppearanceSection: React.FC<{
                 setHexInput(e.target.value);
                 if (hexError) setHexError('');
               }}
-              onBlur={() => {
-                if (normalizeHexColor(hexInput)) {
-                  handleApplyCustomHex(hexInput, true);
+              onBlur={(e) => {
+                if (
+                  e.relatedTarget instanceof HTMLElement &&
+                  e.relatedTarget.closest('[data-skip-hex-blur="true"]')
+                ) {
+                  return;
+                }
+                const normalized = normalizeHexColor(hexInput);
+                if (normalized) {
+                  if (!(globalAccent.isCustom && normalized === globalAccent.hex)) {
+                    handleApplyCustomHex(normalized, true);
+                  }
                 } else {
                   setHexError(t('workspace.invalidHex'));
                   setHexInput(globalAccent.hex);
@@ -801,7 +856,9 @@ export const ThemeAppearanceSection: React.FC<{
             />
             <button
               type="button"
+              data-skip-hex-blur="true"
               disabled={!normalizeHexColor(hexInput)}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => handleApplyCustomHex(hexInput, true)}
               className="px-3 py-1.5 rounded-lg bg-accent text-[var(--aether-accent-fg)] text-[12px] font-semibold hover:opacity-90 disabled:opacity-40"
             >
@@ -810,8 +867,10 @@ export const ThemeAppearanceSection: React.FC<{
             {globalAccent.isCustom && (
               <button
                 type="button"
+                data-skip-hex-blur="true"
                 aria-label={t('settings.customAccentReset')}
                 title={t('settings.customAccentReset')}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => handleSelectPresetAccent('indigo')}
                 className="p-1.5 rounded-lg bg-chrome-bg border border-chrome text-chrome-muted hover:text-chrome hover:bg-chrome-hover"
               >
@@ -938,7 +997,10 @@ export const ThemeAppearanceSection: React.FC<{
           <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
             {BACKDROPS.map((opt) => {
               const label = getBackdropLabel(opt, t);
-              const active = ntpBackdrop === opt.id && !ntpWidgets.customWallpaperUrl;
+              const safeCustomWallpaperUrl = validateCustomWallpaperUrl(
+                ntpWidgets.customWallpaperUrl
+              );
+              const active = ntpBackdrop === opt.id && !safeCustomWallpaperUrl;
               return (
                 <button
                   key={opt.id}

@@ -22,10 +22,14 @@ import { useI18n } from '../../i18n';
 import { renderDownloadFileIcon } from '../../utils/downloadIcons';
 import { computeItemDownloadProgress } from '../../utils/downloads';
 import { formatBytes, formatSpeed, isSafeNavigationUrl } from '../../utils/format';
+import { useVirtualList } from '../../hooks/useVirtualList';
 import { ModalShell } from '../ModalShell';
 
 type DownloadFilter = 'all' | 'in-progress' | 'completed' | 'failed';
-const DOWNLOADS_PAGE_SIZE = 50;
+
+type DownloadVirtualRow =
+  | { kind: 'header'; key: string; label: string }
+  | { kind: 'item'; key: string; dl: DownloadItem };
 
 interface DownloadRowProps {
   dl: DownloadItem;
@@ -334,7 +338,6 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
   const { t } = useI18n();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<DownloadFilter>('all');
-  const [visibleCount, setVisibleCount] = useState(DOWNLOADS_PAGE_SIZE);
   const [confirmClearCompleted, setConfirmClearCompleted] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmDangerousItem, setConfirmDangerousItem] = useState<DownloadItem | null>(null);
@@ -393,15 +396,6 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     });
   }, [downloads, filter, search]);
 
-  useEffect(() => {
-    setVisibleCount(DOWNLOADS_PAGE_SIZE);
-  }, [search, filter]);
-
-  const visibleDownloads = useMemo(
-    () => filteredDownloads.slice(0, visibleCount),
-    [filteredDownloads, visibleCount]
-  );
-
   const groupedDownloads = useMemo(() => {
     const now = new Date();
     const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -411,7 +405,7 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     const yesterday = { label: t('history.yesterday'), items: [] as DownloadItem[] };
     const older = { label: t('history.older'), items: [] as DownloadItem[] };
 
-    for (const dl of visibleDownloads) {
+    for (const dl of filteredDownloads) {
       const ts = dl.completedAt || dl.startedAt;
       if (ts >= startOfToday) today.items.push(dl);
       else if (ts >= startOfYesterday) yesterday.items.push(dl);
@@ -419,7 +413,24 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
     }
 
     return [today, yesterday, older].filter((g) => g.items.length > 0);
-  }, [visibleDownloads, t]);
+  }, [filteredDownloads, t]);
+
+  const virtualRows = useMemo<DownloadVirtualRow[]>(() => {
+    const rows: DownloadVirtualRow[] = [];
+    for (const group of groupedDownloads) {
+      rows.push({ kind: 'header', key: `hdr-${group.label}`, label: group.label });
+      for (const dl of group.items) {
+        rows.push({ kind: 'item', key: dl.id, dl });
+      }
+    }
+    return rows;
+  }, [groupedDownloads]);
+
+  const downloadsVirtual = useVirtualList<DownloadVirtualRow>({
+    items: virtualRows,
+    itemHeight: 74,
+    overscan: 5,
+  });
 
   const filterPills: { id: DownloadFilter; label: string; count: number }[] = [
     { id: 'all', label: t('common.all'), count: counts.all },
@@ -624,7 +635,11 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto space-y-4 min-h-0">
+        <div
+          ref={downloadsVirtual.containerRef}
+          onScroll={downloadsVirtual.onScroll}
+          className="flex-1 overflow-y-auto min-h-0"
+        >
           {downloads.length === 0 ? (
             <div className="aether-card rounded-2xl text-center py-14 px-6 text-chrome-muted text-[13px] space-y-2.5">
               <div className="w-11 h-11 mx-auto rounded-2xl bg-accent-soft text-accent flex items-center justify-center">
@@ -641,42 +656,44 @@ export const DownloadsPage: React.FC<{ compact?: boolean }> = ({ compact = false
               <div>{t('downloads.noMatches')}</div>
             </div>
           ) : (
-            groupedDownloads.map((group) => (
-              <div key={group.label} className="space-y-2">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted px-1">
-                  {group.label}
-                </div>
-                {group.items.map((dl) => (
-                  <DownloadRow
-                    key={dl.id}
-                    dl={dl}
-                    compact={compact}
-                    isCopiedSha={copiedShaId === dl.id}
-                    isConfirmingDelete={confirmDeleteId === dl.id}
-                    onPause={handlePause}
-                    onResume={handleResume}
-                    onCancel={handleCancel}
-                    onRetry={handleRetryRow}
-                    onOpen={handleOpenDownload}
-                    onShowInFolder={handleShowInFolder}
-                    onRequestDelete={handleRequestDelete}
-                    onCancelDelete={handleCancelDelete}
-                    onConfirmDelete={handleConfirmDelete}
-                    onCopySha={handleCopyShaRow}
-                  />
-                ))}
-              </div>
-            ))
-          )}
-          {filteredDownloads.length > visibleCount && (
-            <div className="flex justify-center pt-2">
-              <button
-                type="button"
-                onClick={() => setVisibleCount((c) => c + DOWNLOADS_PAGE_SIZE)}
-                className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
+            <div style={{ height: downloadsVirtual.totalHeight, position: 'relative' }}>
+              <div
+                style={{ transform: `translateY(${downloadsVirtual.offsetY}px)` }}
+                className="space-y-2"
               >
-                {t('common.loadMore')} ({filteredDownloads.length - visibleCount})
-              </button>
+                {downloadsVirtual.visibleItems.map(({ item: row }) => {
+                  if (row.kind === 'header') {
+                    return (
+                      <div
+                        key={row.key}
+                        className="text-[11px] font-semibold uppercase tracking-wider text-chrome-muted px-1 pt-2"
+                      >
+                        {row.label}
+                      </div>
+                    );
+                  }
+                  const dl = row.dl;
+                  return (
+                    <DownloadRow
+                      key={dl.id}
+                      dl={dl}
+                      compact={compact}
+                      isCopiedSha={copiedShaId === dl.id}
+                      isConfirmingDelete={confirmDeleteId === dl.id}
+                      onPause={handlePause}
+                      onResume={handleResume}
+                      onCancel={handleCancel}
+                      onRetry={handleRetryRow}
+                      onOpen={handleOpenDownload}
+                      onShowInFolder={handleShowInFolder}
+                      onRequestDelete={handleRequestDelete}
+                      onCancelDelete={handleCancelDelete}
+                      onConfirmDelete={handleConfirmDelete}
+                      onCopySha={handleCopyShaRow}
+                    />
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>

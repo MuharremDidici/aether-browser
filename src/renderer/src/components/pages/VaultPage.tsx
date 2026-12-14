@@ -27,9 +27,11 @@ import type {
 } from '@shared/security-types';
 import { useApi, useSettingsCore, useTabsCore, useToast } from '../../store/useBrowserStore';
 import { useI18n } from '../../i18n';
-import { clipboardAutoClear } from '../../utils/clipboard';
+import { clipboardAutoClear, flushClipboardAutoClear } from '../../utils/clipboard';
+import { useVirtualList } from '../../hooks/useVirtualList';
 import { VaultUnlockScreen } from '../vault/VaultUnlockScreen';
 import { TotpCountdownRing } from '../vault/TotpCountdownRing';
+import { normalizeVaultOrigin } from '../vault/VaultEntryForm';
 import {
   NEVER_SAVE_CHANGED_EVENT,
   clearNeverSaveOrigins,
@@ -57,32 +59,16 @@ const VaultEntryCard = lazy(() =>
   import('../vault/VaultEntryCard').then((m) => ({ default: m.VaultEntryCard }))
 );
 
-const AUTO_LOCK_STORAGE_KEY = 'aether.vault.autoLockMinutes';
 const AUTO_LOCK_OPTIONS = [0, 1, 5, 15, 30, 60] as const;
-const VAULT_PAGE_SIZE = 50;
-
-function loadSavedAutoLockMinutes(fallback = 15): number {
-  try {
-    const rawStr = localStorage.getItem(AUTO_LOCK_STORAGE_KEY);
-    if (rawStr === null || rawStr === '') return fallback;
-    const raw = Number(rawStr);
-    if (AUTO_LOCK_OPTIONS.includes(raw as (typeof AUTO_LOCK_OPTIONS)[number])) {
-      return raw;
-    }
-  } catch {
-    // ignore
-  }
-  return fallback;
-}
 
 type VaultView = 'entries' | 'health';
 
 const TotpCodeDisplay: React.FC<{
   totp: TotpCode;
-  remainingSecs: number;
+  expiresAtMs?: number;
   copied: boolean;
   onCopy: (code: string) => void;
-}> = React.memo(({ totp, remainingSecs, copied, onCopy }) => {
+}> = React.memo(({ totp, expiresAtMs, copied, onCopy }) => {
   const { t } = useI18n();
   const period = totp.period || 30;
 
@@ -90,7 +76,8 @@ const TotpCodeDisplay: React.FC<{
     <div className="rounded-xl bg-chrome-bg border border-chrome p-3.5 flex items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
         <TotpCountdownRing
-          remainingSecs={remainingSecs}
+          remainingSecs={totp.remainingSecs}
+          expiresAtMs={expiresAtMs}
           period={period}
           size={36}
         />
@@ -120,7 +107,10 @@ const TotpCodeDisplay: React.FC<{
 });
 TotpCodeDisplay.displayName = 'TotpCodeDisplay';
 
-export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+export const VaultPage: React.FC<{ compact?: boolean; url?: string }> = ({
+  compact = false,
+  url: propUrl,
+}) => {
   const api = useApi();
   const { settings } = useSettingsCore();
   const { activeTab } = useTabsCore();
@@ -134,6 +124,8 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
 
   const [entries, setEntries] = useState<VaultEntrySummary[]>([]);
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const selectedEntryIdRef = useRef<string | null>(selectedEntryId);
+  selectedEntryIdRef.current = selectedEntryId;
   const [health, setHealth] = useState<VaultHealthReport | null>(null);
   const [breachReport, setBreachReport] = useState<VaultBreachReport | null>(null);
   const [checkingBreaches, setCheckingBreaches] = useState(false);
@@ -141,16 +133,15 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const [neverSaveOrigins, setNeverSaveOrigins] = useState<string[]>(() => loadNeverSaveOrigins());
   const [view, setView] = useState<VaultView>('entries');
   const [search, setSearch] = useState('');
-  const [visibleCount, setVisibleCount] = useState(VAULT_PAGE_SIZE);
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [totpMap, setTotpMap] = useState<Record<string, TotpCode>>({});
-  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [totpExpiresAtMap, setTotpExpiresAtMap] = useState<Record<string, number>>({});
   const [lockoutSecs, setLockoutSecs] = useState(0);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [detailCopied, setDetailCopied] = useState<'user' | 'pass' | 'totp' | null>(null);
   const detailCopyTimerRef = useRef<number | null>(null);
-  const [autoLockMinutes, setAutoLockMinutes] = useState<number>(() =>
-    settings.vaultAutoLockMinutes ?? loadSavedAutoLockMinutes(15)
+  const [autoLockMinutes, setAutoLockMinutes] = useState<number>(
+    () => settings.vaultAutoLockMinutes ?? 15
   );
 
   // Add / Edit form state
@@ -180,22 +171,25 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   entriesRef.current = entries;
   const viewRef = useRef<VaultView>(view);
   viewRef.current = view;
-  const configuredAutoLockRef = useRef(settings.vaultAutoLockMinutes);
-  configuredAutoLockRef.current = settings.vaultAutoLockMinutes;
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
   const tRef = useRef(t);
   tRef.current = t;
   const revealedRef = useRef(revealed);
   revealedRef.current = revealed;
+  const totpMapRef = useRef(totpMap);
+  totpMapRef.current = totpMap;
   const showFormRef = useRef(showForm);
   showFormRef.current = showForm;
   const editIdRef = useRef(editId);
   editIdRef.current = editId;
   const lockedUntilMsRef = useRef(0);
   const totpExpiresAtRef = useRef<Record<string, number>>({});
+  const activeTotpTargetsRef = useRef<VaultEntrySummary[]>([]);
   const revealTimersRef = useRef<Record<string, number>>({});
   const wasUnlockedRef = useRef(false);
+  const authTransitioningRef = useRef(false);
+  const loadVaultPromiseRef = useRef<Promise<void> | null>(null);
   const mountedRef = useRef(true);
   const handledActionUrlRef = useRef<string | null>(null);
 
@@ -249,6 +243,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   }, []);
 
   const wipeUnlockedState = useCallback(() => {
+    void flushClipboardAutoClear();
     for (const timerId of Object.values(revealTimersRef.current)) {
       window.clearTimeout(timerId);
     }
@@ -257,6 +252,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     setSelectedEntryId(null);
     setRevealed({});
     setTotpMap({});
+    setTotpExpiresAtMap({});
     totpExpiresAtRef.current = {};
     setHealth(null);
     setBreachReport(null);
@@ -294,6 +290,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
           totpExpiresAtRef.current[id] = 0;
         }
       }
+      const expiresUpdates: Record<string, number> = {};
       setTotpMap((prev) => {
         const next: Record<string, TotpCode> = { ...prev };
         for (const [id, code, fetchedAt] of results) {
@@ -302,11 +299,16 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
             const period = code.period || 30;
             const fetchedSec = Math.floor(fetchedAt / 1000);
             const remaining = code.remainingSecs > 0 ? code.remainingSecs : period - (fetchedSec % period);
-            totpExpiresAtRef.current[id] = fetchedAt + remaining * 1000;
+            const expiresAt = fetchedAt + remaining * 1000;
+            totpExpiresAtRef.current[id] = expiresAt;
+            expiresUpdates[id] = expiresAt;
           }
         }
         return next;
       });
+      if (Object.keys(expiresUpdates).length > 0) {
+        setTotpExpiresAtMap((prev) => ({ ...prev, ...expiresUpdates }));
+      }
     },
     [api]
   );
@@ -321,60 +323,78 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   }, [api]);
 
   const loadVault = useCallback(async () => {
-    try {
-      const st = await api.vault.getStatus();
-      setStatus(st);
-      wasUnlockedRef.current = Boolean(st.unlocked);
-      const configuredAutoLock = configuredAutoLockRef.current;
-      if (
-        typeof configuredAutoLock === 'number' &&
-        configuredAutoLock >= 0 &&
-        st.autoLockMinutes !== configuredAutoLock
-      ) {
-        setAutoLockMinutes(configuredAutoLock);
-        void api.vault.setAutoLock(configuredAutoLock).then(setStatus).catch(() => {});
-      } else if (typeof st.autoLockMinutes === 'number' && st.autoLockMinutes >= 0) {
-        setAutoLockMinutes(st.autoLockMinutes);
-      }
-      const lockedMs = normalizeTimestampMs(st.lockedUntil);
-      lockedUntilMsRef.current = lockedMs;
-      const remaining = lockedMs > Date.now() ? Math.ceil((lockedMs - Date.now()) / 1000) : 0;
-      setLockoutSecs(remaining);
-
-      if (st.unlocked) {
-        const list = await api.vault.list();
-        setEntries(list);
-        setSelectedEntryId((prev) =>
-          prev && list.some((item) => item.id === prev) ? prev : (list[0]?.id ?? null)
-        );
-        const activeTotpIds = new Set(list.filter((e) => e.hasTotp).map((e) => e.id));
-        for (const id of Object.keys(totpExpiresAtRef.current)) {
-          if (!activeTotpIds.has(id)) {
-            delete totpExpiresAtRef.current[id];
-          }
-        }
-        setTotpMap((prev) => {
-          const next: Record<string, TotpCode> = {};
-          for (const [id, item] of Object.entries(prev)) {
-            if (activeTotpIds.has(id)) next[id] = item;
-          }
-          return next;
-        });
-        await Promise.all([
-          viewRef.current === 'entries' ? refreshTotpCodes(list) : Promise.resolve(),
-          api.vault.getHealth().then(setHealth).catch((err) => {
-            showToastRef.current(
-              err instanceof Error ? err.message : tRef.current('vault.healthTitle'),
-              'error'
-            );
-          }),
-        ]);
-      } else {
-        wipeUnlockedState();
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : tRef.current('vault.loading'));
+    if (loadVaultPromiseRef.current) {
+      return loadVaultPromiseRef.current;
     }
+    const task = (async () => {
+      try {
+        const st = await api.vault.getStatus();
+        setStatus(st);
+        wasUnlockedRef.current = Boolean(st.unlocked);
+        if (typeof st.autoLockMinutes === 'number' && st.autoLockMinutes >= 0) {
+          setAutoLockMinutes(st.autoLockMinutes);
+        }
+        const lockedMs = normalizeTimestampMs(st.lockedUntil);
+        lockedUntilMsRef.current = lockedMs;
+        const remaining = lockedMs > Date.now() ? Math.ceil((lockedMs - Date.now()) / 1000) : 0;
+        setLockoutSecs(remaining);
+
+        if (st.unlocked) {
+          const list = await api.vault.list();
+          setEntries(list);
+          const prevSelectedId = selectedEntryIdRef.current;
+          const nextSelectedId =
+            prevSelectedId && list.some((item) => item.id === prevSelectedId)
+              ? prevSelectedId
+              : (list[0]?.id ?? null);
+          setSelectedEntryId((prev) =>
+            prev && list.some((item) => item.id === prev) ? prev : (list[0]?.id ?? null)
+          );
+          const activeTotpIds = new Set(list.filter((e) => e.hasTotp).map((e) => e.id));
+          for (const id of Object.keys(totpExpiresAtRef.current)) {
+            if (!activeTotpIds.has(id)) {
+              delete totpExpiresAtRef.current[id];
+            }
+          }
+          setTotpMap((prev) => {
+            const next: Record<string, TotpCode> = {};
+            for (const [id, item] of Object.entries(prev)) {
+              if (activeTotpIds.has(id)) next[id] = item;
+            }
+            return next;
+          });
+          setTotpExpiresAtMap((prev) => {
+            const next: Record<string, number> = {};
+            for (const [id, exp] of Object.entries(prev)) {
+              if (activeTotpIds.has(id)) next[id] = exp;
+            }
+            return next;
+          });
+          const initialVisible = list.slice(0, 14);
+          const selectedObj = nextSelectedId ? list.find((item) => item.id === nextSelectedId) : undefined;
+          const initialTotpTargets = selectedObj && !initialVisible.some((e) => e.id === selectedObj.id)
+            ? [...initialVisible, selectedObj]
+            : initialVisible;
+          await Promise.all([
+            viewRef.current === 'entries' ? refreshTotpCodes(initialTotpTargets) : Promise.resolve(),
+            api.vault.getHealth().then(setHealth).catch((err) => {
+              showToastRef.current(
+                err instanceof Error ? err.message : tRef.current('vault.healthTitle'),
+                'error'
+              );
+            }),
+          ]);
+        } else {
+          wipeUnlockedState();
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : tRef.current('vault.loading'));
+      } finally {
+        loadVaultPromiseRef.current = null;
+      }
+    })();
+    loadVaultPromiseRef.current = task;
+    return task;
   }, [api, refreshTotpCodes, wipeUnlockedState]);
 
   useEffect(() => {
@@ -385,6 +405,9 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   useEffect(() => {
     return api.on.vaultStatus((nextStatus) => {
       setStatus(nextStatus);
+      if (typeof nextStatus.autoLockMinutes === 'number' && nextStatus.autoLockMinutes >= 0) {
+        setAutoLockMinutes(nextStatus.autoLockMinutes);
+      }
       const lockedMs = normalizeTimestampMs(nextStatus.lockedUntil);
       lockedUntilMsRef.current = lockedMs;
       const remaining = lockedMs > Date.now() ? Math.ceil((lockedMs - Date.now()) / 1000) : 0;
@@ -394,7 +417,9 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         wipeUnlockedState();
       } else if (!wasUnlockedRef.current && nextStatus.unlocked) {
         wasUnlockedRef.current = true;
-        void loadVault();
+        if (!authTransitioningRef.current) {
+          void loadVault();
+        }
       }
     });
   }, [api, loadVault, wipeUnlockedState]);
@@ -416,19 +441,19 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     return () => window.clearInterval(timer);
   }, [lockoutSecs > 0, loadVault]);
 
-  // Single shared epoch-aligned timer for all TOTP countdowns and rollover refreshes
+  // Background TOTP rollover watcher for visible/selected entries (no root 1s state ticks)
   const hasTotpEntries = useMemo(() => entries.some((e) => e.hasTotp), [entries]);
   useEffect(() => {
     if (!status?.unlocked || view !== 'entries' || !hasTotpEntries) return;
     let timer: number | null = null;
     let cancelled = false;
 
-    const tick = () => {
+    const scheduleCheck = () => {
       if (cancelled) return;
       const nowMs = Date.now();
-      setNowSec(Math.floor(nowMs / 1000));
-      const expired = entriesRef.current.filter(
-        (entry) => entry.hasTotp && (totpExpiresAtRef.current[entry.id] ?? 0) <= nowMs
+      const targets = activeTotpTargetsRef.current.filter((entry) => entry.hasTotp);
+      const expired = targets.filter(
+        (entry) => (totpExpiresAtRef.current[entry.id] ?? 0) <= nowMs
       );
       if (expired.length > 0) {
         for (const entry of expired) {
@@ -436,11 +461,18 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
         }
         void refreshTotpCodes(expired);
       }
-      const delay = 1000 - (nowMs % 1000) + 15;
-      timer = window.setTimeout(tick, delay);
+      let nextExpiry = nowMs + 5000;
+      for (const entry of targets) {
+        const exp = totpExpiresAtRef.current[entry.id] ?? 0;
+        if (exp > nowMs && exp < nextExpiry) {
+          nextExpiry = exp;
+        }
+      }
+      const delay = Math.max(250, Math.min(5000, nextExpiry - nowMs + 25));
+      timer = window.setTimeout(scheduleCheck, delay);
     };
 
-    tick();
+    scheduleCheck();
     return () => {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
@@ -450,9 +482,11 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const handleSetup = async (masterPassword: string): Promise<boolean> => {
     setError('');
     setBusy(true);
+    authTransitioningRef.current = true;
     try {
       const ok = await api.vault.setup(masterPassword);
       if (ok) {
+        wasUnlockedRef.current = true;
         await loadVault();
         showToast(t('vault.createdToast'), 'success');
         return true;
@@ -463,6 +497,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       setError(err instanceof Error ? err.message : t('vault.createTitle'));
       return false;
     } finally {
+      authTransitioningRef.current = false;
       setBusy(false);
     }
   };
@@ -489,9 +524,11 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     if (lockoutSecs > 0) return false;
     setError('');
     setBusy(true);
+    authTransitioningRef.current = true;
     try {
       const ok = await api.vault.unlock(masterPassword);
       if (ok) {
+        wasUnlockedRef.current = true;
         await loadVault();
         showToast(t('vault.unlockedToast'), 'success');
         return true;
@@ -502,6 +539,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       await applyLockoutError(err instanceof Error ? err.message : t('vault.unlockTitle'));
       return false;
     } finally {
+      authTransitioningRef.current = false;
       setBusy(false);
     }
   };
@@ -541,8 +579,9 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   }, []);
 
   useEffect(() => {
-    if (compact || !status?.unlocked || !activeTab?.url) return;
-    const url = activeTab.url;
+    const targetUrl = propUrl ?? (!compact ? activeTab?.url : undefined);
+    if (!status?.unlocked || !targetUrl) return;
+    const url = targetUrl;
     if (!url.toLowerCase().startsWith('aether://vault')) return;
     const qIdx = url.indexOf('?');
     if (qIdx === -1) return;
@@ -551,7 +590,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       handledActionUrlRef.current = url;
       openNewForm();
     }
-  }, [compact, status?.unlocked, activeTab?.url, openNewForm]);
+  }, [compact, propUrl, status?.unlocked, activeTab?.url, openNewForm]);
 
   const openEditForm = useCallback(
     async (entryId: string) => {
@@ -591,8 +630,12 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       setActionError(t('vault.password'));
       return;
     }
+    const normalizedOrigin = normalizeVaultOrigin(origin);
+    if (normalizedOrigin === null) {
+      setActionError(t('vault.origin'));
+      return;
+    }
     setActionError('');
-    const trimmedOrigin = origin.trim();
     const cleanedTotp = /^otpauth:\/\//i.test(totpSecret.trim())
       ? totpSecret.trim()
       : totpSecret.trim().replace(/\s+/g, '');
@@ -600,12 +643,14 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       await api.vault.save({
         id: editId,
         title: title.trim(),
-        origin: trimmedOrigin,
+        origin: normalizedOrigin,
         username: username.trim(),
         password,
         notes: notes.trim() || undefined,
         totpSecret: cleanedTotp || undefined,
       });
+      setBreachReport(null);
+      setBreachError(false);
       closeForm();
       await loadVault();
       showToast(t('vault.saveEncrypted'), 'success');
@@ -619,6 +664,8 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       setActionError('');
       try {
         await api.vault.delete(id);
+        setBreachReport(null);
+        setBreachError(false);
         if (revealTimersRef.current[id] !== undefined) {
           window.clearTimeout(revealTimersRef.current[id]);
           delete revealTimersRef.current[id];
@@ -644,6 +691,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
   const handleLock = async () => {
     setActionError('');
     try {
+      await flushClipboardAutoClear();
       await api.vault.lock();
       await loadVault();
       showToast(t('vault.lockedToast'), 'info');
@@ -808,19 +856,54 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
     );
   }, [entries, search]);
 
-  useEffect(() => {
-    setVisibleCount(VAULT_PAGE_SIZE);
-  }, [search]);
-
-  const visibleEntries = useMemo(
-    () => filtered.slice(0, visibleCount),
-    [filtered, visibleCount]
-  );
-
   const selectedEntry = useMemo(() => {
     if (filtered.length === 0) return null;
     return filtered.find((e) => e.id === selectedEntryId) ?? filtered[0] ?? null;
   }, [filtered, selectedEntryId]);
+
+  const useMasterDetail = !compact && (entries.length > 0 || showForm);
+
+  const compactVirtual = useVirtualList<VaultEntrySummary>({
+    items: filtered,
+    itemHeight: 112,
+    overscan: 4,
+  });
+
+  const masterVirtual = useVirtualList<VaultEntrySummary>({
+    items: filtered,
+    itemHeight: 92,
+    overscan: 4,
+  });
+
+  const activeTotpTargets = useMemo(() => {
+    const base = useMasterDetail
+      ? masterVirtual.visibleItems.map((v) => v.item)
+      : compactVirtual.visibleItems.map((v) => v.item);
+    if (selectedEntry && selectedEntry.hasTotp && !base.some((e) => e.id === selectedEntry.id)) {
+      return [...base, selectedEntry];
+    }
+    return base;
+  }, [useMasterDetail, masterVirtual.visibleItems, compactVirtual.visibleItems, selectedEntry]);
+
+  activeTotpTargetsRef.current = activeTotpTargets;
+
+  useEffect(() => {
+    if (!status?.unlocked || view !== 'entries') return;
+    const nowMs = Date.now();
+    const needed = activeTotpTargets.filter(
+      (e) =>
+        e.hasTotp &&
+        (!totpMapRef.current[e.id] || (totpExpiresAtRef.current[e.id] ?? 0) <= nowMs)
+    );
+    if (needed.length > 0) {
+      for (const entry of needed) {
+        if ((totpExpiresAtRef.current[entry.id] ?? 0) <= nowMs) {
+          totpExpiresAtRef.current[entry.id] = nowMs + 2000;
+        }
+      }
+      void refreshTotpCodes(needed);
+    }
+  }, [status?.unlocked, view, activeTotpTargets, refreshTotpCodes]);
 
   if (!status) {
     return (
@@ -851,8 +934,6 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
       : (health?.score ?? 100) >= 60
         ? 'text-[var(--aether-warning-fg)]'
         : 'text-[var(--aether-danger-fg)]';
-
-  const useMasterDetail = !compact && (entries.length > 0 || showForm);
 
   return (
     <div className={`h-full flex flex-col bg-chrome-bg text-chrome ${compact ? 'p-3' : 'p-6 sm:p-8'}`}>
@@ -889,11 +970,6 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                       const updated = await api.vault.setAutoLock(next);
                       setStatus(updated);
                       await api.settings.update({ vaultAutoLockMinutes: next });
-                      try {
-                        localStorage.setItem(AUTO_LOCK_STORAGE_KEY, String(next));
-                      } catch {
-                        // ignore
-                      }
                       showToast(
                         `${t('vault.autoLock')}: ${
                           next === 0 ? t('common.never') : `${next} ${t('common.min')}`
@@ -1198,41 +1274,41 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                   </div>
                 ) : (
                   <Suspense fallback={null}>
-                    <div className="space-y-2">
-                      {visibleEntries.map((entry) => {
-                        const entryTotp = totpMap[entry.id];
-                        const period = entryTotp?.period || 30;
-                        return (
-                          <VaultEntryCard
-                            key={entry.id}
-                            compact={compact}
-                            entry={entry}
-                            totp={entryTotp}
-                            totpRemainingSecs={entry.hasTotp && entryTotp ? period - (nowSec % period) : undefined}
-                            revealedPassword={revealed[entry.id]}
-                            confirmingDelete={confirmDeleteId === entry.id}
-                            onCopyUsername={handleCopyCardUsername}
-                            onCopyPassword={copyEntryPassword}
-                            onCopyTotp={handleCopyCardTotp}
-                            onEdit={handleEditCard}
-                            onToggleReveal={handleToggleRevealCard}
-                            onRequestDelete={handleRequestDeleteCard}
-                            onConfirmDelete={handleConfirmDeleteCard}
-                            onCancelDelete={handleCancelDeleteCard}
-                          />
-                        );
-                      })}
-                      {filtered.length > visibleEntries.length && (
-                        <div className="flex justify-center pt-2">
-                          <button
-                            type="button"
-                            onClick={() => setVisibleCount((c) => c + VAULT_PAGE_SIZE)}
-                            className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
-                          >
-                            {t('common.loadMore')} ({filtered.length - visibleEntries.length})
-                          </button>
+                    <div
+                      ref={compactVirtual.containerRef}
+                      onScroll={compactVirtual.onScroll}
+                      className="flex-1 overflow-y-auto min-h-0"
+                    >
+                      <div style={{ height: compactVirtual.totalHeight, position: 'relative' }}>
+                        <div
+                          style={{ transform: `translateY(${compactVirtual.offsetY}px)` }}
+                          className="space-y-2"
+                        >
+                          {compactVirtual.visibleItems.map(({ item: entry }) => {
+                            const entryTotp = totpMap[entry.id];
+                            return (
+                              <VaultEntryCard
+                                key={entry.id}
+                                compact={compact}
+                                entry={entry}
+                                totp={entryTotp}
+                                totpRemainingSecs={entryTotp?.remainingSecs}
+                                totpExpiresAtMs={totpExpiresAtMap[entry.id]}
+                                revealedPassword={revealed[entry.id]}
+                                confirmingDelete={confirmDeleteId === entry.id}
+                                onCopyUsername={handleCopyCardUsername}
+                                onCopyPassword={copyEntryPassword}
+                                onCopyTotp={handleCopyCardTotp}
+                                onEdit={handleEditCard}
+                                onToggleReveal={handleToggleRevealCard}
+                                onRequestDelete={handleRequestDeleteCard}
+                                onConfirmDelete={handleConfirmDeleteCard}
+                                onCancelDelete={handleCancelDeleteCard}
+                              />
+                            );
+                          })}
                         </div>
-                      )}
+                      </div>
                     </div>
                   </Suspense>
                 )}
@@ -1241,7 +1317,11 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
               /* Full-page 1Password/Bitwarden Master-Detail Workspace */
               <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-4">
                 {/* Left Column: Searchable Entry List */}
-                <div className="lg:col-span-6 xl:col-span-5 flex flex-col gap-2 overflow-y-auto min-h-0 pr-0.5">
+                <div
+                  ref={masterVirtual.containerRef}
+                  onScroll={masterVirtual.onScroll}
+                  className="lg:col-span-6 xl:col-span-5 flex flex-col gap-2 overflow-y-auto min-h-0 pr-0.5"
+                >
                   {filtered.length === 0 ? (
                     <div className="aether-card rounded-2xl text-center py-12 px-4 text-chrome-muted text-[13px] space-y-2.5">
                       <Search className="w-7 h-7 mx-auto opacity-45" />
@@ -1256,42 +1336,38 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                     </div>
                   ) : (
                     <Suspense fallback={null}>
-                      {visibleEntries.map((entry) => {
-                        const entryTotp = totpMap[entry.id];
-                        const period = entryTotp?.period || 30;
-                        return (
-                          <VaultEntryCard
-                            key={entry.id}
-                            compact={false}
-                            selected={!showForm && selectedEntry?.id === entry.id}
-                            entry={entry}
-                            totp={entryTotp}
-                            totpRemainingSecs={entry.hasTotp && entryTotp ? period - (nowSec % period) : undefined}
-                            revealedPassword={revealed[entry.id]}
-                            confirmingDelete={confirmDeleteId === entry.id}
-                            onSelect={handleSelectCard}
-                            onCopyUsername={handleCopyCardUsername}
-                            onCopyPassword={copyEntryPassword}
-                            onCopyTotp={handleCopyCardTotp}
-                            onEdit={handleEditCard}
-                            onToggleReveal={handleToggleRevealCard}
-                            onRequestDelete={handleRequestDeleteCard}
-                            onConfirmDelete={handleConfirmDeleteCard}
-                            onCancelDelete={handleCancelDeleteCard}
-                          />
-                        );
-                      })}
-                      {filtered.length > visibleEntries.length && (
-                        <div className="flex justify-center pt-2">
-                          <button
-                            type="button"
-                            onClick={() => setVisibleCount((c) => c + VAULT_PAGE_SIZE)}
-                            className="px-4 py-1.5 rounded-xl bg-chrome-surface border border-chrome hover:border-accent text-[12px] font-medium text-chrome-muted hover:text-chrome"
-                          >
-                            {t('common.loadMore')} ({filtered.length - visibleEntries.length})
-                          </button>
+                      <div style={{ height: masterVirtual.totalHeight, position: 'relative' }}>
+                        <div
+                          style={{ transform: `translateY(${masterVirtual.offsetY}px)` }}
+                          className="space-y-2"
+                        >
+                          {masterVirtual.visibleItems.map(({ item: entry }) => {
+                            const entryTotp = totpMap[entry.id];
+                            return (
+                              <VaultEntryCard
+                                key={entry.id}
+                                compact={false}
+                                selected={!showForm && selectedEntry?.id === entry.id}
+                                entry={entry}
+                                totp={entryTotp}
+                                totpRemainingSecs={entryTotp?.remainingSecs}
+                                totpExpiresAtMs={totpExpiresAtMap[entry.id]}
+                                revealedPassword={revealed[entry.id]}
+                                confirmingDelete={confirmDeleteId === entry.id}
+                                onSelect={handleSelectCard}
+                                onCopyUsername={handleCopyCardUsername}
+                                onCopyPassword={copyEntryPassword}
+                                onCopyTotp={handleCopyCardTotp}
+                                onEdit={handleEditCard}
+                                onToggleReveal={handleToggleRevealCard}
+                                onRequestDelete={handleRequestDeleteCard}
+                                onConfirmDelete={handleConfirmDeleteCard}
+                                onCancelDelete={handleCancelDeleteCard}
+                              />
+                            );
+                          })}
                         </div>
-                      )}
+                      </div>
                     </Suspense>
                   )}
                 </div>
@@ -1478,10 +1554,7 @@ export const VaultPage: React.FC<{ compact?: boolean }> = ({ compact = false }) 
                         {selectedEntry.hasTotp && totpMap[selectedEntry.id] && (
                           <TotpCodeDisplay
                             totp={totpMap[selectedEntry.id]!}
-                            remainingSecs={
-                              (totpMap[selectedEntry.id]!.period || 30) -
-                              (nowSec % (totpMap[selectedEntry.id]!.period || 30))
-                            }
+                            expiresAtMs={totpExpiresAtMap[selectedEntry.id]}
                             copied={detailCopied === 'totp'}
                             onCopy={(code) => void handleCopyTotp(code)}
                           />

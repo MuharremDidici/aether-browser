@@ -61,6 +61,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
   const didDragRef = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const gridContainerRef = useRef<HTMLDivElement>(null);
+  const menuTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useEffect(() => {
     return () => {
@@ -245,6 +246,9 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
     next.splice(toIndex, 0, moved);
     onChangeDials(next);
     setOpenMenuId(null);
+    window.requestAnimationFrame(() => {
+      menuTriggerRefs.current[moved.id]?.focus();
+    });
   };
 
   const startPointerDrag = useCallback(
@@ -348,6 +352,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
     <div ref={gridContainerRef} className="max-w-2xl mx-auto space-y-4">
       {addingDial && (
         <form
+          noValidate
           onSubmit={handleAddDial}
           className="surface-specular p-3.5 rounded-2xl bg-chrome-surface border border-accent space-y-3"
         >
@@ -386,6 +391,8 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                 type="button"
                 onClick={() => {
                   setAddingDial(false);
+                  setNewTitle('');
+                  setNewUrl('');
                   setAddUrlError('');
                 }}
                 className="px-2.5 py-1.5 rounded-xl bg-chrome-elevated text-[12px] text-chrome-muted hover:text-chrome whitespace-nowrap"
@@ -422,6 +429,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
 
       {editingDialId && (
         <form
+          noValidate
           onSubmit={handleSaveEditDial}
           className="surface-specular p-3.5 rounded-2xl bg-chrome-surface border border-accent space-y-3"
         >
@@ -586,8 +594,12 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
               </button>
 
               <button
+                ref={(el) => {
+                  menuTriggerRefs.current[dial.id] = el;
+                }}
                 type="button"
                 aria-label={`${t('newtab.shortcutActions')}: ${dial.title}`}
+                aria-haspopup="menu"
                 aria-expanded={menuOpen}
                 title={t('newtab.shortcutActions')}
                 onClick={(e) => {
@@ -605,12 +617,14 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
 
               {menuOpen && (
                 <div
+                  role="menu"
                   data-dial-menu="true"
                   onClick={(e) => e.stopPropagation()}
                   className="surface-popover aether-pop-in absolute top-8 right-1.5 z-30 w-36 rounded-xl bg-chrome-surface border border-chrome py-1 text-[11.5px]"
                 >
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => startEditDial(dial)}
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-chrome-hover text-chrome"
                   >
@@ -620,6 +634,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   {index > 0 && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => reorderDials(index, index - 1)}
                       className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-chrome-hover text-chrome"
                     >
@@ -630,6 +645,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   {index < dials.length - 1 && (
                     <button
                       type="button"
+                      role="menuitem"
                       onClick={() => reorderDials(index, index + 1)}
                       className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-chrome-hover text-chrome"
                     >
@@ -639,6 +655,7 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
                   )}
                   <button
                     type="button"
+                    role="menuitem"
                     onClick={() => handleRemoveDial(dial.id, dial.title)}
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left hover:bg-[var(--aether-danger-bg)] text-[var(--aether-danger-fg)]"
                   >
@@ -656,6 +673,8 @@ export const QuickDialGrid: React.FC<QuickDialGridProps> = React.memo(({
           onClick={() => {
             setOpenMenuId(null);
             setEditingDialId(null);
+            setNewTitle('');
+            setNewUrl('');
             setAddUrlError('');
             setNewColor(DIAL_COLORS[dials.length % DIAL_COLORS.length] ?? '#4f46e5');
             setAddingDial((v) => !v);
