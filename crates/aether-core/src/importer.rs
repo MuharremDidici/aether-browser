@@ -3,13 +3,14 @@ use crate::models::{
 };
 use crate::storage::{is_transient_auth_or_redirect_url, parse_netscape_bookmarks_html};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{compiler_fence, Ordering};
 use uuid::Uuid;
 
 const MAX_IMPORT_HISTORY: usize = 5000;
+const MAX_DETECT_EXACT_BYTES: u64 = 512 * 1024;
 const MAX_BOOKMARK_TREE_DEPTH: usize = 32;
 const MAX_IMPORT_TEXT_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CSV_BYTES: usize = 10 * 1024 * 1024;
@@ -47,17 +48,8 @@ fn read_bounded_file_string(path: &Path, max_bytes: u64) -> Result<String, Strin
 }
 
 fn zeroize_string_in_place(s: &mut String) {
-    if !s.is_empty() {
-        // SAFETY: clearing all bytes in the owned `String`'s buffer to zero before setting len=0.
-        unsafe {
-            let bytes = s.as_bytes_mut();
-            for b in bytes.iter_mut() {
-                std::ptr::write_volatile(b, 0);
-            }
-        }
-        compiler_fence(Ordering::SeqCst);
-        s.clear();
-    }
+    use zeroize::Zeroize;
+    s.zeroize();
 }
 
 fn is_safe_password_origin(origin: &str) -> bool {
@@ -179,10 +171,10 @@ pub fn detect_browsers_in_roots(
         let bookmarks_file = profile_dir.join("Bookmarks");
         let bookmark_count = if let Ok(meta) = fs::metadata(&bookmarks_file) {
             if bookmarks_file.is_file() {
-                if meta.len() > 8 * 1024 * 1024 {
+                if meta.len() > MAX_DETECT_EXACT_BYTES {
                     (meta.len() / 220).clamp(1, 50_000) as usize
                 } else {
-                    fs::read_to_string(&bookmarks_file)
+                    read_bounded_file_string(&bookmarks_file, MAX_DETECT_EXACT_BYTES)
                         .ok()
                         .and_then(|raw| parse_chromium_bookmarks_json(&raw).ok())
                         .map(|v| v.len())
@@ -199,7 +191,7 @@ pub fn detect_browsers_in_roots(
         let has_history = history_file.is_file();
         let history_count_estimate = if let Ok(meta) = fs::metadata(&history_file) {
             if has_history {
-                if meta.len() > 4 * 1024 * 1024 {
+                if meta.len() > MAX_DETECT_EXACT_BYTES {
                     (meta.len() / 250).clamp(1, MAX_IMPORT_HISTORY as u64) as usize
                 } else {
                     count_sqlite_table_rows(&history_file, "urls").unwrap_or(0)
@@ -227,13 +219,12 @@ pub fn detect_browsers_in_roots(
 
     if let Some(roaming) = roaming_app_data {
         let profiles_dir = roaming.join("Mozilla/Firefox/Profiles");
-        if let Some((profile_dir, bookmarks)) = find_best_firefox_profile(&profiles_dir) {
-            let bookmark_count = bookmarks.len();
+        if let Some((profile_dir, bookmark_count)) = find_best_firefox_profile_for_detect(&profiles_dir) {
             let places_file = profile_dir.join("places.sqlite");
             let has_history = places_file.is_file();
             let history_count_estimate = if let Ok(meta) = fs::metadata(&places_file) {
                 if has_history {
-                    if meta.len() > 4 * 1024 * 1024 {
+                    if meta.len() > MAX_DETECT_EXACT_BYTES {
                         (meta.len() / 280).clamp(1, MAX_IMPORT_HISTORY as u64) as usize
                     } else {
                         count_sqlite_table_rows(&places_file, "moz_places").unwrap_or(0)
@@ -492,6 +483,99 @@ fn walk_chromium_node(node: &Value, current_folder: &str, depth: usize, out: &mu
             }
         }
     }
+}
+
+fn estimate_firefox_bookmarks_count_fast(profile_dir: &Path) -> usize {
+    let html_path = profile_dir.join("bookmarks.html");
+    if let Ok(meta) = fs::metadata(&html_path) {
+        if meta.is_file() {
+            if meta.len() > MAX_DETECT_EXACT_BYTES {
+                return (meta.len() / 180).clamp(1, 50_000) as usize;
+            }
+            if let Ok(html) = read_bounded_file_string(&html_path, MAX_DETECT_EXACT_BYTES) {
+                let items = parse_netscape_bookmarks_html(&html);
+                if !items.is_empty() {
+                    return items.len();
+                }
+            }
+        }
+    }
+
+    let backups_dir = profile_dir.join("bookmarkbackups");
+    if backups_dir.is_dir() {
+        let mut backup_files: Vec<PathBuf> = fs::read_dir(&backups_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("jsonlz4") || e.eq_ignore_ascii_case("json"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        backup_files.sort();
+        backup_files.reverse();
+
+        for path in backup_files {
+            let Ok(meta) = fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() > MAX_DETECT_EXACT_BYTES {
+                return (meta.len() / 140).clamp(1, 50_000) as usize;
+            }
+            let is_lz4 = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("jsonlz4"))
+                .unwrap_or(false);
+            let raw_opt = if is_lz4 {
+                read_bounded_file_bytes(&path, MAX_DETECT_EXACT_BYTES)
+                    .ok()
+                    .and_then(|bytes| decompress_mozlz4(&bytes).ok())
+                    .and_then(|plain| String::from_utf8(plain).ok())
+            } else {
+                read_bounded_file_string(&path, MAX_DETECT_EXACT_BYTES).ok()
+            };
+            if let Some(raw) = raw_opt {
+                if let Ok(items) = parse_firefox_bookmarks_json(&raw) {
+                    if !items.is_empty() {
+                        return items.len();
+                    }
+                }
+            }
+        }
+    }
+
+    0
+}
+
+fn find_best_firefox_profile_for_detect(profiles_dir: &Path) -> Option<(PathBuf, usize)> {
+    let entries = fs::read_dir(profiles_dir).ok()?;
+    let mut best: Option<(PathBuf, usize, bool)> = None;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let count = estimate_firefox_bookmarks_count_fast(&path);
+        let has_places = path.join("places.sqlite").is_file();
+        if count == 0 && !has_places {
+            continue;
+        }
+        best = match best {
+            Some((prev_path, prev_count, prev_places))
+                if prev_count > count || (prev_count == count && prev_places) =>
+            {
+                Some((prev_path, prev_count, prev_places))
+            }
+            _ => Some((path, count, has_places)),
+        };
+    }
+    best.map(|(path, count, _)| (path, count))
 }
 
 fn find_best_firefox_profile(profiles_dir: &Path) -> Option<(PathBuf, Vec<Bookmark>)> {
@@ -1497,7 +1581,32 @@ fn read_sqlite_history(
     let visit_idx = cols.iter().position(|c| c == "visit_count");
     let time_idx = cols.iter().position(|c| c == time_column);
 
-    let mut entries = Vec::new();
+    #[derive(Eq, PartialEq)]
+    struct BoundedHistoryRow {
+        last_visited_at: u64,
+        seq: usize,
+        visit_count: u32,
+        url: String,
+        title: String,
+    }
+
+    impl Ord for BoundedHistoryRow {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.last_visited_at
+                .cmp(&other.last_visited_at)
+                .then_with(|| other.seq.cmp(&self.seq))
+        }
+    }
+
+    impl PartialOrd for BoundedHistoryRow {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    let mut top_k: BinaryHeap<Reverse<BoundedHistoryRow>> =
+        BinaryHeap::with_capacity(MAX_IMPORT_HISTORY + 1);
+    let mut seq = 0usize;
     let fallback_now = now_millis();
 
     reader.scan_table_records(root_page, |row| {
@@ -1509,12 +1618,6 @@ fn read_sqlite_history(
         if !is_safe_import_http_url(raw_url) || is_transient_auth_or_redirect_url(raw_url) {
             return true;
         }
-        let title = title_idx
-            .and_then(|idx| row.get(idx))
-            .and_then(SqlValue::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(raw_url);
         let raw_visit_count = visit_idx
             .and_then(|idx| row.get(idx))
             .and_then(SqlValue::as_i64);
@@ -1523,9 +1626,6 @@ fn read_sqlite_history(
                 return true;
             }
         }
-        let visit_count = raw_visit_count
-            .map(|n| n.clamp(1, u32::MAX as i64) as u32)
-            .unwrap_or(1);
         let raw_time = time_idx
             .and_then(|idx| row.get(idx))
             .and_then(SqlValue::as_i64)
@@ -1546,22 +1646,57 @@ fn read_sqlite_history(
             }
         };
 
-        entries.push(HistoryEntry {
-            id: Uuid::new_v4().to_string(),
+        if top_k.len() >= MAX_IMPORT_HISTORY {
+            if let Some(Reverse(oldest)) = top_k.peek() {
+                if last_visited_at <= oldest.last_visited_at {
+                    return true;
+                }
+            }
+        }
+
+        let title = title_idx
+            .and_then(|idx| row.get(idx))
+            .and_then(SqlValue::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(raw_url);
+        let visit_count = raw_visit_count
+            .map(|n| n.clamp(1, u32::MAX as i64) as u32)
+            .unwrap_or(1);
+
+        let cur_seq = seq;
+        seq += 1;
+        top_k.push(Reverse(BoundedHistoryRow {
+            last_visited_at,
+            seq: cur_seq,
+            visit_count,
             url: raw_url.to_string(),
             title: title.to_string(),
-            favicon: None,
-            visit_count,
-            last_visited_at,
-            workspace_id: Some("ws-default".to_string()),
-        });
+        }));
+        if top_k.len() > MAX_IMPORT_HISTORY {
+            top_k.pop();
+        }
         true
     });
 
-    entries.sort_by_key(|a| std::cmp::Reverse(a.last_visited_at));
-    if entries.len() > MAX_IMPORT_HISTORY {
-        entries.truncate(MAX_IMPORT_HISTORY);
-    }
+    let mut kept: Vec<BoundedHistoryRow> = top_k.into_iter().map(|Reverse(r)| r).collect();
+    kept.sort_unstable_by(|a, b| {
+        b.last_visited_at
+            .cmp(&a.last_visited_at)
+            .then_with(|| a.seq.cmp(&b.seq))
+    });
+    let entries = kept
+        .into_iter()
+        .map(|r| HistoryEntry {
+            id: Uuid::new_v4().to_string(),
+            url: r.url,
+            title: r.title,
+            favicon: None,
+            visit_count: r.visit_count,
+            last_visited_at: r.last_visited_at,
+            workspace_id: Some("ws-default".to_string()),
+        })
+        .collect();
     Ok(entries)
 }
 

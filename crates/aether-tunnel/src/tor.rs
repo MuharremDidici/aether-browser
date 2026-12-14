@@ -103,9 +103,28 @@ impl TorEngine {
             .unwrap_or_default()
     }
 
-    /// Sets the preferred Tor exit node ISO 3166-1 alpha-2 country code (`""` = automatic).
-    /// When changed, rotates active Tor circuits immediately so pooled streams drop and reopen
-    /// through the newly selected country.
+    /// Validates and sets the preferred Tor exit node ISO 3166-1 alpha-2 country code (`""` = automatic).
+    /// Returns an error if `raw` is non-empty and not a valid ISO country code.
+    pub fn try_set_exit_country(&self, raw: &str) -> Result<bool, String> {
+        let next = parse_exit_country(raw)?;
+        let changed = if let Ok(mut guard) = self.exit_country.write() {
+            if *guard == next {
+                false
+            } else {
+                *guard = next;
+                true
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.rotate_circuit();
+        }
+        Ok(changed)
+    }
+
+    /// Sets the preferred Tor exit node ISO 3166-1 alpha-2 country code (`""` = automatic),
+    /// clearing invalid inputs to `""` for backward compatibility.
     pub fn set_exit_country(&self, raw: &str) -> bool {
         let next = sanitize_exit_country(raw);
         let changed = if let Ok(mut guard) = self.exit_country.write() {
@@ -246,6 +265,10 @@ impl TorEngine {
 
         let engine = Arc::clone(self);
         handle.spawn(async move {
+            let _boot_guard = BootstrappingGuard {
+                engine: Arc::clone(&engine),
+                gen,
+            };
             engine.run_bootstrap(gen, on_change).await;
         });
     }
@@ -449,9 +472,12 @@ impl TorEngine {
             let mut prefs = StreamPrefs::new();
             prefs.set_isolation(token);
             if !country_code.is_empty() {
-                if let Ok(cc) = CountryCode::from_str(&country_code) {
-                    prefs.exit_country(cc);
-                }
+                let cc = CountryCode::from_str(&country_code).map_err(|e| {
+                    TorConnectError::ConnectFailed(format!(
+                        "invalid Tor exit country code '{country_code}': {e}"
+                    ))
+                })?;
+                prefs.exit_country(cc);
             }
             let allow_local = !block_lan_in_tor;
             prefs.connect_to_local_addrs(BoolOrAuto::Explicit(allow_local));
@@ -566,13 +592,39 @@ fn create_unbootstrapped_client_for(
         .map_err(|e| format!("failed to initialize Tor client: {e}"))
 }
 
-fn sanitize_exit_country(raw: &str) -> String {
-    let trimmed = raw.trim().to_ascii_uppercase();
-    if trimmed.len() == 2 && trimmed.chars().all(|c| c.is_ascii_alphabetic()) {
-        trimmed
-    } else {
-        String::new()
+struct BootstrappingGuard {
+    engine: Arc<TorEngine>,
+    gen: u64,
+}
+
+impl Drop for BootstrappingGuard {
+    fn drop(&mut self) {
+        if self.engine.shutdown_flag.load(Ordering::Acquire)
+            || self.engine.generation.load(Ordering::Acquire) == self.gen
+        {
+            self.engine.bootstrapping.store(false, Ordering::Release);
+        }
     }
+}
+
+pub(crate) fn parse_exit_country(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    if upper.len() != 2 || !upper.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(format!(
+            "Invalid Tor exit country code '{trimmed}': expected ISO 3166-1 alpha-2 code"
+        ));
+    }
+    CountryCode::from_str(&upper)
+        .map(|cc| cc.to_string())
+        .map_err(|e| format!("Invalid Tor exit country code '{trimmed}': {e}"))
+}
+
+fn sanitize_exit_country(raw: &str) -> String {
+    parse_exit_country(raw).unwrap_or_default()
 }
 
 /// Normalizes a hostname to its registrable site domain (eTLD+1) so subdomains belonging to the
@@ -588,76 +640,7 @@ fn normalize_isolation_host(host: &str) -> String {
     if cleaned.is_empty() || cleaned.parse::<IpAddr>().is_ok() {
         return cleaned;
     }
-    let labels: Vec<&str> = cleaned.split('.').filter(|s| !s.is_empty()).collect();
-    if labels.len() <= 2 {
-        return labels.join(".");
-    }
-    let last_three = if labels.len() >= 3 {
-        Some(format!(
-            "{}.{}.{}",
-            labels[labels.len() - 3],
-            labels[labels.len() - 2],
-            labels[labels.len() - 1]
-        ))
-    } else {
-        None
-    };
-    let last_two = format!("{}.{}", labels[labels.len() - 2], labels[labels.len() - 1]);
-    let take = if matches!(
-        last_three.as_deref(),
-        Some("s3.amazonaws.com" | "execute-api.amazonaws.com" | "elb.amazonaws.com")
-    ) {
-        4
-    } else if matches!(
-        last_two.as_str(),
-        "co.uk"
-            | "org.uk"
-            | "ac.uk"
-            | "gov.uk"
-            | "net.uk"
-            | "com.tr"
-            | "net.tr"
-            | "org.tr"
-            | "gov.tr"
-            | "edu.tr"
-            | "com.br"
-            | "com.au"
-            | "co.jp"
-            | "co.kr"
-            | "com.mx"
-            | "co.nz"
-            | "co.za"
-            | "co.id"
-            | "com.ar"
-            | "com.ua"
-            | "github.io"
-            | "gitlab.io"
-            | "vercel.app"
-            | "netlify.app"
-            | "pages.dev"
-            | "workers.dev"
-            | "herokuapp.com"
-            | "fly.dev"
-            | "onrender.com"
-            | "cloudfront.net"
-            | "amazonaws.com"
-            | "appspot.com"
-            | "firebaseapp.com"
-            | "web.app"
-            | "blogspot.com"
-            | "wordpress.com"
-            | "myshopify.com"
-            | "wixsite.com"
-            | "azurewebsites.net"
-            | "azurestaticapps.net"
-            | "ondigitalocean.app"
-    ) {
-        3
-    } else {
-        2
-    };
-    let start = labels.len().saturating_sub(take);
-    labels[start..].join(".")
+    aether_core::net::registrable_domain(&cleaned).unwrap_or(cleaned)
 }
 
 async fn wait_for_generation_cancel(rx: &mut watch::Receiver<u64>, current_gen: u64) {
@@ -772,5 +755,32 @@ mod tests {
         assert!(notified.load(Ordering::Acquire));
         assert_eq!(engine.snapshot().status_text, "Tor connected");
         assert_eq!(engine.snapshot().bootstrap_percent, 100);
+    }
+
+    #[test]
+    fn exit_country_rejects_invalid_iso_codes_and_bootstrapping_guard_resets_on_drop() {
+        let dir = std::env::temp_dir().join(format!("aether-tor-cc-{}", std::process::id()));
+        let engine = Arc::new(TorEngine::new(dir));
+
+        assert!(engine.try_set_exit_country("de").unwrap());
+        assert_eq!(engine.exit_country(), "DE");
+        assert!(engine.try_set_exit_country("USA").is_err());
+        assert!(engine.try_set_exit_country("12").is_err());
+        assert!(engine.try_set_exit_country("invalid").is_err());
+        // Invalid call must not clobber existing valid exit country
+        assert_eq!(engine.exit_country(), "DE");
+        assert!(engine.try_set_exit_country("").unwrap());
+        assert_eq!(engine.exit_country(), "");
+
+        let gen = engine.generation.load(Ordering::Acquire);
+        engine.bootstrapping.store(true, Ordering::Release);
+        {
+            let _guard = BootstrappingGuard {
+                engine: Arc::clone(&engine),
+                gen,
+            };
+            assert!(engine.bootstrapping.load(Ordering::Acquire));
+        }
+        assert!(!engine.bootstrapping.load(Ordering::Acquire));
     }
 }

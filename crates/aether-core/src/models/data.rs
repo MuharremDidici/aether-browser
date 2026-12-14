@@ -149,6 +149,21 @@ pub struct ImportedCredential {
     pub totp_secret: Option<String>,
 }
 
+impl zeroize::Zeroize for ImportedCredential {
+    fn zeroize(&mut self) {
+        self.title.zeroize();
+        self.origin.zeroize();
+        self.username.zeroize();
+        self.password.zeroize();
+        if let Some(ref mut notes) = self.notes {
+            notes.zeroize();
+        }
+        if let Some(ref mut totp) = self.totp_secret {
+            totp.zeroize();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ScreenshotMode {
@@ -177,4 +192,27 @@ pub struct ScreenshotResult {
     pub height: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub saved_path: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeroize::Zeroize;
+
+    #[test]
+    fn imported_credential_zeroize_clears_sensitive_fields() {
+        let mut cred = ImportedCredential {
+            title: "Example".into(),
+            origin: "https://example.com".into(),
+            username: "alice".into(),
+            password: "super-secret-password".into(),
+            notes: Some("secret-note".into()),
+            totp_secret: Some("JBSWY3DPEHPK3PXP".into()),
+        };
+        cred.zeroize();
+        assert!(cred.password.is_empty());
+        assert!(cred.username.is_empty());
+        assert_eq!(cred.notes.as_deref(), Some(""));
+        assert_eq!(cred.totp_secret.as_deref(), Some(""));
+    }
 }

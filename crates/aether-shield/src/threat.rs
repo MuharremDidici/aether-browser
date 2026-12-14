@@ -206,15 +206,22 @@ impl ShieldEngine {
             return None;
         }
 
-        // 1. Deceptive userinfo credential-in-URL phishing (e.g. https://google.com@evil.xyz)
-        if !parsed.username().is_empty() {
-            let user_lower = parsed.username().to_ascii_lowercase();
-            if user_lower.contains('.') || PROTECTED_BRANDS.iter().any(|b| user_lower.contains(b)) {
+        // 1. Deceptive userinfo credential-in-URL phishing (e.g. https://google.com@evil.xyz or https://:google.com@evil.xyz)
+        let user = parsed.username();
+        let pass = parsed.password().unwrap_or("");
+        if !user.is_empty() || !pass.is_empty() {
+            let user_lower = user.to_ascii_lowercase();
+            let pass_lower = pass.to_ascii_lowercase();
+            let is_deceptive = |s: &str| {
+                !s.is_empty() && (s.contains('.') || PROTECTED_BRANDS.iter().any(|b| s.contains(b)))
+            };
+            if is_deceptive(&user_lower) || is_deceptive(&pass_lower) {
+                let shown = if !user.is_empty() { user } else { pass };
                 return Some(ThreatInfo {
                     kind: "phishing".to_string(),
                     reason: format!(
                         "Deceptive URL credentials ('{}@{}') attempting to spoof destination",
-                        parsed.username(),
+                        shown,
                         host
                     ),
                     host,
@@ -1168,5 +1175,10 @@ mod tests {
         let threat = shield.check_main_frame_threat("https://malware-test.aether.invalid/");
         assert!(threat.is_some());
         assert_eq!(threat.unwrap().kind, "malware");
+
+        // Password-only userinfo phishing URLs (e.g. https://:google.com@evil.xyz) must be flagged
+        let pass_only = shield.check_main_frame_threat("https://:google.com@evil.xyz/login");
+        assert!(pass_only.is_some());
+        assert_eq!(pass_only.unwrap().kind, "phishing");
     }
 }

@@ -833,35 +833,23 @@ pub fn build_anti_fingerprint_script_with_exclusions(
       }}, 'convertToBlob');
     }}
 
-    if (typeof CanvasRenderingContext2D !== 'undefined' && CanvasRenderingContext2D.prototype.measureText) {{
-      var origMeasureText = CanvasRenderingContext2D.prototype.measureText;
+    var tmDesc = typeof TextMetrics !== 'undefined'
+      && Object.getOwnPropertyDescriptor(TextMetrics.prototype, 'width');
+    if (tmDesc && typeof tmDesc.get === 'function') {{
+      var origTmWidth = tmDesc.get;
       var textJitter = (makePrng(0x7F4A7C15)() - 0.5) * 1e-4;
-      CanvasRenderingContext2D.prototype.measureText = maskNative(function(text) {{
-        var m = origMeasureText.apply(this, arguments);
-        try {{
-          if (m && typeof m.width === 'number') {{
-            var jittered = m.width + textJitter;
-            Object.defineProperty(m, 'width', {{
-              value: jittered,
-              writable: false,
-              configurable: true
-            }});
-          }}
-        }} catch (_) {{}}
-        return m;
-      }}, 'measureText');
+      Object.defineProperty(TextMetrics.prototype, 'width', {{
+        get: maskNative(function() {{
+          return origTmWidth.call(this) + textJitter;
+        }}, 'get width'),
+        configurable: true
+      }});
     }}
 
     // 5. WebGL 1 & 2 Farbling (readPixels farbling + extension order shuffle without synthetic renderer mismatches)
     try {{
       var patchGL = function(proto) {{
         if (!proto) return;
-        if (proto.getParameter) {{
-          var origGetParam = proto.getParameter;
-          proto.getParameter = maskNative(function(p) {{
-            return origGetParam.apply(this, arguments);
-          }}, 'getParameter');
-        }}
         if (proto.readPixels) {{
           var origReadPixels = proto.readPixels;
           proto.readPixels = maskNative(function(x, y, width, height, format, type, pixels) {{
@@ -1127,6 +1115,9 @@ function aetherJsonPruneFetch(rawPrunePaths, rawNeedlePaths, urlNeedle) {
       if (urlPattern && url.indexOf(urlPattern) === -1) return promise;
       return promise.then(function(resp) {
         try {
+          if (!resp || resp.type === 'opaque') return resp;
+          var ct = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
+          if (ct && !/\bjson\b|\btext\/plain\b/i.test(ct)) return resp;
           var clone = resp.clone();
           return clone.text().then(function(txt) {
             try {
@@ -1215,6 +1206,11 @@ function aetherReplaceFetchResponse(pattern, replacement, urlNeedle) {
       if (urlFilter && url.indexOf(urlFilter) === -1) return p;
       return p.then(function(resp) {
         try {
+          if (!resp || resp.type === 'opaque') return resp;
+          var ct = (resp.headers && resp.headers.get && resp.headers.get('content-type')) || '';
+          if (ct && (/\bevent-stream\b/i.test(ct) || !/\btext\/|\bjson\b|\bjavascript\b|\bxml\b/i.test(ct))) {
+            return resp;
+          }
           return resp.clone().text().then(function(txt) {
             if (txt.indexOf(needle) === -1) return resp;
             var patched = txt.split(needle).join(repl);
@@ -1312,11 +1308,16 @@ function aetherAbortOnPropRead(propPath) {
   try {
     if (!propPath) return;
     var parts = String(propPath).split('.');
+    for (var p = 0; p < parts.length; p++) {
+      var seg = parts[p];
+      if (!seg || seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return;
+    }
     var owner = window;
     for (var i = 0; i < parts.length - 1; i++) {
       var k = parts[i];
-      if (!owner[k] || typeof owner[k] !== 'object') return;
+      if (!Object.prototype.hasOwnProperty.call(owner, k) || !owner[k] || typeof owner[k] !== 'object') return;
       owner = owner[k];
+      if (!owner || owner === Object.prototype || owner === Function.prototype || owner === Array.prototype) return;
     }
     var leaf = parts[parts.length - 1];
     Object.defineProperty(owner, leaf, {
@@ -1333,11 +1334,16 @@ function aetherAbortOnPropWrite(propPath) {
   try {
     if (!propPath) return;
     var parts = String(propPath).split('.');
+    for (var p = 0; p < parts.length; p++) {
+      var seg = parts[p];
+      if (!seg || seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return;
+    }
     var owner = window;
     for (var i = 0; i < parts.length - 1; i++) {
       var k = parts[i];
-      if (!owner[k] || typeof owner[k] !== 'object') return;
+      if (!Object.prototype.hasOwnProperty.call(owner, k) || !owner[k] || typeof owner[k] !== 'object') return;
       owner = owner[k];
+      if (!owner || owner === Object.prototype || owner === Function.prototype || owner === Array.prototype) return;
     }
     var leaf = parts[parts.length - 1];
     var cur = owner[leaf];
@@ -1355,11 +1361,16 @@ function aetherAbortCurrentScript(propPath, needle) {
   try {
     if (!propPath) return;
     var parts = String(propPath).split('.');
+    for (var p = 0; p < parts.length; p++) {
+      var seg = parts[p];
+      if (!seg || seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return;
+    }
     var owner = window;
     for (var i = 0; i < parts.length - 1; i++) {
       var k = parts[i];
-      if (!owner[k] || typeof owner[k] !== 'object') return;
+      if (!Object.prototype.hasOwnProperty.call(owner, k) || !owner[k] || typeof owner[k] !== 'object') return;
       owner = owner[k];
+      if (!owner || owner === Object.prototype || owner === Function.prototype || owner === Array.prototype) return;
     }
     var leaf = parts[parts.length - 1];
     var orig = owner[leaf];
@@ -1383,10 +1394,16 @@ function aetherAbortOnStackTrace(propPath, needle) {
   try {
     if (!propPath || !needle) return;
     var parts = String(propPath).split('.');
+    for (var p = 0; p < parts.length; p++) {
+      var seg = parts[p];
+      if (!seg || seg === '__proto__' || seg === 'constructor' || seg === 'prototype') return;
+    }
     var owner = window;
     for (var i = 0; i < parts.length - 1; i++) {
-      if (!owner[parts[i]] || typeof owner[parts[i]] !== 'object') return;
-      owner = owner[parts[i]];
+      var k = parts[i];
+      if (!Object.prototype.hasOwnProperty.call(owner, k) || !owner[k] || typeof owner[k] !== 'object') return;
+      owner = owner[k];
+      if (!owner || owner === Object.prototype || owner === Function.prototype || owner === Array.prototype) return;
     }
     var leaf = parts[parts.length - 1];
     var orig = owner[leaf];
@@ -2162,17 +2179,34 @@ const elCapture = [];
 document.querySelectorAll = () => [{{ setAttribute(k, v) {{ elCapture.push([k, v]); }} }}];
 
 {SET_CONSTANT_JS}
+{ABORT_ON_PROPERTY_READ_JS}
+{ABORT_ON_PROPERTY_WRITE_JS}
+{ABORT_CURRENT_SCRIPT_JS}
+{ABORT_ON_STACK_TRACE_JS}
 {SET_ATTR_JS}
 {SET_COOKIE_JS}
 {COOKIE_REMOVER_JS}
 {SET_LOCAL_STORAGE_ITEM_JS}
 {SET_SESSION_STORAGE_ITEM_JS}
 
-// 1. set-constant blocks __proto__/constructor/prototype and arbitrary untrusted strings
+// 1. set-constant and all 4 abort-* scriptlets block __proto__/constructor/prototype pollution
 aetherSetConstant('__proto__.polluted', 'true');
 aetherSetConstant('foo.constructor.prototype.polluted', 'true');
 aetherSetConstant('safe.arbitraryStr', 'alert(1)');
+aetherAbortOnPropRead('__proto__.pollutedRead');
+aetherAbortOnPropRead('Object.prototype.toString');
+aetherAbortOnPropRead('foo.constructor.prototype.readTrap');
+aetherAbortOnPropWrite('__proto__.pollutedWrite');
+aetherAbortOnPropWrite('Function.prototype.call');
+aetherAbortCurrentScript('__proto__.pollutedAcs', 'evil');
+aetherAbortCurrentScript('Array.prototype.push', 'evil');
+aetherAbortOnStackTrace('__proto__.pollutedAost', 'evil');
+aetherAbortOnStackTrace('foo.constructor.prototype.aost', 'evil');
 assert.strictEqual(({{}}).polluted, undefined);
+assert.strictEqual(({{}}).pollutedRead, undefined);
+assert.strictEqual(({{}}).pollutedWrite, undefined);
+assert.strictEqual(({{}}).pollutedAcs, undefined);
+assert.strictEqual(({{}}).pollutedAost, undefined);
 assert.strictEqual(window.safe, undefined);
 aetherSetConstant('safe.flag', 'true');
 aetherSetConstant('safe.count', '42');
@@ -2229,5 +2263,9 @@ assert.strictEqual(window.sessionStorage.store.k1, undefined);
         assert!(js.contains(
             "'opaque-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36)"
         ));
+        assert!(!js.contains("proto.getParameter = maskNative"));
+        assert!(js.contains("TextMetrics.prototype, 'width'"));
+        assert!(JSON_PRUNE_FETCH_RESPONSE_JS.contains("content-type"));
+        assert!(TRUSTED_REPLACE_FETCH_RESPONSE_JS.contains("event-stream"));
     }
 }

@@ -1,12 +1,15 @@
 use crate::models::{now_millis, DownloadItem, HistoryEntry, INTERNAL_PROTOCOL};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::StorageManager;
 
 const MAX_HISTORY_ENTRIES: usize = 5000;
 const MAX_DOWNLOAD_ENTRIES: usize = 2000;
+const HISTORY_PERSIST_INTERVAL: Duration = Duration::from_secs(2);
 
 fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
     let n = needle_lower.as_bytes();
@@ -163,8 +166,10 @@ impl StorageManager {
         if let Some(pos) = history.iter().position(|h| {
             h.url == url && Self::matches_workspace(h.workspace_id.as_deref(), &normalized_ws)
         }) {
-            // O(1) amortized / single move-to-front instead of O(N log N) full sort
-            let mut existing = history.remove(pos);
+            if pos > 0 {
+                history[..=pos].rotate_right(1);
+            }
+            let existing = &mut history[0];
             if !title.is_empty() {
                 existing.title = title.to_string();
             }
@@ -176,8 +181,10 @@ impl StorageManager {
             if existing.workspace_id.is_none() {
                 existing.workspace_id = Some(normalized_ws);
             }
-            history.insert(0, existing);
         } else {
+            while history.len() >= MAX_HISTORY_ENTRIES {
+                history.pop();
+            }
             history.insert(
                 0,
                 HistoryEntry {
@@ -194,15 +201,22 @@ impl StorageManager {
                     workspace_id: Some(normalized_ws),
                 },
             );
-            if history.len() > MAX_HISTORY_ENTRIES {
-                history.truncate(MAX_HISTORY_ENTRIES);
-            }
         }
-        self.writer.schedule_arc(
-            self.data_dir.join("history.json"),
-            Arc::clone(&self.history),
-            false,
-        );
+        let interval_elapsed = self
+            .last_history_persist_at
+            .map(|t| t.elapsed() >= HISTORY_PERSIST_INTERVAL)
+            .unwrap_or(true);
+        if interval_elapsed {
+            self.last_history_persist_at = Some(Instant::now());
+            self.history_dirty.store(false, Ordering::Release);
+            self.writer.schedule_arc(
+                self.data_dir.join("history.json"),
+                Arc::clone(&self.history),
+                false,
+            );
+        } else {
+            self.history_dirty.store(true, Ordering::Release);
+        }
     }
 
     /// Batch-inserts imported history entries in a single write, merging duplicates by URL
@@ -264,6 +278,8 @@ impl StorageManager {
             if history.len() > MAX_HISTORY_ENTRIES {
                 history.truncate(MAX_HISTORY_ENTRIES);
             }
+            self.last_history_persist_at = Some(Instant::now());
+            self.history_dirty.store(false, Ordering::Release);
             self.writer.schedule_arc(
                 self.data_dir.join("history.json"),
                 Arc::clone(&self.history),
@@ -317,6 +333,8 @@ impl StorageManager {
             if favicon_changed {
                 existing.favicon = norm_favicon;
             }
+            self.last_history_persist_at = Some(Instant::now());
+            self.history_dirty.store(false, Ordering::Release);
             self.writer.schedule_arc(
                 self.data_dir.join("history.json"),
                 Arc::clone(&self.history),
@@ -379,6 +397,8 @@ impl StorageManager {
         let before = history.len();
         history.retain(|h| h.id != id);
         if history.len() != before {
+            self.last_history_persist_at = Some(Instant::now());
+            self.history_dirty.store(false, Ordering::Release);
             self.writer.schedule_arc(
                 self.data_dir.join("history.json"),
                 Arc::clone(&self.history),
@@ -412,6 +432,8 @@ impl StorageManager {
         });
         let removed = before - history.len();
         if removed > 0 {
+            self.last_history_persist_at = Some(Instant::now());
+            self.history_dirty.store(false, Ordering::Release);
             self.writer.schedule_arc(
                 self.data_dir.join("history.json"),
                 Arc::clone(&self.history),
@@ -442,6 +464,8 @@ impl StorageManager {
         });
         let removed = before - history.len();
         if removed > 0 {
+            self.last_history_persist_at = Some(Instant::now());
+            self.history_dirty.store(false, Ordering::Release);
             self.writer.schedule_arc(
                 self.data_dir.join("history.json"),
                 Arc::clone(&self.history),
@@ -462,6 +486,8 @@ impl StorageManager {
         history.retain(|h| !id_set.contains(h.id.as_str()));
         let removed = before - history.len();
         if removed > 0 {
+            self.last_history_persist_at = Some(Instant::now());
+            self.history_dirty.store(false, Ordering::Release);
             self.writer.schedule_arc(
                 self.data_dir.join("history.json"),
                 Arc::clone(&self.history),
@@ -495,6 +521,8 @@ impl StorageManager {
                 Some(ts) => h.last_visited_at < ts,
             }
         });
+        self.last_history_persist_at = Some(Instant::now());
+        self.history_dirty.store(false, Ordering::Release);
         self.writer.schedule_arc(
             self.data_dir.join("history.json"),
             Arc::clone(&self.history),
@@ -1066,6 +1094,37 @@ mod tests {
         ]);
         assert_eq!(count, 2);
         assert_eq!(store.all_history().len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_history_throttles_writes_and_flush_persists_dirty_entries() {
+        let dir = std::env::temp_dir().join(format!("aether-hist-dirty-{}", Uuid::new_v4()));
+        {
+            let mut store = StorageManager::new(dir.clone());
+            store.record_history("https://one.example", "One", None, None);
+            assert!(!store.history_dirty.load(Ordering::Acquire));
+
+            store.record_history("https://two.example", "Two", None, None);
+            assert!(store.history_dirty.load(Ordering::Acquire));
+
+            // Revisiting index 0 updates in-place without shifting
+            store.record_history("https://two.example", "Two v2", None, None);
+            assert_eq!(store.all_history()[0].title, "Two v2");
+            assert_eq!(store.all_history()[0].visit_count, 2);
+
+            // Revisit index 1 rotates into index 0
+            store.record_history("https://one.example", "One v2", None, None);
+            assert_eq!(store.all_history()[0].url, "https://one.example");
+            assert_eq!(store.all_history()[1].url, "https://two.example");
+
+            store.flush();
+            assert!(!store.history_dirty.load(Ordering::Acquire));
+        }
+
+        let reloaded = StorageManager::new(dir.clone());
+        assert_eq!(reloaded.all_history().len(), 2);
+        assert_eq!(reloaded.all_history()[0].url, "https://one.example");
         let _ = fs::remove_dir_all(&dir);
     }
 }

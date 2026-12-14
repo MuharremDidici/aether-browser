@@ -6,13 +6,11 @@
 
 pub const DPAPI_PREFIX: &str = "dpapi:v1:";
 
-/// Volatile-zeroizes a mutable byte slice so secret material is not left in freed heap memory.
+use zeroize::Zeroize;
+
+/// Zeroizes a mutable byte slice so secret material is not left in freed heap memory.
 pub(crate) fn zeroize_bytes(buf: &mut [u8]) {
-    for b in buf.iter_mut() {
-        // SAFETY: `b` is a valid mutable reference to an element inside `buf`.
-        unsafe { std::ptr::write_volatile(b, 0) };
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    buf.zeroize();
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -20,8 +18,7 @@ pub(crate) struct ZeroizingBytes(pub(crate) Vec<u8>);
 
 impl Drop for ZeroizingBytes {
     fn drop(&mut self) {
-        zeroize_bytes(&mut self.0);
-        self.0.clear();
+        self.0.zeroize();
     }
 }
 
@@ -250,84 +247,20 @@ mod platform {
     }
 }
 
-const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 pub(crate) fn base64_encode(input: &[u8]) -> String {
-    if input.is_empty() {
-        return String::new();
-    }
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
-
-        out.push(B64_ALPHABET[(b0 >> 2) as usize] as char);
-        out.push(B64_ALPHABET[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(B64_ALPHABET[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(B64_ALPHABET[(b2 & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(input)
 }
 
 pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let bytes = trimmed.as_bytes();
-    if !bytes.len().is_multiple_of(4) {
-        return Err("Invalid base64 length".to_string());
-    }
-
-    let decode_char = |c: u8| -> Result<u8, String> {
-        match c {
-            b'A'..=b'Z' => Ok(c - b'A'),
-            b'a'..=b'z' => Ok(c - b'a' + 26),
-            b'0'..=b'9' => Ok(c - b'0' + 52),
-            b'+' => Ok(62),
-            b'/' => Ok(63),
-            _ => Err(format!("Invalid base64 character: '{}'", c as char)),
-        }
-    };
-
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    let (chunks, _) = bytes.as_chunks::<4>();
-    for (idx, chunk) in chunks.iter().enumerate() {
-        let is_last = idx + 1 == chunks.len();
-        let pad_count = chunk.iter().filter(|&&b| b == b'=').count();
-        if pad_count > 0 && !is_last {
-            return Err("Unexpected base64 padding before end".to_string());
-        }
-        if pad_count > 2
-            || (pad_count == 1 && chunk[3] != b'=')
-            || (pad_count == 2 && (chunk[2] != b'=' || chunk[3] != b'='))
-        {
-            return Err("Invalid base64 padding".to_string());
-        }
-
-        let v0 = decode_char(chunk[0])?;
-        let v1 = decode_char(chunk[1])?;
-        out.push((v0 << 2) | (v1 >> 4));
-
-        if chunk[2] != b'=' {
-            let v2 = decode_char(chunk[2])?;
-            out.push((v1 << 4) | (v2 >> 2));
-            if chunk[3] != b'=' {
-                let v3 = decode_char(chunk[3])?;
-                out.push((v2 << 6) | v3);
-            }
-        }
-    }
-    Ok(out)
+    base64::engine::general_purpose::STANDARD
+        .decode(trimmed)
+        .map_err(|e| format!("Invalid base64 input: {e}"))
 }
 
 #[cfg(test)]

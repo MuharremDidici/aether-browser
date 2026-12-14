@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -24,6 +25,7 @@ use uuid::Uuid;
 
 const WRITE_DEBOUNCE: Duration = Duration::from_millis(250);
 const SENTINEL_FILENAME: &str = "session.active";
+const PROFILE_LOCK_FILENAME: &str = "profile.lock";
 
 type WriteJob = Box<dyn FnOnce() -> serde_json::Result<String> + Send>;
 
@@ -182,6 +184,7 @@ impl Drop for BackgroundWriter {
 /// Crash-safe debounced async JSON persistence layer in `%APPDATA%/AetherBrowser`.
 pub struct StorageManager {
     pub(crate) data_dir: PathBuf,
+    pub(crate) _profile_lock: Option<fs::File>,
     pub(crate) writer: BackgroundWriter,
     pub(crate) unclean_shutdown_detected: bool,
     pub(crate) settings: BrowserSettings,
@@ -189,6 +192,8 @@ pub struct StorageManager {
     pub(crate) settings_encrypted_proxy_url_raw: Option<String>,
     pub(crate) bookmarks: Arc<Vec<Bookmark>>,
     pub(crate) history: Arc<Vec<HistoryEntry>>,
+    pub(crate) last_history_persist_at: Option<Instant>,
+    pub(crate) history_dirty: AtomicBool,
     pub(crate) workspaces: Arc<Vec<Workspace>>,
     pub(crate) tab_groups: Arc<Vec<TabGroup>>,
     pub(crate) session: Option<SessionData>,
@@ -202,6 +207,27 @@ pub struct StorageManager {
     pub(crate) downloads_dirty: bool,
 }
 
+fn try_acquire_profile_lock(data_dir: &Path) -> std::io::Result<fs::File> {
+    let lock_path = data_dir.join(PROFILE_LOCK_FILENAME);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            format!(
+                "Profile directory '{}' is already locked by another instance",
+                data_dir.display()
+            ),
+        )),
+        Err(fs::TryLockError::Error(err)) => Err(err),
+    }
+}
+
 impl StorageManager {
     pub fn default_data_dir() -> PathBuf {
         dirs::config_dir()
@@ -209,8 +235,30 @@ impl StorageManager {
             .join("AetherBrowser")
     }
 
+    /// Acquires an exclusive OS file lock (`profile.lock`) on `data_dir` before loading state.
+    /// Returns `Err(WouldBlock)` if another active `StorageManager` holds the lock.
+    pub fn try_new(data_dir: PathBuf) -> std::io::Result<Self> {
+        fs::create_dir_all(&data_dir)?;
+        let lock = try_acquire_profile_lock(&data_dir)?;
+        Ok(Self::init_with_lock(data_dir, Some(lock)))
+    }
+
     pub fn new(data_dir: PathBuf) -> Self {
         let _ = fs::create_dir_all(&data_dir);
+        let lock = match try_acquire_profile_lock(&data_dir) {
+            Ok(file) => Some(file),
+            Err(err) => {
+                eprintln!(
+                    "[aether-storage] warning: could not acquire exclusive profile lock at {}: {err}",
+                    data_dir.display()
+                );
+                None
+            }
+        };
+        Self::init_with_lock(data_dir, lock)
+    }
+
+    fn init_with_lock(data_dir: PathBuf, profile_lock: Option<fs::File>) -> Self {
         let sentinel_path = data_dir.join(SENTINEL_FILENAME);
         let sentinel_exists = sentinel_path.exists();
 
@@ -298,6 +346,7 @@ impl StorageManager {
 
         Self {
             data_dir,
+            _profile_lock: profile_lock,
             writer: BackgroundWriter::spawn(),
             unclean_shutdown_detected,
             settings,
@@ -305,6 +354,8 @@ impl StorageManager {
             settings_encrypted_proxy_url_raw,
             bookmarks: Arc::new(bookmarks),
             history: Arc::new(history),
+            last_history_persist_at: None,
+            history_dirty: AtomicBool::new(false),
             workspaces: Arc::new(workspaces),
             tab_groups: Arc::new(tab_groups),
             session,
@@ -319,12 +370,24 @@ impl StorageManager {
         }
     }
 
+    /// Returns `true` if this `StorageManager` currently holds the exclusive `profile.lock`.
+    pub fn is_profile_locked(&self) -> bool {
+        self._profile_lock.is_some()
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
 
     /// Synchronously flushes all queued debounced writes to disk.
     pub fn flush(&self) {
+        if self.history_dirty.swap(false, Ordering::AcqRel) {
+            self.writer.schedule_arc(
+                self.data_dir.join("history.json"),
+                Arc::clone(&self.history),
+                false,
+            );
+        }
         self.writer.flush();
     }
 
@@ -355,6 +418,34 @@ impl StorageManager {
         }
         self.flush();
         let _ = fs::remove_file(self.data_dir.join(SENTINEL_FILENAME));
+    }
+}
+
+impl Drop for StorageManager {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        if self.history_dirty.swap(false, Ordering::AcqRel) {
+            self.writer.schedule_arc(
+                self.data_dir.join("history.json"),
+                Arc::clone(&self.history),
+                false,
+            );
+        }
+        if self.downloads_dirty {
+            self.writer.schedule_arc(
+                self.data_dir.join("downloads.json"),
+                Arc::clone(&self.downloads),
+                false,
+            );
+            self.downloads_dirty = false;
+        }
+        self.settings.zeroize_secrets();
+        if let Some(ref mut raw) = self.settings_encrypted_ai_key_raw {
+            raw.zeroize();
+        }
+        if let Some(ref mut raw) = self.settings_encrypted_proxy_url_raw {
+            raw.zeroize();
+        }
     }
 }
 
@@ -530,6 +621,33 @@ mod tests {
             let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_lock_prevents_concurrent_try_new_and_releases_on_drop() {
+        let dir = std::env::temp_dir().join(format!("aether-prof-lock-{}", Uuid::new_v4()));
+        let first = StorageManager::try_new(dir.clone()).expect("first lock should succeed");
+        assert!(first.is_profile_locked());
+        assert!(dir.join(PROFILE_LOCK_FILENAME).is_file());
+
+        let second_err = match StorageManager::try_new(dir.clone()) {
+            Ok(_) => panic!("second try_new must fail while first holds profile.lock"),
+            Err(e) => e,
+        };
+        assert_eq!(second_err.kind(), std::io::ErrorKind::WouldBlock);
+
+        // Backward-compatible `new` still returns without panicking, reporting lock not held.
+        let compat = StorageManager::new(dir.clone());
+        assert!(!compat.is_profile_locked());
+        drop(compat);
+
+        drop(first);
+        let reacquired = StorageManager::try_new(dir.clone())
+            .expect("lock should be released once first StorageManager drops");
+        assert!(reacquired.is_profile_locked());
+        drop(reacquired);
 
         let _ = fs::remove_dir_all(&dir);
     }

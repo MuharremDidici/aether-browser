@@ -1,9 +1,9 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{compiler_fence, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
+use zeroize::Zeroize;
 
 use rustls::pki_types::ServerName;
 use tokio::io::{
@@ -52,21 +52,11 @@ impl fmt::Debug for UpstreamProxyConfig {
 }
 
 fn zeroize_bytes(bytes: &mut [u8]) {
-    for b in bytes.iter_mut() {
-        // SAFETY: `b` is a valid mutable reference to an initialized byte.
-        unsafe {
-            std::ptr::write_volatile(b, 0);
-        }
-    }
-    compiler_fence(Ordering::SeqCst);
+    bytes.zeroize();
 }
 
 fn zeroize_string(s: &mut String) {
-    // SAFETY: Writing `0u8` keeps every byte valid ASCII/UTF-8 before `clear()`.
-    unsafe {
-        zeroize_bytes(s.as_bytes_mut());
-    }
-    s.clear();
+    s.zeroize();
 }
 
 impl Drop for UpstreamProxyConfig {
@@ -566,27 +556,45 @@ async fn http_connect_handshake(
         format!("{target_host}:{target_port}")
     };
 
-    let mut req = String::with_capacity(128 + authority.len() * 2);
-    req.push_str("CONNECT ");
-    req.push_str(&authority);
-    req.push_str(" HTTP/1.1\r\nHost: ");
-    req.push_str(&authority);
-    req.push_str("\r\nProxy-Connection: Keep-Alive\r\n");
-    if cfg.username.is_some() || cfg.password.is_some() {
+    let encoded_creds = if cfg.username.is_some() || cfg.password.is_some() {
         let user = cfg.username.as_deref().unwrap_or("");
         let pass = cfg.password.as_deref().unwrap_or("");
         let mut creds = String::with_capacity(user.len() + 1 + pass.len());
         creds.push_str(user);
         creds.push(':');
         creds.push_str(pass);
-        let mut encoded = encode_base64(creds.as_bytes());
+        let enc = encode_base64(creds.as_bytes());
         zeroize_string(&mut creds);
+        Some(enc)
+    } else {
+        None
+    };
+
+    let auth_header_len = encoded_creds
+        .as_ref()
+        .map_or(0, |enc| "Proxy-Authorization: Basic ".len() + enc.len() + 2);
+    let exact_len = "CONNECT ".len()
+        + authority.len()
+        + " HTTP/1.1\r\nHost: ".len()
+        + authority.len()
+        + "\r\nProxy-Connection: Keep-Alive\r\n".len()
+        + auth_header_len
+        + 2;
+
+    let mut req = String::with_capacity(exact_len);
+    req.push_str("CONNECT ");
+    req.push_str(&authority);
+    req.push_str(" HTTP/1.1\r\nHost: ");
+    req.push_str(&authority);
+    req.push_str("\r\nProxy-Connection: Keep-Alive\r\n");
+    if let Some(mut encoded) = encoded_creds {
         req.push_str("Proxy-Authorization: Basic ");
         req.push_str(&encoded);
         req.push_str("\r\n");
         zeroize_string(&mut encoded);
     }
     req.push_str("\r\n");
+    debug_assert_eq!(req.len(), exact_len);
 
     let write_res = stream.write_all(req.as_bytes()).await;
     zeroize_string(&mut req);
@@ -685,27 +693,8 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(input)
 }
 
 #[cfg(test)]
