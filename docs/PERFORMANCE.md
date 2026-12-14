@@ -1,6 +1,6 @@
 # Aether Browser v2 — Performance & Resource Optimization Blueprint
 
-**Version:** 2.6.7 (Native Rust + System WebView2 + GX+ Resource Limiters + Aura Glass & Eco Split-Context UI)  
+**Version:** 2.6.8 (Native Rust + System WebView2 + GX+ Resource Limiters + Aura Glass & Eco Split-Context UI)  
 **Targets:** ~0.1% Idle CPU · ~0% Idle GPU · 60–75% Lower RAM than Electron · 0 MB Hibernated Tab RAM · < 5 ms Warm Shield Init · ~27–29 MB Native Binary
 
 ---
@@ -96,7 +96,7 @@ Every commercial news/social site loads 20–60 third-party ad, analytics, sessi
 
 ## 7. Aura Glass + Eco 27-Context Chrome UI (`src/renderer/`)
 
-Electron and unoptimized glassmorphic web shells frequently burn 5%–15% integrated GPU on unconditional `backdrop-filter: blur(...)`, continuous idle CSS animations, and full-tree React re-renders. Aether v2.6.7 pairs an **Aura Glass** visual craft with strict **Eco + GPU discipline**:
+Electron and unoptimized glassmorphic web shells frequently burn 5%–15% integrated GPU on unconditional `backdrop-filter: blur(...)`, continuous idle CSS animations, and full-tree React re-renders. Aether v2.6.8 pairs an **Aura Glass** visual craft with strict **Eco + GPU discipline**:
 - **Aura Glass with Automatic Eco / Reduced-Motion Fallback:** Static panels/cards (`.aether-glass`, `.aether-rail-card`, `.aether-ntp-surface`) and zero-blur floating primitives (`.aether-glass-popover`, `.aether-glass-capsule` — avoiding active `backdrop-filter: blur()` GPU passes) degrade cleanly under `Eco` / `Ultra-Eco` (`.eco-reduced-motion`, `html.aether-eco`), `.high-contrast`, or `@media (prefers-reduced-motion: reduce)` with `backdrop-filter: none !important` and solid surface tokens.
 - **Zero Decorative Idle Animations:** Continuous decorative pulse animations are disallowed; status indicators (such as active Tunnel connecting dots in `AuraCaptionBar.tsx` / `ToolbarPrimitives.tsx`) and `animate-spin` spinners are strictly conditional on non-idle work and suppressed when `Eco` / `Ultra-Eco` reduced-motion is active.
 - **Zero Idle Timers:** Focus Timer, TOTP countdown (`TotpCountdownRing`), Vault lockout countdown, and New Tab Clock intervals run **only** when their respective feature is active/visible and clean up immediately on unmount/lock.

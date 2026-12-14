@@ -1,6 +1,6 @@
 # Aether Browser v2 — Product Requirements Document (PRD)
 
-**Version:** 2.6.7 (Native Rust + System WebView2 + `aether-tunnel` + Hardened Vault Pro)  
+**Version:** 2.6.8 (Native Rust + System WebView2 + `aether-tunnel` + Hardened Vault Pro)  
 **Status:** Implemented & Verified Specification  
 **Target Platform:** Windows 10 / 11 (x64)  
 **Runtime Stack:** Native Rust (`stable-x86_64-pc-windows-msvc` · `tao` + `wry` + `webview2-com` + `adblock-rust` + `arti-client`) · System WebView2 · React 19 + TypeScript + Pure Vite 6 + Tailwind Chrome UI
@@ -10,12 +10,12 @@
 ## 1. Executive Summary & Problem Statement
 
 ### 1.1 Vision
-**Aether Browser v2 (v2.6.7)** is a next-generation native Windows desktop web browser engineered for **ultra-low CPU, GPU, and RAM consumption**, **real 4-engine network + cosmetic + scriptlet ad blocking**, **built-in DoH/DPI/Tor tunneling (`aether-tunnel`)**, **active GX+ resource limiters**, and **maximum default security**. By combining a **pure-Rust native host (`aether-browser.exe`)** with the OS-native **Microsoft Edge WebView2** rendering engine and Brave's **`adblock-rust`** filter engine, Aether delivers 100% modern web compatibility at a fraction of the footprint of mainstream Chromium or Electron browsers.
+**Aether Browser v2 (v2.6.8)** is a next-generation native Windows desktop web browser engineered for **ultra-low CPU, GPU, and RAM consumption**, **real 4-engine network + cosmetic + scriptlet ad blocking**, **built-in DoH/DPI/Tor tunneling (`aether-tunnel`)**, **active GX+ resource limiters**, and **maximum default security**. By combining a **pure-Rust native host (`aether-browser.exe`)** with the OS-native **Microsoft Edge WebView2** rendering engine and Brave's **`adblock-rust`** filter engine, Aether delivers 100% modern web compatibility at a fraction of the footprint of mainstream Chromium or Electron browsers.
 
 ### 1.2 Why Modern Browsers Bloat — and Why Aether v2 Eliminated Electron
 Mainstream browsers (Chrome, Edge, Firefox) and Electron shells routinely consume **4 GB–12 GB of RAM** and **10%–35% idle CPU/GPU** during a 20–40 tab workflow. Aether v2 completely purged all Electron v1 runtime/build dependencies (`electron`, `electron-vite`, `src/main/`, `src/preload/`) in favor of **Pure Vite (`vite.config.ts` → `out/renderer/`)** embedded into a **Native Rust + System WebView2** executable:
 
-| Dimension | Electron (v1, Purged) | Native Rust + WebView2 (v2.6.7) | Improvement |
+| Dimension | Electron (v1, Purged) | Native Rust + WebView2 (v2.6.8) | Improvement |
 | :--- | :--- | :--- | :--- |
 | **Host Process Runtime** | Node.js + V8 + Bundled Chromium | Pure compiled Rust (`aether-browser.exe`) | **Zero Node.js / V8 host attack surface** |
 | **Frontend Toolchain** | `electron-vite` + `electron` | Pure Vite 6 + React 19 + Vitest | **Zero Electron dependency bloat** |
@@ -29,11 +29,11 @@ Mainstream browsers (Chrome, Edge, Firefox) and Electron shells routinely consum
 
 ---
 
-## 2. Quantitative Performance Targets (v2.6.7)
+## 2. Quantitative Performance Targets (v2.6.8)
 
 Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB RAM, integrated GPU):
 
-| Metric | v2.6.7 Target | Measurement / Mechanism |
+| Metric | v2.6.8 Target | Measurement / Mechanism |
 | :--- | :--- | :--- |
 | **Idle CPU Usage** (10 open tabs, 1 active static page) | **~0.1% (strictly < 0.5%)** | Aether-PID-scoped `sysinfo` telemetry over 60 s idle. |
 | **Idle GPU Usage** (browser focused, static page) | **~0% (strictly < 0.5%)** | Eco/Ultra-Eco `backdrop-filter: none` fallback, no decorative idle pulse animations, and suspended background WebViews. |
@@ -127,4 +127,4 @@ Measured on a reference Windows 11 machine (Intel Core i5 / AMD Ryzen 5, 16 GB R
 | :--- | :--- | :--- |
 | **v1.0 (Archived / Purged)** | Legacy Electron + TypeScript prototype; fully removed in v2.0. | Replaced by Pure Vite + Native Rust. |
 | **v2.0-Wave 1: Core, Shield, Vault & Pure Vite** | MSVC Cargo workspace (`stable-x86_64-pc-windows-msvc`), `aether-core` (models, hibernation, importer, omnibox, async storage, scoped telemetry), `aether-shield` (4-engine, surrogates, 37+ scriptlets, IDN/Safe Browsing, snapshot cache), `aether-vault` (`scrypt N=2^17`, AAD + HMAC-SHA256, lockout, TOTP, Health), Pure Vite + split React contexts + 5-locale i18n + Vitest suite. | `cargo test` & `cargo clippy -D warnings` green; `pnpm typecheck`, `pnpm test`, `pnpm build:renderer` green. |
-| **v2.6.7: Native App, Tunnel, Spatial Studio & Security Audit** | `aether-tunnel` (DoH, DPI bypass, embedded Arti/Tor, custom upstream proxy, SSRF/Teredo defense), `aether-app` (`limiter.rs`, `webview2_hooks/` security/cutouts/CDP/media/Reader, `updater.rs`, `installer.rs`, `browser/` Containers/AI/Importer/Permissions/Panic Burn), DPAPI `aiApiKey`, HIBP breach checks, Spatial Studio / Unified Island / Zen Mode UI, 27 split React contexts, and hardened CI/CD & Inno Setup installer. | Full workspace `cargo fmt --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm typecheck`, `pnpm build:renderer`, `pnpm test`, and release packaging green. |
+| **v2.6.8: Native App, Tunnel, Spatial Studio & Security Audit** | `aether-tunnel` (DoH, DPI bypass, embedded Arti/Tor, custom upstream proxy, SSRF/Teredo defense), `aether-app` (`limiter.rs`, `webview2_hooks/` security/cutouts/CDP/media/Reader, `updater.rs`, `installer.rs`, `browser/` Containers/AI/Importer/Permissions/Panic Burn), DPAPI `aiApiKey`, HIBP breach checks, Spatial Studio / Unified Island / Zen Mode UI, 27 split React contexts, and hardened CI/CD & Inno Setup installer. | Full workspace `cargo fmt --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `pnpm typecheck`, `pnpm build:renderer`, `pnpm test`, and release packaging green. |

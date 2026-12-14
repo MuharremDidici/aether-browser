@@ -1,4 +1,4 @@
-# Aether Browser (v2.6.7)
+# Aether Browser (v2.6.8)
 
 **A next-generation, ultra-low CPU/GPU, maximum-security native desktop web browser** built with **Rust (`tao` + `wry` + `webview2-com`)**, **System WebView2**, Brave's **`adblock-rust`**, **`aether-tunnel` (DoH / DPI bypass / embedded Arti Tor)**, and an **Aura Glass + Eco** **React 19 + TypeScript + Pure Vite + Tailwind** Chrome UI.
 
@@ -8,7 +8,7 @@
 
 ## Why Aether v2 Replaced Electron with Native Rust + WebView2
 
-| Metric | Electron (v1, Purged) | Native Rust + WebView2 (v2.6.7) |
+| Metric | Electron (v1, Purged) | Native Rust + WebView2 (v2.6.8) |
 | :--- | :--- | :--- |
 | **Host Runtime** | Node.js + V8 + Bundled Chromium | Pure compiled Rust (`aether-browser.exe`) |
 | **Frontend Bundler** | `electron-vite` + `electron` (~300 MB dev bloat) | **Pure Vite** (`vite.config.ts` → `out/renderer/`, zero Electron deps) |
@@ -120,7 +120,7 @@ aether-browser/
 │           ├── window_manager.rs        # Multi-window manager
 │           └── window_subclass.rs       # Win32 HWND subclassing
 ├── src/
-│   ├── shared/                          # Canonical TypeScript types, IPC channels (tunnel:*, updater:*, app:install-*, clipboard:*, vault:change-master-password, vault:check-breaches, workspace-scoped history:delete-domain) & constants (v2.6.7)
+│   ├── shared/                          # Canonical TypeScript types, IPC channels (tunnel:*, updater:*, app:install-*, clipboard:*, vault:change-master-password, vault:check-breaches, workspace-scoped history:delete-domain) & constants (v2.6.8)
 │   └── renderer/                        # React 19 + Pure Vite + Tailwind Aura Glass + Eco Chrome UI
 │       └── src/
 │           ├── App.tsx                  # Split-context shell, shortcuts, gestures, conditional overlays
@@ -236,7 +236,7 @@ All shortcuts work consistently whether focus is in the Chrome UI (`App.tsx`) or
 
 ## Documentation
 
-- [Product Requirements Document (PRD)](docs/PRD.md) — v2.6.7 Native Rust + WebView2 vision, quantitative targets, complete feature matrix, and release milestones.
+- [Product Requirements Document (PRD)](docs/PRD.md) — v2.6.8 Native Rust + WebView2 vision, quantitative targets, complete feature matrix, and release milestones.
 - [System Architecture](docs/ARCHITECTURE.md) — Native Rust + WebView2 multi-process model, exact Cargo workspace layout (incl. `aether-tunnel`), JSON-RPC IPC contract, persistence schemas, and Mermaid state machines.
-- [Security Architecture & Threat Model](docs/SECURITY.md) — v2.6.7 STRIDE threat model, WebView2 AppContainer & container isolation, 4-engine `adblock-rust` + scriptlets + `aether-tunnel` + IDN guard, authenticated WebMessage bridge, TOCTOU-safe updater, DPAPI secrets, and hardened pure-Rust Vault Pro.
+- [Security Architecture & Threat Model](docs/SECURITY.md) — v2.6.8 STRIDE threat model, WebView2 AppContainer & container isolation, 4-engine `adblock-rust` + scriptlets + `aether-tunnel` + IDN guard, authenticated WebMessage bridge, TOCTOU-safe updater, DPAPI secrets, and hardened pure-Rust Vault Pro.
 - [Performance Optimization Blueprint](docs/PERFORMANCE.md) — Delayed `TrySuspend()` + Hibernation governance, Win32 Job Object CPU / RAM / CDP Network Limiters, `< 5 ms` binary filter cache, debounced async storage, Aether-scoped telemetry, and Aura Glass + Eco split-context React UI.
