@@ -32,7 +32,7 @@
   - **Network Limiter:** Real Chrome DevTools Protocol (`Network.emulateNetworkConditions`) download/upload KB/s throttling.
   - **One-Click Trim Memory & End Tab Process** directly from the Eco popover or Performance Task Manager.
 - **Adaptive Eco Modes:** Live switching between **Performance**, **Balanced**, **Eco** (default), and **Ultra-Eco** profiles.
-- **Aura Glass + Eco Chrome UI:** 26 granular split React contexts (`SettingsCoreContext`, `MetricsContext`, `ShieldStatsContext`, `OverlayCoreContext`, `TabsCoreContext`, etc.) + conditional popover mounting + Win32 `SetWindowRgn` cutout region clipping (`window:set-overlay-cutouts`) for live 60 FPS floating overlays, Aura Glass translucent `backdrop-filter` chrome surfaces with automatic `backdrop-filter: none` fallback under Eco/Ultra-Eco and `prefers-reduced-motion`, plus Spatial Studio / Unified Island / Zen Mode shells.
+- **Aura Glass + Eco Chrome UI:** 27 granular split React contexts (`SettingsCoreContext`, `MetricsContext`, `ShieldStatsContext`, `OverlayCoreContext`, `TabsCoreContext`, `TabsRefContext`, etc.) + conditional popover mounting + Win32 `SetWindowRgn` cutout region clipping (`window:set-overlay-cutouts`) for live 60 FPS floating overlays, Aura Glass translucent `backdrop-filter` chrome surfaces with automatic `backdrop-filter: none` fallback under Eco/Ultra-Eco and `prefers-reduced-motion`, plus Spatial Studio / Unified Island / Zen Mode shells.
 - **Aether-Scoped OS Telemetry (`sysinfo`):** Background polling scoped strictly to Aether host + tracked child WebView2 PIDs (`GetProcessInfos`), reporting real per-process & per-tab CPU/RAM with `< 0.05%` monitor overhead.
 
 ### Real Security & Privacy by Default
@@ -124,7 +124,7 @@ aether-browser/
 │   └── renderer/                        # React 19 + Pure Vite + Tailwind Aura Glass + Eco Chrome UI
 │       └── src/
 │           ├── App.tsx                  # Split-context shell, shortcuts, gestures, conditional overlays
-│           ├── store/                   # 26 granular split React contexts (contexts.ts, auxiliaryProviders.tsx, useBrowserStore.tsx)
+│           ├── store/                   # 27 granular split React contexts (contexts.ts, auxiliaryProviders.tsx, useBrowserStore.tsx)
 │           ├── services/aetherClient.ts # Native WebView2 JSON-RPC bridge + standalone preview fallback
 │           ├── i18n/                    # 5-locale (TR/EN/DE/FR/ES) instant i18n
 │           └── components/
