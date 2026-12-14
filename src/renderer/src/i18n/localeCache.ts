@@ -1,9 +1,6 @@
-import en from './locales/en';
 import type { LanguageCode, TranslationDictionary } from './types';
 
-const localeCache: Partial<Record<LanguageCode, TranslationDictionary>> = {
-  en,
-};
+const localeCache: Partial<Record<LanguageCode, TranslationDictionary>> = {};
 
 const inFlight: Partial<Record<LanguageCode, Promise<TranslationDictionary>>> = {};
 
@@ -23,21 +20,25 @@ export function getCachedLocale(code: LanguageCode): TranslationDictionary | und
 
 export function resetLocaleCache(): void {
   delete localeCache.tr;
+  delete localeCache.en;
   delete localeCache.de;
   delete localeCache.fr;
   delete localeCache.es;
   delete inFlight.tr;
+  delete inFlight.en;
   delete inFlight.de;
   delete inFlight.fr;
   delete inFlight.es;
 }
 
-async function importLocaleModule(
-  code: Exclude<LanguageCode, 'en'>
-): Promise<TranslationDictionary> {
+async function importLocaleModule(code: LanguageCode): Promise<TranslationDictionary> {
   switch (code) {
     case 'tr': {
       const mod = await import('./locales/tr');
+      return mod.default;
+    }
+    case 'en': {
+      const mod = await import('./locales/en');
       return mod.default;
     }
     case 'de': {
@@ -56,7 +57,6 @@ async function importLocaleModule(
 }
 
 export async function loadLocale(code: LanguageCode): Promise<TranslationDictionary> {
-  if (code === 'en') return en;
   const cached = localeCache[code];
   if (cached) return cached;
 
@@ -83,8 +83,9 @@ export function translateCached(
   key: string,
   vars?: Record<string, string | number>
 ): string {
-  const dict = localeCache[lang] ?? en;
-  const text = dict[key] ?? en[key] ?? key;
+  const dict = localeCache[lang];
+  const fallback = localeCache.en;
+  const text = dict?.[key] ?? fallback?.[key] ?? key;
   if (!vars) return text;
   return text.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, k: string) =>
     Object.prototype.hasOwnProperty.call(vars, k) ? String(vars[k]) : match

@@ -1,7 +1,6 @@
 /// <reference types="vite/client" />
 import type { AetherAPI } from '@shared/ipc';
 import type {
-  BrowserSettings,
   CustomSearchEngine,
   FilterListInfo,
   FilterListsStatus,
@@ -70,8 +69,6 @@ export type {
   WebViewMessageListenerEvent,
   WebViewPostMessageEnvelope,
 };
-
-export type ExtendedBrowserSettings = BrowserSettings;
 
 export {
   DEFAULT_BOOST_CONFIG,

@@ -184,7 +184,13 @@ export const OverlayProvider: React.FC<{ api?: AetherAPI; children: React.ReactN
 
   useEffect(() => {
     const unsubs = [
-      api.on.dismissOverlays(() => dismissFloatingOverlays()),
+      api.on.dismissOverlays((payload) => {
+        if (payload && payload.keepPersistent === false) {
+          closeAllOverlays();
+        } else {
+          dismissFloatingOverlays();
+        }
+      }),
       api.on.vaultPasswordPrompt((payload) => {
         setPasswordPrompt(payload);
         if (payload) {
@@ -439,6 +445,14 @@ export const AppUpdateProvider: React.FC<{ api?: AetherAPI; children: React.Reac
   const [updateState, setUpdateState] = useState<AppUpdateState>(DEFAULT_APP_UPDATE_STATE);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const updateEpochRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -472,10 +486,13 @@ export const AppUpdateProvider: React.FC<{ api?: AetherAPI; children: React.Reac
 
   const checkForUpdates = useCallback(async () => {
     setBannerDismissed(false);
+    const startEpoch = updateEpochRef.current;
     try {
       const next = await api.updater.check();
-      updateEpochRef.current += 1;
-      setUpdateState(next);
+      if (mountedRef.current && updateEpochRef.current === startEpoch) {
+        updateEpochRef.current += 1;
+        setUpdateState(next);
+      }
       return next;
     } catch (err) {
       console.warn('[useBrowserStore] Failed to check for updates:', err);
@@ -489,10 +506,13 @@ export const AppUpdateProvider: React.FC<{ api?: AetherAPI; children: React.Reac
 
   const downloadUpdate = useCallback(async () => {
     setBannerDismissed(false);
+    const startEpoch = updateEpochRef.current;
     try {
       const next = await api.updater.download();
-      updateEpochRef.current += 1;
-      setUpdateState(next);
+      if (mountedRef.current && updateEpochRef.current === startEpoch) {
+        updateEpochRef.current += 1;
+        setUpdateState(next);
+      }
       return next;
     } catch (err) {
       console.warn('[useBrowserStore] Failed to download update:', err);
@@ -562,6 +582,14 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
   tunnelModeRef.current = tunnelStatus.mode;
   const prevStateRef = useRef<TunnelStatus['state']>('off');
   const statusEpochRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const settingsTunnelCfg = (settingsCoreCtx ?? legacySettingsCtx)?.settings.tunnel;
   const tunnelCfgMode = settingsTunnelCfg?.mode;
@@ -649,16 +677,25 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
 
   const setTunnelMode = useCallback(
     async (mode: TunnelMode): Promise<TunnelStatus | null> => {
+      const startEpoch = statusEpochRef.current;
+      const startSettingsSeq = settingsDispatch?.settingsPushedSeqRef?.current ?? 0;
       try {
         const next = await api.tunnel.setMode(mode);
-        statusEpochRef.current += 1;
-        setTunnelStatus(next);
-        prevStateRef.current = next.state;
-        if (next.mode !== 'off') {
-          lastNonOffModeRef.current = next.mode;
+        if (!mountedRef.current) return next;
+        if (statusEpochRef.current === startEpoch) {
+          statusEpochRef.current += 1;
+          setTunnelStatus(next);
+          prevStateRef.current = next.state;
+          if (next.mode !== 'off') {
+            lastNonOffModeRef.current = next.mode;
+          }
         }
         setLastTestResult(null);
-        if (settingsDispatch) {
+        if (
+          settingsDispatch &&
+          (!settingsDispatch.settingsPushedSeqRef ||
+            settingsDispatch.settingsPushedSeqRef.current === startSettingsSeq)
+        ) {
           settingsDispatch.setSettings((prev) => ({
             ...prev,
             tunnel: {
@@ -719,19 +756,60 @@ export const TunnelProvider: React.FC<{ api?: AetherAPI; children: React.ReactNo
 
   const updateTunnelConfig = useCallback(
     async (patch: Partial<TunnelConfig>): Promise<TunnelStatus | null> => {
+      const startEpoch = statusEpochRef.current;
+      const startSettingsSeq = settingsDispatch?.settingsPushedSeqRef?.current ?? 0;
       try {
         const next = await api.tunnel.updateConfig(patch);
-        statusEpochRef.current += 1;
-        setTunnelStatus(next);
-        prevStateRef.current = next.state;
-        if (settingsDispatch) {
-          settingsDispatch.setSettings((prev) => ({
-            ...prev,
-            tunnel: {
-              ...(prev.tunnel ?? DEFAULT_TUNNEL_CONFIG),
-              ...patch,
-            },
-          }));
+        if (!mountedRef.current) return next;
+        if (statusEpochRef.current === startEpoch) {
+          statusEpochRef.current += 1;
+          setTunnelStatus(next);
+          prevStateRef.current = next.state;
+        }
+        if (
+          settingsDispatch &&
+          (!settingsDispatch.settingsPushedSeqRef ||
+            settingsDispatch.settingsPushedSeqRef.current === startSettingsSeq)
+        ) {
+          settingsDispatch.setSettings((prev) => {
+            const prevTunnel = prev.tunnel ?? DEFAULT_TUNNEL_CONFIG;
+            const cc =
+              typeof patch.torExitCountry === 'string'
+                ? patch.torExitCountry.trim().toUpperCase()
+                : undefined;
+            return {
+              ...prev,
+              tunnel: {
+                ...prevTunnel,
+                mode: next.mode,
+                ...(patch.autoConnectOnStart !== undefined
+                  ? { autoConnectOnStart: Boolean(patch.autoConnectOnStart) }
+                  : {}),
+                ...(patch.dpiSplitSni !== undefined
+                  ? { dpiSplitSni: Boolean(patch.dpiSplitSni) }
+                  : {}),
+                ...(patch.dpiChunkSize !== undefined &&
+                Number.isFinite(Number(patch.dpiChunkSize))
+                  ? {
+                      dpiChunkSize: Math.round(
+                        Math.min(32, Math.max(1, Number(patch.dpiChunkSize)))
+                      ),
+                    }
+                  : {}),
+                ...(patch.blockLanInTor !== undefined
+                  ? { blockLanInTor: Boolean(patch.blockLanInTor) }
+                  : {}),
+                ...(next.torExitCountry !== undefined
+                  ? { torExitCountry: next.torExitCountry }
+                  : cc !== undefined
+                    ? { torExitCountry: /^[A-Z]{2}$/.test(cc) ? cc : '' }
+                    : {}),
+                ...(next.customProxyDisplay !== undefined
+                  ? { customProxyUrl: next.customProxyDisplay }
+                  : {}),
+              },
+            };
+          });
         }
         telemetryDispatch?.showToast(
           translateCached(langRef.current, 'tunnel.toastConfigSaved'),

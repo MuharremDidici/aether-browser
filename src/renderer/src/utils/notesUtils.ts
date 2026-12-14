@@ -165,6 +165,7 @@ export function createNotesSaveController(
   let pendingPayload: string | null = null;
   let inFlight: Promise<void> | null = null;
   let scheduleSeq = 0;
+  let lastFailedSeq = -1;
 
   const drain = async (): Promise<void> => {
     while (pendingPayload !== null) {
@@ -177,6 +178,7 @@ export function createNotesSaveController(
           onSaved?.();
         }
       } catch (err) {
+        lastFailedSeq = seqAtStart;
         if (pendingPayload === null && scheduleSeq === seqAtStart) {
           pendingPayload = payload;
         }
@@ -192,7 +194,9 @@ export function createNotesSaveController(
       timer = null;
     }
     if (inFlight) {
-      return inFlight.then(() => (pendingPayload !== null ? flush() : undefined));
+      return inFlight.then(() =>
+        pendingPayload !== null && lastFailedSeq !== scheduleSeq ? flush() : undefined
+      );
     }
     if (pendingPayload === null) {
       return Promise.resolve();

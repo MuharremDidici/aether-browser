@@ -322,6 +322,7 @@ export const IPC_EVENTS = {
   APP_UPDATE_STATE: 'event:app-update-state',
   TUNNEL_STATUS_CHANGED: 'event:tunnel-status-changed',
   TAB_DROP_PREVIEW: 'event:tab-drop-preview',
+  TAB_UNRESPONSIVE: 'event:tab-unresponsive',
 } as const;
 
 export type IpcInvokeChannel = (typeof IPC_INVOKE)[keyof typeof IPC_INVOKE];
@@ -673,7 +674,7 @@ export interface AetherAPI {
     findInPageResult(cb: (result: FindInPageResult) => void): () => void;
     shortcutTriggered(cb: (shortcutId: string) => void): () => void;
     statusBarText(cb: (payload: { text: string; tabId?: string }) => void): () => void;
-    dismissOverlays(cb: () => void): () => void;
+    dismissOverlays(cb: (payload?: { keepPersistent?: boolean } | void) => void): () => void;
     translateState(cb: (payload: TranslateStatePayload) => void): () => void;
     vaultStatus(cb: (status: VaultStatus) => void): () => void;
     vaultPasswordPrompt(cb: (payload: VaultPasswordPromptPayload | null) => void): () => void;
@@ -682,5 +683,6 @@ export interface AetherAPI {
     appUpdateState(cb: (state: AppUpdateState) => void): () => void;
     tunnelStatusChanged(cb: (status: TunnelStatus) => void): () => void;
     tabDropPreview(cb: (payload: { active: boolean; ratio?: number }) => void): () => void;
+    tabUnresponsive(cb: (payload: { tabId: string; unresponsive?: boolean }) => void): () => void;
   };
 }

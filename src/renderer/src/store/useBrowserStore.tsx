@@ -26,6 +26,7 @@ import {
 } from '../utils/downloads';
 import { isInternalUrl } from '../utils/format';
 import {
+  VALID_THEMES,
   applyThemeToDocument,
   getGroupColorHex,
   getSavedAccentId,
@@ -58,6 +59,7 @@ import {
   SiteSecurityContext,
   StatusBarContext,
   TabsCoreContext,
+  TabsRefContext,
   TelemetryDispatchContext,
   ToastActionsContext,
   ToastListContext,
@@ -135,17 +137,6 @@ function playFocusChime(): void {
   }
 }
 
-const VALID_THEMES = new Set<ThemeMode>([
-  'dark',
-  'light',
-  'midnight',
-  'system',
-  'nord',
-  'rose-pine',
-  'forest',
-  'paper',
-]);
-
 function getSavedGlobalTheme(): ThemeMode | null {
   try {
     if (typeof localStorage === 'undefined') return null;
@@ -192,6 +183,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   const boostsRef = useRef<Record<string, SiteBoostConfig>>(boosts);
   boostsRef.current = boosts;
   const boostsEpochRef = useRef(0);
+  const boostOriginSeqRef = useRef<Map<string, number>>(new Map());
   const settingsPushedSeqRef = useRef(0);
   const [workspaceThemeOverride, setWorkspaceThemeOverrideState] = useState<{
     themeOverride?: ThemeMode | '';
@@ -200,9 +192,6 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   }>({});
   const [scheduleTick, setScheduleTick] = useState(0);
   const langRef = useRef<LanguageCode>(normalizeLang(getSavedLangSafe() ?? settings.language));
-  if (settingsHydrated) {
-    langRef.current = normalizeLang(settings.language);
-  }
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
@@ -356,6 +345,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('aether.theme', settingTheme);
+        localStorage.setItem('aether.highContrast', String(highContrast));
       }
     } catch {
       // ignore storage errors
@@ -405,6 +395,8 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   const updateSiteBoost = useCallback(
     async (origin: string, config: SiteBoostConfig, _tabId?: string | null) => {
       boostsEpochRef.current += 1;
+      const originSeq = (boostOriginSeqRef.current.get(origin) ?? 0) + 1;
+      boostOriginSeqRef.current.set(origin, originSeq);
       const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
       const prevEntry = boostsRef.current[origin];
       const normalized = normalizeBoostConfig(origin, config);
@@ -416,16 +408,18 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       try {
         await api.boosts.save(origin, normalized);
       } catch (err) {
-        setBoosts((prev) => {
-          const rolledBack = { ...prev };
-          if (hadPrev && prevEntry) {
-            rolledBack[origin] = prevEntry;
-          } else {
-            delete rolledBack[origin];
-          }
-          boostsRef.current = rolledBack;
-          return rolledBack;
-        });
+        if (boostOriginSeqRef.current.get(origin) === originSeq) {
+          setBoosts((prev) => {
+            const rolledBack = { ...prev };
+            if (hadPrev && prevEntry) {
+              rolledBack[origin] = prevEntry;
+            } else {
+              delete rolledBack[origin];
+            }
+            boostsRef.current = rolledBack;
+            return rolledBack;
+          });
+        }
         onErrorRef.current?.(translateCached(langRef.current, 'common.actionFailed'));
         throw err;
       }
@@ -436,6 +430,8 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
   const resetSiteBoost = useCallback(
     async (origin: string, tabId?: string | null) => {
       boostsEpochRef.current += 1;
+      const originSeq = (boostOriginSeqRef.current.get(origin) ?? 0) + 1;
+      boostOriginSeqRef.current.set(origin, originSeq);
       const hadPrev = Object.prototype.hasOwnProperty.call(boostsRef.current, origin);
       const prevEntry = boostsRef.current[origin];
       setBoosts((prev) => {
@@ -450,7 +446,7 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
           await api.boosts.apply(tabId, '');
         }
       } catch (err) {
-        if (hadPrev && prevEntry) {
+        if (boostOriginSeqRef.current.get(origin) === originSeq && hadPrev && prevEntry) {
           setBoosts((prev) => {
             const rolledBack = { ...prev, [origin]: prevEntry };
             boostsRef.current = rolledBack;
@@ -485,8 +481,9 @@ const SettingsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode } 
       setAccentId,
       customAccentHex,
       setCustomAccentHex,
+      hydrated: settingsHydrated,
     }),
-    [settings, accentId, setAccentId, customAccentHex, setCustomAccentHex]
+    [settings, accentId, setAccentId, customAccentHex, setCustomAccentHex, settingsHydrated]
   );
 
   const boostsValue = useMemo<BoostsContextValue>(
@@ -550,6 +547,17 @@ const TelemetryProvider: React.FC<{
     const current = toastsRef.current;
     if (current.some((item) => item.message === msg && item.tone === tone)) {
       return;
+    }
+    const overflowCount = Math.max(0, current.length - 2);
+    for (let i = 0; i < overflowCount; i++) {
+      const evicted = current[i];
+      if (evicted) {
+        const oldTimer = toastTimersRef.current.get(evicted.id);
+        if (oldTimer !== undefined) {
+          clearTimeout(oldTimer);
+          toastTimersRef.current.delete(evicted.id);
+        }
+      }
     }
     const id = ++toastSeqRef.current;
     const nextToasts = [...current.slice(-2), { id, message: msg, tone }];
@@ -656,7 +664,8 @@ const TelemetryProvider: React.FC<{
   }, []);
 
   const setFocusTimerPreset = useCallback((minutes: number) => {
-    setFocusTimer({ running: false, presetMinutes: minutes, secondsLeft: minutes * 60 });
+    const safeMinutes = Number.isFinite(minutes) ? Math.max(1, Math.round(minutes)) : 1;
+    setFocusTimer({ running: false, presetMinutes: safeMinutes, secondsLeft: safeMinutes * 60 });
   }, []);
 
   const dispatch = useMemo<TelemetryInternalDispatch>(
@@ -810,12 +819,13 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
   }, []);
   const tabsEpochRef = useRef(0);
   const groupsEpochRef = useRef(0);
-  const workspacesEpochRef = useRef(0);
+  const workspacesListEpochRef = useRef(0);
+  const activeWorkspaceEpochRef = useRef(0);
   const splitViewEpochRef = useRef(0);
   const windowStateEpochRef = useRef(0);
   const downloadsEpochRef = useRef(0);
   const bookmarksEpochRef = useRef(0);
-  const bootstrapRunRef = useRef<(() => Promise<void>) | null>(null);
+  const readerReqSeqRef = useRef(0);
   const [bootstrapAttempt, setBootstrapAttempt] = useState(0);
 
   const retryBootstrap = useCallback(() => {
@@ -874,7 +884,8 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
     async function bootstrap() {
       const startTabsEpoch = tabsEpochRef.current;
       const startGroupsEpoch = groupsEpochRef.current;
-      const startWorkspacesEpoch = workspacesEpochRef.current;
+      const startWorkspacesListEpoch = workspacesListEpochRef.current;
+      const startActiveWorkspaceEpoch = activeWorkspaceEpochRef.current;
       const startSplitEpoch = splitViewEpochRef.current;
       const startWindowEpoch = windowStateEpochRef.current;
       const startDownloadsEpoch = downloadsEpochRef.current;
@@ -902,12 +913,29 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
           tabsRef.current = snapshot.tabs;
           setTabs(snapshot.tabs);
           setActiveTabId(snapshot.activeTabId);
+          setTranslateStates((prev) => {
+            const keys = Object.keys(prev);
+            if (keys.length === 0) return prev;
+            const openIds = new Set(snapshot.tabs.map((t) => t.id));
+            let changed = false;
+            const next: Record<string, TranslateStatePayload> = {};
+            for (const k of keys) {
+              if (openIds.has(k)) {
+                next[k] = prev[k]!;
+              } else {
+                changed = true;
+              }
+            }
+            return changed ? next : prev;
+          });
         }
         if (groupsEpochRef.current === startGroupsEpoch) {
           setTabGroups(snapshot.tabGroups);
         }
-        if (workspacesEpochRef.current === startWorkspacesEpoch) {
+        if (workspacesListEpochRef.current === startWorkspacesListEpoch) {
           setWorkspaces(snapshot.workspaces);
+        }
+        if (activeWorkspaceEpochRef.current === startActiveWorkspaceEpoch) {
           setActiveWorkspaceId(snapshot.activeWorkspaceId);
         }
         if (splitViewEpochRef.current === startSplitEpoch) {
@@ -987,16 +1015,32 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
         setTabs(payload.tabs);
         setActiveTabId(payload.activeTabId);
         if (payload.activeWorkspaceId) {
-          workspacesEpochRef.current += 1;
+          activeWorkspaceEpochRef.current += 1;
           setActiveWorkspaceId(payload.activeWorkspaceId);
         }
+        setTranslateStates((prev) => {
+          const keys = Object.keys(prev);
+          if (keys.length === 0) return prev;
+          const openIds = new Set(payload.tabs.map((t) => t.id));
+          let changed = false;
+          const next: Record<string, TranslateStatePayload> = {};
+          for (const k of keys) {
+            if (openIds.has(k)) {
+              next[k] = prev[k]!;
+            } else {
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
       }),
       api.on.groupsUpdated((groups) => {
         groupsEpochRef.current += 1;
         setTabGroups(groups);
       }),
       api.on.workspacesUpdated((payload) => {
-        workspacesEpochRef.current += 1;
+        workspacesListEpochRef.current += 1;
+        activeWorkspaceEpochRef.current += 1;
         setWorkspaces(payload.workspaces);
         setActiveWorkspaceId(payload.activeWorkspaceId);
         // Keep activeTabId consistent with the newly active workspace (null when empty)
@@ -1078,7 +1122,6 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       }),
     ];
 
-    bootstrapRunRef.current = bootstrap;
     void bootstrap();
 
     return () => {
@@ -1087,7 +1130,6 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
         clearTimeout(retryTimer);
         retryTimer = null;
       }
-      bootstrapRunRef.current = null;
       unsubs.forEach((u) => u());
     };
   }, [api, settingsDispatch, telemetryDispatch, bootstrapAttempt]);
@@ -1117,10 +1159,13 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
     activeWorkspace?.color,
   ]);
 
-  // Refresh site security info and vault autofill state when active tab ID or URL changes
+  // Refresh site security info, clear stale reader overlay, and update autofill state when active tab ID or URL changes
   useEffect(() => {
     let active = true;
-    setActiveSiteSecurity(null);
+    readerReqSeqRef.current += 1;
+    if (overlayDispatch.readerContentRef.current) {
+      overlayDispatch.setReaderContent(null);
+    }
     void refreshSiteSecurity();
     const seq = ++autofillReqSeqRef.current;
     if (!activeTabIdForSec) {
@@ -1153,6 +1198,7 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
 
   const toggleReaderMode = useCallback(async () => {
     if (overlayDispatch.readerContentRef.current) {
+      readerReqSeqRef.current += 1;
       overlayDispatch.setReaderContent(null);
       return;
     }
@@ -1161,15 +1207,28 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
       telemetryDispatch.showToast(translateCached(langRef.current, 'reader.webOnly'));
       return;
     }
+    const seq = ++readerReqSeqRef.current;
+    const tabIdAtStart = currentTab.id;
+    const urlAtStart = currentTab.url;
     try {
       const content = await api.tabs.getReaderContent(currentTab.id);
+      if (
+        !mountedRef.current ||
+        readerReqSeqRef.current !== seq ||
+        activeTabRef.current?.id !== tabIdAtStart ||
+        activeTabRef.current?.url !== urlAtStart
+      ) {
+        return;
+      }
       if (content) {
         overlayDispatch.setReaderContent(content);
       } else {
         telemetryDispatch.showToast(translateCached(langRef.current, 'reader.extractFailed'));
       }
     } catch {
-      telemetryDispatch.showToast(translateCached(langRef.current, 'reader.unavailable'));
+      if (mountedRef.current && readerReqSeqRef.current === seq) {
+        telemetryDispatch.showToast(translateCached(langRef.current, 'reader.unavailable'));
+      }
     }
   }, [api, overlayDispatch, telemetryDispatch]);
 
@@ -1276,7 +1335,9 @@ const TabsProvider: React.FC<{ api?: AetherAPI; children: React.ReactNode }> = (
           <BookmarksContext.Provider value={bookmarksValue}>
             <FindResultContext.Provider value={findResultValue}>
               <TranslateStatesContext.Provider value={translateStatesValue}>
-                <TabsCoreContext.Provider value={coreValue}>{children}</TabsCoreContext.Provider>
+                <TabsRefContext.Provider value={tabsRef}>
+                  <TabsCoreContext.Provider value={coreValue}>{children}</TabsCoreContext.Provider>
+                </TabsRefContext.Provider>
               </TranslateStatesContext.Provider>
             </FindResultContext.Provider>
           </BookmarksContext.Provider>

@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   SUPPORTED_LANGUAGES,
   TRANSLATE_TARGET_LANGUAGES,
@@ -14,7 +22,8 @@ import {
 } from './localeCache';
 import {
   SettingsContext,
-  TabsCoreContext,
+  SettingsDispatchContext,
+  TelemetryDispatchContext,
   useApi,
   useSettingsCore,
 } from '../store/useBrowserStore';
@@ -53,20 +62,29 @@ const I18nContext = createContext<I18nContextValue | null>(null);
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const api = useApi();
-  const { settings } = useSettingsCore();
-  const tabsCore = useContext(TabsCoreContext);
+  const { settings, hydrated } = useSettingsCore();
   const legacySettings = useContext(SettingsContext);
-  const hasLoadedSettings = Boolean(legacySettings) || Boolean(tabsCore?.ready);
+  const settingsDispatch = useContext(SettingsDispatchContext);
+  const telemetryDispatch = useContext(TelemetryDispatchContext);
+  const hasLoadedSettings = Boolean(legacySettings) || Boolean(hydrated);
   const settingsLang = settings.language;
   const [lang, setLangState] = useState<LanguageCode>(() =>
     hasLoadedSettings && settingsLang ? normalizeLang(settingsLang) : getSavedLang()
   );
+  const localLangRef = useRef<LanguageCode>(lang);
+  localLangRef.current = lang;
+  const langSeqRef = useRef(0);
   const [localeRevision, setLocaleRevision] = useState(0);
 
   // Sync when settings.language arrives from native Rust / Electron backend
   useEffect(() => {
     if (hasLoadedSettings && settingsLang) {
       const normalized = normalizeLang(settingsLang);
+      langSeqRef.current += 1;
+      localLangRef.current = normalized;
+      if (settingsDispatch?.langRef) {
+        settingsDispatch.langRef.current = normalized;
+      }
       setLangState(normalized);
       try {
         localStorage.setItem(LANG_STORAGE_KEY, normalized);
@@ -74,9 +92,9 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // ignore
       }
     }
-  }, [hasLoadedSettings, settingsLang]);
+  }, [hasLoadedSettings, settingsLang, settingsDispatch]);
 
-  // Dynamically load active non-English locale on demand and cache it
+  // Dynamically load active locale on demand and cache it (with en fallback)
   useEffect(() => {
     if (getCachedLocale(lang)) return;
     let active = true;
@@ -84,7 +102,15 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
       .then(() => {
         if (active) setLocaleRevision((v) => v + 1);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (lang !== 'en' && !getCachedLocale('en')) {
+          void loadLocale('en')
+            .then(() => {
+              if (active) setLocaleRevision((v) => v + 1);
+            })
+            .catch(() => {});
+        }
+      });
     return () => {
       active = false;
     };
@@ -92,17 +118,38 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const setLang = useCallback(
     (code: LanguageCode) => {
+      const seq = ++langSeqRef.current;
+      const prevLang = localLangRef.current;
+      localLangRef.current = code;
+      if (settingsDispatch?.langRef) {
+        settingsDispatch.langRef.current = code;
+      }
       setLangState(code);
       try {
         localStorage.setItem(LANG_STORAGE_KEY, code);
       } catch {
         // ignore
       }
-      api.settings
-        .update({ language: code })
-        .catch(() => {});
+      api.settings.update({ language: code }).catch((err) => {
+        console.warn('[i18n] Failed to persist language setting:', err);
+        if (langSeqRef.current !== seq) return;
+        localLangRef.current = prevLang;
+        if (settingsDispatch?.langRef) {
+          settingsDispatch.langRef.current = prevLang;
+        }
+        setLangState(prevLang);
+        try {
+          localStorage.setItem(LANG_STORAGE_KEY, prevLang);
+        } catch {
+          // ignore
+        }
+        telemetryDispatch?.showToast(
+          translateCached(prevLang, 'common.actionFailed'),
+          'error'
+        );
+      });
     },
-    [api]
+    [api, settingsDispatch, telemetryDispatch]
   );
 
   const t = useCallback(

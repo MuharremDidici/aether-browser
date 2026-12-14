@@ -120,10 +120,16 @@ export function collectDownloadNotifications(
         terminalIds.add(dl.id);
         events.push({ type: 'interrupted', item: dl });
       }
+    } else if (dl.state === 'paused') {
+      startedIds.add(dl.id);
     } else if (dl.state === 'cancelled') {
       startedIds.add(dl.id);
       terminalIds.add(dl.id);
     }
+  }
+
+  if (!markUnread && !downloads.some((d) => d.state === 'completed')) {
+    clearUnread = true;
   }
 
   const currentIds = new Set(downloads.map((d) => d.id));

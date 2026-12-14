@@ -342,6 +342,9 @@ export function useTabDrag({
       let lastClientY = startY;
       let pendingEv: PointerEvent | null = null;
       let lastHoverSent = false;
+      let lastDetaching = false;
+      let baselineCandidates: TabCandidateRect[] | null = null;
+      let baselineScrollOffset = initialScrollOffset;
 
       const getElementTransformOffset = (el: HTMLElement): { tx: number; ty: number } => {
         if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
@@ -396,6 +399,28 @@ export function useTabDrag({
         return list;
       };
 
+      const getAdjustedCandidates = (scrollDelta: number): TabCandidateRect[] => {
+        const base = baselineCandidates ?? collectCandidates();
+        if (scrollDelta === 0) return base;
+        return base.map((c) =>
+          orientation === 'horizontal'
+            ? {
+                ...c,
+                start: c.start - scrollDelta,
+                end: c.end - scrollDelta,
+                left: typeof c.left === 'number' ? c.left - scrollDelta : c.left,
+                right: typeof c.right === 'number' ? c.right - scrollDelta : c.right,
+              }
+            : {
+                ...c,
+                start: c.start - scrollDelta,
+                end: c.end - scrollDelta,
+                top: typeof c.top === 'number' ? c.top - scrollDelta : c.top,
+                bottom: typeof c.bottom === 'number' ? c.bottom - scrollDelta : c.bottom,
+              }
+        );
+      };
+
       const stopAutoScroll = () => {
         if (autoScrollRafId) {
           window.cancelAnimationFrame(autoScrollRafId);
@@ -403,7 +428,159 @@ export function useTabDrag({
         }
       };
 
+      const computeAutoScrollStep = (
+        isDetaching: boolean,
+        knownStripRect?: StripBounds
+      ): { dx: number; dy: number } => {
+        const stripEl = stripRef.current;
+        if (isDetaching || !stripEl) return { dx: 0, dy: 0 };
+        const stripRect = knownStripRect ?? stripEl.getBoundingClientRect();
+        const edgePx = 36;
+        if (orientation === 'horizontal' && stripEl.scrollWidth > stripEl.clientWidth) {
+          if (lastClientX < stripRect.left + edgePx) {
+            const ratio = Math.min(1, (stripRect.left + edgePx - lastClientX) / edgePx);
+            return { dx: -Math.max(3, Math.round(ratio * 14)), dy: 0 };
+          }
+          if (lastClientX > stripRect.right - edgePx) {
+            const ratio = Math.min(1, (lastClientX - (stripRect.right - edgePx)) / edgePx);
+            return { dx: Math.max(3, Math.round(ratio * 14)), dy: 0 };
+          }
+        } else if (orientation === 'vertical' && stripEl.scrollHeight > stripEl.clientHeight) {
+          if (lastClientY < stripRect.top + edgePx) {
+            const ratio = Math.min(1, (stripRect.top + edgePx - lastClientY) / edgePx);
+            return { dx: 0, dy: -Math.max(3, Math.round(ratio * 14)) };
+          }
+          if (lastClientY > stripRect.bottom - edgePx) {
+            const ratio = Math.min(1, (lastClientY - (stripRect.bottom - edgePx)) / edgePx);
+            return { dx: 0, dy: Math.max(3, Math.round(ratio * 14)) };
+          }
+        }
+        return { dx: 0, dy: 0 };
+      };
+
+      const updateDragSnapshot = (cx: number, cy: number, isDetaching: boolean) => {
+        const stripEl = stripRef.current;
+        const currentScrollOffset = stripEl
+          ? orientation === 'horizontal'
+            ? stripEl.scrollLeft
+            : stripEl.scrollTop
+          : 0;
+        const baselineDelta = currentScrollOffset - baselineScrollOffset;
+        const pointerScrollDelta = currentScrollOffset - initialScrollOffset;
+
+        const candidates = isDetaching ? [] : getAdjustedCandidates(baselineDelta);
+        const dropTarget = isDetaching
+          ? null
+          : resolveTabDropTarget({
+              pointerPos: orientation === 'horizontal' ? cx : cy,
+              pointerX: cx,
+              pointerY: cy,
+              candidates,
+              draggedTabId: tab.id,
+              draggedIsPinned: tab.isPinned,
+            });
+
+        const matching = candidates.filter((c) => c.isPinned === tab.isPinned);
+        const is2DGrid = is2DGridLayout(matching);
+        const draggedIndex = matching.findIndex((c) => c.tabId === tab.id);
+        let targetIndex = draggedIndex;
+        if (dropTarget && draggedIndex !== -1) {
+          const hoveredIdx = matching.findIndex((c) => c.tabId === dropTarget.targetTabId);
+          if (hoveredIdx !== -1) {
+            if (draggedIndex < hoveredIdx) {
+              targetIndex = dropTarget.placeAfter ? hoveredIdx : hoveredIdx - 1;
+            } else {
+              targetIndex = dropTarget.placeAfter ? hoveredIdx + 1 : hoveredIdx;
+            }
+          }
+        }
+
+        let gridSlotOffsets: Record<string, { dx: number; dy: number }> | undefined;
+        if (is2DGrid && !isDetaching && draggedIndex !== -1 && targetIndex !== -1) {
+          gridSlotOffsets = {};
+          if (draggedIndex < targetIndex) {
+            for (let i = draggedIndex + 1; i <= targetIndex && i < matching.length; i++) {
+              const cur = matching[i];
+              const dst = matching[i - 1];
+              if (
+                cur &&
+                dst &&
+                typeof cur.left === 'number' &&
+                typeof cur.top === 'number' &&
+                typeof dst.left === 'number' &&
+                typeof dst.top === 'number'
+              ) {
+                gridSlotOffsets[cur.tabId] = { dx: dst.left - cur.left, dy: dst.top - cur.top };
+              }
+            }
+          } else if (draggedIndex > targetIndex) {
+            for (let i = targetIndex; i < draggedIndex && i + 1 < matching.length; i++) {
+              const cur = matching[i];
+              const dst = matching[i + 1];
+              if (
+                cur &&
+                dst &&
+                typeof cur.left === 'number' &&
+                typeof cur.top === 'number' &&
+                typeof dst.left === 'number' &&
+                typeof dst.top === 'number'
+              ) {
+                gridSlotOffsets[cur.tabId] = { dx: dst.left - cur.left, dy: dst.top - cur.top };
+              }
+            }
+          }
+        }
+
+        const rawDeltaX = cx - startX + (orientation === 'horizontal' ? pointerScrollDelta : 0);
+        const rawDeltaY = cy - startY + (orientation === 'vertical' ? pointerScrollDelta : 0);
+
+        const nextState: ActiveTabDragState = {
+          tabId: tab.id,
+          tab,
+          clientX: cx,
+          clientY: cy,
+          deltaX: is2DGrid || orientation === 'horizontal' ? rawDeltaX : 0,
+          deltaY: is2DGrid || orientation === 'vertical' ? rawDeltaY : 0,
+          draggedSize,
+          draggedIndex,
+          targetIndex,
+          isDetaching,
+          dropTarget,
+          is2DGrid,
+          gridSlotOffsets,
+        };
+        latestState = nextState;
+        setDragState(nextState);
+        if (isDetaching || lastDetaching) {
+          window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+        }
+        lastDetaching = isDetaching;
+      };
+
+      // Smooth continuous rAF edge auto-scroll reading fresh strip rect on each tick
+      const stepAutoScroll = () => {
+        autoScrollRafId = 0;
+        const stripEl = stripRef.current;
+        if (!active || !stripEl || lastDetaching) return;
+        const { dx, dy } = computeAutoScrollStep(false);
+        if (dx === 0 && dy === 0) return;
+        const beforeLeft = stripEl.scrollLeft;
+        const beforeTop = stripEl.scrollTop;
+        if (dx !== 0) stripEl.scrollLeft += dx;
+        if (dy !== 0) stripEl.scrollTop += dy;
+        if (stripEl.scrollLeft !== beforeLeft || stripEl.scrollTop !== beforeTop) {
+          updateDragSnapshot(lastClientX, lastClientY, false);
+          autoScrollRafId = window.requestAnimationFrame(stepAutoScroll);
+        }
+      };
+
       const cleanup = () => {
+        const wasActive = active;
+        const wasDetaching = lastDetaching;
+        active = false;
+        latestState = null;
+        lastDetaching = false;
+        baselineCandidates = null;
         if (rafId) {
           window.cancelAnimationFrame(rafId);
           rafId = 0;
@@ -416,7 +593,7 @@ export function useTabDrag({
         window.removeEventListener('keydown', onKeyDown, true);
         window.removeEventListener('blur', onCancel);
         document.removeEventListener('visibilitychange', onVisibilityChange);
-        if (active) {
+        if (wasActive) {
           try {
             if (sourceEl.hasPointerCapture?.(pointerId)) {
               sourceEl.releasePointerCapture(pointerId);
@@ -430,12 +607,16 @@ export function useTabDrag({
           }
           document.body.style.userSelect = prevUserSelect;
           lastDragEndedAtRef.current = Date.now();
+          setDragState(null);
+          if (wasDetaching) {
+            window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
+          }
+        } else {
+          setDragState(null);
         }
         if (cleanupRef.current === cleanup) {
           cleanupRef.current = null;
         }
-        setDragState(null);
-        window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
       };
 
       const onCancel = (ev?: Event) => {
@@ -468,6 +649,12 @@ export function useTabDrag({
         if (!active) {
           if (dist < DRAG_ACTIVATION_PX) return;
           active = true;
+          baselineScrollOffset = stripRef.current
+            ? orientation === 'horizontal'
+              ? stripRef.current.scrollLeft
+              : stripRef.current.scrollTop
+            : 0;
+          baselineCandidates = collectCandidates();
           try {
             sourceEl.setPointerCapture?.(pointerId);
           } catch {
@@ -510,142 +697,9 @@ export function useTabDrag({
         lastClientX = ev.clientX;
         lastClientY = ev.clientY;
 
-        const computeAutoScrollStep = (): { dx: number; dy: number } => {
-          if (isDetaching || !stripEl) return { dx: 0, dy: 0 };
-          const edgePx = 36;
-          if (orientation === 'horizontal' && stripEl.scrollWidth > stripEl.clientWidth) {
-            if (lastClientX < stripRect.left + edgePx) {
-              const ratio = Math.min(1, (stripRect.left + edgePx - lastClientX) / edgePx);
-              return { dx: -Math.max(3, Math.round(ratio * 14)), dy: 0 };
-            }
-            if (lastClientX > stripRect.right - edgePx) {
-              const ratio = Math.min(1, (lastClientX - (stripRect.right - edgePx)) / edgePx);
-              return { dx: Math.max(3, Math.round(ratio * 14)), dy: 0 };
-            }
-          } else if (orientation === 'vertical' && stripEl.scrollHeight > stripEl.clientHeight) {
-            if (lastClientY < stripRect.top + edgePx) {
-              const ratio = Math.min(1, (stripRect.top + edgePx - lastClientY) / edgePx);
-              return { dx: 0, dy: -Math.max(3, Math.round(ratio * 14)) };
-            }
-            if (lastClientY > stripRect.bottom - edgePx) {
-              const ratio = Math.min(1, (lastClientY - (stripRect.bottom - edgePx)) / edgePx);
-              return { dx: 0, dy: Math.max(3, Math.round(ratio * 14)) };
-            }
-          }
-          return { dx: 0, dy: 0 };
-        };
+        updateDragSnapshot(ev.clientX, ev.clientY, isDetaching);
 
-        const updateDragSnapshot = (cx: number, cy: number) => {
-          const currentScrollOffset = stripEl
-            ? orientation === 'horizontal'
-              ? stripEl.scrollLeft
-              : stripEl.scrollTop
-            : 0;
-          const scrollDelta = currentScrollOffset - initialScrollOffset;
-
-          const candidates = isDetaching ? [] : collectCandidates();
-          const dropTarget = isDetaching
-            ? null
-            : resolveTabDropTarget({
-                pointerPos: orientation === 'horizontal' ? cx : cy,
-                pointerX: cx,
-                pointerY: cy,
-                candidates,
-                draggedTabId: tab.id,
-                draggedIsPinned: tab.isPinned,
-              });
-
-          const matching = candidates.filter((c) => c.isPinned === tab.isPinned);
-          const is2DGrid = is2DGridLayout(matching);
-          const draggedIndex = matching.findIndex((c) => c.tabId === tab.id);
-          let targetIndex = draggedIndex;
-          if (dropTarget && draggedIndex !== -1) {
-            const hoveredIdx = matching.findIndex((c) => c.tabId === dropTarget.targetTabId);
-            if (hoveredIdx !== -1) {
-              if (draggedIndex < hoveredIdx) {
-                targetIndex = dropTarget.placeAfter ? hoveredIdx : hoveredIdx - 1;
-              } else {
-                targetIndex = dropTarget.placeAfter ? hoveredIdx + 1 : hoveredIdx;
-              }
-            }
-          }
-
-          let gridSlotOffsets: Record<string, { dx: number; dy: number }> | undefined;
-          if (is2DGrid && !isDetaching && draggedIndex !== -1 && targetIndex !== -1) {
-            gridSlotOffsets = {};
-            if (draggedIndex < targetIndex) {
-              for (let i = draggedIndex + 1; i <= targetIndex && i < matching.length; i++) {
-                const cur = matching[i];
-                const dst = matching[i - 1];
-                if (
-                  cur &&
-                  dst &&
-                  typeof cur.left === 'number' &&
-                  typeof cur.top === 'number' &&
-                  typeof dst.left === 'number' &&
-                  typeof dst.top === 'number'
-                ) {
-                  gridSlotOffsets[cur.tabId] = { dx: dst.left - cur.left, dy: dst.top - cur.top };
-                }
-              }
-            } else if (draggedIndex > targetIndex) {
-              for (let i = targetIndex; i < draggedIndex && i + 1 < matching.length; i++) {
-                const cur = matching[i];
-                const dst = matching[i + 1];
-                if (
-                  cur &&
-                  dst &&
-                  typeof cur.left === 'number' &&
-                  typeof cur.top === 'number' &&
-                  typeof dst.left === 'number' &&
-                  typeof dst.top === 'number'
-                ) {
-                  gridSlotOffsets[cur.tabId] = { dx: dst.left - cur.left, dy: dst.top - cur.top };
-                }
-              }
-            }
-          }
-
-          const rawDeltaX = cx - startX + (orientation === 'horizontal' ? scrollDelta : 0);
-          const rawDeltaY = cy - startY + (orientation === 'vertical' ? scrollDelta : 0);
-
-          const nextState: ActiveTabDragState = {
-            tabId: tab.id,
-            tab,
-            clientX: cx,
-            clientY: cy,
-            deltaX: is2DGrid || orientation === 'horizontal' ? rawDeltaX : 0,
-            deltaY: is2DGrid || orientation === 'vertical' ? rawDeltaY : 0,
-            draggedSize,
-            draggedIndex,
-            targetIndex,
-            isDetaching,
-            dropTarget,
-            is2DGrid,
-            gridSlotOffsets,
-          };
-          latestState = nextState;
-          setDragState(nextState);
-          window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
-        };
-
-        // Smooth continuous rAF edge auto-scroll for both horizontal & vertical strips
-        const stepAutoScroll = () => {
-          autoScrollRafId = 0;
-          if (!active || !stripEl) return;
-          const { dx, dy } = computeAutoScrollStep();
-          if (dx === 0 && dy === 0) return;
-          const beforeLeft = stripEl.scrollLeft;
-          const beforeTop = stripEl.scrollTop;
-          if (dx !== 0) stripEl.scrollLeft += dx;
-          if (dy !== 0) stripEl.scrollTop += dy;
-          if (stripEl.scrollLeft !== beforeLeft || stripEl.scrollTop !== beforeTop) {
-            updateDragSnapshot(lastClientX, lastClientY);
-            autoScrollRafId = window.requestAnimationFrame(stepAutoScroll);
-          }
-        };
-
-        const { dx: needScrollX, dy: needScrollY } = computeAutoScrollStep();
+        const { dx: needScrollX, dy: needScrollY } = computeAutoScrollStep(isDetaching, stripRect);
         if (needScrollX !== 0 || needScrollY !== 0) {
           if (!autoScrollRafId) {
             autoScrollRafId = window.requestAnimationFrame(stepAutoScroll);
@@ -653,8 +707,6 @@ export function useTabDrag({
         } else {
           stopAutoScroll();
         }
-
-        updateDragSnapshot(ev.clientX, ev.clientY);
       };
 
       const onPointerMove = (ev: PointerEvent) => {
@@ -684,9 +736,10 @@ export function useTabDrag({
           processPointerMove(pendingEv);
           pendingEv = null;
         }
+        const wasActive = active;
         const finalState = latestState;
         cleanup();
-        if (!active || !finalState) return;
+        if (!wasActive || !finalState) return;
         if (finalState.isDetaching && totalCountRef.current > 1) {
           void onDetachRef.current(tab.id, {
             screenX: Math.round(ev.screenX),

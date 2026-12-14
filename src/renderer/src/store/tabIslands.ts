@@ -10,6 +10,10 @@ export interface TabIslandState {
   collapsedDomains: Record<string, boolean>;
 }
 
+function isEphemeralIslandId(domain: string): boolean {
+  return domain.startsWith('isl-');
+}
+
 function loadUngroupedDomains(): string[] {
   try {
     if (typeof localStorage === 'undefined') return [];
@@ -17,7 +21,10 @@ function loadUngroupedDomains(): string[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed)
-      ? parsed.filter((item): item is string => typeof item === 'string' && item.length > 0)
+      ? parsed.filter(
+          (item): item is string =>
+            typeof item === 'string' && item.length > 0 && !isEphemeralIslandId(item)
+        )
       : [];
   } catch {
     return [];
@@ -27,7 +34,8 @@ function loadUngroupedDomains(): string[] {
 function saveUngroupedDomains(domains: string[]): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(UNGROUPED_ISLANDS_STORAGE_KEY, JSON.stringify(domains));
+    const persistent = domains.filter((d) => !isEphemeralIslandId(d));
+    localStorage.setItem(UNGROUPED_ISLANDS_STORAGE_KEY, JSON.stringify(persistent));
   } catch {
     // ignore storage errors
   }

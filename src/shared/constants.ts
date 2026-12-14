@@ -16,12 +16,8 @@ import type { ShieldConfig } from './security-types';
 export const APP_NAME = 'Aether Browser';
 export const APP_VERSION = '2.6.7';
 export const INTERNAL_NEW_TAB_URL = 'aether://newtab';
-export const INTERNAL_ERROR_URL = 'aether://error';
 export const INTERNAL_PROTOCOL = 'aether:';
-export const INTERNAL_URLS = {
-  NEW_TAB: INTERNAL_NEW_TAB_URL,
-  ERROR: INTERNAL_ERROR_URL,
-} as const;
+export const BOOKMARKS_BAR_FOLDER_ID = 'Bookmarks Bar';
 
 export const DEFAULT_SHIELD_CONFIG: ShieldConfig = {
   enabled: true,
@@ -357,8 +353,6 @@ export const DANGEROUS_DOWNLOAD_EXTENSIONS = new Set<string>([
 
 export const MIN_ZOOM_FACTOR = 0.25;
 export const MAX_ZOOM_FACTOR = 3.0;
-export const MAX_CLOSED_TABS = 30;
-export const MAX_HISTORY_ENTRIES = 5000;
 
 export const TOR_EXIT_COUNTRIES: ReadonlyArray<{ code: string; label: string }> = [
   { code: 'CA', label: 'Canada (CA)' },

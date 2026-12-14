@@ -37,7 +37,7 @@ function detectFileCategory(filename: string, mimeType: string): FileCategory {
   if (
     mime === 'application/pdf' ||
     mime.startsWith('text/') ||
-    /\.(pdf|docx?|xlsx?|pptx?|txt|md|csv|rtf)$/.test(lower)
+    /\.(pdf|docx?|xlsx?|pptx?|txt|csv|rtf)$/.test(lower)
   ) {
     return 'document';
   }

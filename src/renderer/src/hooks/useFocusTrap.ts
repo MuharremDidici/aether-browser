@@ -6,6 +6,8 @@ const FOCUSABLE_SELECTOR = [
   'input:not([disabled]):not([type="hidden"])',
   'select:not([disabled])',
   'textarea:not([disabled])',
+  '[contenteditable]:not([contenteditable="false"])',
+  'details > summary:first-of-type',
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
@@ -22,7 +24,13 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
     }
     if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
       const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.visibility === 'collapse'
+      ) {
+        return false;
+      }
       if (el === document.activeElement) return true;
       if (el.offsetParent !== null) return true;
       if (style.position === 'fixed') return true;
@@ -54,12 +62,20 @@ export function useFocusTrap(
 ): void {
   const { initialFocusRef, onEscape, autoFocus = true } = options;
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const restoreRafIdRef = useRef<number>(0);
   const onEscapeRef = useRef(onEscape);
   onEscapeRef.current = onEscape;
+  const initialFocusRefRef = useRef(initialFocusRef);
+  initialFocusRefRef.current = initialFocusRef;
+  const autoFocusRef = useRef(autoFocus);
+  autoFocusRef.current = autoFocus;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
 
     const trapId = Symbol('focus-trap');
     activeTrapStack.push(trapId);
@@ -69,15 +85,18 @@ export function useFocusTrap(
       restoreRafIdRef.current = 0;
     }
 
-    previousFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
 
     let rafId = 0;
-    if (autoFocus) {
+    if (autoFocusRef.current) {
       rafId = window.requestAnimationFrame(() => {
         const container = containerRef.current;
         if (!container) return;
-        const preferred = initialFocusRef?.current;
+        const preferred = initialFocusRefRef.current?.current;
         if (preferred && container.contains(preferred)) {
           preferred.focus();
           return;
@@ -97,7 +116,7 @@ export function useFocusTrap(
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (activeTrapStack[activeTrapStack.length - 1] !== trapId) return;
-      if (e.isComposing) return;
+      if (e.isComposing || e.defaultPrevented) return;
       const container = containerRef.current;
       if (!container) return;
 
@@ -137,14 +156,15 @@ export function useFocusTrap(
       }
     };
 
-    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keydown', onKeyDown, false);
     return () => {
       const stackIdx = activeTrapStack.lastIndexOf(trapId);
       if (stackIdx !== -1) {
         activeTrapStack.splice(stackIdx, 1);
       }
       if (rafId) window.cancelAnimationFrame(rafId);
-      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keydown', onKeyDown, false);
+      wasOpenRef.current = false;
       const prev = previousFocusRef.current;
       previousFocusRef.current = null;
       const trappedContainer = containerRef.current;
@@ -164,5 +184,5 @@ export function useFocusTrap(
         });
       }
     };
-  }, [isOpen, containerRef, initialFocusRef, autoFocus]);
+  }, [isOpen, containerRef]);
 }
