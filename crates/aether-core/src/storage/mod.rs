@@ -8,15 +8,16 @@ pub use history_downloads::is_transient_auth_or_redirect_url;
 
 use crate::models::{
     default_workspaces, now_millis, Bookmark, BrowserSettings, DownloadItem, HistoryEntry,
-    ReadingListItem, SessionData, SessionSnapshot, SiteBoostConfig, SitePermissionEntry,
-    TabGroup, Workspace,
+    ReadingListItem, SessionData, SessionSnapshot, SiteBoostConfig, SitePermissionEntry, TabGroup,
+    Workspace,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -117,6 +118,28 @@ impl BackgroundWriter {
         self.schedule_owned(path, data.clone(), pretty);
     }
 
+    pub(crate) fn schedule_arc<T: Serialize + Send + Sync + 'static>(
+        &self,
+        path: PathBuf,
+        data: Arc<T>,
+        pretty: bool,
+    ) {
+        let job: WriteJob = Box::new(move || {
+            if pretty {
+                serde_json::to_string_pretty(&*data)
+            } else {
+                serde_json::to_string(&*data)
+            }
+        });
+        if let Err(mpsc::SendError(WriteCmd::Enqueue { path, job })) =
+            self.tx.send(WriteCmd::Enqueue { path, job })
+        {
+            if let Ok(payload) = job() {
+                let _ = write_string_atomic(&path, &payload);
+            }
+        }
+    }
+
     pub(crate) fn schedule_owned<T: Serialize + Send + 'static>(
         &self,
         path: PathBuf,
@@ -163,17 +186,18 @@ pub struct StorageManager {
     pub(crate) unclean_shutdown_detected: bool,
     pub(crate) settings: BrowserSettings,
     pub(crate) settings_encrypted_ai_key_raw: Option<String>,
-    pub(crate) bookmarks: Vec<Bookmark>,
-    pub(crate) history: Vec<HistoryEntry>,
-    pub(crate) workspaces: Vec<Workspace>,
-    pub(crate) tab_groups: Vec<TabGroup>,
+    pub(crate) settings_encrypted_proxy_url_raw: Option<String>,
+    pub(crate) bookmarks: Arc<Vec<Bookmark>>,
+    pub(crate) history: Arc<Vec<HistoryEntry>>,
+    pub(crate) workspaces: Arc<Vec<Workspace>>,
+    pub(crate) tab_groups: Arc<Vec<TabGroup>>,
     pub(crate) session: Option<SessionData>,
-    pub(crate) reading_list: Vec<ReadingListItem>,
+    pub(crate) reading_list: Arc<Vec<ReadingListItem>>,
     pub(crate) quick_notes: String,
-    pub(crate) boosts: HashMap<String, SiteBoostConfig>,
-    pub(crate) session_snapshots: Vec<SessionSnapshot>,
-    pub(crate) permissions: Vec<SitePermissionEntry>,
-    pub(crate) downloads: Vec<DownloadItem>,
+    pub(crate) boosts: Arc<HashMap<String, SiteBoostConfig>>,
+    pub(crate) session_snapshots: Arc<Vec<SessionSnapshot>>,
+    pub(crate) permissions: Arc<Vec<SitePermissionEntry>>,
+    pub(crate) downloads: Arc<Vec<DownloadItem>>,
     pub(crate) last_download_persist_at: Option<Instant>,
     pub(crate) downloads_dirty: bool,
 }
@@ -193,6 +217,7 @@ impl StorageManager {
         let settings_path = data_dir.join("settings.json");
         let mut settings: BrowserSettings = read_json(&settings_path).unwrap_or_default();
         let mut settings_encrypted_ai_key_raw: Option<String> = None;
+        let mut settings_encrypted_proxy_url_raw: Option<String> = None;
         let mut migrate_plaintext_secret = false;
         if !settings.ai_api_key.is_empty() {
             if crate::secrets::is_encrypted_secret(&settings.ai_api_key) {
@@ -211,11 +236,30 @@ impl StorageManager {
                 migrate_plaintext_secret = true;
             }
         }
+        if !settings.tunnel.custom_proxy_url.is_empty() {
+            if crate::secrets::is_encrypted_secret(&settings.tunnel.custom_proxy_url) {
+                let raw_cipher = settings.tunnel.custom_proxy_url.clone();
+                match crate::secrets::decrypt_secret(&raw_cipher) {
+                    Ok(plain) => settings.tunnel.custom_proxy_url = plain,
+                    Err(_) => {
+                        settings_encrypted_proxy_url_raw = Some(raw_cipher);
+                        settings.tunnel.custom_proxy_url.clear();
+                    }
+                }
+            } else {
+                // Legacy plaintext proxy URL on disk: keep decrypted in memory and auto-migrate.
+                migrate_plaintext_secret = true;
+            }
+        }
         if migrate_plaintext_secret {
-            if let Ok(disk_settings) =
-                settings_workspaces::encrypt_settings_for_disk(&settings, None)
-            {
-                if disk_settings.ai_api_key != settings.ai_api_key {
+            if let Ok(disk_settings) = settings_workspaces::encrypt_settings_for_disk(
+                &settings,
+                settings_encrypted_ai_key_raw.as_deref(),
+                settings_encrypted_proxy_url_raw.as_deref(),
+            ) {
+                if disk_settings.ai_api_key != settings.ai_api_key
+                    || disk_settings.tunnel.custom_proxy_url != settings.tunnel.custom_proxy_url
+                {
                     let _ = write_json_atomic(&settings_path, &disk_settings);
                 }
             }
@@ -246,8 +290,11 @@ impl StorageManager {
         if workspaces.is_empty() {
             workspaces = default_workspaces();
         }
-        let unclean_shutdown_detected =
-            sentinel_exists || session.as_ref().map(|s| s.unclean_shutdown).unwrap_or(false);
+        let unclean_shutdown_detected = sentinel_exists
+            || session
+                .as_ref()
+                .map(|s| s.unclean_shutdown)
+                .unwrap_or(false);
 
         Self {
             data_dir,
@@ -255,17 +302,18 @@ impl StorageManager {
             unclean_shutdown_detected,
             settings,
             settings_encrypted_ai_key_raw,
-            bookmarks,
-            history,
-            workspaces,
-            tab_groups,
+            settings_encrypted_proxy_url_raw,
+            bookmarks: Arc::new(bookmarks),
+            history: Arc::new(history),
+            workspaces: Arc::new(workspaces),
+            tab_groups: Arc::new(tab_groups),
             session,
-            reading_list,
+            reading_list: Arc::new(reading_list),
             quick_notes,
-            boosts,
-            session_snapshots,
-            permissions,
-            downloads,
+            boosts: Arc::new(boosts),
+            session_snapshots: Arc::new(session_snapshots),
+            permissions: Arc::new(permissions),
+            downloads: Arc::new(downloads),
             last_download_persist_at: None,
             downloads_dirty: false,
         }
@@ -298,8 +346,11 @@ impl StorageManager {
                 .schedule(self.data_dir.join("session.json"), s, false);
         }
         if self.downloads_dirty {
-            self.writer
-                .schedule(self.data_dir.join("downloads.json"), &self.downloads, false);
+            self.writer.schedule_arc(
+                self.data_dir.join("downloads.json"),
+                Arc::clone(&self.downloads),
+                false,
+            );
             self.downloads_dirty = false;
         }
         self.flush();
@@ -376,9 +427,10 @@ fn move_file_replace_atomic_win32(tmp: &Path, dest: &Path) -> std::io::Result<()
     Err(std::io::Error::other("MoveFileExW retries exhausted"))
 }
 
-/// Atomically writes `bytes` to `path` via a synced temp file + OS atomic replace (`MoveFileExW` on Windows).
+/// Atomically writes `bytes` to `path` via a synced temp file (`create_new`, `0o600` on Unix)
+/// + OS atomic replace (`MoveFileExW` on Windows, `rename` + parent dir `fsync` on Unix).
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     let ext = path
@@ -389,7 +441,14 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(ext);
 
     let write_res = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp)?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())
@@ -407,6 +466,17 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Err(err) = replace_res {
         let _ = fs::remove_file(&tmp);
         return Err(err);
+    }
+
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
     }
     Ok(())
 }
@@ -440,6 +510,26 @@ mod tests {
         let bak_path = dir.join("settings.json.corrupt.bak");
         assert!(bak_path.is_file(), "expected settings.json.corrupt.bak");
         assert_eq!(fs::read_to_string(&bak_path).unwrap(), corrupt_payload);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_bytes_atomic_writes_overwrites_and_handles_relative_paths() {
+        let dir = std::env::temp_dir().join(format!("aether-atomic-write-{}", Uuid::new_v4()));
+        let target = dir.join("nested").join("vault.json");
+        write_bytes_atomic(&target, b"first-payload").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first-payload");
+
+        write_bytes_atomic(&target, b"second-payload").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second-payload");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

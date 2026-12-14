@@ -36,6 +36,7 @@ pub struct TelemetryCollector {
     owned_pids: HashMap<u32, ProcessRole>,
     tab_map: HashMap<u32, (String, String)>,
     tracked_pids: Vec<Pid>,
+    tracked_start_times: HashMap<u32, u64>,
     tick_count: u64,
     logical_cpus: f32,
 }
@@ -194,6 +195,7 @@ impl TelemetryCollector {
             owned_pids: HashMap::new(),
             tab_map: HashMap::new(),
             tracked_pids: vec![self_pid],
+            tracked_start_times: HashMap::new(),
             tick_count: 0,
             logical_cpus,
         }
@@ -207,6 +209,15 @@ impl TelemetryCollector {
     ) {
         self.owned_pids = roles;
         self.tab_map = tab_map;
+        self.tracked_start_times
+            .retain(|pid, _| self.owned_pids.contains_key(pid));
+        for &pid in self.owned_pids.keys() {
+            if let Some(proc_) = self.sys.process(Pid::from_u32(pid)) {
+                self.tracked_start_times
+                    .entry(pid)
+                    .or_insert_with(|| proc_.start_time());
+            }
+        }
         self.rebuild_tracked_pid_list();
     }
 
@@ -222,9 +233,33 @@ impl TelemetryCollector {
             self.tab_map.insert(pid, info);
         }
         let p = Pid::from_u32(pid);
+        if let Some(proc_) = self.sys.process(p) {
+            self.tracked_start_times.insert(pid, proc_.start_time());
+        } else {
+            self.tracked_start_times.remove(&pid);
+        }
         if !self.tracked_pids.contains(&p) {
             self.tracked_pids.push(p);
         }
+    }
+
+    fn is_pid_reused(&self, pid: u32, actual_start_time: u64) -> bool {
+        self.tracked_start_times
+            .get(&pid)
+            .is_some_and(|&expected| expected != actual_start_time)
+    }
+
+    fn evict_pids(&mut self, pids: &[u32]) {
+        if pids.is_empty() {
+            return;
+        }
+        let dead_set: HashSet<u32> = pids.iter().copied().collect();
+        self.owned_pids.retain(|pid, _| !dead_set.contains(pid));
+        self.tab_map.retain(|pid, _| !dead_set.contains(pid));
+        self.tracked_start_times
+            .retain(|pid, _| !dead_set.contains(pid));
+        self.tracked_pids
+            .retain(|pid| !dead_set.contains(&pid.as_u32()));
     }
 
     fn rebuild_tracked_pid_list(&mut self) {
@@ -257,16 +292,22 @@ impl TelemetryCollector {
         roots.insert(self.self_pid);
         for &pid in self.owned_pids.keys() {
             let p = Pid::from_u32(pid);
-            if p != self.self_pid && self.sys.process(p).is_none() {
-                dead_owned.push(pid);
-            } else {
-                roots.insert(p);
+            if p != self.self_pid {
+                match self.sys.process(p) {
+                    None => dead_owned.push(pid),
+                    Some(proc_) if self.is_pid_reused(pid, proc_.start_time()) => {
+                        dead_owned.push(pid);
+                    }
+                    Some(proc_) => {
+                        self.tracked_start_times
+                            .entry(pid)
+                            .or_insert_with(|| proc_.start_time());
+                        roots.insert(p);
+                    }
+                }
             }
         }
-        for dead in dead_owned {
-            self.owned_pids.remove(&dead);
-            self.tab_map.remove(&dead);
-        }
+        self.evict_pids(&dead_owned);
 
         // Build parent -> children map for fast BFS traversal of Aether's process tree
         let mut children: HashMap<Pid, Vec<Pid>> = HashMap::new();
@@ -294,6 +335,17 @@ impl TelemetryCollector {
             visited.insert(Pid::from_u32(pid));
         }
 
+        self.tracked_start_times
+            .retain(|pid, _| visited.contains(&Pid::from_u32(*pid)));
+        for &p in &visited {
+            if p != self.self_pid {
+                if let Some(proc_) = self.sys.process(p) {
+                    self.tracked_start_times
+                        .entry(p.as_u32())
+                        .or_insert_with(|| proc_.start_time());
+                }
+            }
+        }
         self.tracked_pids = visited.into_iter().collect();
     }
 
@@ -357,6 +409,7 @@ impl TelemetryCollector {
         let mut gpu_cpu = 0.0f32;
 
         let mut dead_pids: Vec<u32> = Vec::new();
+        let mut newly_seen_starts: Vec<(u32, u64)> = Vec::new();
         for &pid in &self.tracked_pids {
             let Some(proc_) = self.sys.process(pid) else {
                 if pid != self.self_pid {
@@ -364,13 +417,24 @@ impl TelemetryCollector {
                 }
                 continue;
             };
+            let pid_u32 = pid.as_u32();
+            if pid != self.self_pid {
+                let actual_start = proc_.start_time();
+                if self.is_pid_reused(pid_u32, actual_start) {
+                    dead_pids.push(pid_u32);
+                    continue;
+                }
+                if !self.tracked_start_times.contains_key(&pid_u32) {
+                    newly_seen_starts.push((pid_u32, actual_start));
+                }
+            }
             let name = proc_.name().to_string_lossy().to_string();
             let role = self.classify_role(pid, proc_.cmd());
 
             let normalized_cpu = normalize_cpu_percent(proc_.cpu_usage(), self.logical_cpus);
             let cpu = round_tenths(normalized_cpu);
             let mem_bytes =
-                query_private_working_set_bytes(pid.as_u32()).unwrap_or_else(|| proc_.memory());
+                query_private_working_set_bytes(pid_u32).unwrap_or_else(|| proc_.memory());
             let mem_kb = mem_bytes / 1024;
 
             total_cpu += normalized_cpu;
@@ -382,12 +446,12 @@ impl TelemetryCollector {
 
             let (tab_id, tab_title) = self
                 .tab_map
-                .get(&pid.as_u32())
+                .get(&pid_u32)
                 .map(|(id, title)| (Some(id.clone()), Some(title.clone())))
                 .unwrap_or((None, None));
 
             processes.push(ProcessMetric {
-                pid: pid.as_u32(),
+                pid: pid_u32,
                 proc_type: role.as_str().into(),
                 name,
                 cpu_percent: cpu,
@@ -397,13 +461,10 @@ impl TelemetryCollector {
             });
         }
 
-        if !dead_pids.is_empty() {
-            let dead_set: HashSet<u32> = dead_pids.into_iter().collect();
-            self.owned_pids.retain(|pid, _| !dead_set.contains(pid));
-            self.tab_map.retain(|pid, _| !dead_set.contains(pid));
-            self.tracked_pids
-                .retain(|pid| !dead_set.contains(&pid.as_u32()));
+        for (pid_u32, start_time) in newly_seen_starts {
+            self.tracked_start_times.insert(pid_u32, start_time);
         }
+        self.evict_pids(&dead_pids);
 
         processes.sort_by_key(|p| Reverse(p.memory_kb));
 
@@ -490,7 +551,10 @@ mod tests {
         let metrics = collector.collect(EcoMode::Balanced, 1, 0, 0, 0.0);
         assert_eq!(metrics.processes.len(), 1);
         assert_eq!(metrics.processes[0].tab_id.as_deref(), Some("tab-1"));
-        assert_eq!(metrics.processes[0].tab_title.as_deref(), Some("Aether Docs"));
+        assert_eq!(
+            metrics.processes[0].tab_title.as_deref(),
+            Some("Aether Docs")
+        );
     }
 
     #[test]
@@ -509,5 +573,62 @@ mod tests {
         assert!(!collector.owned_pids.contains_key(&dead_pid));
         assert!(!collector.tab_map.contains_key(&dead_pid));
         assert!(!collector.tracked_pids.contains(&Pid::from_u32(dead_pid)));
+    }
+
+    #[test]
+    fn evicts_reused_pid_when_start_time_mismatches() {
+        let mut collector = TelemetryCollector::new();
+        // Discover another live OS process distinct from self_pid
+        collector.sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+        let Some((&other_pid, other_proc)) = collector
+            .sys
+            .processes()
+            .iter()
+            .find(|(&pid, _)| pid != collector.self_pid)
+        else {
+            return;
+        };
+        let other_u32 = other_pid.as_u32();
+        let actual_start = other_proc.start_time();
+
+        collector.register_process(
+            other_u32,
+            ProcessRole::Renderer,
+            Some(("tab-reused".into(), "Old Tab".into())),
+        );
+        assert_eq!(
+            collector.tracked_start_times.get(&other_u32).copied(),
+            Some(actual_start)
+        );
+
+        // Simulate OS PID reuse: recorded start_time differs from actual process start_time
+        collector
+            .tracked_start_times
+            .insert(other_u32, actual_start.wrapping_add(123));
+        // Set tick_count = 1 so collect() takes the fast refresh branch and checks start_time
+        collector.tick_count = 1;
+        let metrics = collector.collect(EcoMode::Balanced, 0, 0, 0, 0.0);
+        assert!(!metrics.processes.iter().any(|p| p.pid == other_u32));
+        assert!(!collector.owned_pids.contains_key(&other_u32));
+        assert!(!collector.tab_map.contains_key(&other_u32));
+        assert!(!collector.tracked_start_times.contains_key(&other_u32));
+        assert!(!collector.tracked_pids.contains(&other_pid));
+
+        // Also verify rediscover_descendants() evicts reused PIDs
+        collector.register_process(
+            other_u32,
+            ProcessRole::Renderer,
+            Some(("tab-reused-2".into(), "Old Tab 2".into())),
+        );
+        collector
+            .tracked_start_times
+            .insert(other_u32, actual_start.wrapping_add(456));
+        collector.rediscover_descendants();
+        assert!(!collector.owned_pids.contains_key(&other_u32));
+        assert!(!collector.tab_map.contains_key(&other_u32));
     }
 }

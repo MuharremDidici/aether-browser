@@ -1,8 +1,21 @@
 use crate::models::{now_millis, Bookmark};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::StorageManager;
+
+fn is_safe_import_http_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && !trimmed.chars().any(char::is_control)
+        && (trimmed
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || trimmed
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://")))
+}
 
 fn is_valid_bookmark_url(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -37,7 +50,7 @@ impl StorageManager {
     }
 
     pub fn list_bookmarks(&self) -> Vec<Bookmark> {
-        self.bookmarks.clone()
+        (*self.bookmarks).clone()
     }
 
     pub fn is_bookmarked(&self, url: &str) -> bool {
@@ -62,7 +75,8 @@ impl StorageManager {
                 created_at: 0,
             };
         }
-        if let Some(existing) = self.bookmarks.iter_mut().find(|b| b.url == clean_url) {
+        let bookmarks = Arc::make_mut(&mut self.bookmarks);
+        if let Some(existing) = bookmarks.iter_mut().find(|b| b.url == clean_url) {
             if !title.is_empty() {
                 existing.title = title;
             }
@@ -73,8 +87,11 @@ impl StorageManager {
                 existing.favicon = favicon;
             }
             let clone = existing.clone();
-            self.writer
-                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+            self.writer.schedule_arc(
+                self.data_dir.join("bookmarks.json"),
+                Arc::clone(&self.bookmarks),
+                true,
+            );
             return clone;
         }
         let bm = Bookmark {
@@ -93,9 +110,12 @@ impl StorageManager {
             },
             created_at: now_millis(),
         };
-        self.bookmarks.insert(0, bm.clone());
-        self.writer
-            .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+        bookmarks.insert(0, bm.clone());
+        self.writer.schedule_arc(
+            self.data_dir.join("bookmarks.json"),
+            Arc::clone(&self.bookmarks),
+            true,
+        );
         bm
     }
 
@@ -105,13 +125,14 @@ impl StorageManager {
         let mut existing: HashSet<String> = self.bookmarks.iter().map(|b| b.url.clone()).collect();
         let mut imported = 0usize;
         let mut skipped = 0usize;
+        let bookmarks = Arc::make_mut(&mut self.bookmarks);
 
         for mut bm in items {
-            if bm.url.chars().any(char::is_control)
-                || !(bm.url.starts_with("http://") || bm.url.starts_with("https://"))
-            {
+            let clean_url = bm.url.trim().to_string();
+            if !is_safe_import_http_url(&clean_url) {
                 continue;
             }
+            bm.url = clean_url;
             if existing.insert(bm.url.clone()) {
                 if bm.id.is_empty() {
                     bm.id = Uuid::new_v4().to_string();
@@ -125,7 +146,7 @@ impl StorageManager {
                 if bm.created_at == 0 {
                     bm.created_at = now_millis();
                 }
-                self.bookmarks.push(bm);
+                bookmarks.push(bm);
                 imported += 1;
             } else {
                 skipped += 1;
@@ -133,8 +154,11 @@ impl StorageManager {
         }
 
         if imported > 0 {
-            self.writer
-                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+            self.writer.schedule_arc(
+                self.data_dir.join("bookmarks.json"),
+                Arc::clone(&self.bookmarks),
+                true,
+            );
         }
         (imported, skipped)
     }
@@ -156,7 +180,8 @@ impl StorageManager {
             }
             None => None,
         };
-        let bm = self.bookmarks.iter_mut().find(|b| b.id == id)?;
+        let bookmarks = Arc::make_mut(&mut self.bookmarks);
+        let bm = bookmarks.iter_mut().find(|b| b.id == id)?;
         if let Some(t) = title {
             bm.title = t;
         }
@@ -167,17 +192,24 @@ impl StorageManager {
             bm.folder = f;
         }
         let clone = bm.clone();
-        self.writer
-            .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+        self.writer.schedule_arc(
+            self.data_dir.join("bookmarks.json"),
+            Arc::clone(&self.bookmarks),
+            true,
+        );
         Some(clone)
     }
 
     pub fn remove_bookmark(&mut self, id: &str) -> bool {
-        let before = self.bookmarks.len();
-        self.bookmarks.retain(|b| b.id != id);
-        if self.bookmarks.len() != before {
-            self.writer
-                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+        let bookmarks = Arc::make_mut(&mut self.bookmarks);
+        let before = bookmarks.len();
+        bookmarks.retain(|b| b.id != id);
+        if bookmarks.len() != before {
+            self.writer.schedule_arc(
+                self.data_dir.join("bookmarks.json"),
+                Arc::clone(&self.bookmarks),
+                true,
+            );
             true
         } else {
             false
@@ -194,10 +226,10 @@ impl StorageManager {
         for (idx, id) in ordered_ids.iter().enumerate() {
             rank.entry(id.as_str()).or_insert(idx);
         }
-        let original_ids: Vec<String> = self.bookmarks.iter().map(|b| b.id.clone()).collect();
+        let bookmarks = Arc::make_mut(&mut self.bookmarks);
+        let original_ids: Vec<String> = bookmarks.iter().map(|b| b.id.clone()).collect();
         let fallback_base = ordered_ids.len();
-        let mut indexed: Vec<(usize, Bookmark)> = self
-            .bookmarks
+        let mut indexed: Vec<(usize, Bookmark)> = bookmarks
             .drain(..)
             .enumerate()
             .map(|(orig_idx, bm)| {
@@ -209,15 +241,17 @@ impl StorageManager {
             })
             .collect();
         indexed.sort_by_key(|(key, _)| *key);
-        self.bookmarks = indexed.into_iter().map(|(_, bm)| bm).collect();
-        let changed = self
-            .bookmarks
+        *bookmarks = indexed.into_iter().map(|(_, bm)| bm).collect();
+        let changed = bookmarks
             .iter()
             .zip(original_ids.iter())
             .any(|(b, orig)| &b.id != orig);
         if changed {
-            self.writer
-                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+            self.writer.schedule_arc(
+                self.data_dir.join("bookmarks.json"),
+                Arc::clone(&self.bookmarks),
+                true,
+            );
         }
         changed
     }
@@ -230,15 +264,18 @@ impl StorageManager {
             return 0;
         }
         let mut updated = 0usize;
-        for bm in &mut self.bookmarks {
+        for bm in Arc::make_mut(&mut self.bookmarks) {
             if bm.folder == old_trimmed {
                 bm.folder = new_trimmed.to_string();
                 updated += 1;
             }
         }
         if updated > 0 {
-            self.writer
-                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+            self.writer.schedule_arc(
+                self.data_dir.join("bookmarks.json"),
+                Arc::clone(&self.bookmarks),
+                true,
+            );
         }
         updated
     }
@@ -249,19 +286,23 @@ impl StorageManager {
         if target.is_empty() {
             return 0;
         }
-        let before = self.bookmarks.len();
-        self.bookmarks.retain(|b| b.folder != target);
-        let removed = before - self.bookmarks.len();
+        let bookmarks = Arc::make_mut(&mut self.bookmarks);
+        let before = bookmarks.len();
+        bookmarks.retain(|b| b.folder != target);
+        let removed = before - bookmarks.len();
         if removed > 0 {
-            self.writer
-                .schedule(self.data_dir.join("bookmarks.json"), &self.bookmarks, true);
+            self.writer.schedule_arc(
+                self.data_dir.join("bookmarks.json"),
+                Arc::clone(&self.bookmarks),
+                true,
+            );
         }
         removed
     }
 
     pub fn export_bookmarks_html(&self) -> String {
         let mut by_folder: BTreeMap<&str, Vec<&Bookmark>> = BTreeMap::new();
-        for bm in &self.bookmarks {
+        for bm in self.bookmarks.iter() {
             by_folder
                 .entry(if bm.folder.is_empty() {
                     "Bookmarks Bar"
@@ -354,7 +395,10 @@ pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
                         .map(|gt| decode_html_entities(chunk[gt + 1..].trim()))
                         .unwrap_or_else(|| url.clone());
                     let is_safe_http = !url.chars().any(char::is_control)
-                        && (url.get(..7).map(|p| p.eq_ignore_ascii_case("http://")).unwrap_or(false)
+                        && (url
+                            .get(..7)
+                            .map(|p| p.eq_ignore_ascii_case("http://"))
+                            .unwrap_or(false)
                             || url
                                 .get(..8)
                                 .map(|p| p.eq_ignore_ascii_case("https://"))
@@ -495,9 +539,24 @@ mod tests {
     fn reorder_and_folder_rename_delete_persist() {
         let dir = std::env::temp_dir().join(format!("aether-bm-ops-{}", Uuid::new_v4()));
         let mut store = StorageManager::new(dir.clone());
-        let b1 = store.add_bookmark("One".into(), "https://one.example".into(), "Work".into(), None);
-        let b2 = store.add_bookmark("Two".into(), "https://two.example".into(), "Work".into(), None);
-        let b3 = store.add_bookmark("Three".into(), "https://three.example".into(), "Personal".into(), None);
+        let b1 = store.add_bookmark(
+            "One".into(),
+            "https://one.example".into(),
+            "Work".into(),
+            None,
+        );
+        let b2 = store.add_bookmark(
+            "Two".into(),
+            "https://two.example".into(),
+            "Work".into(),
+            None,
+        );
+        let b3 = store.add_bookmark(
+            "Three".into(),
+            "https://three.example".into(),
+            "Personal".into(),
+            None,
+        );
 
         assert!(store.reorder_bookmarks(&[b1.id.clone(), b3.id.clone(), b2.id.clone()]));
         let ids: Vec<String> = store.bookmarks_ref().iter().map(|b| b.id.clone()).collect();
@@ -517,11 +576,23 @@ mod tests {
         assert_eq!(store.bookmarks_ref()[0].id, b3.id);
 
         // Reject unsafe schemes/control chars in add_bookmark/update_bookmark while allowing aether://
-        let bad = store.add_bookmark("XSS".into(), "javascript:alert(1)".into(), "Work".into(), None);
+        let bad = store.add_bookmark(
+            "XSS".into(),
+            "javascript:alert(1)".into(),
+            "Work".into(),
+            None,
+        );
         assert!(bad.id.is_empty());
         assert_eq!(store.bookmarks_ref().len(), 1);
-        assert!(store.update_bookmark(&b3.id, None, Some("data:text/html,hi".into()), None).is_none());
-        let internal = store.add_bookmark("Settings".into(), "aether://settings".into(), "Work".into(), None);
+        assert!(store
+            .update_bookmark(&b3.id, None, Some("data:text/html,hi".into()), None)
+            .is_none());
+        let internal = store.add_bookmark(
+            "Settings".into(),
+            "aether://settings".into(),
+            "Work".into(),
+            None,
+        );
         assert!(!internal.id.is_empty());
         assert_eq!(store.bookmarks_ref().len(), 2);
 
@@ -531,6 +602,43 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].url, "https://good.example/");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_bookmarks_batch_accepts_case_insensitive_http_schemes() {
+        let dir = std::env::temp_dir().join(format!("aether-bm-ci-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+        let (imported, skipped) = store.import_bookmarks_batch(vec![
+            Bookmark {
+                id: String::new(),
+                title: "Upper HTTP".into(),
+                url: "HTTP://example.com/a".into(),
+                favicon: None,
+                folder: String::new(),
+                created_at: 0,
+            },
+            Bookmark {
+                id: String::new(),
+                title: "Mixed HTTPS".into(),
+                url: "  HtTpS://example.org/b  ".into(),
+                favicon: None,
+                folder: String::new(),
+                created_at: 0,
+            },
+            Bookmark {
+                id: String::new(),
+                title: "Bad JS".into(),
+                url: "javascript:alert(1)".into(),
+                favicon: None,
+                folder: String::new(),
+                created_at: 0,
+            },
+        ]);
+        assert_eq!(imported, 2);
+        assert_eq!(skipped, 0);
+        assert_eq!(store.bookmarks_ref().len(), 2);
+        assert_eq!(store.bookmarks_ref()[1].url, "HtTpS://example.org/b");
         let _ = fs::remove_dir_all(&dir);
     }
 }

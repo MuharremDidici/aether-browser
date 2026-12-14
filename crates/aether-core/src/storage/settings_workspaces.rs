@@ -4,8 +4,69 @@ use crate::models::{
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::{read_json, StorageManager};
+
+const MAX_SITE_PERMISSIONS: usize = 5000;
+
+fn percent_decode_basic(input: &str) -> String {
+    url::form_urlencoded::parse(input.as_bytes())
+        .map(|(k, v)| {
+            if v.is_empty() {
+                k.into_owned()
+            } else {
+                format!("{k}={v}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn preserve_redacted_proxy_credentials(saved: &str, incoming: &str) -> String {
+    let saved_trimmed = saved.trim();
+    let inc_trimmed = incoming.trim();
+    if saved_trimmed.is_empty() || inc_trimmed.is_empty() {
+        return incoming.to_string();
+    }
+    let (Ok(saved_u), Ok(mut inc_u)) =
+        (url::Url::parse(saved_trimmed), url::Url::parse(inc_trimmed))
+    else {
+        return incoming.to_string();
+    };
+    let user_redacted = inc_u.username() == "***";
+    let pass_redacted = inc_u.password() == Some("***");
+    if !user_redacted && !pass_redacted {
+        return incoming.to_string();
+    }
+    let same_endpoint = saved_u.scheme().eq_ignore_ascii_case(inc_u.scheme())
+        && saved_u.host_str().map(|h| h.to_ascii_lowercase())
+            == inc_u.host_str().map(|h| h.to_ascii_lowercase())
+        && saved_u.port_or_known_default() == inc_u.port_or_known_default();
+    if !same_endpoint {
+        return incoming.to_string();
+    }
+    if user_redacted && pass_redacted {
+        return saved_trimmed.to_string();
+    }
+    if user_redacted && !saved_u.username().is_empty() {
+        if inc_u.password() == saved_u.password() {
+            return saved_trimmed.to_string();
+        }
+        let raw_user = percent_decode_basic(saved_u.username());
+        let _ = inc_u.set_username(&raw_user);
+    }
+    if pass_redacted {
+        if let Some(saved_pass) = saved_u.password() {
+            if inc_u.username() == saved_u.username() {
+                return saved_trimmed.to_string();
+            }
+            let raw_pass = percent_decode_basic(saved_pass);
+            let _ = inc_u.set_password(Some(&raw_pass));
+        }
+    }
+    inc_u.into()
+}
 
 impl StorageManager {
     // --- Settings ---
@@ -25,18 +86,33 @@ impl StorageManager {
         self.settings_encrypted_ai_key_raw = None;
     }
 
-    pub fn update_settings(&mut self, next: BrowserSettings) -> BrowserSettings {
+    pub fn clear_unreadable_proxy_url(&mut self) {
+        self.settings_encrypted_proxy_url_raw = None;
+    }
+
+    pub fn update_settings(&mut self, mut next: BrowserSettings) -> BrowserSettings {
+        next.tunnel.custom_proxy_url = preserve_redacted_proxy_credentials(
+            &self.settings.tunnel.custom_proxy_url,
+            &next.tunnel.custom_proxy_url,
+        );
         self.settings = next;
         if !self.settings.ai_api_key.is_empty() {
             self.settings_encrypted_ai_key_raw = None;
         }
+        if !self.settings.tunnel.custom_proxy_url.is_empty() {
+            self.settings_encrypted_proxy_url_raw = None;
+        }
         match encrypt_settings_for_disk(
             &self.settings,
             self.settings_encrypted_ai_key_raw.as_deref(),
+            self.settings_encrypted_proxy_url_raw.as_deref(),
         ) {
             Ok(disk_settings) => {
-                self.writer
-                    .schedule_owned(self.data_dir.join("settings.json"), disk_settings, true);
+                self.writer.schedule_owned(
+                    self.data_dir.join("settings.json"),
+                    disk_settings,
+                    true,
+                );
             }
             Err(err) => {
                 eprintln!("[aether-core] skipping settings.json write because secret encryption failed: {err}");
@@ -47,23 +123,29 @@ impl StorageManager {
 
     // --- Workspaces & Groups ---
     pub fn workspaces(&self) -> Vec<Workspace> {
-        self.workspaces.clone()
+        (*self.workspaces).clone()
     }
 
     pub fn save_workspaces(&mut self, workspaces: Vec<Workspace>) {
-        self.workspaces = workspaces;
-        self.writer
-            .schedule(self.data_dir.join("workspaces.json"), &self.workspaces, true);
+        self.workspaces = Arc::new(workspaces);
+        self.writer.schedule_arc(
+            self.data_dir.join("workspaces.json"),
+            Arc::clone(&self.workspaces),
+            true,
+        );
     }
 
     pub fn tab_groups(&self) -> Vec<TabGroup> {
-        self.tab_groups.clone()
+        (*self.tab_groups).clone()
     }
 
     pub fn save_tab_groups(&mut self, groups: Vec<TabGroup>) {
-        self.tab_groups = groups;
-        self.writer
-            .schedule(self.data_dir.join("groups.json"), &self.tab_groups, true);
+        self.tab_groups = Arc::new(groups);
+        self.writer.schedule_arc(
+            self.data_dir.join("groups.json"),
+            Arc::clone(&self.tab_groups),
+            true,
+        );
     }
 
     // --- Site Permissions ---
@@ -75,7 +157,7 @@ impl StorageManager {
                 .filter(|p| p.origin == orig)
                 .cloned()
                 .collect(),
-            _ => self.permissions.clone(),
+            _ => (*self.permissions).clone(),
         }
     }
 
@@ -86,20 +168,27 @@ impl StorageManager {
         setting: String,
     ) -> SitePermissionEntry {
         let now = now_millis();
-        if let Some(existing) = self
-            .permissions
+        let perms = Arc::make_mut(&mut self.permissions);
+        if let Some(existing) = perms
             .iter_mut()
             .find(|p| p.origin == origin && p.permission == permission)
         {
             existing.setting = setting;
             existing.updated_at = now;
             let clone = existing.clone();
-            self.writer.schedule(
+            self.writer.schedule_arc(
                 self.data_dir.join("permissions.json"),
-                &self.permissions,
+                Arc::clone(&self.permissions),
                 true,
             );
             return clone;
+        }
+        if perms.len() >= MAX_SITE_PERMISSIONS {
+            if let Some((oldest_idx, _)) =
+                perms.iter().enumerate().min_by_key(|(_, p)| p.updated_at)
+            {
+                perms.remove(oldest_idx);
+            }
         }
         let entry = SitePermissionEntry {
             origin,
@@ -107,30 +196,31 @@ impl StorageManager {
             setting,
             updated_at: now,
         };
-        self.permissions.push(entry.clone());
-        self.writer.schedule(
+        perms.push(entry.clone());
+        self.writer.schedule_arc(
             self.data_dir.join("permissions.json"),
-            &self.permissions,
+            Arc::clone(&self.permissions),
             true,
         );
         entry
     }
 
     pub fn clear_permissions(&mut self, origin: Option<&str>) {
+        let perms = Arc::make_mut(&mut self.permissions);
         match origin {
-            Some(orig) if !orig.is_empty() => self.permissions.retain(|p| p.origin != orig),
-            _ => self.permissions.clear(),
+            Some(orig) if !orig.is_empty() => perms.retain(|p| p.origin != orig),
+            _ => perms.clear(),
         }
-        self.writer.schedule(
+        self.writer.schedule_arc(
             self.data_dir.join("permissions.json"),
-            &self.permissions,
+            Arc::clone(&self.permissions),
             true,
         );
     }
 
     // --- Site Boosts (Typed `SiteBoostConfig` + Value compat helpers) ---
     pub fn list_boost_configs(&self) -> HashMap<String, SiteBoostConfig> {
-        self.boosts.clone()
+        (*self.boosts).clone()
     }
 
     pub fn save_boost_config(
@@ -141,39 +231,43 @@ impl StorageManager {
         if config.host.is_empty() {
             config.host = host.clone();
         }
-        self.boosts.insert(host, config);
-        self.writer
-            .schedule(self.data_dir.join("boosts.json"), &self.boosts, true);
-        self.boosts.clone()
+        Arc::make_mut(&mut self.boosts).insert(host, config);
+        self.writer.schedule_arc(
+            self.data_dir.join("boosts.json"),
+            Arc::clone(&self.boosts),
+            true,
+        );
+        (*self.boosts).clone()
     }
 
     pub fn delete_boost(&mut self, origin: &str) -> bool {
-        let removed = self.boosts.remove(origin).is_some();
+        let removed = Arc::make_mut(&mut self.boosts).remove(origin).is_some();
         if removed {
-            self.writer
-                .schedule(self.data_dir.join("boosts.json"), &self.boosts, true);
+            self.writer.schedule_arc(
+                self.data_dir.join("boosts.json"),
+                Arc::clone(&self.boosts),
+                true,
+            );
         }
         removed
     }
 }
 
-pub(crate) fn encrypt_settings_for_disk_with<F>(
-    settings: &BrowserSettings,
+fn encrypt_secret_field<F>(
+    field: &mut String,
     preserved_encrypted_raw: Option<&str>,
-    encrypt_fn: F,
-) -> Result<BrowserSettings, String>
+    encrypt_fn: &mut F,
+) -> Result<(), String>
 where
-    F: FnOnce(&str) -> Result<String, String>,
+    F: FnMut(&str) -> Result<String, String>,
 {
-    let mut disk = settings.clone();
-    disk.ai_api_key_configured = false;
-    if !disk.ai_api_key.is_empty() {
-        if !crate::secrets::is_encrypted_secret(&disk.ai_api_key) {
-            match encrypt_fn(&disk.ai_api_key) {
-                Ok(cipher) => disk.ai_api_key = cipher,
+    if !field.is_empty() {
+        if !crate::secrets::is_encrypted_secret(field) {
+            match encrypt_fn(field) {
+                Ok(cipher) => *field = cipher,
                 Err(err) => {
                     if let Some(raw_cipher) = preserved_encrypted_raw {
-                        disk.ai_api_key = raw_cipher.to_string();
+                        *field = raw_cipher.to_string();
                     } else {
                         return Err(err);
                     }
@@ -181,16 +275,46 @@ where
             }
         }
     } else if let Some(raw_cipher) = preserved_encrypted_raw {
-        disk.ai_api_key = raw_cipher.to_string();
+        *field = raw_cipher.to_string();
     }
+    Ok(())
+}
+
+pub(crate) fn encrypt_settings_for_disk_with<F>(
+    settings: &BrowserSettings,
+    preserved_encrypted_ai_raw: Option<&str>,
+    preserved_encrypted_proxy_raw: Option<&str>,
+    mut encrypt_fn: F,
+) -> Result<BrowserSettings, String>
+where
+    F: FnMut(&str) -> Result<String, String>,
+{
+    let mut disk = settings.clone();
+    disk.ai_api_key_configured = false;
+    encrypt_secret_field(
+        &mut disk.ai_api_key,
+        preserved_encrypted_ai_raw,
+        &mut encrypt_fn,
+    )?;
+    encrypt_secret_field(
+        &mut disk.tunnel.custom_proxy_url,
+        preserved_encrypted_proxy_raw,
+        &mut encrypt_fn,
+    )?;
     Ok(disk)
 }
 
 pub(crate) fn encrypt_settings_for_disk(
     settings: &BrowserSettings,
-    preserved_encrypted_raw: Option<&str>,
+    preserved_encrypted_ai_raw: Option<&str>,
+    preserved_encrypted_proxy_raw: Option<&str>,
 ) -> Result<BrowserSettings, String> {
-    encrypt_settings_for_disk_with(settings, preserved_encrypted_raw, crate::secrets::encrypt_secret)
+    encrypt_settings_for_disk_with(
+        settings,
+        preserved_encrypted_ai_raw,
+        preserved_encrypted_proxy_raw,
+        crate::secrets::encrypt_secret,
+    )
 }
 
 fn parse_boost_value(host: &str, val: &Value) -> SiteBoostConfig {
@@ -239,8 +363,15 @@ mod tests {
     fn permissions_and_legacy_boosts_load_cleanly() {
         let dir = std::env::temp_dir().join(format!("aether-perms-boost-{}", Uuid::new_v4()));
         let mut store = StorageManager::new(dir.clone());
-        store.set_permission("https://meet.example".into(), "camera".into(), "allow".into());
-        assert_eq!(store.list_permissions(Some("https://meet.example")).len(), 1);
+        store.set_permission(
+            "https://meet.example".into(),
+            "camera".into(),
+            "allow".into(),
+        );
+        assert_eq!(
+            store.list_permissions(Some("https://meet.example")).len(),
+            1
+        );
 
         store.save_boost_config(
             "https://example.com".into(),
@@ -261,11 +392,13 @@ mod tests {
 
         let reloaded = StorageManager::new(dir.clone());
         assert_eq!(reloaded.list_permissions(None).len(), 1);
-        assert!(reloaded
-            .list_boost_configs()
-            .get("https://example.com")
-            .unwrap()
-            .force_dark);
+        assert!(
+            reloaded
+                .list_boost_configs()
+                .get("https://example.com")
+                .unwrap()
+                .force_dark
+        );
 
         let dir3 = std::env::temp_dir().join(format!("aether-legacy-boost-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir3).unwrap();
@@ -311,7 +444,10 @@ mod tests {
 
         #[cfg(windows)]
         {
-            assert!(!on_disk_raw.contains(secret), "plaintext secret must never hit disk");
+            assert!(
+                !on_disk_raw.contains(secret),
+                "plaintext secret must never hit disk"
+            );
             assert!(
                 stored_key.starts_with("dpapi:v1:"),
                 "expected dpapi:v1: prefix on disk, got: {stored_key}"
@@ -363,7 +499,7 @@ mod tests {
         };
 
         // Without preserved ciphertext, encryption error must propagate instead of wiping to ""
-        let err = encrypt_settings_for_disk_with(&settings, None, |_| {
+        let err = encrypt_settings_for_disk_with(&settings, None, None, |_| {
             Err("simulated DPAPI error".to_string())
         })
         .unwrap_err();
@@ -373,9 +509,105 @@ mod tests {
         let preserved = encrypt_settings_for_disk_with(
             &settings,
             Some("dpapi:v1:preserved-blob"),
+            None,
             |_| Err("simulated DPAPI error".to_string()),
         )
         .unwrap();
         assert_eq!(preserved.ai_api_key, "dpapi:v1:preserved-blob");
+    }
+
+    #[test]
+    fn settings_encrypts_proxy_url_at_rest_migrates_plaintext_and_preserves_redacted_patch() {
+        let dir = std::env::temp_dir().join(format!("aether-dpapi-proxy-{}", Uuid::new_v4()));
+        let secret_proxy = "socks5://alice:s3cr3tPass@proxy.example.com:1080";
+
+        {
+            let mut store = StorageManager::new(dir.clone());
+            let mut next = store.settings();
+            next.tunnel.mode = "proxy".into();
+            next.tunnel.custom_proxy_url = secret_proxy.to_string();
+            store.update_settings(next);
+
+            // Redacted patch returning from renderer IPC must preserve saved credentials
+            let mut redacted_patch = store.settings().redacted_for_ipc();
+            assert_eq!(
+                redacted_patch.tunnel.custom_proxy_url,
+                "socks5://***:***@proxy.example.com:1080"
+            );
+            redacted_patch.tunnel.dpi_chunk_size = 8;
+            let saved = store.update_settings(redacted_patch);
+            assert_eq!(saved.tunnel.custom_proxy_url, secret_proxy);
+            assert_eq!(saved.tunnel.dpi_chunk_size, 8);
+
+            // Redacted patch targeting a DIFFERENT proxy host must NOT inherit old credentials
+            let mut other_host = store.settings().redacted_for_ipc();
+            other_host.tunnel.custom_proxy_url = "socks5://***:***@other.example.com:1080".into();
+            let updated_other = store.update_settings(other_host);
+            assert_eq!(
+                updated_other.tunnel.custom_proxy_url,
+                "socks5://***:***@other.example.com:1080"
+            );
+
+            // Restore real proxy for disk check
+            let mut restore = store.settings();
+            restore.tunnel.custom_proxy_url = secret_proxy.to_string();
+            store.update_settings(restore);
+            store.flush();
+        }
+
+        let on_disk_raw = fs::read_to_string(dir.join("settings.json")).unwrap();
+        let on_disk_val: Value = serde_json::from_str(&on_disk_raw).unwrap();
+        let stored_proxy = on_disk_val["tunnel"]["customProxyUrl"].as_str().unwrap();
+
+        #[cfg(windows)]
+        {
+            assert!(!on_disk_raw.contains("s3cr3tPass"));
+            assert!(stored_proxy.starts_with("dpapi:v1:"));
+        }
+
+        let reloaded = StorageManager::new(dir.clone());
+        assert_eq!(
+            reloaded.settings_ref().tunnel.custom_proxy_url,
+            secret_proxy
+        );
+        drop(reloaded);
+
+        // Legacy plaintext proxy URL migrates on load
+        let legacy_dir =
+            std::env::temp_dir().join(format!("aether-dpapi-proxy-legacy-{}", Uuid::new_v4()));
+        fs::create_dir_all(&legacy_dir).unwrap();
+        fs::write(
+            legacy_dir.join("settings.json"),
+            format!(r#"{{"tunnel":{{"mode":"proxy","customProxyUrl":"{secret_proxy}"}}}}"#),
+        )
+        .unwrap();
+        let migrated = StorageManager::new(legacy_dir.clone());
+        assert_eq!(
+            migrated.settings_ref().tunnel.custom_proxy_url,
+            secret_proxy
+        );
+        #[cfg(windows)]
+        {
+            let migrated_raw = fs::read_to_string(legacy_dir.join("settings.json")).unwrap();
+            assert!(!migrated_raw.contains("s3cr3tPass"));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&legacy_dir);
+    }
+
+    #[test]
+    fn permissions_enforce_sane_cap() {
+        let dir = std::env::temp_dir().join(format!("aether-perms-cap-{}", Uuid::new_v4()));
+        let mut store = StorageManager::new(dir.clone());
+        for i in 0..(MAX_SITE_PERMISSIONS + 15) {
+            store.set_permission(
+                format!("https://site-{i}.example"),
+                "notifications".into(),
+                "deny".into(),
+            );
+        }
+        assert_eq!(store.list_permissions(None).len(), MAX_SITE_PERMISSIONS);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

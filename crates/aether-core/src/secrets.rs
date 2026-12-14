@@ -224,8 +224,21 @@ mod platform {
 #[cfg(not(windows))]
 mod platform {
     use super::DPAPI_PREFIX;
+    use std::sync::Once;
+
+    static NON_WINDOWS_WARN_ONCE: Once = Once::new();
 
     pub(super) fn encrypt_non_empty(plaintext: &str) -> Result<String, String> {
+        if plaintext.starts_with(DPAPI_PREFIX) {
+            return Err(
+                "Cannot encrypt an already-DPAPI-prefixed value on non-Windows".to_string(),
+            );
+        }
+        NON_WINDOWS_WARN_ONCE.call_once(|| {
+            eprintln!(
+                "[aether-core][SECURITY WARNING] DPAPI secret encryption is unavailable on non-Windows platforms; secrets are stored without OS-level encryption."
+            );
+        });
         Ok(plaintext.to_string())
     }
 
@@ -237,8 +250,7 @@ mod platform {
     }
 }
 
-const B64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub(crate) fn base64_encode(input: &[u8]) -> String {
     if input.is_empty() {
@@ -295,7 +307,10 @@ pub(crate) fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
         if pad_count > 0 && !is_last {
             return Err("Unexpected base64 padding before end".to_string());
         }
-        if pad_count > 2 || (pad_count == 1 && chunk[3] != b'=') || (pad_count == 2 && (chunk[2] != b'=' || chunk[3] != b'=')) {
+        if pad_count > 2
+            || (pad_count == 1 && chunk[3] != b'=')
+            || (pad_count == 2 && (chunk[2] != b'=' || chunk[3] != b'='))
+        {
             return Err("Invalid base64 padding".to_string());
         }
 
@@ -351,6 +366,10 @@ mod tests {
             assert!(!sealed.contains(raw));
             assert!(decrypt_secret("not-prefixed").is_err());
             assert!(decrypt_secret("dpapi:v1:!!!").is_err());
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(decrypt_secret("dpapi:v1:abc").is_err());
         }
         let unsealed = decrypt_secret(&sealed).unwrap();
         assert_eq!(unsealed, raw);

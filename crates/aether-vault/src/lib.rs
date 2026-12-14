@@ -17,11 +17,11 @@
 mod crypto;
 mod totp;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
@@ -41,154 +41,309 @@ const DEFAULT_AUTO_LOCK_MINUTES: u32 = 15;
 const LOCKOUT_THRESHOLD: u32 = 5;
 const BASE_LOCKOUT_MS: u64 = 30_000;
 const MAX_LOCKOUT_MS: u64 = 3_600_000;
+const TOUCH_LAST_USED_THROTTLE_MS: u64 = 60_000;
 
 /// Multi-tenant & multi-level public suffixes sorted strictly longest-suffix-first
 /// (e.g. `s3.amazonaws.com` before `amazonaws.com`) so subdomains belong to separate entities.
 const PUBLIC_SUFFIXES: &[&str] = &[
     // 25 chars
     "execute-api.amazonaws.com",
+    // 24 chars
+    "s3-website.amazonaws.com",
+    // 22 chars
+    "digitaloceanspaces.com",
+    // 21 chars
+    "blob.core.windows.net",
+    "compute.amazonaws.com",
+    "githubusercontent.com",
     // 19 chars
     "azurestaticapps.net",
     // 18 chars
+    "cloudapp.azure.com",
+    "cloudfunctions.net",
     "ondigitalocean.app",
     "pythonanywhere.com",
+    "trafficmanager.net",
     // 17 chars
     "azurewebsites.net",
     "elb.amazonaws.com",
+    "trycloudflare.com",
     // 16 chars
     "s3.amazonaws.com",
     // 15 chars
+    "backblazeb2.com",
     "firebaseapp.com",
     "squarespace.com",
     // 14 chars
     "cloudfront.net",
+    "ngrok-free.app",
+    "up.railway.app",
     // 13 chars
+    "akamaized.net",
     "amazonaws.com",
+    "azureedge.net",
+    "herokudns.com",
     "herokuapp.com",
     "myshopify.com",
     "wordpress.com",
     // 12 chars
+    "bitbucket.io",
     "blogspot.com",
     "onrender.com",
+    "substack.com",
     // 11 chars
     "appspot.com",
+    "duckdns.org",
+    "edgeapp.net",
     "netlify.app",
+    "netlify.com",
+    "notion.site",
+    "railway.app",
+    "supabase.co",
+    "supabase.in",
+    "windows.net",
     "wixsite.com",
     "workers.dev",
     // 10 chars
+    "fastly.net",
+    "medium.com",
     "replit.app",
+    "tumblr.com",
     "vercel.app",
     "webflow.io",
+    "weebly.com",
     // 9 chars
+    "b-cdn.net",
+    "dynv6.net",
     "github.io",
     "gitlab.io",
     "glitch.me",
+    "koyeb.app",
+    "no-ip.org",
     "pages.dev",
+    "police.uk",
+    "school.nz",
+    // 8 chars
+    "carrd.co",
+    "ddns.net",
+    "deno.dev",
+    "hf.space",
+    "maori.nz",
+    "ngrok.io",
+    "surge.sh",
     // 7 chars
+    "asso.fr",
     "firm.in",
     "fly.dev",
+    "from.hr",
+    "geek.nz",
     "govt.nz",
+    "info.hu",
     "info.tr",
+    "jpn.com",
     "kiev.ua",
     "name.tr",
+    "repl.co",
+    "run.app",
     "web.app",
     // 6 chars
+    "asn.au",
     "bbs.tr",
     "bel.tr",
     "biz.tr",
     "com.ar",
     "com.au",
+    "com.bd",
     "com.br",
     "com.cn",
+    "com.co",
+    "com.cy",
+    "com.eg",
+    "com.es",
     "com.hk",
+    "com.hr",
     "com.mx",
+    "com.my",
+    "com.ng",
+    "com.pe",
+    "com.ph",
+    "com.pk",
     "com.pl",
+    "com.pt",
+    "com.ru",
+    "com.sa",
     "com.sg",
     "com.tr",
     "com.tw",
     "com.ua",
+    "com.ve",
+    "com.vn",
+    "de.com",
     "edu.au",
+    "edu.eg",
+    "edu.es",
     "edu.hk",
+    "edu.in",
+    "edu.my",
+    "edu.pk",
     "edu.sg",
     "edu.tr",
     "edu.tw",
+    "eu.com",
     "eu.org",
     "gen.in",
+    "gen.nz",
     "gen.tr",
+    "gob.cl",
+    "gob.es",
     "gob.mx",
+    "gob.pe",
+    "gov.ae",
     "gov.ar",
     "gov.au",
     "gov.br",
     "gov.cn",
+    "gov.eg",
     "gov.hk",
+    "gov.ie",
     "gov.il",
+    "gov.in",
+    "gov.my",
+    "gov.ng",
+    "gov.ph",
+    "gov.pk",
+    "gov.sa",
+    "gov.sc",
     "gov.sg",
     "gov.tr",
     "gov.tw",
     "gov.ua",
     "gov.uk",
+    "gov.za",
     "ind.in",
+    "k12.tr",
     "ltd.uk",
+    "net.ae",
     "net.ar",
     "net.au",
+    "net.bd",
     "net.br",
     "net.cn",
+    "net.co",
     "net.in",
+    "net.ma",
+    "net.my",
+    "net.nz",
+    "net.ph",
+    "net.pk",
     "net.pl",
+    "net.ru",
+    "net.sa",
     "net.tr",
     "net.ua",
     "net.uk",
+    "net.za",
+    "nhs.uk",
+    "nom.es",
+    "nom.fr",
+    "now.sh",
+    "org.ae",
     "org.ar",
     "org.au",
+    "org.bd",
     "org.br",
     "org.cn",
+    "org.co",
+    "org.es",
     "org.hk",
     "org.il",
     "org.in",
+    "org.ma",
     "org.mx",
+    "org.my",
+    "org.ng",
     "org.nz",
+    "org.pe",
+    "org.ph",
+    "org.pk",
     "org.pl",
+    "org.pt",
+    "org.rs",
+    "org.ru",
+    "org.sa",
     "org.sg",
     "org.tr",
     "org.tw",
     "org.ua",
     "org.uk",
+    "org.vn",
     "org.za",
     "plc.uk",
     "pol.tr",
     "r2.dev",
+    "res.in",
+    "sa.com",
     "sch.id",
+    "sch.uk",
     "tel.tr",
+    "tsk.tr",
+    "uk.com",
+    "uk.net",
+    "us.com",
     "web.id",
     "web.tr",
+    "za.com",
     // 5 chars
     "ac.id",
     "ac.il",
+    "ac.in",
     "ac.jp",
+    "ac.th",
     "ac.uk",
+    "ac.za",
+    "ad.jp",
     "av.tr",
+    "co.ae",
+    "co.at",
+    "co.cc",
+    "co.hu",
     "co.id",
     "co.il",
     "co.in",
     "co.jp",
+    "co.ke",
     "co.kr",
+    "co.ma",
     "co.nz",
+    "co.rs",
+    "co.th",
     "co.uk",
     "co.za",
     "dr.tr",
     "ed.jp",
     "go.id",
     "go.jp",
+    "go.ke",
     "go.kr",
+    "go.th",
+    "gr.jp",
+    "id.au",
+    "in.th",
+    "lg.jp",
     "me.uk",
     "my.id",
     "ne.jp",
     "ne.kr",
+    "or.at",
     "or.id",
     "or.jp",
+    "or.ke",
     "or.kr",
+    "or.th",
     "pe.kr",
+    "pp.ru",
     "re.kr",
+    "tm.fr",
     "tv.tr",
 ];
 
@@ -204,6 +359,7 @@ struct VaultSession {
     entries: HashMap<String, VaultEntry>,
     last_activity_ms: u64,
     last_activity_mono: Option<Instant>,
+    last_activity_wall: Option<SystemTime>,
 }
 
 impl VaultSession {
@@ -214,6 +370,7 @@ impl VaultSession {
         zeroize_entries_map(&mut self.entries);
         self.last_activity_ms = 0;
         self.last_activity_mono = None;
+        self.last_activity_wall = None;
     }
 
     fn check_unlocked(&mut self, auto_lock_minutes: u32) -> bool {
@@ -221,13 +378,17 @@ impl VaultSession {
             return false;
         }
         if auto_lock_minutes > 0 {
-            if let Some(last) = self.last_activity_mono {
-                let timeout =
-                    std::time::Duration::from_secs((auto_lock_minutes as u64).saturating_mul(60));
-                if last.elapsed() >= timeout {
-                    self.lock_and_zeroize();
-                    return false;
-                }
+            let timeout = Duration::from_secs((auto_lock_minutes as u64).saturating_mul(60));
+            let mono_expired = self
+                .last_activity_mono
+                .is_some_and(|last| last.elapsed() >= timeout);
+            let wall_expired = self
+                .last_activity_wall
+                .and_then(|last| last.elapsed().ok())
+                .is_some_and(|elapsed| elapsed >= timeout);
+            if mono_expired || wall_expired {
+                self.lock_and_zeroize();
+                return false;
             }
         }
         true
@@ -277,6 +438,7 @@ impl PasswordVault {
                 entries: HashMap::new(),
                 last_activity_ms: 0,
                 last_activity_mono: None,
+                last_activity_wall: None,
             }),
             failed_attempts: 0,
             locked_until_ms: None,
@@ -315,33 +477,16 @@ impl PasswordVault {
         }
         session.last_activity_ms = now_ms;
         session.last_activity_mono = Some(Instant::now());
+        session.last_activity_wall = Some(SystemTime::now());
     }
 
-    /// Checks whether the idle auto-lock timeout has elapsed using monotonic `Instant`.
+    /// Checks whether the idle auto-lock timeout has elapsed using monotonic `Instant` and wall clock.
     pub fn check_auto_lock_monotonic(&mut self) -> bool {
-        let fallback_wall_clock = {
-            let mut session = self.session_lock();
-            if session.derived_key.is_none() || self.auto_lock_minutes == 0 {
-                return false;
-            }
-            if let Some(last) = session.last_activity_mono {
-                let timeout = std::time::Duration::from_secs(
-                    (self.auto_lock_minutes as u64).saturating_mul(60),
-                );
-                return if last.elapsed() >= timeout {
-                    session.lock_and_zeroize();
-                    true
-                } else {
-                    false
-                };
-            }
-            true
-        };
-        if fallback_wall_clock {
-            self.check_auto_lock(now_millis())
-        } else {
-            false
+        let mut session = self.session_lock();
+        if session.derived_key.is_none() || self.auto_lock_minutes == 0 {
+            return false;
         }
+        !session.check_unlocked(self.auto_lock_minutes)
     }
 
     /// Checks whether the idle auto-lock timeout has elapsed; if so, locks & zeroizes memory.
@@ -366,7 +511,10 @@ impl PasswordVault {
         let entry_count = if unlocked {
             session.entries.len()
         } else {
-            self.persisted.as_ref().map(|p| p.entries.len()).unwrap_or(0)
+            self.persisted
+                .as_ref()
+                .map(|p| p.entries.len())
+                .unwrap_or(0)
         };
 
         VaultStatus {
@@ -422,6 +570,7 @@ impl PasswordVault {
             session.derived_key = Some(key);
             session.last_activity_ms = now_millis();
             session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
         }
         self.initialized = true;
         self.load_error = None;
@@ -498,6 +647,7 @@ impl PasswordVault {
             session.entries = decrypted_entries;
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
         }
         self.initialized = true;
         self.load_error = None;
@@ -570,14 +720,13 @@ impl PasswordVault {
         drop(old_key);
 
         let new_salt = random_salt();
-        let new_key =
-            match derive_key(new_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P) {
-                Ok(key) => key,
-                Err(err) => {
-                    zeroize_entries_map(&mut temp_entries);
-                    return Err(err);
-                }
-            };
+        let new_key = match derive_key(new_password, &new_salt, SCRYPT_LOG_N, SCRYPT_R, SCRYPT_P) {
+            Ok(key) => key,
+            Err(err) => {
+                zeroize_entries_map(&mut temp_entries);
+                return Err(err);
+            }
+        };
 
         let new_persisted = {
             let session = self.session_lock();
@@ -611,6 +760,7 @@ impl PasswordVault {
             session.derived_key = Some(new_key);
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
         } else {
             zeroize_entries_map(&mut temp_entries);
         }
@@ -690,6 +840,7 @@ impl PasswordVault {
             let mut session = self.session_lock();
             session.last_activity_ms = now;
             session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
 
             if entry.id.trim().is_empty() {
                 entry.id = Uuid::new_v4().to_string();
@@ -750,8 +901,15 @@ impl PasswordVault {
             let mut session = self.session_lock();
             session.last_activity_ms = now;
             session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
             session.entries.clone()
         };
+
+        let mut seen: HashSet<(String, String, ZeroizingSecret)> =
+            HashSet::with_capacity(staged.len().saturating_add(entries.len()));
+        for existing in staged.values() {
+            seen.insert(batch_dedupe_key(existing));
+        }
 
         let mut imported = 0usize;
         for mut entry in entries {
@@ -763,12 +921,7 @@ impl PasswordVault {
             entry.origin = entry.origin.trim().to_string();
             entry.username = entry.username.trim().to_string();
 
-            let duplicate = staged.values().any(|ex| {
-                ex.password == entry.password
-                    && ex.username.eq_ignore_ascii_case(&entry.username)
-                    && (ex.origin == entry.origin || origins_match(&ex.origin, &entry.origin))
-            });
-            if duplicate {
+            if !seen.insert(batch_dedupe_key(&entry)) {
                 zeroize_entry(&mut entry);
                 continue;
             }
@@ -783,7 +936,9 @@ impl PasswordVault {
             if entry.password_updated_at == 0 {
                 entry.password_updated_at = now;
             }
-            staged.insert(entry.id.clone(), entry);
+            if let Some(mut old) = staged.insert(entry.id.clone(), entry) {
+                zeroize_entry(&mut old);
+            }
             imported += 1;
         }
 
@@ -819,17 +974,25 @@ impl PasswordVault {
     }
 
     /// Updates `last_used_at` for an entry without modifying `updated_at` or `password_updated_at`.
+    /// Throttles full-vault re-encryption if already updated within the last 60 seconds.
     pub fn touch_last_used(&mut self, id: &str, now_ms: u64) -> Result<bool, String> {
         if self.check_auto_lock_monotonic() || !self.is_unlocked() {
             return Err("Password vault is locked".to_string());
         }
         let mut staged = {
             let mut session = self.session_lock();
-            if !session.entries.contains_key(id) {
+            let Some(existing) = session.entries.get(id) else {
                 return Ok(false);
-            }
+            };
+            let within_throttle = existing
+                .last_used_at
+                .is_some_and(|prev| now_ms.saturating_sub(prev) < TOUCH_LAST_USED_THROTTLE_MS);
             session.last_activity_ms = now_ms;
             session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
+            if within_throttle {
+                return Ok(true);
+            }
             session.entries.clone()
         };
         if let Some(entry) = staged.get_mut(id) {
@@ -857,6 +1020,7 @@ impl PasswordVault {
             let mut session = self.session_lock();
             session.last_activity_ms = now_millis();
             session.last_activity_mono = Some(Instant::now());
+            session.last_activity_wall = Some(SystemTime::now());
             if !session.entries.contains_key(id) {
                 return Ok(false);
             }
@@ -1141,19 +1305,54 @@ pub(crate) fn parse_origin_strict(input: &str) -> Option<ParsedOrigin> {
     })
 }
 
+fn host_matches_suffix(host: &str, suffix: &str) -> bool {
+    if host == suffix {
+        return true;
+    }
+    host.len() > suffix.len()
+        && host.ends_with(suffix)
+        && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct ZeroizingSecret(String);
+
+impl Drop for ZeroizingSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+fn batch_dedupe_key(entry: &VaultEntry) -> (String, String, ZeroizingSecret) {
+    let origin_key = if let Some(parsed) = parse_origin_strict(&entry.origin) {
+        if let Some(reg) = registrable_domain(&parsed.host) {
+            format!("reg:{}:{}:{reg}", parsed.scheme, parsed.port.unwrap_or(0))
+        } else {
+            format!(
+                "host:{}:{}:{}",
+                parsed.scheme,
+                parsed.port.unwrap_or(0),
+                parsed.host
+            )
+        }
+    } else {
+        format!("raw:{}", entry.origin)
+    };
+    (
+        origin_key,
+        entry.username.to_ascii_lowercase(),
+        ZeroizingSecret(entry.password.clone()),
+    )
+}
+
 pub(crate) fn public_suffix_for_host(host: &str) -> Option<&'static str> {
     if host.is_empty() || host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') {
         return None;
     }
-    let mut best: Option<&'static str> = None;
-    for &ps in PUBLIC_SUFFIXES {
-        if (host == ps || host.ends_with(&format!(".{ps}")))
-            && best.map(|b| ps.len() > b.len()).unwrap_or(true)
-        {
-            best = Some(ps);
-        }
-    }
-    best
+    PUBLIC_SUFFIXES
+        .iter()
+        .copied()
+        .find(|&ps| host_matches_suffix(host, ps))
 }
 
 pub(crate) fn registrable_domain(host: &str) -> Option<String> {
@@ -1164,7 +1363,7 @@ pub(crate) fn registrable_domain(host: &str) -> Option<String> {
         if host == ps {
             return None;
         }
-        if let Some(prefix) = host.strip_suffix(&format!(".{ps}")) {
+        if let Some(prefix) = host.strip_suffix(ps).and_then(|s| s.strip_suffix('.')) {
             let label = prefix.rsplit('.').next()?;
             if !label.is_empty() {
                 return Some(format!("{label}.{ps}"));
@@ -1228,8 +1427,8 @@ pub fn origins_match(entry_origin: &str, target_origin: &str) -> bool {
     entry_reg == target_reg
         && (entry.host == entry_reg
             || target.host == target_reg
-            || (entry.host.ends_with(&format!(".{entry_reg}"))
-                && target.host.ends_with(&format!(".{target_reg}"))))
+            || (host_matches_suffix(&entry.host, &entry_reg)
+                && host_matches_suffix(&target.host, &target_reg)))
 }
 
 #[cfg(test)]
@@ -1277,7 +1476,12 @@ pub(crate) mod tests {
         // Second setup() refuses to overwrite existing initialized vault
         assert!(vault.setup("AnotherPassword#2026").is_err());
 
-        let mut gh = sample_entry("GitHub", "https://github.com", "octocat", "UltraSecret!9876");
+        let mut gh = sample_entry(
+            "GitHub",
+            "https://github.com",
+            "octocat",
+            "UltraSecret!9876",
+        );
         gh.totp_secret = Some("JBSWY3DPEHPK3PXP".into());
         let saved = vault.save(gh).unwrap();
         assert!(saved.has_totp);
@@ -1341,27 +1545,53 @@ pub(crate) mod tests {
 
     #[test]
     fn strict_origin_matching_blocks_http_downgrade_and_public_suffix_leaks() {
-        assert!(origins_match("https://github.com", "https://gist.github.com"));
-        assert!(origins_match("https://github.com", "https://github.com/login"));
+        assert!(origins_match(
+            "https://github.com",
+            "https://gist.github.com"
+        ));
+        assert!(origins_match(
+            "https://github.com",
+            "https://github.com/login"
+        ));
 
         // Scheme downgrade blocked!
-        assert!(!origins_match("https://bank.example.com", "http://bank.example.com"));
-        assert!(!origins_match("https://bank.example.com", "http://sub.bank.example.com"));
+        assert!(!origins_match(
+            "https://bank.example.com",
+            "http://bank.example.com"
+        ));
+        assert!(!origins_match(
+            "https://bank.example.com",
+            "http://sub.bank.example.com"
+        ));
 
         // Multi-tenant public suffix cross-subdomain blocked!
-        assert!(!origins_match("https://alice.github.io", "https://bob.github.io"));
-        assert!(!origins_match("https://alice.github.io", "https://github.io"));
+        assert!(!origins_match(
+            "https://alice.github.io",
+            "https://bob.github.io"
+        ));
+        assert!(!origins_match(
+            "https://alice.github.io",
+            "https://github.io"
+        ));
         assert!(!origins_match("https://site1.co.uk", "https://site2.co.uk"));
-        assert!(!origins_match("https://app1.vercel.app", "https://app2.vercel.app"));
+        assert!(!origins_match(
+            "https://app1.vercel.app",
+            "https://app2.vercel.app"
+        ));
         assert!(!origins_match("https://a.com.tr", "https://b.com.tr"));
-        assert!(origins_match("https://shop.example.com.tr", "https://login.example.com.tr"));
+        assert!(origins_match(
+            "https://shop.example.com.tr",
+            "https://login.example.com.tr"
+        ));
     }
 
     #[test]
     fn change_master_password_rotates_reencrypts_and_handles_errors() {
         let dir = temp_dir("rotate-pw");
         let mut vault = PasswordVault::new(dir.clone());
-        assert!(vault.change_master_password("OldPass#1234", "NewPass#1234").is_err());
+        assert!(vault
+            .change_master_password("OldPass#1234", "NewPass#1234")
+            .is_err());
 
         vault.setup("OldMaster#2026").unwrap();
         let saved = vault
@@ -1503,8 +1733,14 @@ pub(crate) mod tests {
         assert!(!origins_match("https://a.com.ua", "https://b.com.ua"));
 
         // Exact origin match blocks cross-subdomain autofill while preserving eTLD+1 for manual picker
-        assert!(origins_match("https://github.com", "https://gist.github.com"));
-        assert!(!origins_match_exact("https://github.com", "https://gist.github.com"));
+        assert!(origins_match(
+            "https://github.com",
+            "https://gist.github.com"
+        ));
+        assert!(!origins_match_exact(
+            "https://github.com",
+            "https://gist.github.com"
+        ));
         assert!(origins_match_exact(
             "https://app.github.com/login",
             "https://app.github.com:443/settings"
@@ -1522,7 +1758,12 @@ pub(crate) mod tests {
         vault.setup("MasterRollback#2026").unwrap();
 
         let saved = vault
-            .save(sample_entry("First", "https://one.example", "alice", "SecretOne#1234"))
+            .save(sample_entry(
+                "First",
+                "https://one.example",
+                "alice",
+                "SecretOne#1234",
+            ))
             .unwrap();
 
         // Point vault_file_path at a directory so persist_vault_atomic fails
@@ -1533,7 +1774,12 @@ pub(crate) mod tests {
 
         // Failed save must NOT add new entry or overwrite existing entry
         assert!(vault
-            .save(sample_entry("Second", "https://two.example", "bob", "SecretTwo#1234"))
+            .save(sample_entry(
+                "Second",
+                "https://two.example",
+                "bob",
+                "SecretTwo#1234"
+            ))
             .is_err());
         assert_eq!(vault.list(None).len(), 1);
 
@@ -1562,11 +1808,17 @@ pub(crate) mod tests {
         assert_eq!(vault.get(&saved.id).unwrap().last_used_at, Some(123_456));
 
         // IPv6 bracketed origin canonicalization and auto_lock_minutes == 0 disables locking
-        assert!(origins_match("https://[2001:db8::1]:8443/app", "https://[2001:db8::1]:8443/login"));
+        assert!(origins_match(
+            "https://[2001:db8::1]:8443/app",
+            "https://[2001:db8::1]:8443/login"
+        ));
         // Reject pseudo-schemes without `://` such as javascript:123 or data:80
         assert!(!origins_match("javascript:123", "https://javascript:123"));
         assert!(!origins_match("data:80", "https://data:80"));
-        assert!(origins_match("localhost:3000", "https://localhost:3000/app"));
+        assert!(origins_match(
+            "localhost:3000",
+            "https://localhost:3000/app"
+        ));
         vault.set_auto_lock_minutes(0);
         assert!(!vault.check_auto_lock_monotonic());
 
@@ -1582,7 +1834,12 @@ pub(crate) mod tests {
 
         vault.setup("MasterDupCheck#2026").unwrap();
         vault
-            .save(sample_entry("One", "https://one.example", "alice", "SecretOne#1234"))
+            .save(sample_entry(
+                "One",
+                "https://one.example",
+                "alice",
+                "SecretOne#1234",
+            ))
             .unwrap();
         vault.lock();
 
@@ -1593,11 +1850,8 @@ pub(crate) mod tests {
         parsed.entries.push(dup);
         let key = crypto::derive_key(
             "MasterDupCheck#2026",
-            &base64::Engine::decode(
-                &base64::engine::general_purpose::STANDARD,
-                &parsed.kdf.salt,
-            )
-            .unwrap(),
+            &base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &parsed.kdf.salt)
+                .unwrap(),
             parsed.kdf.log_n,
             parsed.kdf.r,
             parsed.kdf.p,
@@ -1638,7 +1892,9 @@ pub(crate) mod tests {
         assert!(restarted.unlock_at("MasterLockout#2026", t).is_err());
 
         // After lockout window expires, successful unlock clears persisted lockout file
-        assert!(restarted.unlock_at("MasterLockout#2026", t + 31_000).unwrap());
+        assert!(restarted
+            .unlock_at("MasterLockout#2026", t + 31_000)
+            .unwrap());
         assert_eq!(restarted.status().failed_attempts, 0);
         assert!(restarted.status().locked_until.is_none());
         let restarted_after_unlock = PasswordVault::new(dir.clone());
@@ -1689,7 +1945,12 @@ pub(crate) mod tests {
             assert!(vault.unlock("MasterAutoLock#2026").unwrap());
             vault.session_lock().last_activity_mono = Some(expired);
             assert!(vault
-                .save(sample_entry("New", "https://new.example", "u", "Pass#12345"))
+                .save(sample_entry(
+                    "New",
+                    "https://new.example",
+                    "u",
+                    "Pass#12345"
+                ))
                 .is_err());
             assert!(!vault.is_unlocked());
 
@@ -1761,7 +2022,8 @@ pub(crate) mod tests {
         let v1_persisted = PersistedVaultFile {
             version: 1,
             kdf,
-            verifier: crypto::encrypt_bytes_with_aad(b"aether-vault-v2-verified", &key, b"").unwrap(),
+            verifier: crypto::encrypt_bytes_with_aad(b"aether-vault-v2-verified", &key, b"")
+                .unwrap(),
             entries: vec![crypto::PersistedVaultEntry {
                 id: "legacy-1".into(),
                 encrypted: crypto::encrypt_bytes_with_aad(&entry_json, &key, b"").unwrap(),
@@ -1785,7 +2047,10 @@ pub(crate) mod tests {
         // Reloading and unlocking the migrated v2 vault succeeds cleanly
         let mut reloaded = PasswordVault::new(dir.clone());
         assert!(reloaded.unlock("LegacyMaster#2026").unwrap());
-        assert_eq!(reloaded.get("legacy-1").unwrap().password, "LegacyPassword!99");
+        assert_eq!(
+            reloaded.get("legacy-1").unwrap().password,
+            "LegacyPassword!99"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1841,5 +2106,75 @@ pub(crate) mod tests {
             "javascript://example.com/%0aalert(1)",
             "javascript://example.com/%0aalert(1)"
         ));
+    }
+
+    #[test]
+    fn wall_clock_auto_lock_save_batch_overwrite_and_touch_throttle_work() {
+        let dir = temp_dir("wall-throttle");
+        let mut vault = PasswordVault::new(dir.clone());
+        vault.setup("MasterThrottle#2026").unwrap();
+        vault.set_auto_lock_minutes(1);
+
+        // Save initial entry via save_batch, and verify within-batch dedupe + overwrite zeroization
+        let mut e1 = sample_entry("Site1", "https://site1.example", "alice", "SecretOne#1234");
+        e1.id = "fixed-id".into();
+        let e1_dup = sample_entry(
+            "Site1Sub",
+            "https://app.site1.example",
+            "ALICE",
+            "SecretOne#1234",
+        );
+        let mut e1_overwrite = sample_entry(
+            "Site1New",
+            "https://site1.example",
+            "alice2",
+            "SecretTwo#1234",
+        );
+        e1_overwrite.id = "fixed-id".into();
+        assert_eq!(vault.save_batch(vec![e1, e1_dup, e1_overwrite]).unwrap(), 2);
+        assert_eq!(vault.get("fixed-id").unwrap().password, "SecretTwo#1234");
+
+        // First touch_last_used persists immediately; within 60s it skips disk re-encryption
+        assert!(vault.touch_last_used("fixed-id", 100_000).unwrap());
+        assert_eq!(vault.get("fixed-id").unwrap().last_used_at, Some(100_000));
+        let disk_after_first = fs::read_to_string(vault.vault_file_path()).unwrap();
+
+        assert!(vault.touch_last_used("fixed-id", 130_000).unwrap());
+        assert_eq!(vault.get("fixed-id").unwrap().last_used_at, Some(100_000));
+        let disk_after_throttled = fs::read_to_string(vault.vault_file_path()).unwrap();
+        assert_eq!(disk_after_first, disk_after_throttled);
+
+        // At >= 60s elapsed, touch_last_used persists updated timestamp
+        assert!(vault.touch_last_used("fixed-id", 160_000).unwrap());
+        assert_eq!(vault.get("fixed-id").unwrap().last_used_at, Some(160_000));
+
+        // Wall-clock elapsed locks vault even when monotonic Instant has not expired
+        if let Some(expired_wall) = SystemTime::now().checked_sub(Duration::from_secs(61)) {
+            {
+                let mut session = vault.session_lock();
+                session.last_activity_mono = Some(Instant::now());
+                session.last_activity_wall = Some(expired_wall);
+            }
+            assert!(!vault.is_unlocked());
+            assert!(vault.get("fixed-id").is_none());
+        }
+
+        // Expanded PUBLIC_SUFFIXES isolate multi-tenant & ccTLD hosts
+        assert!(!origins_match(
+            "https://a.digitaloceanspaces.com",
+            "https://b.digitaloceanspaces.com"
+        ));
+        assert!(!origins_match(
+            "https://a.supabase.co",
+            "https://b.supabase.co"
+        ));
+        assert!(!origins_match(
+            "https://a.trycloudflare.com",
+            "https://b.trycloudflare.com"
+        ));
+        assert!(!origins_match("https://a.com.es", "https://b.com.es"));
+        assert!(!origins_match("https://a.co.th", "https://b.co.th"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -4,7 +4,12 @@ const ESTIMATED_MB_PER_HIBERNATED_TAB: u64 = 85;
 const ESTIMATED_CPU_PER_HIBERNATED_TAB: f32 = 1.8;
 
 fn is_protected_url(url: &str) -> bool {
-    url.is_empty() || url.starts_with(INTERNAL_PROTOCOL) || url == "about:blank"
+    let trimmed = url.trim();
+    trimmed.is_empty()
+        || trimmed
+            .get(..INTERNAL_PROTOCOL.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(INTERNAL_PROTOCOL))
+        || trimmed.eq_ignore_ascii_case("about:blank")
 }
 
 fn is_in_split_view(tab_id: &str, split_view: &SplitViewState) -> bool {
@@ -57,6 +62,7 @@ pub fn select_tabs_to_suspend(
         .filter(|t| {
             !t.is_hibernated
                 && !t.is_suspended
+                && !t.is_loading
                 && !t.is_pinned
                 && !t.is_audible
                 && !t.is_pip
@@ -189,8 +195,8 @@ impl HibernationEngine {
         let adblock_mem = ((blocked_requests as f64) * 0.12).round().min(250.0) as u64;
         let adblock_cpu = ((blocked_requests as f32) * 0.015).min(12.0);
         let mem = (hibernated_tab_count as u64) * ESTIMATED_MB_PER_HIBERNATED_TAB + adblock_mem;
-        let cpu = ((hibernated_tab_count as f32) * ESTIMATED_CPU_PER_HIBERNATED_TAB + adblock_cpu)
-            * 10.0;
+        let cpu =
+            ((hibernated_tab_count as f32) * ESTIMATED_CPU_PER_HIBERNATED_TAB + adblock_cpu) * 10.0;
         (mem, cpu.round() / 10.0)
     }
 }
@@ -242,12 +248,48 @@ mod tests {
         let blank = sample_tab("t6", "about:blank", now - 10 * 60 * 1000);
 
         let split = SplitViewState::default();
-        assert!(is_tab_eligible_for_hibernation(&idle, Some("t2"), &split, now, 5));
-        assert!(!is_tab_eligible_for_hibernation(&active, Some("t2"), &split, now, 5));
-        assert!(!is_tab_eligible_for_hibernation(&pinned, Some("t2"), &split, now, 5));
-        assert!(!is_tab_eligible_for_hibernation(&audible, Some("t2"), &split, now, 5));
-        assert!(!is_tab_eligible_for_hibernation(&internal, Some("t2"), &split, now, 5));
-        assert!(!is_tab_eligible_for_hibernation(&blank, Some("t2"), &split, now, 5));
+        assert!(is_tab_eligible_for_hibernation(
+            &idle,
+            Some("t2"),
+            &split,
+            now,
+            5
+        ));
+        assert!(!is_tab_eligible_for_hibernation(
+            &active,
+            Some("t2"),
+            &split,
+            now,
+            5
+        ));
+        assert!(!is_tab_eligible_for_hibernation(
+            &pinned,
+            Some("t2"),
+            &split,
+            now,
+            5
+        ));
+        assert!(!is_tab_eligible_for_hibernation(
+            &audible,
+            Some("t2"),
+            &split,
+            now,
+            5
+        ));
+        assert!(!is_tab_eligible_for_hibernation(
+            &internal,
+            Some("t2"),
+            &split,
+            now,
+            5
+        ));
+        assert!(!is_tab_eligible_for_hibernation(
+            &blank,
+            Some("t2"),
+            &split,
+            now,
+            5
+        ));
 
         let engine = HibernationEngine::new(EcoPolicy::for_mode(EcoMode::Eco));
         let inactive = engine.find_all_inactive_tabs(&[idle, blank], Some("t2"), &split);
@@ -265,7 +307,13 @@ mod tests {
             active_pane: "left".into(),
             ratio: 0.5,
         };
-        assert!(!is_tab_eligible_for_hibernation(&tab, Some("t-left"), &split, now, 2));
+        assert!(!is_tab_eligible_for_hibernation(
+            &tab,
+            Some("t-left"),
+            &split,
+            now,
+            2
+        ));
 
         let mut engine = HibernationEngine::new(EcoPolicy::for_mode(EcoMode::Performance));
         assert_eq!(engine.policy().hibernate_after_minutes, 0);
@@ -287,11 +335,18 @@ mod tests {
         pinned.is_pinned = true;
         let mut already = sample_tab("bg-susp", "https://e.com", now - 20_000);
         already.is_suspended = true;
+        let mut loading = sample_tab("bg-load", "https://g.com", now - 20_000);
+        loading.is_loading = true;
         let active = sample_tab("active", "https://f.com", now - 20_000);
 
-        let tabs = vec![old_bg, fresh_bg, audible, pinned, already, active];
+        let tabs = vec![old_bg, fresh_bg, audible, pinned, already, loading, active];
         let to_suspend = select_tabs_to_suspend(&tabs, now, &["active"], &eco);
         assert_eq!(to_suspend, vec!["bg-old".to_string()]);
+
+        assert!(is_protected_url("AETHER://settings"));
+        assert!(is_protected_url("About:Blank"));
+        assert!(is_protected_url("  about:blank  "));
+        assert!(!is_protected_url("https://example.com"));
 
         let perf = EcoPolicy::for_mode(EcoMode::Performance);
         assert!(select_tabs_to_suspend(&tabs, now, &["active"], &perf).is_empty());
@@ -323,8 +378,7 @@ mod tests {
         small2.memory_kb = 20 * 1024;
         let mut small3 = sample_tab("s3", "https://s3.example", 3000);
         small3.memory_kb = 20 * 1024;
-        let small_picked =
-            select_tabs_for_ram_limit(&[small1, small2, small3], &[], 150, 100);
+        let small_picked = select_tabs_for_ram_limit(&[small1, small2, small3], &[], 150, 100);
         assert_eq!(small_picked.len(), 3);
     }
 
@@ -335,7 +389,11 @@ mod tests {
         let split = SplitViewState::default();
         let engine = HibernationEngine::new(eco.clone());
 
-        let mut pip_tab = sample_tab("pip-tab", "https://video.example/watch", now - 60 * 60 * 1000);
+        let mut pip_tab = sample_tab(
+            "pip-tab",
+            "https://video.example/watch",
+            now - 60 * 60 * 1000,
+        );
         pip_tab.is_pip = true;
         pip_tab.memory_kb = 800 * 1024;
         let bg_tab = sample_tab("bg-tab", "https://article.example", now - 60 * 60 * 1000);
@@ -347,12 +405,21 @@ mod tests {
             now,
             5
         ));
-        assert!(engine
-            .find_tabs_to_hibernate(&[pip_tab.clone(), bg_tab.clone()], Some("active"), &split, now)
-            == vec!["bg-tab".to_string()]);
-        assert!(engine
-            .find_all_inactive_tabs(&[pip_tab.clone(), bg_tab.clone()], Some("active"), &split)
-            == vec!["bg-tab".to_string()]);
+        assert!(
+            engine.find_tabs_to_hibernate(
+                &[pip_tab.clone(), bg_tab.clone()],
+                Some("active"),
+                &split,
+                now
+            ) == vec!["bg-tab".to_string()]
+        );
+        assert!(
+            engine.find_all_inactive_tabs(
+                &[pip_tab.clone(), bg_tab.clone()],
+                Some("active"),
+                &split
+            ) == vec!["bg-tab".to_string()]
+        );
         assert!(
             select_tabs_to_suspend(&[pip_tab.clone(), bg_tab.clone()], now, &["active"], &eco)
                 == vec!["bg-tab".to_string()]

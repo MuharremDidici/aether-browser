@@ -52,16 +52,56 @@ pub struct BangDef {
 }
 
 pub const BANG_DEFINITIONS: &[BangDef] = &[
-    BangDef { bang: "!g", name: "Google", template: "https://www.google.com/search?q={query}" },
-    BangDef { bang: "!ddg", name: "DuckDuckGo", template: "https://duckduckgo.com/?q={query}" },
-    BangDef { bang: "!gh", name: "GitHub", template: "https://github.com/search?q={query}" },
-    BangDef { bang: "!yt", name: "YouTube", template: "https://www.youtube.com/results?search_query={query}" },
-    BangDef { bang: "!w", name: "Wikipedia", template: "https://en.wikipedia.org/wiki/Special:Search?search={query}" },
-    BangDef { bang: "!mdn", name: "MDN Web Docs", template: "https://developer.mozilla.org/en-US/search?q={query}" },
-    BangDef { bang: "!npm", name: "npm", template: "https://www.npmjs.com/search?q={query}" },
-    BangDef { bang: "!so", name: "Stack Overflow", template: "https://stackoverflow.com/search?q={query}" },
-    BangDef { bang: "!r", name: "Reddit", template: "https://www.reddit.com/search/?q={query}" },
-    BangDef { bang: "!a", name: "Amazon", template: "https://www.amazon.com/s?k={query}" },
+    BangDef {
+        bang: "!g",
+        name: "Google",
+        template: "https://www.google.com/search?q={query}",
+    },
+    BangDef {
+        bang: "!ddg",
+        name: "DuckDuckGo",
+        template: "https://duckduckgo.com/?q={query}",
+    },
+    BangDef {
+        bang: "!gh",
+        name: "GitHub",
+        template: "https://github.com/search?q={query}",
+    },
+    BangDef {
+        bang: "!yt",
+        name: "YouTube",
+        template: "https://www.youtube.com/results?search_query={query}",
+    },
+    BangDef {
+        bang: "!w",
+        name: "Wikipedia",
+        template: "https://en.wikipedia.org/wiki/Special:Search?search={query}",
+    },
+    BangDef {
+        bang: "!mdn",
+        name: "MDN Web Docs",
+        template: "https://developer.mozilla.org/en-US/search?q={query}",
+    },
+    BangDef {
+        bang: "!npm",
+        name: "npm",
+        template: "https://www.npmjs.com/search?q={query}",
+    },
+    BangDef {
+        bang: "!so",
+        name: "Stack Overflow",
+        template: "https://stackoverflow.com/search?q={query}",
+    },
+    BangDef {
+        bang: "!r",
+        name: "Reddit",
+        template: "https://www.reddit.com/search/?q={query}",
+    },
+    BangDef {
+        bang: "!a",
+        name: "Amazon",
+        template: "https://www.amazon.com/s?k={query}",
+    },
 ];
 
 fn encode_query(q: &str) -> String {
@@ -75,7 +115,8 @@ fn is_ipv4_host(host: &str) -> bool {
 
 fn is_safe_http_url(url: &str) -> bool {
     let trimmed = url.trim();
-    !trimmed.chars().any(char::is_control)
+    !trimmed.is_empty()
+        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
         && (starts_with_ascii_ci(trimmed, "https://") || starts_with_ascii_ci(trimmed, "http://"))
 }
 
@@ -83,19 +124,30 @@ fn is_local_or_ip_input(trimmed: &str) -> bool {
     if trimmed.chars().any(char::is_whitespace) {
         return false;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower == "[::1]"
-        || lower.starts_with("[::1]:")
-        || lower.starts_with("[::1]/")
-        || lower.starts_with("[::1]?")
-        || lower.starts_with("[::1]#")
-    {
-        return true;
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some(close) = rest.find(']') else {
+            return false;
+        };
+        let ipv6_str = &rest[..close];
+        if ipv6_str.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        let after = &rest[close + 1..];
+        if after.is_empty()
+            || after.starts_with('/')
+            || after.starts_with('?')
+            || after.starts_with('#')
+        {
+            return true;
+        }
+        if let Some(port_and_rest) = after.strip_prefix(':') {
+            let port_str = port_and_rest.split(['/', '?', '#']).next().unwrap_or("");
+            return port_str.parse::<u16>().ok().is_some_and(|p| p > 0);
+        }
+        return false;
     }
-    let host = lower
-        .split(&[':', '/', '?', '#'][..])
-        .next()
-        .unwrap_or("");
+    let lower = trimmed.to_ascii_lowercase();
+    let host = lower.split(&[':', '/', '?', '#'][..]).next().unwrap_or("");
     host == "localhost" || is_ipv4_host(host)
 }
 
@@ -127,12 +179,10 @@ fn is_domain_like_input(trimmed: &str) -> bool {
     if labels.len() < 2 {
         return false;
     }
-    if labels.iter().any(|lbl| {
-        lbl.is_empty()
-            || !lbl
-                .chars()
-                .all(|c| c.is_alphanumeric() || c == '-')
-    }) {
+    if labels
+        .iter()
+        .any(|lbl| lbl.is_empty() || !lbl.chars().all(|c| c.is_alphanumeric() || c == '-'))
+    {
         return false;
     }
     let tld = labels.last().copied().unwrap_or("");
@@ -244,6 +294,56 @@ pub fn resolve_omnibox_input_with_custom(
     engine.template.replace("{query}", &encode_query(trimmed))
 }
 
+/// Strips commas ONLY when they form valid thousands-grouped numbers (`\d{1,3}(,\d{3})+`).
+/// Rejects malformed comma usages such as `1,2`, `1,23`, `1234,567`, or `,100`.
+fn strip_thousands_commas(body: &str) -> Option<String> {
+    if !body.contains(',') {
+        return Some(body.to_string());
+    }
+    let bytes = body.as_bytes();
+    let mut out = String::with_capacity(body.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b',' {
+            return None;
+        }
+        if b.is_ascii_digit() {
+            let preceded_by_dot = i > 0 && bytes[i - 1] == b'.';
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b',' {
+                if preceded_by_dot || !(1..=3).contains(&(i - start)) {
+                    return None;
+                }
+                out.push_str(&body[start..i]);
+                while i < bytes.len() && bytes[i] == b',' {
+                    i += 1;
+                    let group_end = i.checked_add(3)?;
+                    let group = bytes.get(i..group_end)?;
+                    if !group.iter().all(u8::is_ascii_digit) {
+                        return None;
+                    }
+                    if bytes.get(group_end).is_some_and(u8::is_ascii_digit) {
+                        return None;
+                    }
+                    out.push_str(&body[i..group_end]);
+                    i = group_end;
+                }
+            } else {
+                out.push_str(&body[start..i]);
+            }
+        } else {
+            let ch = body[i..].chars().next()?;
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    Some(out)
+}
+
 /// Safe recursive-descent arithmetic evaluator (zero eval / code injection).
 /// Supports both `= (128 * 4) / 16` and `(128 * 4) / 16` with exponent overflow protection.
 pub fn evaluate_safe_math(expr: &str) -> Option<String> {
@@ -253,14 +353,13 @@ pub fn evaluate_safe_math(expr: &str) -> Option<String> {
     } else {
         (false, trimmed)
     };
-    let cleaned: String = body.chars().filter(|&c| c != ',').collect();
+    let cleaned = strip_thousands_commas(body)?;
     if cleaned.is_empty() {
         return None;
     }
-    if !cleaned
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '*' | '/' | '(' | ')' | '.' | '^' | '%' | ' '))
-    {
+    if !cleaned.chars().all(|c| {
+        c.is_ascii_digit() || matches!(c, '+' | '-' | '*' | '/' | '(' | ')' | '.' | '^' | '%' | ' ')
+    }) {
         return None;
     }
     if !explicit_eq
@@ -350,7 +449,11 @@ fn parse_expr(toks: &[MathTok], pos: &mut usize, depth: usize) -> Option<f64> {
         let op = *op;
         *pos += 1;
         let right = parse_term(toks, pos, depth + 1)?;
-        left = if op == '+' { left + right } else { left - right };
+        left = if op == '+' {
+            left + right
+        } else {
+            left - right
+        };
         if !left.is_finite() {
             return None;
         }
@@ -452,19 +555,105 @@ fn strip_common_subdomains(host: &str) -> &str {
     }
 }
 
-fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
+fn fold_case_query(q: &str) -> String {
+    let mut out = String::with_capacity(q.len());
+    let mut prev_was_dotted_i = false;
+    for ch in q.chars() {
+        if ch == '\u{0307}' && prev_was_dotted_i {
+            prev_was_dotted_i = false;
+            continue;
+        }
+        if ch == '\u{0130}' {
+            out.push('i');
+            prev_was_dotted_i = true;
+            continue;
+        }
+        prev_was_dotted_i = ch == 'i' || ch == 'I';
+        for lc in ch.to_lowercase() {
+            out.push(lc);
+        }
+    }
+    out
+}
+
+fn char_matches_turkish_ci(hay: char, needle_folded: char) -> bool {
+    if hay.is_ascii() && needle_folded.is_ascii() {
+        return (hay as u8).eq_ignore_ascii_case(&(needle_folded as u8));
+    }
+    match needle_folded {
+        'i' => matches!(hay, 'i' | 'I' | '\u{0130}'),
+        '\u{0131}' => matches!(hay, '\u{0131}' | 'I'),
+        _ => {
+            if hay == needle_folded {
+                return true;
+            }
+            let mut lower = hay.to_lowercase();
+            lower.next() == Some(needle_folded) && lower.next().is_none()
+        }
+    }
+}
+
+fn next_folded_hay_char(
+    chars: &mut std::str::Chars<'_>,
+    prev_was_dotted_i: &mut bool,
+) -> Option<char> {
+    for ch in chars.by_ref() {
+        if ch == '\u{0307}' && *prev_was_dotted_i {
+            *prev_was_dotted_i = false;
+            continue;
+        }
+        *prev_was_dotted_i = matches!(ch, 'i' | 'I' | '\u{0130}');
+        return Some(ch);
+    }
+    None
+}
+
+fn contains_ci(haystack: &str, needle_folded: &str) -> bool {
+    if needle_folded.is_empty() {
         return true;
     }
-    if !needle_lower.is_ascii() {
-        return haystack.to_lowercase().contains(needle_lower);
+    if haystack.is_ascii() && needle_folded.is_ascii() {
+        let n = needle_folded.as_bytes();
+        let h = haystack.as_bytes();
+        return h.len() >= n.len() && h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
     }
-    let n = needle_lower.as_bytes();
-    let h = haystack.as_bytes();
-    if h.len() < n.len() {
-        return false;
+    haystack
+        .char_indices()
+        .any(|(idx, _)| starts_with_ci(&haystack[idx..], needle_folded))
+}
+
+fn starts_with_ci(haystack: &str, prefix_folded: &str) -> bool {
+    if haystack.is_ascii() && prefix_folded.is_ascii() {
+        return starts_with_ascii_ci(haystack, prefix_folded);
     }
-    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+    let mut hay_chars = haystack.chars();
+    let mut prev_dotted_i = false;
+    for p in prefix_folded.chars() {
+        let Some(h) = next_folded_hay_char(&mut hay_chars, &mut prev_dotted_i) else {
+            return false;
+        };
+        if !char_matches_turkish_ci(h, p) {
+            return false;
+        }
+    }
+    true
+}
+
+fn equals_ci(a: &str, b_folded: &str) -> bool {
+    if a.is_ascii() && b_folded.is_ascii() {
+        return a.eq_ignore_ascii_case(b_folded);
+    }
+    let mut a_chars = a.chars();
+    let mut prev_dotted_i = false;
+    for b in b_folded.chars() {
+        let Some(ac) = next_folded_hay_char(&mut a_chars, &mut prev_dotted_i) else {
+            return false;
+        };
+        if !char_matches_turkish_ci(ac, b) {
+            return false;
+        }
+    }
+    next_folded_hay_char(&mut a_chars, &mut prev_dotted_i).is_none()
 }
 
 fn starts_with_ascii_ci(haystack: &str, prefix_lower: &str) -> bool {
@@ -476,29 +665,34 @@ fn starts_with_ascii_ci(haystack: &str, prefix_lower: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn equals_ascii_ci(a: &str, b_lower: &str) -> bool {
-    a.eq_ignore_ascii_case(b_lower)
-}
-
-fn contains_word_prefix_ci(text: &str, token_lower: &str) -> bool {
-    if token_lower.is_empty() {
+fn contains_word_prefix_ci(text: &str, token_folded: &str) -> bool {
+    if token_folded.is_empty() {
         return true;
     }
-    if starts_with_ascii_ci(text, token_lower) {
-        return true;
-    }
-    let bytes = text.as_bytes();
-    let t_bytes = token_lower.as_bytes();
-    if bytes.len() <= t_bytes.len() {
-        return false;
-    }
-    for i in 1..=bytes.len() - t_bytes.len() {
-        if !bytes[i - 1].is_ascii_alphanumeric()
-            && text.is_char_boundary(i)
-            && bytes[i..i + t_bytes.len()].eq_ignore_ascii_case(t_bytes)
-        {
+    if text.is_ascii() && token_folded.is_ascii() {
+        if starts_with_ascii_ci(text, token_folded) {
             return true;
         }
+        let bytes = text.as_bytes();
+        let t_bytes = token_folded.as_bytes();
+        if bytes.len() <= t_bytes.len() {
+            return false;
+        }
+        for i in 1..=bytes.len() - t_bytes.len() {
+            if !bytes[i - 1].is_ascii_alphanumeric()
+                && bytes[i..i + t_bytes.len()].eq_ignore_ascii_case(t_bytes)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    let mut prev_alnum = false;
+    for (idx, ch) in text.char_indices() {
+        if !prev_alnum && starts_with_ci(&text[idx..], token_folded) {
+            return true;
+        }
+        prev_alnum = ch.is_alphanumeric() || ch == '\u{0307}';
     }
     false
 }
@@ -665,10 +859,9 @@ fn score_candidate(
 
     // Every token must match clean_host, title, or path (reject query-param-only matches like `?continue=youtube`)
     for tok in tokens {
-        let in_main = contains_ascii_ci(clean_host, tok)
-            || contains_ascii_ci(title, tok)
-            || contains_ascii_ci(path, tok);
-        let in_query = allow_query_match && contains_ascii_ci(query, tok);
+        let in_main =
+            contains_ci(clean_host, tok) || contains_ci(title, tok) || contains_ci(path, tok);
+        let in_query = allow_query_match && contains_ci(query, tok);
         if !in_main && !in_query {
             return None;
         }
@@ -679,26 +872,26 @@ fn score_candidate(
     if tokens.len() == 1 {
         let tok = tokens[0];
         let primary_label = clean_host.split('.').next().unwrap_or("");
-        if equals_ascii_ci(clean_host, tok) || equals_ascii_ci(primary_label, tok) {
+        if equals_ci(clean_host, tok) || equals_ci(primary_label, tok) {
             score += 480;
-        } else if starts_with_ascii_ci(clean_host, tok) {
+        } else if starts_with_ci(clean_host, tok) {
             score += 380;
         } else if contains_word_prefix_ci(clean_host, tok) {
             score += 220;
-        } else if contains_ascii_ci(clean_host, tok) {
+        } else if contains_ci(clean_host, tok) {
             score += 140;
         }
     } else {
         for tok in tokens {
             if contains_word_prefix_ci(clean_host, tok) {
                 score += 170;
-            } else if contains_ascii_ci(clean_host, tok) {
+            } else if contains_ci(clean_host, tok) {
                 score += 110;
             }
         }
     }
 
-    if starts_with_ascii_ci(title, raw_query_lower) {
+    if starts_with_ci(title, raw_query_lower) {
         score += 220;
     } else if tokens.iter().all(|t| contains_word_prefix_ci(title, t)) {
         score += 170;
@@ -706,14 +899,14 @@ fn score_candidate(
         for tok in tokens {
             if contains_word_prefix_ci(title, tok) {
                 score += 110;
-            } else if contains_ascii_ci(title, tok) {
+            } else if contains_ci(title, tok) {
                 score += 75;
             }
         }
     }
 
     for tok in tokens {
-        if contains_ascii_ci(path, tok) {
+        if contains_ci(path, tok) {
             score += 110;
         }
     }
@@ -926,7 +1119,7 @@ pub fn build_omnibox_suggestions_with_workspace(
     let lower = if q.is_ascii() {
         q.to_ascii_lowercase()
     } else {
-        q.to_lowercase()
+        fold_case_query(q)
     };
     let tokens: Vec<&str> = lower.split_whitespace().collect();
     let now_ms = now_millis();
@@ -938,14 +1131,17 @@ pub fn build_omnibox_suggestions_with_workspace(
     let quick_miss = |url: &str, title: &str| -> bool {
         all_ascii_tokens
             && url.is_ascii()
+            && title.is_ascii()
             && !tokens
                 .iter()
-                .all(|tok| contains_ascii_ci(url, tok) || contains_ascii_ci(title, tok))
+                .all(|tok| contains_ci(url, tok) || contains_ci(title, tok))
     };
 
     let mut domain_aggs: HashMap<String, DomainAgg> = HashMap::new();
-    let single_domain_query =
-        tokens.len() == 1 && !lower.contains('/') && !lower.starts_with('!') && !lower.starts_with('@');
+    let single_domain_query = tokens.len() == 1
+        && !lower.contains('/')
+        && !lower.starts_with('!')
+        && !lower.starts_with('@');
 
     let mut consider_domain = |parsed: &ParsedCandidateUrl<'_>,
                                is_transient: bool,
@@ -965,7 +1161,7 @@ pub fn build_omnibox_suggestions_with_workspace(
             return;
         }
         let clean_slice = strip_common_subdomains(host);
-        if clean_slice.is_empty() || !starts_with_ascii_ci(clean_slice, tokens[0]) {
+        if clean_slice.is_empty() || !starts_with_ci(clean_slice, tokens[0]) {
             return;
         }
         let host_low = host.to_ascii_lowercase();
@@ -976,15 +1172,17 @@ pub fn build_omnibox_suggestions_with_workspace(
             format!("{scheme}://{host_low}/")
         };
         let in_active = is_active_ws(source_ws);
-        let entry = domain_aggs.entry(clean.clone()).or_insert_with(|| DomainAgg {
-            origin_url: origin_url.clone(),
-            clean_host: clean,
-            total_visits: 0,
-            latest_at: 0,
-            favicon: None,
-            in_active_ws: in_active,
-            workspace_id: source_ws.map(str::to_string),
-        });
+        let entry = domain_aggs
+            .entry(clean.clone())
+            .or_insert_with(|| DomainAgg {
+                origin_url: origin_url.clone(),
+                clean_host: clean,
+                total_visits: 0,
+                latest_at: 0,
+                favicon: None,
+                in_active_ws: in_active,
+                workspace_id: source_ws.map(str::to_string),
+            });
         if in_active {
             entry.in_active_ws = true;
             entry.workspace_id = ws_ctx
@@ -1025,7 +1223,11 @@ pub fn build_omnibox_suggestions_with_workspace(
             && is_transient_auth_or_redirect_url(&tab.url);
         let parsed = ParsedCandidateUrl::parse(&tab.url);
         if !tab.url.starts_with(INTERNAL_PROTOCOL) {
-            let fav = if tab.favicon.is_empty() { None } else { Some(&tab.favicon) };
+            let fav = if tab.favicon.is_empty() {
+                None
+            } else {
+                Some(&tab.favicon)
+            };
             consider_domain(
                 &parsed,
                 is_transient,
@@ -1050,7 +1252,11 @@ pub fn build_omnibox_suggestions_with_workspace(
             },
             now_ms,
         ) {
-            let ws_bonus = if is_active_ws(Some(&tab.workspace_id)) { 90 } else { 0 };
+            let ws_bonus = if is_active_ws(Some(&tab.workspace_id)) {
+                90
+            } else {
+                0
+            };
             out.push(OmniboxSuggestion {
                 kind: "tab".into(),
                 title: tab.title.clone(),
@@ -1074,7 +1280,14 @@ pub fn build_omnibox_suggestions_with_workspace(
         }
         let parsed = ParsedCandidateUrl::parse(&bm.url);
         let is_transient = single_domain_query && is_transient_auth_or_redirect_url(&bm.url);
-        consider_domain(&parsed, is_transient, 3, bm.created_at, bm.favicon.as_ref(), None);
+        consider_domain(
+            &parsed,
+            is_transient,
+            3,
+            bm.created_at,
+            bm.favicon.as_ref(),
+            None,
+        );
         if let Some(match_score) = score_candidate(
             &tokens,
             &lower,
@@ -1168,7 +1381,11 @@ pub fn build_omnibox_suggestions_with_workspace(
         };
         out.push(OmniboxSuggestion {
             kind: "url".into(),
-            title: format!("{} — {}", capitalize_site_label(&agg.clean_host), agg.clean_host),
+            title: format!(
+                "{} — {}",
+                capitalize_site_label(&agg.clean_host),
+                agg.clean_host
+            ),
             subtitle: Some(agg.origin_url.clone()),
             url: agg.origin_url,
             favicon: agg.favicon,
@@ -1243,9 +1460,18 @@ mod tests {
 
     #[test]
     fn resolves_urls_localhost_bangs_custom_and_search() {
-        assert_eq!(resolve_omnibox_input("github.com", "duckduckgo"), "https://github.com");
-        assert_eq!(resolve_omnibox_input("localhost:5173", "duckduckgo"), "http://localhost:5173");
-        assert_eq!(resolve_omnibox_input("localhost/api", "duckduckgo"), "http://localhost/api");
+        assert_eq!(
+            resolve_omnibox_input("github.com", "duckduckgo"),
+            "https://github.com"
+        );
+        assert_eq!(
+            resolve_omnibox_input("localhost:5173", "duckduckgo"),
+            "http://localhost:5173"
+        );
+        assert_eq!(
+            resolve_omnibox_input("localhost/api", "duckduckgo"),
+            "http://localhost/api"
+        );
         // Must NOT treat "localhost-foo" as localhost!
         assert_eq!(
             resolve_omnibox_input("localhost-foo", "duckduckgo"),
@@ -1279,7 +1505,10 @@ mod tests {
     #[test]
     fn evaluates_safe_math_with_leading_equals_and_overflow_guard() {
         assert_eq!(evaluate_safe_math("2 + 2 * 10").as_deref(), Some("22"));
-        assert_eq!(evaluate_safe_math("= (128 * 4) / 16").as_deref(), Some("32"));
+        assert_eq!(
+            evaluate_safe_math("= (128 * 4) / 16").as_deref(),
+            Some("32")
+        );
         assert_eq!(evaluate_safe_math("(3 + 5) ^ 2 / 4").as_deref(), Some("16"));
         assert_eq!(evaluate_safe_math("process.exit(1)"), None);
         assert_eq!(evaluate_safe_math("1 / 0"), None);
@@ -1337,8 +1566,12 @@ mod tests {
             &[],
             true,
         );
-        assert!(suggestions.iter().any(|s| s.tab_id.as_deref() == Some("pub")));
-        assert!(!suggestions.iter().any(|s| s.tab_id.as_deref() == Some("priv")));
+        assert!(suggestions
+            .iter()
+            .any(|s| s.tab_id.as_deref() == Some("pub")));
+        assert!(!suggestions
+            .iter()
+            .any(|s| s.tab_id.as_deref() == Some("priv")));
 
         let custom_sugg = build_omnibox_suggestions_with_options(
             "@crates serde",
@@ -1445,8 +1678,12 @@ mod tests {
         // Must surface clean root domain first and watch page cleanly, with ZERO OAuth/SetSID entries
         assert_eq!(yt[0].kind, "url");
         assert_eq!(yt[0].url, "https://www.youtube.com/");
-        assert!(yt.iter().any(|s| s.url == "https://www.youtube.com/watch?v=dIRJonw5zP0"));
-        assert!(!yt.iter().any(|s| s.url.contains("SetSID") || s.url.contains("ServiceLogin") || s.url.contains("gds.google.com")));
+        assert!(yt
+            .iter()
+            .any(|s| s.url == "https://www.youtube.com/watch?v=dIRJonw5zP0"));
+        assert!(!yt.iter().any(|s| s.url.contains("SetSID")
+            || s.url.contains("ServiceLogin")
+            || s.url.contains("gds.google.com")));
 
         // Partial prefix `you` also synthesizes youtube.com root cleanly
         let partial = build_omnibox_suggestions_with_options(
@@ -1489,9 +1726,24 @@ mod tests {
         };
 
         let history = vec![
-            make_ws_hist("https://docs.work.example/api", "Docs Portal Work", "ws-work", 1),
-            make_ws_hist("https://docs.personal.example/notes", "Docs Notes Personal", "ws-default", 5),
-            make_ws_hist("https://docs.isolated.example/secret", "Docs Secret Vault", "ws-iso", 10),
+            make_ws_hist(
+                "https://docs.work.example/api",
+                "Docs Portal Work",
+                "ws-work",
+                1,
+            ),
+            make_ws_hist(
+                "https://docs.personal.example/notes",
+                "Docs Notes Personal",
+                "ws-default",
+                5,
+            ),
+            make_ws_hist(
+                "https://docs.isolated.example/secret",
+                "Docs Secret Vault",
+                "ws-iso",
+                10,
+            ),
         ];
 
         let mut isolated = HashSet::new();
@@ -1652,8 +1904,13 @@ mod tests {
             "https://duckduckgo.com/?q=javascript%3Aalert%281%29"
         );
         assert_eq!(
+            resolve_omnibox_input("https://example.com/\r\nX-Test", "duckduckgo"),
+            "https://example.com/X-Test"
+        );
+        // URLs containing whitespace after control-char stripping fall back to search
+        assert_eq!(
             resolve_omnibox_input("https://example.com/\r\nX-Test: 1", "duckduckgo"),
-            "https://example.com/X-Test: 1"
+            "https://duckduckgo.com/?q=https%3A%2F%2Fexample.com%2FX-Test%3A+1"
         );
         let evil_custom = vec![CustomSearchEngine {
             id: "evil".into(),
@@ -1678,18 +1935,88 @@ mod tests {
         assert_eq!(strip_common_subdomains("MOBILE.twitter.com"), "twitter.com");
         assert_eq!(strip_common_subdomains("şeker.example"), "şeker.example");
 
-        let suggestions = build_omnibox_suggestions(
-            "HTTPS://EXAMPLE.COM/docs",
-            "duckduckgo",
-            &[],
-            &[],
-            &[],
-        );
+        let suggestions =
+            build_omnibox_suggestions("HTTPS://EXAMPLE.COM/docs", "duckduckgo", &[], &[], &[]);
         assert!(suggestions
             .iter()
             .any(|s| s.kind == "url" && s.url == "HTTPS://EXAMPLE.COM/docs"));
 
-        assert!(contains_ascii_ci("🦀 Rust — Güncel Rehber", "rust"));
+        assert!(contains_ci("🦀 Rust — Güncel Rehber", "rust"));
+
+        // Bracketed IPv6 local and global inputs
+        assert!(is_local_or_ip_input("[::1]"));
+        assert!(is_local_or_ip_input("[::1]:8080/api"));
+        assert!(is_local_or_ip_input("[2001:db8::1]"));
+        assert!(is_local_or_ip_input("[2001:db8::1]:8443/app"));
+        assert!(!is_local_or_ip_input("[2001:db8::1]:abc"));
+        assert!(!is_local_or_ip_input("[not-ipv6]"));
+        assert_eq!(
+            resolve_omnibox_input("[2001:db8::1]:8443/app", "duckduckgo"),
+            "http://[2001:db8::1]:8443/app"
+        );
+
+        // Whitespace in HTTP URLs rejected by is_safe_http_url
+        assert!(!is_safe_http_url("https://example.com foo"));
+        assert_eq!(
+            resolve_omnibox_input("https://example.com foo", "duckduckgo"),
+            "https://duckduckgo.com/?q=https%3A%2F%2Fexample.com+foo"
+        );
+
+        // Thousands commas only stripped for valid \d{1,3}(,\d{3})+ groups
+        assert_eq!(evaluate_safe_math("1,000 + 2,500").as_deref(), Some("3500"));
+        assert_eq!(
+            evaluate_safe_math("= 1,234,567.5 * 2").as_deref(),
+            Some("2469135")
+        );
+        assert_eq!(evaluate_safe_math("1,2 + 3"), None);
+        assert_eq!(evaluate_safe_math("1234,567 + 1"), None);
+        assert_eq!(evaluate_safe_math("1.234,567 + 1"), None);
+        assert_eq!(evaluate_safe_math("= (1, 2)"), None);
+
+        // Unicode / Turkish case-insensitive prefix & word-boundary matching
+        assert!(starts_with_ci("İstanbul Rehberi", "ist"));
+        assert!(starts_with_ci(
+            "TÜRKİYE Portal",
+            &fold_case_query("türkiye")
+        ));
+        assert!(contains_word_prefix_ci(
+            "Merhaba Türkiye",
+            &fold_case_query("türk")
+        ));
+        assert!(!contains_word_prefix_ci("börek", "rek"));
+        let tr_history = vec![HistoryEntry {
+            id: "tr-1".into(),
+            url: "https://example.com.tr/istanbul".into(),
+            title: "İstanbul Haberleri — Güncel".into(),
+            favicon: None,
+            visit_count: 5,
+            last_visited_at: now_millis(),
+            workspace_id: Some("ws-default".into()),
+        }];
+        let tr_res = build_omnibox_suggestions_with_options(
+            "istanbul",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+            &tr_history,
+            true,
+        );
+        assert!(tr_res
+            .iter()
+            .any(|s| s.url == "https://example.com.tr/istanbul"));
+        let tr_upper_res = build_omnibox_suggestions_with_options(
+            "İSTANBUL",
+            "duckduckgo",
+            &[],
+            &[],
+            &[],
+            &tr_history,
+            true,
+        );
+        assert!(tr_upper_res
+            .iter()
+            .any(|s| s.url == "https://example.com.tr/istanbul"));
 
         // Custom search engine without `{query}` placeholder appends encoded query cleanly
         let no_placeholder = vec![CustomSearchEngine {

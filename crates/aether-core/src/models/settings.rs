@@ -87,7 +87,10 @@ pub struct SiteBoostConfig {
     pub enabled: bool,
     #[serde(default)]
     pub force_dark: bool,
-    #[serde(default = "default_font_scale", deserialize_with = "deserialize_font_scale")]
+    #[serde(
+        default = "default_font_scale",
+        deserialize_with = "deserialize_font_scale"
+    )]
     pub font_scale: f32,
     #[serde(default)]
     pub sepia_tint: bool,
@@ -348,12 +351,39 @@ impl Default for BrowserSettings {
     }
 }
 
+pub(crate) fn redact_proxy_url_credentials(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || crate::secrets::is_encrypted_secret(trimmed) {
+        return String::new();
+    }
+    let Ok(mut parsed) = url::Url::parse(trimmed) else {
+        return if trimmed.contains('@') {
+            String::new()
+        } else {
+            trimmed.to_string()
+        };
+    };
+    let has_user = !parsed.username().is_empty();
+    let has_pass = parsed.password().is_some();
+    if !has_user && !has_pass {
+        return trimmed.to_string();
+    }
+    if has_user {
+        let _ = parsed.set_username("***");
+    }
+    if has_pass {
+        let _ = parsed.set_password(Some("***"));
+    }
+    parsed.into()
+}
+
 impl BrowserSettings {
-    /// Returns a clone safe for renderer IPC: never exposes raw AI API keys over IPC.
+    /// Returns a clone safe for renderer IPC: never exposes raw AI API keys or proxy credentials over IPC.
     pub fn redacted_for_ipc(&self) -> Self {
         let mut out = self.clone();
         out.ai_api_key_configured = out.ai_api_key_configured || !self.ai_api_key.is_empty();
         out.ai_api_key.clear();
+        out.tunnel.custom_proxy_url = redact_proxy_url_credentials(&out.tunnel.custom_proxy_url);
         out
     }
 }
@@ -549,8 +579,7 @@ mod tests {
             serde_json::from_str(r#"{"fontScale": 1.15}"#).unwrap();
         assert_eq!(migrated_scale.font_scale, 115.0);
 
-        let migrated_one: SiteBoostConfig =
-            serde_json::from_str(r#"{"fontScale": 1.0}"#).unwrap();
+        let migrated_one: SiteBoostConfig = serde_json::from_str(r#"{"fontScale": 1.0}"#).unwrap();
         assert_eq!(migrated_one.font_scale, 100.0);
 
         let kept_pct: SiteBoostConfig = serde_json::from_str(r#"{"fontScale": 125}"#).unwrap();
@@ -588,7 +617,8 @@ mod tests {
         assert_eq!(parsed.tunnel.dpi_chunk_size, 2);
         assert!(parsed.tunnel.block_lan_in_tor);
 
-        let minimal: BrowserSettings = serde_json::from_str(r#"{"showBookmarksBar": true}"#).unwrap();
+        let minimal: BrowserSettings =
+            serde_json::from_str(r#"{"showBookmarksBar": true}"#).unwrap();
         assert!(minimal.show_bookmarks_bar);
         assert_eq!(minimal.chrome_style, "island");
         assert!(minimal.framed_canvas);
@@ -630,7 +660,10 @@ mod tests {
         assert!(!scheduled.strict_update_signature);
         assert_eq!(scheduled.vault_auto_lock_minutes, 0);
         assert_eq!(
-            scheduled.shortcut_overrides.get("tab.new").map(String::as_str),
+            scheduled
+                .shortcut_overrides
+                .get("tab.new")
+                .map(String::as_str),
             Some("Ctrl+Shift+N")
         );
     }
@@ -665,17 +698,26 @@ mod tests {
         assert_eq!(effective_global_theme(&settings), "nord");
 
         settings.theme_schedule_enabled = true;
-        assert_eq!(resolve_scheduled_theme_at(&settings, 6 * 60 + 59), "midnight");
+        assert_eq!(
+            resolve_scheduled_theme_at(&settings, 6 * 60 + 59),
+            "midnight"
+        );
         assert_eq!(resolve_scheduled_theme_at(&settings, 7 * 60), "paper");
         assert_eq!(resolve_scheduled_theme_at(&settings, 12 * 60), "paper");
         assert_eq!(resolve_scheduled_theme_at(&settings, 19 * 60 + 59), "paper");
         assert_eq!(resolve_scheduled_theme_at(&settings, 20 * 60), "midnight");
-        assert_eq!(resolve_scheduled_theme_at(&settings, 23 * 60 + 59), "midnight");
+        assert_eq!(
+            resolve_scheduled_theme_at(&settings, 23 * 60 + 59),
+            "midnight"
+        );
         assert_eq!(resolve_scheduled_theme_at(&settings, 0), "midnight");
 
         settings.theme_schedule_light_start = "21:00".into();
         settings.theme_schedule_dark_start = "06:00".into();
-        assert_eq!(resolve_scheduled_theme_at(&settings, 20 * 60 + 59), "midnight");
+        assert_eq!(
+            resolve_scheduled_theme_at(&settings, 20 * 60 + 59),
+            "midnight"
+        );
         assert_eq!(resolve_scheduled_theme_at(&settings, 21 * 60), "paper");
         assert_eq!(resolve_scheduled_theme_at(&settings, 23 * 60 + 59), "paper");
         assert_eq!(resolve_scheduled_theme_at(&settings, 0), "paper");
@@ -695,5 +737,47 @@ mod tests {
 
         let active = effective_global_theme(&settings);
         assert!(active == "light" || active == "dark");
+    }
+
+    #[test]
+    fn redacted_for_ipc_strips_ai_key_and_embedded_proxy_credentials() {
+        let mut settings = BrowserSettings {
+            ai_api_key: "sk-live-secret".into(),
+            ..Default::default()
+        };
+        settings.tunnel.custom_proxy_url =
+            "socks5://alice:supersecret@proxy.example.com:1080".into();
+
+        let safe = settings.redacted_for_ipc();
+        assert!(safe.ai_api_key.is_empty());
+        assert!(safe.ai_api_key_configured);
+        assert_eq!(
+            safe.tunnel.custom_proxy_url,
+            "socks5://***:***@proxy.example.com:1080"
+        );
+        assert!(!safe.tunnel.custom_proxy_url.contains("alice"));
+        assert!(!safe.tunnel.custom_proxy_url.contains("supersecret"));
+
+        // Username-only or password-only URLs are also redacted
+        settings.tunnel.custom_proxy_url = "http://secret-token@proxy.example.com:8080".into();
+        let token_only = settings.redacted_for_ipc();
+        assert!(!token_only.tunnel.custom_proxy_url.contains("secret-token"));
+        assert!(token_only.tunnel.custom_proxy_url.contains("***@"));
+
+        settings.tunnel.custom_proxy_url = "socks5://:onlypass@proxy.example.com:1080".into();
+        let pass_only = settings.redacted_for_ipc();
+        assert!(!pass_only.tunnel.custom_proxy_url.contains("onlypass"));
+        assert!(pass_only.tunnel.custom_proxy_url.contains(":***@"));
+
+        // Credential-free proxy URLs remain intact
+        settings.tunnel.custom_proxy_url = "socks5://127.0.0.1:1080".into();
+        assert_eq!(
+            settings.redacted_for_ipc().tunnel.custom_proxy_url,
+            "socks5://127.0.0.1:1080"
+        );
+
+        // Un-decrypted DPAPI blob is never leaked over IPC
+        settings.tunnel.custom_proxy_url = "dpapi:v1:opaque".into();
+        assert_eq!(settings.redacted_for_ipc().tunnel.custom_proxy_url, "");
     }
 }
