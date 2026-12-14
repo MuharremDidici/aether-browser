@@ -19,8 +19,8 @@ import {
   useSettingsCore,
   useTabsCore,
 } from '../store/useBrowserStore';
-import { startWindowDrag } from '../services/aetherClient';
 import { useI18n } from '../i18n';
+import { useWindowDragHandle } from '../hooks/useWindowDragHandle';
 import { AnchoredPopover } from './AnchoredPopover';
 import { Omnibox } from './Omnibox';
 import { StudioLayoutButton } from './StudioLayoutButton';
@@ -63,13 +63,6 @@ export const Toolbar: React.FC = React.memo(() => {
 
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
   const overflowBtnRef = useRef<HTMLButtonElement>(null);
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    return () => {
-      dragCleanupRef.current?.();
-    };
-  }, []);
 
   useEffect(() => {
     if (!overflowMenuOpen) return;
@@ -87,48 +80,10 @@ export const Toolbar: React.FC = React.memo(() => {
     return registerDismissHandler(() => setOverflowMenuOpen(false));
   }, [registerDismissHandler]);
 
-  const handleUnifiedBarMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isVerticalLayout || e.button !== 0) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, input, a, form, .app-no-drag')) return;
-
-    if (e.detail === 2) {
-      e.preventDefault();
-      dragCleanupRef.current?.();
-      dragCleanupRef.current = null;
-      void api.window.toggleMaximize();
-      return;
-    }
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    dragCleanupRef.current?.();
-
-    const cleanup = () => {
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', cleanup);
-      window.removeEventListener('blur', cleanup);
-      if (dragCleanupRef.current === cleanup) {
-        dragCleanupRef.current = null;
-      }
-    };
-
-    const onMouseMove = (ev: MouseEvent) => {
-      if ((ev.buttons & 1) !== 1) {
-        cleanup();
-        return;
-      }
-      if (Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 4) {
-        cleanup();
-        startWindowDrag();
-      }
-    };
-
-    dragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', cleanup);
-    window.addEventListener('blur', cleanup);
-  };
+  const handleUnifiedBarMouseDown = useWindowDragHandle({
+    onToggleMaximize: () => api.window.toggleMaximize(),
+    disabled: !isVerticalLayout,
+  });
 
   return (
     <div

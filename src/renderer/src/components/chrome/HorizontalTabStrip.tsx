@@ -146,6 +146,17 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
       onDragHoverChange: handleDragHoverChange,
     });
 
+    const dragStateRef = useRef(dragState);
+    dragStateRef.current = dragState;
+    const hoverSuppressedRef = useRef(false);
+    hoverSuppressedRef.current = Boolean(
+      dragState ||
+        activePopover !== 'none' ||
+        tabContextMenu !== null ||
+        groupContextMenu !== null ||
+        omniboxDropdownOpen
+    );
+
     useEffect(() => {
       if (
         dragState ||
@@ -169,11 +180,8 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
     const handleHoverStart = useCallback(
       (tab: Tab, rect: DOMRect) => {
         if (
-          dragState ||
-          activePopover !== 'none' ||
-          tabContextMenu !== null ||
-          groupContextMenu !== null ||
-          omniboxDropdownOpen ||
+          dragStateRef.current ||
+          hoverSuppressedRef.current ||
           Date.now() - (lastDragEndedAtRef?.current ?? 0) < 250
         ) {
           return;
@@ -189,15 +197,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
           setHoverInfo({ tabId: tab.id, rect });
         }, 300);
       },
-      [
-        dragState,
-        activePopover,
-        tabContextMenu,
-        groupContextMenu,
-        omniboxDropdownOpen,
-        clearHoverTimer,
-        lastDragEndedAtRef,
-      ]
+      [clearHoverTimer, lastDragEndedAtRef]
     );
 
     const handleHoverEnd = useCallback(
@@ -413,54 +413,113 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
         if (tab.groupId && groupMap.has(tab.groupId)) {
           const grp = groupMap.get(tab.groupId)!;
           const hex = getGroupColorHex(grp.color);
-          if (!seenGroups.has(grp.id)) {
-            seenGroups.add(grp.id);
-            const count = unpinnedTabs.filter((x) => x.groupId === grp.id).length;
-            nodes.push(
-              <button
-                key={`grp-${grp.id}`}
-                type="button"
-                aria-expanded={!grp.collapsed}
-                onClick={() => api.groups.update(grp.id, { collapsed: !grp.collapsed })}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setTabContextMenu(null);
-                  setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
-                }}
-                className={`app-no-drag flex items-center gap-1 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-lg text-[11px] font-semibold shrink-0 shadow-sm hover:opacity-90 ${
-                  capsule
-                    ? 'transition-[opacity,transform] active:scale-[0.97]'
-                    : 'mb-[4px] transition-opacity'
-                }`}
-                style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
-                title={`${grp.name} (${count})`}
-              >
-                {grp.collapsed ? (
-                  <ChevronRight className="w-3 h-3" />
-                ) : (
-                  <ChevronDown className="w-3 h-3" />
-                )}
-                <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
-                  {grp.name}
-                </span>
-                {grp.collapsed && (
-                  <span className="px-1 rounded bg-black/15 text-[10px] tabular-nums">{count}</span>
-                )}
-              </button>
-            );
+          let j = i + 1;
+          while (j < unpinnedTabs.length && unpinnedTabs[j]?.groupId === grp.id) {
+            j++;
           }
-          if (!grp.collapsed) {
+          const segmentTabs = unpinnedTabs.slice(i, j);
+          if (grp.collapsed) {
+            if (!seenGroups.has(grp.id)) {
+              seenGroups.add(grp.id);
+              const count = unpinnedTabs.filter((x) => x.groupId === grp.id).length;
+              nodes.push(
+                <button
+                  key={`grp-${grp.id}-${i}`}
+                  type="button"
+                  aria-expanded={false}
+                  onClick={() => api.groups.update(grp.id, { collapsed: false })}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTabContextMenu(null);
+                    setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
+                  }}
+                  className={`app-no-drag flex items-center gap-1 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-lg text-[11px] font-semibold shrink-0 shadow-sm hover:opacity-90 ${
+                    capsule
+                      ? 'transition-[opacity,transform] active:scale-[0.97]'
+                      : 'mb-[4px] transition-opacity'
+                  }`}
+                  style={{ backgroundColor: hex, color: getContrastTextColor(hex) }}
+                  title={`${grp.name} (${count})`}
+                >
+                  <ChevronRight className="w-3 h-3" />
+                  <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
+                    {grp.name}
+                  </span>
+                  <span className="px-1 rounded bg-black/15 text-[10px] tabular-nums">{count}</span>
+                </button>
+              );
+            }
+            i = j;
+            continue;
+          }
+
+          const totalGroupCount = unpinnedTabs.filter((x) => x.groupId === grp.id).length;
+          const isContinuation = seenGroups.has(grp.id);
+          seenGroups.add(grp.id);
+          const firstSegmentTabId = segmentTabs[0]?.id;
+          const groupHeaderDragStyle =
+            dragState &&
+            !dragState.tab.isPinned &&
+            !dragState.isDetaching &&
+            firstSegmentTabId &&
+            dragState.tabId !== firstSegmentTabId
+              ? getTabDragTransformStyle(
+                  dragState,
+                  firstSegmentTabId,
+                  false,
+                  'horizontal',
+                  visibleUnpinnedIds
+                )
+              : undefined;
+
+          nodes.push(
+            <button
+              key={`grp-${grp.id}-${i}`}
+              type="button"
+              aria-expanded={true}
+              onClick={() => api.groups.update(grp.id, { collapsed: true })}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setTabContextMenu(null);
+                setGroupContextMenu({ group: grp, x: e.clientX, y: e.clientY });
+              }}
+              className={`app-no-drag flex items-center gap-1 h-[calc(var(--aether-tab-h,34px)-8px)] px-2 rounded-lg text-[11px] font-semibold shrink-0 shadow-sm hover:opacity-90 ${
+                capsule
+                  ? 'transition-[opacity,transform] active:scale-[0.97]'
+                  : 'mb-[4px] transition-opacity'
+              }`}
+              style={{
+                backgroundColor: hex,
+                color: getContrastTextColor(hex),
+                ...groupHeaderDragStyle,
+              }}
+              title={`${grp.name} (${totalGroupCount})`}
+            >
+              <ChevronDown className="w-3 h-3" />
+              <span className={`${capsule ? 'max-w-[84px]' : 'max-w-[96px]'} truncate`}>
+                {grp.name}
+              </span>
+              {isContinuation && (
+                <span className="px-1 rounded bg-black/15 text-[10px] tabular-nums">
+                  {segmentTabs.length}
+                </span>
+              )}
+            </button>
+          );
+
+          for (const segTab of segmentTabs) {
             nodes.push(
               <TabItem
-                key={tab.id}
-                tab={tab}
-                isActive={tab.id === activeTabId}
-                isSelected={selectedSet.has(tab.id)}
-                tabIndex={tab.id === focusableTabId ? 0 : -1}
+                key={segTab.id}
+                tab={segTab}
+                isActive={segTab.id === activeTabId}
+                isSelected={selectedSet.has(segTab.id)}
+                tabIndex={segTab.id === focusableTabId ? 0 : -1}
                 isInSplit={
                   splitView.enabled &&
-                  (splitView.leftTabId === tab.id || splitView.rightTabId === tab.id)
+                  (splitView.leftTabId === segTab.id || splitView.rightTabId === segTab.id)
                 }
                 variant="horizontal"
                 capsule={capsule}
@@ -473,12 +532,12 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 onToggleMute={handleToggleMute}
                 onContextMenu={handleContextMenu}
                 onPointerDownTab={handleTabPointerDown}
-                isDragging={dragState?.tabId === tab.id}
-                isDetaching={dragState?.tabId === tab.id && dragState.isDetaching}
+                isDragging={dragState?.tabId === segTab.id}
+                isDetaching={dragState?.tabId === segTab.id && dragState.isDetaching}
                 dragStyle={getTabDragTransformStyle(
                   dragState,
-                  tab.id,
-                  tab.isPinned,
+                  segTab.id,
+                  segTab.isPinned,
                   'horizontal',
                   visibleUnpinnedIds
                 )}
@@ -488,7 +547,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
               />
             );
           }
-          i++;
+          i = j;
           continue;
         }
 
@@ -511,6 +570,21 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
             const hasActive = islandTabs.some((x) => x.id === activeTabId);
             const isCollapsed = Boolean(collapsedIslands[islandKey]) && !hasActive;
             const shortLabel = islandKey.split('.')[0] || islandKey;
+            const firstIslandTabId = !isCollapsed ? islandTabs[0]?.id : undefined;
+            const islandHeaderDragStyle =
+              dragState &&
+              !dragState.tab.isPinned &&
+              !dragState.isDetaching &&
+              firstIslandTabId &&
+              dragState.tabId !== firstIslandTabId
+                ? getTabDragTransformStyle(
+                    dragState,
+                    firstIslandTabId,
+                    false,
+                    'horizontal',
+                    visibleUnpinnedIds
+                  )
+                : undefined;
 
             nodes.push(
               <div
@@ -536,7 +610,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                   className={`app-no-drag flex items-center gap-0.5 h-[calc(var(--aether-tab-h,34px)-8px)] pl-1.5 pr-1 rounded-lg text-[10.5px] font-semibold shrink-0 border bg-chrome-surface text-chrome shadow-sm ${
                     capsule ? '' : 'mb-[4px]'
                   }`}
-                  style={{ borderColor: `${colorHex}66` }}
+                  style={{ borderColor: `${colorHex}66`, ...islandHeaderDragStyle }}
                 >
                   <button
                     type="button"
@@ -805,7 +879,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 })
               }
               className={`app-no-drag btn-ghost w-6 shrink-0 ${
-                capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,32px)-5px)] mb-[2px]'
+                capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -813,31 +887,6 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
           )}
           <div
             ref={tabStripRef}
-            role="tablist"
-            onKeyDown={(e) => {
-              if (
-                e.key !== 'ArrowLeft' &&
-                e.key !== 'ArrowRight' &&
-                e.key !== 'Home' &&
-                e.key !== 'End'
-              ) {
-                return;
-              }
-              const strip = tabStripRef.current;
-              if (!strip) return;
-              const tabsEls = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
-              if (tabsEls.length === 0) return;
-              const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
-              const idx = current ? tabsEls.indexOf(current) : -1;
-              if (idx === -1) return;
-              e.preventDefault();
-              let nextIdx = idx;
-              if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabsEls.length;
-              else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabsEls.length) % tabsEls.length;
-              else if (e.key === 'Home') nextIdx = 0;
-              else if (e.key === 'End') nextIdx = tabsEls.length - 1;
-              tabsEls[nextIdx]?.focus();
-            }}
             onWheel={(e) => {
               const el = tabStripRef.current;
               if (!el || el.scrollWidth <= el.clientWidth) return;
@@ -870,17 +919,49 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
               />
             )}
 
-            {renderedPinnedTabs}
+            <div
+              role="tablist"
+              aria-orientation="horizontal"
+              onKeyDown={(e) => {
+                if (
+                  e.key !== 'ArrowLeft' &&
+                  e.key !== 'ArrowRight' &&
+                  e.key !== 'Home' &&
+                  e.key !== 'End'
+                ) {
+                  return;
+                }
+                const strip = tabStripRef.current;
+                if (!strip) return;
+                const tabsEls = Array.from(strip.querySelectorAll<HTMLElement>('[role="tab"]'));
+                if (tabsEls.length === 0) return;
+                const current = (e.target as HTMLElement | null)?.closest<HTMLElement>('[role="tab"]');
+                const idx = current ? tabsEls.indexOf(current) : -1;
+                if (idx === -1) return;
+                e.preventDefault();
+                let nextIdx = idx;
+                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabsEls.length;
+                else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabsEls.length) % tabsEls.length;
+                else if (e.key === 'Home') nextIdx = 0;
+                else if (e.key === 'End') nextIdx = tabsEls.length - 1;
+                tabsEls[nextIdx]?.focus();
+              }}
+              className={
+                capsule ? 'flex items-center gap-1 shrink-0' : 'flex items-end gap-0.5 h-full shrink-0'
+              }
+            >
+              {renderedPinnedTabs}
 
-            {pinnedTabs.length > 0 && unpinnedTabs.length > 0 && (
-              <div
-                className={`w-px h-4 bg-[var(--aether-border-strong)] shrink-0 ${
-                  capsule ? 'mx-0.5' : 'mb-2 mx-1'
-                }`}
-              />
-            )}
+              {pinnedTabs.length > 0 && unpinnedTabs.length > 0 && (
+                <div
+                  className={`w-px h-4 bg-[var(--aether-border-strong)] shrink-0 ${
+                    capsule ? 'mx-0.5' : 'mb-2 mx-1'
+                  }`}
+                />
+              )}
 
-            {renderedHorizontalItems}
+              {renderedHorizontalItems}
+            </div>
 
             {settings.autoTabIslands && ungroupedDomains.length > 0 && (
               <button
@@ -889,7 +970,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 title={t('islands.regroupAll')}
                 onClick={regroupAllIslands}
                 className={`app-no-drag btn-ghost px-1.5 text-[10px] gap-1 shrink-0 ${
-                  capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,32px)-7px)] mb-[3px]'
+                  capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-7px)] mb-[3px]'
                 }`}
               >
                 <Layers className="w-3 h-3 text-accent" />
@@ -924,7 +1005,7 @@ export const HorizontalTabStrip: React.FC<HorizontalTabStripProps> = React.memo(
                 })
               }
               className={`app-no-drag btn-ghost w-6 shrink-0 ${
-                capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,32px)-5px)] mb-[2px]'
+                capsule ? 'h-7' : 'h-[calc(var(--aether-tab-h,34px)-5px)] mb-[2px]'
               }`}
             >
               <ChevronRight className="w-3.5 h-3.5" />

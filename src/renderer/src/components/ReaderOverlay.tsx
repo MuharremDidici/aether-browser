@@ -203,7 +203,7 @@ function renderInlineNodes(
   });
 }
 
-function parseSafeReaderBlocks(contentHtml?: string, textContent?: string): ReaderBlock[] {
+export function parseSafeReaderBlocks(contentHtml?: string, textContent?: string): ReaderBlock[] {
   const raw = (contentHtml || '').trim();
 
   // 1. Structured JSON blocks from Rust webview2_hooks (`[{ tag, text, src?, alt? }]`)
@@ -267,9 +267,92 @@ function parseSafeReaderBlocks(contentHtml?: string, textContent?: string): Read
           }
         });
       };
+      const INLINE_WRAPPER_TAGS = new Set([
+        'STRONG',
+        'B',
+        'EM',
+        'I',
+        'CODE',
+        'A',
+        'SPAN',
+        'SMALL',
+        'MARK',
+        'SUP',
+        'SUB',
+        'S',
+        'U',
+        'ABBR',
+        'TIME',
+        'CITE',
+      ]);
+      const hasBlockDescendant = (el: Element): boolean => {
+        for (const desc of Array.from(el.children)) {
+          if (ALLOWED_BLOCK_TAGS.has(desc.tagName) || hasBlockDescendant(desc)) {
+            return true;
+          }
+        }
+        return false;
+      };
+      const extractInlineFromNodeList = (nodes: Node[]): InlineNode[] => {
+        const out: InlineNode[] = [];
+        for (const node of nodes) {
+          if (node.nodeType === Node.TEXT_NODE) {
+            const val = (node.textContent ?? '').replace(/\s+/g, ' ');
+            if (val) out.push({ kind: 'text', text: val });
+          } else if (node.nodeType === Node.ELEMENT_NODE) {
+            const childEl = node as Element;
+            const tag = childEl.tagName.toLowerCase();
+            if (tag === 'strong' || tag === 'b') {
+              out.push({ kind: 'strong', children: extractInlineFromDom(childEl) });
+            } else if (tag === 'em' || tag === 'i') {
+              out.push({ kind: 'em', children: extractInlineFromDom(childEl) });
+            } else if (tag === 'code') {
+              const codeText = (childEl.textContent ?? '').trim();
+              if (codeText) out.push({ kind: 'code', text: codeText });
+            } else if (tag === 'a') {
+              const href = childEl.getAttribute('href') ?? '';
+              const children = extractInlineFromDom(childEl);
+              if (isSafeHttpUrl(href)) {
+                out.push({ kind: 'link', href, children });
+              } else {
+                out.push(...children);
+              }
+            } else {
+              out.push(...extractInlineFromDom(childEl));
+            }
+          }
+        }
+        return out;
+      };
+
       const walk = (node: Element) => {
-        for (const child of Array.from(node.children)) {
+        const inlineBuffer: Node[] = [];
+        const flushInlineBuffer = () => {
+          if (inlineBuffer.length === 0) return;
+          const rawText = inlineBuffer
+            .map((n) => n.textContent ?? '')
+            .join('')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const buffered = inlineBuffer.splice(0, inlineBuffer.length);
+          if (!rawText) return;
+          blocks.push({
+            tag: 'p',
+            nodes: extractInlineFromNodeList(buffered),
+            plainText: rawText,
+          });
+        };
+
+        for (const childNode of Array.from(node.childNodes)) {
+          if (childNode.nodeType === Node.TEXT_NODE) {
+            inlineBuffer.push(childNode);
+            continue;
+          }
+          if (childNode.nodeType !== Node.ELEMENT_NODE) continue;
+          const child = childNode as Element;
+
           if (ALLOWED_BLOCK_TAGS.has(child.tagName)) {
+            flushInlineBuffer();
             if (child.tagName === 'IMG') {
               const src = child.getAttribute('src') ?? '';
               const alt = (child.getAttribute('alt') ?? '').trim();
@@ -326,10 +409,14 @@ function parseSafeReaderBlocks(contentHtml?: string, textContent?: string): Read
             if (child.tagName !== 'PRE') {
               pushNestedImages(child);
             }
+          } else if (INLINE_WRAPPER_TAGS.has(child.tagName) && !hasBlockDescendant(child)) {
+            inlineBuffer.push(child);
           } else {
+            flushInlineBuffer();
             walk(child);
           }
         }
+        flushInlineBuffer();
       };
       walk(doc.body);
       if (blocks.length > 0) return blocks;

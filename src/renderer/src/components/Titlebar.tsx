@@ -33,8 +33,10 @@ export const Titlebar: React.FC = React.memo(() => {
     onToggleMaximize: () => api.window.toggleMaximize(),
   });
 
-  // Only Floating Deck ('classic') horizontal mode uses the separate 40px Titlebar row
-  if (!isHorizontal || (settings.chromeStyle ?? 'island') !== 'classic') {
+  const chromeStyle = settings.chromeStyle ?? 'island';
+
+  // Floating Deck ('classic') and defensive non-island horizontal layouts use the separate 40px Titlebar row
+  if (!isHorizontal || chromeStyle === 'island') {
     return null;
   }
 

@@ -35,6 +35,7 @@ export interface AnchoredPopoverProps {
   fallbackRight?: number;
   widthClassName?: string;
   className?: string;
+  bodyClassName?: string;
   title?: React.ReactNode;
   subtitle?: React.ReactNode;
   icon?: React.ReactNode;
@@ -119,6 +120,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   fallbackRight = 12,
   widthClassName = 'w-80 max-w-[calc(100vw-16px)]',
   className = '',
+  bodyClassName = 'overflow-y-auto flex-1 min-h-0',
   title,
   subtitle,
   icon,
@@ -169,6 +171,8 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
         }
       : null;
 
+    let fallbackRafId = 0;
+
     const commitCoords = (next: { top: number; left: number; maxHeight: number }) => {
       const prev = lastCoordsRef.current;
       if (
@@ -184,6 +188,18 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
     };
 
+    const commitFallbackCoords = (panel: HTMLElement | null) => {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const panelW = panel?.offsetWidth || 320;
+      const clampedFallbackTop = Math.max(VIEWPORT_MARGIN, fallbackTop);
+      commitCoords({
+        top: Math.round(clampedFallbackTop),
+        left: Math.round(Math.max(VIEWPORT_MARGIN, vw - panelW - fallbackRight)),
+        maxHeight: Math.round(Math.max(160, vh - clampedFallbackTop - VIEWPORT_MARGIN)),
+      });
+    };
+
     const updatePosition = () => {
       const panel = panelRef.current;
       const rect = stableAnchorRect ?? anchorRef?.current?.getBoundingClientRect() ?? null;
@@ -191,14 +207,26 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
       const vh = window.innerHeight || 800;
 
       if (!rect || !panel) {
-        const panelW = panel?.offsetWidth || 320;
-        const clampedFallbackTop = Math.max(VIEWPORT_MARGIN, fallbackTop);
-        commitCoords({
-          top: Math.round(clampedFallbackTop),
-          left: Math.round(Math.max(VIEWPORT_MARGIN, vw - panelW - fallbackRight)),
-          maxHeight: Math.round(Math.max(160, vh - clampedFallbackTop - VIEWPORT_MARGIN)),
-        });
+        // When anchorRect === null, parent usePopoverAnchorRect runs right after this layout effect.
+        // Defer fallback positioning by 1 animation frame so we never flash fallback coords or emit duplicate IPC.
+        if (anchorRect === null && panel && !lastCoordsRef.current) {
+          if (!fallbackRafId) {
+            fallbackRafId = window.requestAnimationFrame(() => {
+              fallbackRafId = 0;
+              if (!lastCoordsRef.current) {
+                commitFallbackCoords(panelRef.current);
+              }
+            });
+          }
+          return;
+        }
+        commitFallbackCoords(panel);
         return;
+      }
+
+      if (fallbackRafId) {
+        window.cancelAnimationFrame(fallbackRafId);
+        fallbackRafId = 0;
       }
 
       const panelRect = panel.getBoundingClientRect();
@@ -228,6 +256,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     anchorEl?.addEventListener('transitionend', onTransitionEnd);
     window.addEventListener('resize', updatePosition);
     return () => {
+      if (fallbackRafId) window.cancelAnimationFrame(fallbackRafId);
       ro?.disconnect();
       anchorEl?.removeEventListener('transitionend', onTransitionEnd);
       window.removeEventListener('resize', updatePosition);
@@ -235,6 +264,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
   }, [
     isOpen,
     hasAnchorRect,
+    anchorRect,
     anchorLeft,
     anchorTop,
     anchorRight,
@@ -251,7 +281,6 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
 
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
-    window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
     return () => {
       window.dispatchEvent(new CustomEvent('aether:sync-cutouts'));
     };
@@ -290,6 +319,8 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
                 top: `${fallbackTop}px`,
                 right: `${fallbackRight}px`,
                 maxHeight: 'calc(100vh - 16px)',
+                opacity: 0,
+                pointerEvents: 'none',
               }
         }
         className={`aether-pop-in surface-popover flex flex-col overflow-hidden rounded-2xl bg-chrome-surface border border-chrome-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${widthClassName} ${className}`}
@@ -324,7 +355,7 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
             </div>
           </div>
         )}
-        <div className="overflow-y-auto flex-1 min-h-0">{children}</div>
+        <div className={bodyClassName}>{children}</div>
         {footer && (
           <div className="px-4 py-2.5 border-t border-chrome bg-chrome-bg/50 shrink-0">
             {footer}

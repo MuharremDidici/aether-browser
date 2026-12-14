@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import {
   BookOpen,
   Briefcase,
@@ -27,17 +27,17 @@ import { useI18n } from '../../i18n';
 import { computeAggregateDownloadProgress } from '../../utils/downloads';
 import { formatCountdown } from '../../utils/format';
 
-export function renderWorkspaceIcon(icon: string): React.ReactNode {
-  if (icon === 'briefcase') return <Briefcase className="w-3.5 h-3.5" />;
-  if (icon === 'shield') return <Shield className="w-3.5 h-3.5" />;
-  if (icon === 'book-open') return <BookOpen className="w-3.5 h-3.5" />;
-  if (icon === 'layers') return <Layers className="w-3.5 h-3.5" />;
-  if (icon === 'code') return <Code2 className="w-3.5 h-3.5" />;
-  if (icon === 'home') return <Home className="w-3.5 h-3.5" />;
-  if (icon === 'sparkles') return <Sparkles className="w-3.5 h-3.5" />;
-  if (icon === 'music') return <Music className="w-3.5 h-3.5" />;
-  if (icon === 'gamepad') return <Gamepad2 className="w-3.5 h-3.5" />;
-  return <Globe className="w-3.5 h-3.5" />;
+export function renderWorkspaceIcon(icon: string, className = 'w-3.5 h-3.5'): React.ReactNode {
+  if (icon === 'briefcase') return <Briefcase className={className} />;
+  if (icon === 'shield') return <Shield className={className} />;
+  if (icon === 'book-open') return <BookOpen className={className} />;
+  if (icon === 'layers') return <Layers className={className} />;
+  if (icon === 'code') return <Code2 className={className} />;
+  if (icon === 'home') return <Home className={className} />;
+  if (icon === 'sparkles') return <Sparkles className={className} />;
+  if (icon === 'music') return <Music className={className} />;
+  if (icon === 'gamepad') return <Gamepad2 className={className} />;
+  return <Globe className={className} />;
 }
 
 export const FocusTimerPill: React.FC = () => {
@@ -64,11 +64,31 @@ export const FocusTimerPill: React.FC = () => {
   );
 };
 
-export const EcoStatusButton: React.FC<{ className?: string }> = ({ className = '' }) => {
+const EcoMetricsTooltipBridge: React.FC<{
+  buttonRef: React.RefObject<HTMLButtonElement | null>;
+  baseTooltip: string;
+  limiterActive: boolean;
+  limiterBadge: string;
+}> = ({ buttonRef, baseTooltip, limiterActive, limiterBadge }) => {
   const { metrics } = useMetrics();
+
+  useLayoutEffect(() => {
+    const el = buttonRef.current;
+    if (!el) return;
+    const nextTitle = metrics
+      ? `${baseTooltip} • ${metrics.totalCpuPercent.toFixed(1)}% CPU • ${Math.round(metrics.totalMemoryMB)} MB RAM${limiterActive ? ` • ${limiterBadge}` : ''}`
+      : baseTooltip;
+    el.setAttribute('title', nextTitle);
+  }, [buttonRef, metrics, baseTooltip, limiterActive, limiterBadge]);
+
+  return null;
+};
+
+export const EcoStatusButton: React.FC<{ className?: string }> = React.memo(({ className = '' }) => {
   const { settings } = useSettingsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
+  const btnRef = useRef<HTMLButtonElement>(null);
 
   const ecoDotColors: Record<string, string> = {
     performance: 'bg-[var(--aether-info-fg)]',
@@ -82,42 +102,51 @@ export const EcoStatusButton: React.FC<{ className?: string }> = ({ className = 
     settings.resourceLimiter.ramLimitEnabled ||
     settings.resourceLimiter.networkLimitEnabled;
 
-  const ecoTooltip = metrics
-    ? `${t('eco.title')} (${settings.eco.mode.toUpperCase()}) • ${metrics.totalCpuPercent.toFixed(1)}% CPU • ${Math.round(metrics.totalMemoryMB)} MB RAM${limiterActive ? ` • ${t('limiter.activeBadge')}` : ''}`
-    : `${t('eco.title')} (${settings.eco.mode.toUpperCase()})`;
+  const baseTooltip = `${t('eco.title')} (${settings.eco.mode.toUpperCase()})`;
 
   return (
-    <button
-      type="button"
-      aria-label={t('eco.title')}
-      aria-expanded={activePopover === 'eco'}
-      title={ecoTooltip}
-      onClick={() => setActivePopover(activePopover === 'eco' ? 'none' : 'eco')}
-      className={`app-no-drag btn-ghost relative w-8 h-8 shrink-0 ${
-        activePopover === 'eco'
-          ? 'bg-accent-soft text-accent'
-          : 'text-chrome-secondary hover:text-chrome'
-      } ${className}`}
-    >
-      <Leaf className="w-4 h-4" />
-      <span
-        className={`absolute bottom-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
-          limiterActive
-            ? 'bg-[var(--aether-danger-fg)]'
-            : ecoDotColors[settings.eco.mode] ?? 'bg-[var(--aether-success-fg)]'
-        }`}
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        aria-label={t('eco.title')}
+        aria-expanded={activePopover === 'eco'}
+        title={baseTooltip}
+        onClick={() => setActivePopover(activePopover === 'eco' ? 'none' : 'eco')}
+        className={`app-no-drag btn-ghost relative w-8 h-8 shrink-0 ${
+          activePopover === 'eco'
+            ? 'bg-accent-soft text-accent'
+            : 'text-chrome-secondary hover:text-chrome'
+        } ${className}`}
+      >
+        <Leaf className="w-4 h-4" />
+        <span
+          className={`absolute bottom-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+            limiterActive
+              ? 'bg-[var(--aether-danger-fg)]'
+              : ecoDotColors[settings.eco.mode] ?? 'bg-[var(--aether-success-fg)]'
+          }`}
+        />
+      </button>
+      <EcoMetricsTooltipBridge
+        buttonRef={btnRef}
+        baseTooltip={baseTooltip}
+        limiterActive={limiterActive}
+        limiterBadge={t('limiter.activeBadge')}
       />
-    </button>
+    </>
   );
-};
+});
 
 export const TunnelStatusButton: React.FC<{
   className?: string;
   compactLabelBreakpoint?: 'lg' | '2xl' | 'never';
 }> = ({ className = '', compactLabelBreakpoint = 'lg' }) => {
   const { tunnelStatus } = useTunnel();
+  const { settings } = useSettingsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
+  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
 
   const isOpen = activePopover === 'tunnel';
   const isError = tunnelStatus.state === 'error';
@@ -175,7 +204,7 @@ export const TunnelStatusButton: React.FC<{
   const dotClasses = isError
     ? 'bg-[var(--aether-danger-fg)]'
     : isTor
-      ? `bg-[var(--aether-private-accent)] ${isTorConnecting ? 'animate-pulse' : ''}`
+      ? `bg-[var(--aether-private-accent)] ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse' : ''}`
       : isProxy
         ? 'bg-[var(--aether-warning-fg)]'
         : isFastDpi
@@ -201,7 +230,7 @@ export const TunnelStatusButton: React.FC<{
       className={`app-no-drag inline-flex items-center gap-1.5 h-7 rounded-full border text-[11px] font-semibold transition-[background-color,border-color,color,opacity] duration-150 shrink-0 ${pillClasses} ${className}`}
     >
       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClasses}`} />
-      <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting ? 'animate-pulse' : ''}`} />
+      <GlobeLock className={`w-3.5 h-3.5 shrink-0 ${isTorConnecting && !ecoReducedMotion ? 'animate-pulse' : ''}`} />
       {isActive ? (
         <span className={showLabelClass}>{label}</span>
       ) : (
@@ -213,8 +242,10 @@ export const TunnelStatusButton: React.FC<{
 
 export const DownloadsBadgeButton: React.FC<{ className?: string }> = ({ className = '' }) => {
   const { downloads, hasUnreadDownload, clearUnreadDownload } = useDownloads();
+  const { settings } = useSettingsCore();
   const { activePopover, setActivePopover } = useOverlayCore();
   const { t } = useI18n();
+  const ecoReducedMotion = settings.eco.mode === 'eco' || settings.eco.mode === 'ultra-eco';
 
   const { activeCount, isIndeterminate, percent } = useMemo(
     () => computeAggregateDownloadProgress(downloads),
@@ -246,7 +277,9 @@ export const DownloadsBadgeButton: React.FC<{ className?: string }> = ({ classNa
       <span className="relative flex items-center justify-center w-6 h-6 shrink-0">
         {hasActive && (
           <svg
-            className={`absolute inset-0 w-6 h-6 ${isIndeterminate ? 'animate-spin' : '-rotate-90'}`}
+            className={`absolute inset-0 w-6 h-6 ${
+              isIndeterminate ? (ecoReducedMotion ? '' : 'animate-spin') : '-rotate-90'
+            }`}
             viewBox="0 0 24 24"
           >
             <circle
@@ -285,7 +318,7 @@ export const DownloadsBadgeButton: React.FC<{ className?: string }> = ({ classNa
             )}
           </svg>
         )}
-        <Download className={`w-4 h-4 ${hasActive ? 'download-pulse text-accent' : ''}`} />
+        <Download className={`w-4 h-4 ${hasActive ? `${ecoReducedMotion ? '' : 'download-pulse '}text-accent` : ''}`} />
       </span>
       {hasActive && (
         <span className="text-[10px] font-mono font-semibold tabular-nums text-accent">

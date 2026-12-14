@@ -111,6 +111,10 @@ export const OmniboxSuggestions: React.FC<OmniboxSuggestionsProps> = ({
       data-aether-cutout="true"
       data-cutout-interactive="true"
       style={style}
+      onMouseDown={(e) => {
+        // Keep focus on the Omnibox input when interacting with the suggestions scrollbar
+        if (e.button === 0) e.preventDefault();
+      }}
       className={`app-no-drag surface-popover aether-glass-popover aether-pop-in ${positionClassName} ${panelClassName} ${topClassName} z-50 max-h-[55vh] overflow-y-auto rounded-2xl border border-chrome-strong py-1.5 px-1.5`}
     >
       {suggestions.map((item, idx) => {

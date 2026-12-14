@@ -52,7 +52,8 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
           if (activeTabId && api.tabs.getNavHistory) {
             items = await api.tabs.getNavHistory(activeTabId, dir);
           }
-          if (items.length === 0) {
+          const isPrivateSession = Boolean(activeTab?.isPrivate || activeWorkspace?.isPrivate);
+          if (items.length === 0 && !isPrivateSession) {
             const wsFilter = activeWorkspace?.strictIsolation ? activeWorkspaceId : null;
             items = await api.history.query('', 12, wsFilter);
           }
@@ -61,7 +62,14 @@ export const NavigationCluster: React.FC<NavigationClusterProps> = React.memo(
           setNavHistoryItems([]);
         }
       },
-      [api, activeTabId, activeWorkspace?.strictIsolation, activeWorkspaceId]
+      [
+        api,
+        activeTabId,
+        activeTab?.isPrivate,
+        activeWorkspace?.isPrivate,
+        activeWorkspace?.strictIsolation,
+        activeWorkspaceId,
+      ]
     );
 
     const startLongPress = (dir: 'back' | 'forward', disabled: boolean) => {

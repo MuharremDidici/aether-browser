@@ -31,19 +31,9 @@ import { useI18n } from '../i18n';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { getDisplayTabTitle, isInternalUrl } from '../utils/format';
 import { getGroupColorHex } from '../utils/theme';
+import { GROUP_COLOR_I18N_KEYS, getLocalizedWorkspaceName } from '../utils/workspace';
 import { FloatingLayerPortal } from './FloatingLayerPortal';
-import { clearTabSelection, getLocalizedWorkspaceName, useSelectedTabIds } from './TabItem';
-
-const GROUP_COLOR_I18N_KEYS: Record<TabGroupColor, string> = {
-  indigo: 'groups.colorIndigo',
-  emerald: 'groups.colorEmerald',
-  amber: 'groups.colorAmber',
-  rose: 'groups.colorRose',
-  cyan: 'groups.colorCyan',
-  violet: 'groups.colorViolet',
-  orange: 'groups.colorOrange',
-  slate: 'groups.colorSlate',
-};
+import { clearTabSelection, useSelectedTabIds } from './TabItem';
 
 export const TabContextMenu: React.FC = () => {
   const api = useApi();

@@ -1,21 +1,10 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { EyeOff, Loader2, Moon, Pin, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
-import type { Tab, Workspace } from '@shared/types';
+import type { Tab } from '@shared/types';
 import { getDisplayTabTitle, getHostname, isSafeChromeImageSrc } from '../utils/format';
 import { getContrastTextColor } from '../utils/theme';
 import { useI18n } from '../i18n';
-
-export function getLocalizedWorkspaceName(
-  ws: Workspace | null | undefined,
-  t: (key: string) => string
-): string {
-  if (!ws) return t('containers.personal');
-  if (ws.id === 'ws-default' && ws.name === 'Personal') return t('containers.personal');
-  if (ws.id === 'ws-work' && ws.name === 'Work') return t('containers.work');
-  if (ws.id === 'ws-research' && ws.name === 'Research') return t('containers.research');
-  if (ws.id === 'ws-private' && ws.name === 'Private') return t('containers.private');
-  return ws.name;
-}
+export { getLocalizedWorkspaceName } from '../utils/workspace';
 
 // Lightweight multi-tab selection store shared between Titlebar, VerticalTabBar, and TabContextMenu
 let selectedTabIdsState: string[] = [];
@@ -471,6 +460,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
 
               <button
                 type="button"
+                tabIndex={isActive ? 0 : -1}
                 aria-label={`${t('tabs.closeTab')}: ${title}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -693,6 +683,7 @@ export const TabItem: React.FC<TabItemProps> = React.memo(
             {!tab.isPinned && (
               <button
                 type="button"
+                tabIndex={isActive ? 0 : -1}
                 aria-label={`${t('tabs.closeTab')}: ${title}`}
                 onPointerDown={(e) => e.stopPropagation()}
                 onMouseDown={(e) => e.stopPropagation()}

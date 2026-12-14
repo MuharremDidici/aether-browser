@@ -589,6 +589,15 @@ html.aether-private-mode.high-contrast {
   --aether-text-muted: #ddd6fe;
   --aether-text-muted-rgb: 221 214 254;
   --aether-accent-text: #ede9fe !important;
+  --aether-danger-fg: #fecdd3;
+  --aether-danger-bg: rgba(244, 63, 94, 0.26);
+  --aether-danger-border: rgba(253, 164, 175, 0.8);
+  --aether-warning-fg: #fef08a;
+  --aether-warning-bg: rgba(245, 158, 11, 0.24);
+  --aether-warning-border: rgba(253, 224, 71, 0.8);
+  --aether-success-fg: #a7f3d0;
+  --aether-success-bg: rgba(16, 185, 129, 0.24);
+  --aether-success-border: rgba(110, 231, 183, 0.8);
   --aether-info-fg: #ddd6fe;
   --aether-info-bg: rgba(139, 92, 246, 0.28);
   --aether-info-border: rgba(221, 214, 254, 0.72);
@@ -599,6 +608,13 @@ html.aether-private-mode.high-contrast {
   --aether-private-border: rgba(221, 214, 254, 0.75);
   --aether-private-badge-bg: rgba(167, 139, 250, 0.34);
   --aether-private-accent: #c4b5fd;
+  --aether-switch-track-off: #352b54;
+  --aether-switch-thumb-off: #ffffff;
+  --reader-bg: #0c0914;
+  --reader-fg: #ffffff;
+  --reader-border: rgba(221, 214, 254, 0.75);
+  --reader-hover: #271f42;
+  --reader-pill: #1c1630;
 }
 
 * {
@@ -718,10 +734,6 @@ body,
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-popover);
 }
 
-.ambient-newtab {
-  background-image: var(--aether-ambient);
-}
-
 /* Curated pure-CSS centered ambient backdrops for New Tab (0% GPU animation cost, static radial gradients) */
 .backdrop-aurora {
   background-image:
@@ -772,12 +784,6 @@ body,
 }
 
 @layer components {
-  .aether-transition {
-    transition-property: color, background-color, border-color, opacity, transform;
-    transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
-    transition-duration: 140ms;
-  }
-
   .btn-ghost {
     display: inline-flex;
     align-items: center;
@@ -889,19 +895,16 @@ html.aether-private-mode.high-contrast .unified-frame {
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-card);
 }
 
+/* Zero-blur surface primitives (no active backdrop-filter: blur() GPU passes) */
 .aether-glass-popover {
   background-color: var(--aether-glass-popover, var(--aether-surface));
   background-clip: padding-box;
-  -webkit-backdrop-filter: blur(16px) saturate(150%);
-  backdrop-filter: blur(16px) saturate(150%);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), var(--aether-shadow-popover);
 }
 
 .aether-glass-capsule {
   background-color: var(--aether-glass-elevated, var(--aether-elevated));
   background-clip: padding-box;
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
-  backdrop-filter: blur(12px) saturate(140%);
   box-shadow: var(--aether-glass-specular, var(--aether-specular)), 0 8px 26px rgba(15, 23, 42, 0.10);
 }
 
@@ -1210,6 +1213,12 @@ html.aether-private-mode .aether-stage-frame {
 .eco-reduced-motion *::after {
   animation-duration: 0.001ms !important;
   transition-duration: 0.001ms !important;
+}
+
+.eco-reduced-motion .aether-pop-in,
+.eco-reduced-motion .animate-spin,
+.eco-reduced-motion .animate-pulse {
+  animation: none !important;
 }
 
 .eco-reduced-motion .aether-loading-bar {

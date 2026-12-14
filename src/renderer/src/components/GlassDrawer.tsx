@@ -24,6 +24,11 @@ import { renderWorkspaceIcon } from './chrome/ToolbarPrimitives';
 import { getDisplayTabTitle, getHostname, isInternalUrl } from '../utils/format';
 import { getContrastTextColor, getGroupColorHex, normalizeHexColor } from '../utils/theme';
 
+const DrawerMemoryBadge: React.FC = () => {
+  const { metrics } = useMetrics();
+  return <span className="tabular-nums">{Math.round(metrics?.totalMemoryMB ?? 0)} MB</span>;
+};
+
 export const GlassDrawer: React.FC = React.memo(() => {
   const { t } = useI18n();
   const api = useApi();
@@ -39,7 +44,6 @@ export const GlassDrawer: React.FC = React.memo(() => {
   const isPrivateWorkspace = Boolean(activeWorkspace?.isPrivate);
   const { setGlassDrawerOpen, focusOmnibox } = useOverlayCore();
   const { shieldStats } = useShieldStats();
-  const { metrics } = useMetrics();
   const [readingItems, setReadingItems] = useState<ReadingListItem[]>([]);
   const framedCanvas = settings.framedCanvas ?? true;
   const ecoReducedMotion =
@@ -278,7 +282,7 @@ export const GlassDrawer: React.FC = React.memo(() => {
           )}
           {t('controlCenter.blockedShort', { count: shieldStats.totalBlocked })}
         </span>
-        <span className="tabular-nums">{Math.round(metrics?.totalMemoryMB ?? 0)} MB</span>
+        <DrawerMemoryBadge />
       </div>
     </aside>
   );

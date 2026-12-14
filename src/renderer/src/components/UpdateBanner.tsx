@@ -109,10 +109,19 @@ export const UpdateBanner: React.FC = () => {
     }
   };
 
+  const announcedPercent = Math.floor(percent / 25) * 25;
+  const liveStatusText = isError
+    ? t('updater.statusError')
+    : updateState.status === 'ready'
+      ? t('updater.readyTitle', { version: ver })
+      : updateState.status === 'downloading'
+        ? `${t('updater.downloadingTitle', { version: ver })} ${announcedPercent}%`
+        : t('updater.availableTitle', { version: ver });
+
   return (
     <div
-      role="status"
-      aria-live="polite"
+      role="region"
+      aria-label={t('updater.availableTitle', { version: ver })}
       data-aether-cutout="true"
       data-aether-cutout-persistent="true"
       style={stackedTopPx !== null ? { top: `${stackedTopPx}px` } : undefined}
@@ -122,6 +131,9 @@ export const UpdateBanner: React.FC = () => {
         isError ? 'border-[var(--aether-danger-border)]' : 'border-chrome-strong'
       }`}
     >
+      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {liveStatusText}
+      </span>
       <div className="flex items-start gap-2.5">
         <div
           className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${

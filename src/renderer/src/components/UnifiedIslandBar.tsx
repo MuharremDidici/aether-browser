@@ -179,7 +179,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       {isPrivateMode && <PrivateModeBadge className="relative z-10" />}
 
       {/* Morphing Smart Address Capsule */}
-      <div className="flex-1 min-w-[84px] max-w-[340px] lg:max-w-[440px]">
+      <div className="flex-1 min-w-[180px] sm:min-w-[210px] max-w-[340px] lg:max-w-[440px]">
         <Omnibox compactIsland />
       </div>
 
@@ -189,6 +189,23 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
       {/* Decluttered Right Utility Cluster */}
       <div className="app-no-drag relative z-10 flex items-center gap-1 shrink-0">
         <FocusTimerPill />
+        <button
+          type="button"
+          data-tab-search-trigger="true"
+          aria-label={t('tabs.searchTabs')}
+          aria-expanded={activePopover === 'tab-search'}
+          title={`${t('tabs.searchTabs')} (Ctrl+Shift+A)`}
+          onClick={() =>
+            setActivePopover(activePopover === 'tab-search' ? 'none' : 'tab-search')
+          }
+          className={`hidden min-[1080px]:inline-flex btn-ghost w-8 h-8 shrink-0 ${
+            activePopover === 'tab-search'
+              ? 'bg-accent-soft text-accent'
+              : 'text-chrome-secondary hover:text-chrome'
+          }`}
+        >
+          <Search className="w-4 h-4" />
+        </button>
         {mediaTabCount > 0 && (
           <span className="hidden min-[1080px]:inline-flex items-center">
             <button
@@ -246,6 +263,7 @@ export const UnifiedIslandBar: React.FC = React.memo(() => {
           <button
             ref={overflowBtnRef}
             type="button"
+            data-tab-search-trigger="true"
             aria-label={moreToolsLabel}
             aria-expanded={overflowMenuOpen}
             title={moreToolsLabel}

@@ -56,6 +56,7 @@ export const ModalShell: React.FC<ModalShellProps> = ({
 
   useFocusTrap(isOpen, dialogRef, {
     onEscape: closeDisabled ? undefined : onClose,
+    escapeDisabled: closeDisabled,
     initialFocusRef,
     autoFocus,
   });

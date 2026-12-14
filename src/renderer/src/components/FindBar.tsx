@@ -158,13 +158,101 @@ function applyActiveMatchStyle(matches: InternalMatch[], activeIdx: number): voi
   });
 }
 
-function highlightInternalMatches(query: string, matchCase: boolean): InternalMatch[] {
+interface TextMatchSpan {
+  start: number;
+  end: number;
+}
+
+/**
+ * Finds all occurrences of `query` in `value`, preserving exact UTF-16 offsets in `value`
+ * even when case-folding changes string length (e.g. Turkish `'İ'` -> `'i\u0307'`).
+ */
+function findTextMatchSpans(value: string, query: string, matchCase: boolean): TextMatchSpan[] {
+  if (!value || !query) return [];
+  if (matchCase) {
+    const spans: TextMatchSpan[] = [];
+    let idx = value.indexOf(query);
+    while (idx !== -1) {
+      spans.push({ start: idx, end: idx + query.length });
+      idx = value.indexOf(query, idx + query.length);
+    }
+    return spans;
+  }
+
+  const needle = query.toLowerCase();
+  if (!needle) return [];
+
+  let folded = '';
+  const origStarts: number[] = [];
+  const origEnds: number[] = [];
+
+  for (let i = 0; i < value.length; ) {
+    const cp = value.codePointAt(i);
+    const cpLen = cp !== undefined && cp > 0xffff ? 2 : 1;
+    const end = i + cpLen;
+    const partFolded = value.slice(i, end).toLowerCase();
+    for (let j = 0; j < partFolded.length; j++) {
+      origStarts.push(i);
+      origEnds.push(end);
+    }
+    folded += partFolded;
+    i = end;
+  }
+
+  const spans: TextMatchSpan[] = [];
+  let searchFrom = 0;
+  while (searchFrom <= folded.length - needle.length) {
+    const idx = folded.indexOf(needle, searchFrom);
+    if (idx === -1) break;
+    const lastFoldedIdx = idx + needle.length - 1;
+    const start = origStarts[idx];
+    const end = origEnds[lastFoldedIdx];
+    if (start !== undefined && end !== undefined && end > start) {
+      spans.push({ start, end });
+    }
+    searchFrom = idx + needle.length;
+  }
+  return spans;
+}
+
+function findActiveInternalRoot(splitView?: {
+  enabled: boolean;
+  activePane: 'left' | 'right';
+}): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const roots = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-aether-internal-root="true"]')
+  );
+  if (roots.length === 0) return null;
+  if (!splitView?.enabled || roots.length === 1) {
+    return roots[0] ?? null;
+  }
+  const explicit = roots.find((r) => r.dataset.splitPane === splitView.activePane);
+  if (explicit) return explicit;
+  if (splitView.activePane === 'right') {
+    return (
+      roots.find((r) => Boolean(r.style.left) || r.classList.contains('right-0')) ??
+      roots[roots.length - 1] ??
+      null
+    );
+  }
+  return (
+    roots.find((r) => Boolean(r.style.width) || r.classList.contains('left-0')) ??
+    roots[0] ??
+    null
+  );
+}
+
+function highlightInternalMatches(
+  query: string,
+  matchCase: boolean,
+  splitView?: { enabled: boolean; activePane: 'left' | 'right' }
+): InternalMatch[] {
   clearInternalHighlights();
   if (!query || typeof document === 'undefined') return [];
-  const root = document.querySelector<HTMLElement>('[data-aether-internal-root="true"]');
+  const root = findActiveInternalRoot(splitView);
   if (!root) return [];
 
-  const needle = matchCase ? query : query.toLowerCase();
   const textNodes: Text[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
@@ -190,14 +278,12 @@ function highlightInternalMatches(query: string, matchCase: boolean): InternalMa
     const matches: InternalMatch[] = [];
     for (const textNode of textNodes) {
       const value = textNode.nodeValue ?? '';
-      const haystack = matchCase ? value : value.toLowerCase();
-      let idx = haystack.indexOf(needle);
-      while (idx !== -1) {
+      const spans = findTextMatchSpans(value, query, matchCase);
+      for (const span of spans) {
         const range = document.createRange();
-        range.setStart(textNode, idx);
-        range.setEnd(textNode, idx + query.length);
+        range.setStart(textNode, span.start);
+        range.setEnd(textNode, span.end);
         matches.push({ kind: 'range', range });
-        idx = haystack.indexOf(needle, idx + query.length);
       }
     }
     return matches;
@@ -207,23 +293,21 @@ function highlightInternalMatches(query: string, matchCase: boolean): InternalMa
   const createdMarks: InternalMatch[] = [];
   for (const textNode of textNodes) {
     const value = textNode.nodeValue ?? '';
-    const haystack = matchCase ? value : value.toLowerCase();
-    let idx = haystack.indexOf(needle);
-    if (idx === -1) continue;
+    const spans = findTextMatchSpans(value, query, matchCase);
+    if (spans.length === 0) continue;
 
     const frag = document.createDocumentFragment();
     let cursor = 0;
-    while (idx !== -1) {
-      if (idx > cursor) {
-        frag.appendChild(document.createTextNode(value.slice(cursor, idx)));
+    for (const span of spans) {
+      if (span.start > cursor) {
+        frag.appendChild(document.createTextNode(value.slice(cursor, span.start)));
       }
       const mark = document.createElement('mark');
       mark.setAttribute(FIND_MARK_ATTR, 'true');
-      mark.textContent = value.slice(idx, idx + query.length);
+      mark.textContent = value.slice(span.start, span.end);
       frag.appendChild(mark);
       createdMarks.push({ kind: 'mark', element: mark });
-      cursor = idx + query.length;
-      idx = haystack.indexOf(needle, cursor);
+      cursor = span.end;
     }
     if (cursor < value.length) {
       frag.appendChild(document.createTextNode(value.slice(cursor)));
@@ -236,7 +320,7 @@ function highlightInternalMatches(query: string, matchCase: boolean): InternalMa
 
 export const FindBar: React.FC = () => {
   const api = useApi();
-  const { activeTab, activeTabId } = useTabsCore();
+  const { activeTab, activeTabId, splitView } = useTabsCore();
   const { findResult } = useFindResult();
   const { findBarOpen, setFindBarOpen } = useOverlayCore();
   const { t } = useI18n();
@@ -253,7 +337,9 @@ export const FindBar: React.FC = () => {
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const wasOpenRef = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const isInternal = Boolean(!activeTab || activeTab.url.startsWith('aether://'));
+  const isInternal = Boolean(
+    !activeTab || activeTab.url.startsWith('aether://') || activeTab.url === 'about:blank'
+  );
 
   useEffect(() => {
     if (findBarOpen) {
@@ -354,7 +440,7 @@ export const FindBar: React.FC = () => {
           setInternalState({ active: 0, total: 0 });
           return;
         }
-        const matches = highlightInternalMatches(query, matchCase);
+        const matches = highlightInternalMatches(query, matchCase, splitView);
         internalMatchesRef.current = matches;
         internalIdxRef.current = 0;
         if (matches.length > 0) {
@@ -395,7 +481,17 @@ export const FindBar: React.FC = () => {
     return () => {
       window.clearTimeout(timer);
     };
-  }, [api, activeTabId, activeTab?.url, query, matchCase, findBarOpen, isInternal]);
+  }, [
+    api,
+    activeTabId,
+    activeTab?.url,
+    query,
+    matchCase,
+    findBarOpen,
+    isInternal,
+    splitView.enabled,
+    splitView.activePane,
+  ]);
 
   if (!findBarOpen) return null;
 

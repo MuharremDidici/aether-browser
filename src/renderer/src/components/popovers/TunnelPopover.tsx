@@ -417,14 +417,58 @@ export const TunnelPopover: React.FC = () => {
         )}
 
         {/* 4 Selectable Tunnel Mode Cards */}
-        <div className="space-y-1.5" role="radiogroup" aria-label={t('tunnel.title')}>
-          {modeCards.map((card) => {
+        <div
+          className="space-y-1.5"
+          role="radiogroup"
+          aria-label={t('tunnel.title')}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (
+              e.key !== 'ArrowDown' &&
+              e.key !== 'ArrowRight' &&
+              e.key !== 'ArrowUp' &&
+              e.key !== 'ArrowLeft' &&
+              e.key !== 'Home' &&
+              e.key !== 'End'
+            ) {
+              return;
+            }
+            const radios = Array.from(
+              e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]:not([disabled])')
+            );
+            if (radios.length === 0) return;
+            const currentEl = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[role="radio"]');
+            const currentIdx = currentEl ? radios.indexOf(currentEl) : -1;
+            e.preventDefault();
+            let nextIdx = 0;
+            if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+              nextIdx = currentIdx >= 0 ? (currentIdx + 1) % radios.length : 0;
+            } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+              nextIdx = currentIdx >= 0 ? (currentIdx - 1 + radios.length) % radios.length : radios.length - 1;
+            } else if (e.key === 'Home') {
+              nextIdx = 0;
+            } else if (e.key === 'End') {
+              nextIdx = radios.length - 1;
+            }
+            const nextBtn = radios[nextIdx];
+            const nextMode = nextBtn?.dataset.tunnelMode as (typeof modeCards)[number]['mode'] | undefined;
+            nextBtn?.focus();
+            if (nextMode && switchingMode === null) {
+              void handleSelectMode(nextMode);
+            }
+          }}
+        >
+          {modeCards.map((card, cardIdx) => {
             const selected = tunnelStatus.mode === card.mode;
+            const hasSelected = modeCards.some((c) => c.mode === tunnelStatus.mode);
+            const radioTabIndex = selected || (!hasSelected && cardIdx === 0) ? 0 : -1;
             return (
               <button
                 key={card.mode}
                 type="button"
                 role="radio"
+                data-tunnel-mode={card.mode}
+                tabIndex={radioTabIndex}
                 aria-checked={selected}
                 disabled={switchingMode !== null}
                 onClick={() => {

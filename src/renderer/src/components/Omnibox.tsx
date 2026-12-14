@@ -367,9 +367,18 @@ export const Omnibox: React.FC<{
     if (!cleanHost || !cleanHost.startsWith(q.toLowerCase()) || cleanHost.length <= q.length) {
       return null;
     }
+    let hostRootUrl = `https://${cleanHost}`;
+    try {
+      const parsed = new URL(top.url);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        hostRootUrl = `${parsed.protocol}//${cleanHost}${parsed.port ? `:${parsed.port}` : ''}`;
+      }
+    } catch {
+      // keep https://${cleanHost}
+    }
     return {
       host: cleanHost,
-      url: top.url,
+      url: hostRootUrl,
     };
   }, [inputValue, isEditing, isComposing, hasManualSelection, suggestions]);
 
@@ -380,6 +389,7 @@ export const Omnibox: React.FC<{
 
   useLayoutEffect(() => {
     if (!inlineAutofill || !isEditing || isComposingRef.current) return;
+    if (suppressInlineRef.current) return;
     const el = inputRef.current;
     if (!el || document.activeElement !== el) return;
     const typedLen = inputValue.length;
@@ -525,6 +535,15 @@ export const Omnibox: React.FC<{
         ? Math.min(safeSelectedIndex, Math.max(0, activeSuggestions.length - 1))
         : 0;
       const chosen = activeSuggestions[targetIndex];
+      if (inlineAutofill && !hasManualSelectionRef.current) {
+        finishNavigationUi();
+        if (!openInNewTab && activeTabId) {
+          await api.tabs.navigate(activeTabId, inlineAutofill.url);
+        } else {
+          await api.tabs.create({ url: inlineAutofill.url, activate: true });
+        }
+        return;
+      }
       if (
         shouldExecuteOmniboxSuggestion(
           chosen,
@@ -533,15 +552,6 @@ export const Omnibox: React.FC<{
         )
       ) {
         await executeSuggestion(chosen, openInNewTab);
-        return;
-      }
-      if (inlineAutofill) {
-        finishNavigationUi();
-        if (!openInNewTab && activeTabId) {
-          await api.tabs.navigate(activeTabId, inlineAutofill.url);
-        } else {
-          await api.tabs.create({ url: inlineAutofill.url, activate: true });
-        }
         return;
       }
       if (raw.startsWith('?')) {
@@ -604,7 +614,7 @@ export const Omnibox: React.FC<{
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 
-    if (e.key === 'Backspace' || e.key === 'Delete') {
+    if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'ArrowLeft' || e.key === 'Home' || e.key === 'End') {
       suppressInlineRef.current = true;
     } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       suppressInlineRef.current = false;
@@ -852,25 +862,48 @@ export const Omnibox: React.FC<{
       ? t('omnibox.placeholder')
       : activeTab.url;
 
-  const scheduleBlurCheck = () => {
+  const closeOnBlur = useCallback(() => {
+    setOmniboxDropdownOpen(false);
+    const liveValue = inputRef.current?.value ?? '';
+    if (!isDirtyRef.current || liveValue.trim() === '') {
+      isDirtyRef.current = false;
+      suppressInlineRef.current = false;
+      const url = activeTabUrlRef.current;
+      setInputValue(!url || url === 'aether://newtab' ? '' : url);
+      setIsEditing(false);
+    }
+  }, [setOmniboxDropdownOpen]);
+
+  const scheduleBlurCheck = (e?: React.FocusEvent<HTMLElement>) => {
     selectAllOnMouseUpRef.current = false;
     isComposingRef.current = false;
     setIsComposing(false);
     cancelPendingBlur();
+
+    const related = e?.relatedTarget as Node | null;
+    if (related) {
+      if (
+        urlSlotRef.current?.contains(related) ||
+        document.getElementById('aether-omnibox-listbox')?.contains(related)
+      ) {
+        return;
+      }
+      closeOnBlur();
+      return;
+    }
+
     blurTimerRef.current = window.setTimeout(() => {
       blurTimerRef.current = null;
       const activeEl = document.activeElement;
-      if (activeEl === inputRef.current || urlSlotRef.current?.contains(activeEl)) return;
-      setOmniboxDropdownOpen(false);
-      const liveValue = inputRef.current?.value ?? '';
-      if (!isDirtyRef.current || liveValue.trim() === '') {
-        isDirtyRef.current = false;
-        suppressInlineRef.current = false;
-        const url = activeTabUrlRef.current;
-        setInputValue(!url || url === 'aether://newtab' ? '' : url);
-        setIsEditing(false);
+      if (
+        activeEl === inputRef.current ||
+        urlSlotRef.current?.contains(activeEl) ||
+        document.getElementById('aether-omnibox-listbox')?.contains(activeEl)
+      ) {
+        return;
       }
-    }, 140);
+      closeOnBlur();
+    }, 0);
   };
 
   return (
@@ -952,7 +985,7 @@ export const Omnibox: React.FC<{
 
         <div
           ref={urlSlotRef}
-          className="relative flex-1 min-w-0 h-full flex items-center cursor-text"
+          className="relative flex-1 min-w-[120px] h-full flex items-center cursor-text"
           onClick={() => {
             setIsEditing(true);
             inputRef.current?.focus();
@@ -1062,6 +1095,7 @@ export const Omnibox: React.FC<{
             }}
             onBlur={scheduleBlurCheck}
             onKeyDown={handleKeyDown}
+            title={!isEditing ? activeTab?.url || undefined : undefined}
             placeholder={t('omnibox.placeholder')}
             className={
               captionInline && !isCaptionActive
@@ -1123,6 +1157,7 @@ export const Omnibox: React.FC<{
             activeTab={activeTab}
             activeWorkspace={activeWorkspace}
             hideWorkspaceBadge={compactIsland || captionInline}
+            compact={compactIsland || (urlSlotWidth > 0 && urlSlotWidth < 140)}
             isWebPage={isWebPage}
             isBookmarked={isBookmarked}
             isTranslated={isTranslated}

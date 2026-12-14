@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   ChevronRight,
@@ -39,6 +39,7 @@ import { AnchoredPopover } from '../AnchoredPopover';
 import {
   ariaLabelButtonSelector,
   getControlCenterAnchorSource,
+  getControlCenterAnchorSourceVersion,
   popoverTriggerSelector,
   setControlCenterAnchorSource,
   usePopoverAnchorRect,
@@ -101,10 +102,23 @@ export const ControlCenterPopover: React.FC = () => {
   }, [anchorSource, t]);
   const anchorRect = usePopoverAnchorRect(isOpen, anchorSelectors);
 
+  const clearAnchorTimerRef = useRef<number | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
+    if (clearAnchorTimerRef.current !== null) {
+      window.clearTimeout(clearAnchorTimerRef.current);
+      clearAnchorTimerRef.current = null;
+    }
+    const versionAtOpen = getControlCenterAnchorSourceVersion();
     return () => {
-      setControlCenterAnchorSource(null);
+      // Defer clearing so React 19 StrictMode simulated unmount+remount cancels the timer
+      clearAnchorTimerRef.current = window.setTimeout(() => {
+        clearAnchorTimerRef.current = null;
+        if (getControlCenterAnchorSourceVersion() === versionAtOpen) {
+          setControlCenterAnchorSource(null);
+        }
+      }, 0);
     };
   }, [isOpen]);
 

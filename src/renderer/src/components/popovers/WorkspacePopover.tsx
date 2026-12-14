@@ -1,23 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
-  BookOpen,
-  Briefcase,
   Check,
   ChevronDown,
   ChevronRight,
-  Code2,
-  Gamepad2,
-  Globe,
-  Home,
   Layers,
-  Music,
   Palette,
   Pencil,
   Plus,
   RotateCcw,
   Save,
-  Shield,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { TAB_GROUP_COLORS } from '@shared/constants';
@@ -32,8 +23,10 @@ import {
   getGroupColorHex,
   normalizeHexColor,
 } from '../../utils/theme';
+import { GROUP_COLOR_I18N_KEYS, getLocalizedWorkspaceName } from '../../utils/workspace';
 import { AnchoredPopover } from '../AnchoredPopover';
 import { Checkbox } from '../Checkbox';
+import { renderWorkspaceIcon } from '../chrome/ToolbarPrimitives';
 import {
   ariaLabelButtonSelector,
   popoverTriggerSelector,
@@ -306,19 +299,11 @@ export const WorkspacePopover: React.FC = () => {
 
   if (!isOpen) return null;
 
-  const getLocalizedWorkspaceName = (ws: Workspace): string => {
-    if (ws.id === 'ws-default' && ws.name === 'Personal') return t('containers.personal');
-    if (ws.id === 'ws-work' && ws.name === 'Work') return t('containers.work');
-    if (ws.id === 'ws-research' && ws.name === 'Research') return t('containers.research');
-    if (ws.id === 'ws-private' && ws.name === 'Private') return t('containers.private');
-    return ws.name;
-  };
-
   const startEdit = (ws: Workspace) => {
     setCreating(false);
     setConfirmDeleteWsId(null);
     setEditingId(ws.id);
-    setEditName(getLocalizedWorkspaceName(ws));
+    setEditName(getLocalizedWorkspaceName(ws, t));
     setEditColor(ws.color);
     setEditIcon(ws.icon);
     setEditIsPrivate(ws.isPrivate);
@@ -436,31 +421,6 @@ export const WorkspacePopover: React.FC = () => {
     }
   };
 
-  const renderIcon = (ic: string, size = 'w-4 h-4') => {
-    switch (ic) {
-      case 'briefcase':
-        return <Briefcase className={size} />;
-      case 'shield':
-        return <Shield className={size} />;
-      case 'book-open':
-        return <BookOpen className={size} />;
-      case 'layers':
-        return <Layers className={size} />;
-      case 'code':
-        return <Code2 className={size} />;
-      case 'home':
-        return <Home className={size} />;
-      case 'sparkles':
-        return <Sparkles className={size} />;
-      case 'music':
-        return <Music className={size} />;
-      case 'gamepad':
-        return <Gamepad2 className={size} />;
-      default:
-        return <Globe className={size} />;
-    }
-  };
-
   return (
     <AnchoredPopover
       isOpen={isOpen}
@@ -569,8 +529,8 @@ export const WorkspacePopover: React.FC = () => {
                 const count = tabs.filter((tab) => tab.workspaceId === ws.id).length;
                 const active = ws.id === activeWorkspaceId;
                 const isEditing = editingId === ws.id;
-                const displayName = getLocalizedWorkspaceName(ws);
-                const wsHex = getGroupColorHex(ws.color);
+                const displayName = getLocalizedWorkspaceName(ws, t);
+                const wsHex = normalizeHexColor(ws.accentOverride) ?? getGroupColorHex(ws.color);
 
                 if (isEditing) {
                   return (
@@ -594,13 +554,14 @@ export const WorkspacePopover: React.FC = () => {
                         {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
                           const hex = getGroupColorHex(c);
                           const selected = editColor === c;
+                          const colorLabel = t(GROUP_COLOR_I18N_KEYS[c]);
                           return (
                             <button
                               key={c}
                               type="button"
-                              aria-label={TAB_GROUP_COLORS[c].label}
+                              aria-label={colorLabel}
                               aria-pressed={selected}
-                              title={TAB_GROUP_COLORS[c].label}
+                              title={colorLabel}
                               onClick={() => setEditColor(c)}
                               className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform ${
                                 selected ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'opacity-85 hover:opacity-100'
@@ -626,7 +587,7 @@ export const WorkspacePopover: React.FC = () => {
                                 : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong'
                             }`}
                           >
-                            {renderIcon(ic, 'w-3.5 h-3.5')}
+                            {renderWorkspaceIcon(ic, 'w-3.5 h-3.5')}
                           </button>
                         ))}
                       </div>
@@ -682,7 +643,7 @@ export const WorkspacePopover: React.FC = () => {
                           color: getContrastTextColor(wsHex),
                         }}
                       >
-                        {renderIcon(ws.icon)}
+                        {renderWorkspaceIcon(ws.icon, 'w-4 h-4')}
                       </span>
 
                       <div className="flex-1 min-w-0">
@@ -782,13 +743,14 @@ export const WorkspacePopover: React.FC = () => {
                   {(Object.keys(TAB_GROUP_COLORS) as TabGroupColor[]).map((c) => {
                     const hex = getGroupColorHex(c);
                     const selected = color === c;
+                    const colorLabel = t(GROUP_COLOR_I18N_KEYS[c]);
                     return (
                       <button
                         key={c}
                         type="button"
-                        aria-label={TAB_GROUP_COLORS[c].label}
+                        aria-label={colorLabel}
                         aria-pressed={selected}
-                        title={TAB_GROUP_COLORS[c].label}
+                        title={colorLabel}
                         onClick={() => setColor(c)}
                         className={`w-5 h-5 rounded-full flex items-center justify-center transition-transform ${
                           selected ? 'ring-2 ring-[var(--aether-text)] scale-110' : 'opacity-85 hover:opacity-100'
@@ -814,7 +776,7 @@ export const WorkspacePopover: React.FC = () => {
                           : 'bg-chrome-surface border-chrome text-chrome-muted hover:text-chrome hover:border-chrome-strong'
                       }`}
                     >
-                      {renderIcon(ic, 'w-3.5 h-3.5')}
+                      {renderWorkspaceIcon(ic, 'w-3.5 h-3.5')}
                     </button>
                   ))}
                 </div>
